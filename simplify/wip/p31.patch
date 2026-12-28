@@ -2758,7 +2758,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..aa6f073 100644
+index 7af09d3..e37b166 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,21 @@ class Mutant:
@@ -3248,7 +3248,7 @@ index 7af09d3..aa6f073 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13023,634 @@ MUTANTS += (
+@@ -13229,6 +13023,650 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -3402,6 +3402,13 @@ index 7af09d3..aa6f073 100644
 +        "        if refused is not None and not has:\n",
 +        (KCR + "test_a_reset_taken_and_the_network_gone",),
 +        "a refused second try says that nothing was changed, though nobody could say what became of the first",
++    ),
++    Mutant(
++        "KC85", "revert", KC,
++        '            raise NotConfirmed(\n                f"The server has the change;',
++        '            raise RuntimeError(\n                f"The server has the change;',
++        (KCT + "test_cli_taken_by_the_server_and_not_by_this_device_is_no_nothing_changed",),
++        "'Nothing was changed' although the server has the new password: the user throws it away",
 +    ),
 +    Mutant(
 +        "KC18", "open", KC,
@@ -3723,10 +3730,19 @@ index 7af09d3..aa6f073 100644
 +    ),
 +    Mutant(
 +        "KC61", "open", "server/app/routers/sync.py",
-+        'kept = existing[5] if rotation is not None and existing and existing[2] == user_id else None\n',
++        "kept = existing[5] if (\n"
++        "                        rotation is not None and admin_code is None and existing and existing[2] == user_id\n"
++        "                    ) else None\n",
 +        'kept = obj.parent_ref\n',
 +        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
 +        "a member's own key names any folder, in any push",
++    ),
++    Mutant(
++        "KC86", "revert", "server/app/routers/sync.py",
++        'rotation is not None and admin_code is None and existing and',
++        'rotation is not None and existing and',
++        ("tests/test_review11_lone_admin_without_log.py",),
++        "the admin of an organisation without a log is told that only the password works, not that the log is missing",
 +    ),
 +    Mutant(
 +        "KC79", "open", KCJ,
@@ -4314,7 +4330,7 @@ index 9a93327..f189e4b 100644
  
  async def _blob_is_stale(cur, created_by: str, blob_epoch) -> bool:
 diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
-index 40093cd..35c85cb 100644
+index 40093cd..4a43073 100644
 --- a/server/app/routers/sync.py
 +++ b/server/app/routers/sync.py
 @@ -60,7 +60,7 @@ from .auth import (
@@ -4460,7 +4476,7 @@ index 40093cd..35c85cb 100644
                      conflicts.append(PushObjectResult(
                          id=obj.id, error="target_user_id is admin only"
                      ))
-@@ -858,13 +881,16 @@ async def _sync_push(
+@@ -858,13 +881,19 @@ async def _sync_push(
  
                  # Non-admins may manage only their own metadata-free personal DEKs.
                  # Shared envelopes, archives and audit records remain admin-only.
@@ -4474,12 +4490,15 @@ index 40093cd..35c85cb 100644
 -                    if _not_a_personal_dek(obj):
 +                    # Who gave the admin role away still owns the keys he made for
 +                    # the team's folders: with a new password he seals them again.
-+                    kept = existing[5] if rotation is not None and existing and existing[2] == user_id else None
++                    # Without a log nobody did (S6.3): the reason stays that one.
++                    kept = existing[5] if (
++                        rotation is not None and admin_code is None and existing and existing[2] == user_id
++                    ) else None
 +                    if _not_a_personal_dek(obj, kept):
                          conflicts.append(PushObjectResult(
                              id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                          ))
-@@ -1308,6 +1334,8 @@ async def _sync_push(
+@@ -1308,6 +1337,8 @@ async def _sync_push(
                  "WHERE user_id = %s",
                  (req.key_epoch, now_ms, user_id),
              )
@@ -4488,7 +4507,7 @@ index 40093cd..35c85cb 100644
          return PushResponse(
              accepted=accepted, conflicts=conflicts, commit_token=commit_token,
          ), rotated_token_epoch
-@@ -1318,7 +1346,7 @@ async def _sync_push(
+@@ -1318,7 +1349,7 @@ async def _sync_push(
          # took the whole pool and /health answered 503.
          async with _push_gate():
              response, rotated_token_epoch = await run_transaction(db, _apply)
@@ -4497,7 +4516,7 @@ index 40093cd..35c85cb 100644
          # Counted outside the rolled-back push: guessing the password here
          # is bounded by the same per-name lock as /recover.
          async with db.transaction() as conn:
-@@ -1326,7 +1354,7 @@ async def _sync_push(
+@@ -1326,7 +1357,7 @@ async def _sync_push(
                  locked = await record_wrong_account_proof(cur, config, user_id)
          if locked:
              raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
@@ -4506,7 +4525,7 @@ index 40093cd..35c85cb 100644
      if rotated_token_epoch is not None:
          response.token = create_jwt(
              jwt_mgr.signing_key, user_id, username, bool(is_admin),
-@@ -1982,10 +2010,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
+@@ -1982,10 +2013,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
      return refused
  
  
@@ -7129,10 +7148,10 @@ index af1bfd4..e047cc2 100644
          ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
 diff --git a/src/sezam/vault/key_change.py b/src/sezam/vault/key_change.py
 new file mode 100644
-index 0000000..6de2fde
+index 0000000..9e634c2
 --- /dev/null
 +++ b/src/sezam/vault/key_change.py
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,627 @@
 +"""A change of the password, of the KDF or of the own keys: on the server, or nothing.
 +
 +SPEC sections 2 and 3 (docs/ROOT_CAUSE_PLAN.md step 3.1). The change is built
@@ -7154,6 +7173,7 @@ index 0000000..6de2fde
 +import http.client
 +import json
 +import logging
++import sqlite3
 +from contextlib import contextmanager
 +from copy import copy
 +from dataclasses import dataclass, field
@@ -7237,7 +7257,8 @@ index 0000000..6de2fde
 +
 +
 +class NotConfirmed(RuntimeError):
-+    """The server's answer never came. This device changed nothing."""
++    """The server's answer never came, or it has the change and this device
++    does not. This device changed nothing."""
 +
 +    def __init__(self, text: str = (
 +        "Not confirmed, checking: the server's answer did not arrive. The current password still "
@@ -7389,8 +7410,13 @@ index 0000000..6de2fde
 +            attempt += 1
 +            with online():
 +                client.pull()
-+        client.take_over(vault, new.kek, new.salt, new.params, new.epoch, new.keypair, new.bundle,
-+                         way_back=way_back)
++        try:
++            client.take_over(vault, new.kek, new.salt, new.params, new.epoch, new.keypair, new.bundle,
++                             way_back=way_back)
++        except (RuntimeError, ValueError, OSError, CryptoError, sqlite3.Error) as exc:
++            raise NotConfirmed(
++                f"The server has the change; this device could not take it over ({exc}). The current password "
++                "still opens this device; the next sync asks for the one the server has now.") from exc
 +    except (NotChanged, KeyEpochStale):
 +        way_back.unlink(missing_ok=True)  # nothing to go back from
 +        raise
@@ -15795,10 +15821,10 @@ index c65b69b..f159055 100644
      phone.lock()
 diff --git a/tests/test_key_change_cut_everywhere.py b/tests/test_key_change_cut_everywhere.py
 new file mode 100644
-index 0000000..9a7b718
+index 0000000..d977c28
 --- /dev/null
 +++ b/tests/test_key_change_cut_everywhere.py
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,725 @@
 +"""A change of the password, the KDF or the own keys: on the server or nowhere.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The user's greatest
@@ -16241,6 +16267,27 @@ index 0000000..9a7b718
 +    assert pulled.exit_code == 0 and "Adopted the new account password" in pulled.output, pulled.output
 +    _opens_with(tmp_path / "laptop", NEW, PASSWORD).lock()
 +    _new_device(url, tmp_path, NEW, PASSWORD)
++
++
++def test_cli_taken_by_the_server_and_not_by_this_device_is_no_nothing_changed(pair, tmp_path, monkeypatch):
++    """Who is told that nothing was changed throws the new password away, and
++    it is the one the server and every new device ask for."""
++    url, _db, laptop, _desktop = pair
++    laptop.lock()
++
++    def full(*_args, **_kwargs):
++        raise RuntimeError("no space left")
++
++    with monkeypatch.context() as disk:
++        disk.setattr(Vault, "adopt_account_kek", full)
++        result = _cli(monkeypatch, tmp_path / "laptop", "change-password", lines=[PASSWORD, NEW, NEW])
++    assert result.exit_code == 1 and "Nothing was changed" not in result.output, result.output
++    assert "The server has the change" in result.output and "no space left" in result.output, result.output
++    _opens_with(tmp_path / "laptop", PASSWORD, NEW).lock()
++    _new_device(url, tmp_path, NEW, PASSWORD)
++    pulled = _cli(monkeypatch, tmp_path / "laptop", "pull", lines=[PASSWORD, NEW])
++    assert pulled.exit_code == 0 and "Adopted the new account password" in pulled.output, pulled.output
++    _opens_with(tmp_path / "laptop", NEW, PASSWORD).lock()
 +
 +
 +# ── A vault without a server changes by itself ──
@@ -19323,6 +19370,653 @@ index 9e5fd30..7cba9e6 100644
          assert _status(vault).get("stale") is False
          assert org_recovery_server.registration_issue(vault) is None
      finally:
+diff --git a/tests/test_p31r2_attacks.py b/tests/test_p31r2_attacks.py
+new file mode 100644
+index 0000000..84fda3d
+--- /dev/null
++++ b/tests/test_p31r2_attacks.py
+@@ -0,0 +1,68 @@
++"""Review B of 3.1: attacks (not for delivery)."""
++from __future__ import annotations
++
++import os
++
++import pytest
++
++from sezam.vault import key_change
++from sezam.vault.key_rotation import org_recovery_server_wrap, org_recovery_signing_key, _org_recovery_key, _ORG_RECOVERY_AAD
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.sync_common import sign_auth_challenge
++from sezam.crypto.keys import KeyPair
++from sezam.crypto import shamir
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import pair, wire  # noqa: F401
++from tests.test_org_recovery_in_one_request import founded, _setup  # noqa: F401
++from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_decrypt
++
++
++def _shares_open(client, shares):
++    secret = bytes(shamir.reconstruct_secret([(i, bytes(s)) for i, s in shares][:2])) if hasattr(shamir, "reconstruct_secret") else None
++    if secret is None:
++        secret = bytes(shamir.reconstruct([(i, bytes(s)) for i, s in shares][:2]))
++    pk = bytes(org_recovery_signing_key(secret).verify_key).hex()
++    blob = client._request("GET", f"/api/org-recovery/blob?recovery_signing_pk={pk}")
++    raw = bytes.fromhex(blob["wrapped_kek"])
++    return blob["stale"], crypto_aead_xchacha20poly1305_ietf_decrypt(
++        raw[24:], _ORG_RECOVERY_AAD[2], raw[:24], _org_recovery_key(secret, "kek-wrap", 2))
++
++
++def test_thief_of_the_identity_key_voids_the_printed_shares(founded):  # noqa: F811
++    url, db, laptop, _desktop = founded
++    shares = _setup(laptop)
++    client = _client(laptop, url)
++    client.authenticate()
++    stale, kek = _shares_open(client, shares)
++    assert not stale and kek == bytes(laptop.current_kek)
++
++    # The thief: the identity keypair and the account's name only. No password, no KEK, no shares.
++    thief = client  # its session needs nothing but the keypair (authenticate signs a challenge)
++    status = thief._request("GET", "/api/org-recovery/status", auth=True)
++    challenge = thief._request("POST", "/api/auth/challenge", {"username": client._get_username()})["challenge"]
++    epoch = thief._request("GET", "/api/sync?since_seq=0", auth=True)["key_epoch"]
++    signed = sign_auth_challenge(laptop.keypair.to_nacl_signing_key(), challenge)
++    # What an online device may fetch with its session: the account's own key bundle.
++    ticket = thief._request("POST", "/api/auth/provisioning-token", auth=True)
++    bundle = thief._request("POST", "/api/auth/provision", {
++        "token": ticket["token"], "username": client._get_username()})["encrypted_keypair"]
++    body = {
++        "objects": [], "atomic_batch": True, "key_epoch": epoch,
++        "key_rotation": {
++            "encrypted_keypair": bundle, "argon2_salt": "00" * 16, "auth_salt": "00" * 16,
++            "auth_proof": "00" * 32,
++            "argon2_params": {"time_cost": 3, "memory_cost": 65536, "parallelism": 1, "hash_len": 64},
++            "challenge": challenge, "signature": signed,
++        },
++        "org_recovery": {
++            "wrapped_kek": os.urandom(72).hex(), "recovery_signing_pk": status["recovery_signing_pk"],
++            "threshold": 2, "total_shares": 3, "key_epoch": epoch,
++        },
++    }
++    try:
++        thief._request("POST", "/api/sync", body, auth=True)
++        print("SERVER TOOK IT")
++    except Exception as exc:
++        print("refused:", exc)
++    stale, kek = _shares_open(client, shares)
++    assert kek == bytes(laptop.current_kek)
+diff --git a/tests/test_p31r2_double.py b/tests/test_p31r2_double.py
+new file mode 100644
+index 0000000..9ccbebc
+--- /dev/null
++++ b/tests/test_p31r2_double.py
+@@ -0,0 +1,54 @@
++"""Review B: a member with a changed program seals more envelopes to himself, good and rubbish ones."""
++import os
++import pytest
++from sezam import cli
++from sezam.crypto.envelope_crypto import create_envelope
++from sezam.models import new_ulid
++from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
++from tests.test_integration_client_server import (  # noqa: F401
++    PASSWORD, _client, _logged_member, _share_with_logged_member, _vault, server)
++from tests.test_key_change_cut_everywhere import NEW
++from tests.test_team_log_server_push import _obj
++
++
++@pytest.mark.parametrize("rubbish", [False, True])
++def test_the_admin_goes_on(server, tmp_path, rubbish):  # noqa: F811
++    url, db = server
++    admin = _vault(tmp_path / "admin", "admin")
++    ops = admin.create_node("Ops")
++    vpn = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
++    cli._server_connect_flow(url, admin, PASSWORD)
++    bob_id, bob = _logged_member(url, tmp_path, admin, keep=True)
++    _share_with_logged_member(url, admin, bob_id, ops, "write")
++    client = _client(bob, url)
++    client.pull()
++    key = admin.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (ops,))["dek_id"]
++    raw = os.urandom(32) if rubbish else bytes(bob.dek_mgr.unlock_dek(key))
++    sk = bob.keypair.to_nacl_signing_key()
++    ids = ["0" * 20 + new_ulid()[20:], "7ZZZZZZZZZ" + new_ulid()[10:]]
++    objs = [_obj(sk, i, "envelope", create_envelope(raw, bob.keypair.to_nacl_private_key().encode(),
++                                                     bytes(bob.keypair.encryption_pk)),
++                 parent=key, target=bob_id, level="write") for i in ids]
++    r = client._request("POST", "/api/sync", {"objects": objs, "atomic_batch": True, "key_epoch": 0}, auth=True)
++    print("extra envelopes:", len(r["accepted"]), r["conflicts"])
++
++    def live():
++        return sorted((o["parent_ref"] == key, o["access_level"], o["created_by"] == bob_id if "created_by" in o else o.get("owner_id") == bob_id)
++                      for o in db._storage["vault_objects"]
++                      if o["object_type"] == "envelope" and o["target_user_id"] == bob_id and not o["is_deleted"])
++    print("live", live())
++    c = _client(bob, url)
++    print("bob pull", {k: v for k, v in c.pull().items() if v and k in ("pulled", "conflicts")})
++    print("bob reads", bob.get_field_value(vpn, "password"))
++    bob.lock(); bob.unlock(PASSWORD)
++    print("bob reads after unlock", bob.get_field_value(vpn, "password"))
++    ac = _client(admin, url)
++    print("admin pull", {k: v for k, v in ac.pull().items() if v and k in ("pulled", "conflicts")})
++    grant_member(admin, ac, bob_id, ops, "read", confirm_fingerprint=lambda _fp: True)
++    push_with_queued_revocations(admin, ac)
++    print("lowered", push_with_queued_revocations(admin, ac)["conflicts"], live())
++    c = _client(bob, url); c.pull()
++    print("bob reads", bob.get_field_value(vpn, "password"))
++    revoke_member(admin, ac, bob_id)
++    print("removed", live(), admin.get_field_value(vpn, "password"))
++    admin.lock(); bob.lock()
+diff --git a/tests/test_p31r2_false_done.py b/tests/test_p31r2_false_done.py
+new file mode 100644
+index 0000000..b6279eb
+--- /dev/null
++++ b/tests/test_p31r2_false_done.py
+@@ -0,0 +1,53 @@
++"""Review B: the server answers 'done' and stored nothing."""
++import pytest
++from sezam.vault.crud import Vault
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import NEW, KINDS, pair  # noqa: F401
++from tests.test_p31r2_mixed import _read
++
++
++@pytest.mark.parametrize("kind", KINDS)
++def test_done_was_a_lie(pair, tmp_path, monkeypatch, kind):  # noqa: F811
++    url, db, laptop, desktop = pair
++    real = SyncClient._request
++    new, options = KINDS[kind]
++
++    def lying(client, method, path, body=None, *a, **k):
++        if path == "/api/sync" and method == "POST" and (body or {}).get("key_rotation"):
++            return {"accepted": [{"id": o["id"], "commit_seq": 99, "error": None} for o in body["objects"]],
++                    "conflicts": [], "token": None, "commit_token": None}
++        return real(client, method, path, body, *a, **k)
++
++    monkeypatch.setattr(SyncClient, "_request", lying)
++    c = SyncClient(laptop.db, url, laptop.keypair, laptop.db.get_meta("user_id")); c.set_dek_manager(laptop.dek_mgr)
++    try:
++        print("LIE", kind, "result", c.change_password(laptop, PASSWORD, new, **options))
++    except Exception as exc:
++        print("LIE", kind, "raised", type(exc).__name__, str(exc)[:200])
++    monkeypatch.setattr(SyncClient, "_request", real)
++    laptop.lock()
++    ok = []
++    for pw in dict.fromkeys((PASSWORD, NEW)):
++        try:
++            v = Vault(tmp_path / "laptop"); v.unlock(pw); ok.append(pw); v.lock()
++        except ValueError:
++            pass
++    print("LIE", kind, "opens with", ok)
++    laptop = Vault(tmp_path / "laptop"); laptop.unlock(ok[0])
++    print("LIE", kind, "reads", _read(laptop))
++    for round_ in range(3):
++        c = SyncClient(laptop.db, url, laptop.keypair, laptop.db.get_meta("user_id")); c.set_dek_manager(laptop.dek_mgr)
++        try:
++            r = c.pull(); r2 = c.push()
++            print("LIE", kind, round_, "sync ok", {k: v for k, v in r.items() if v and k != "state_hash"}, r2.get("conflicts"))
++            break
++        except Exception as exc:
++            print("LIE", kind, round_, type(exc).__name__, str(exc)[:160])
++        for pw in (PASSWORD, NEW):
++            try:
++                print("LIE", kind, "adopt", pw, c.adopt_rotated_key_material(laptop, pw)); break
++            except Exception as exc:
++                print("LIE", kind, "adopt", pw, type(exc).__name__, str(exc)[:160])
++        print("LIE", kind, "reads", _read(laptop))
++    laptop.lock()
+diff --git a/tests/test_p31r2_launder.py b/tests/test_p31r2_launder.py
+new file mode 100644
+index 0000000..4ba7614
+--- /dev/null
++++ b/tests/test_p31r2_launder.py
+@@ -0,0 +1,132 @@
++"""Review B: the thief of a retired personal key and a server that went back."""
++from __future__ import annotations
++
++import copy
++import shutil
++
++import pytest
++
++from sezam import cli, teamlog
++from sezam.vault.crud import Vault
++from sezam.vault.sync_client import KeyEpochStale, SyncClient
++from tests.test_integration_client_server import (  # noqa: F401
++    PASSWORD, _client, _logged_member, _share_with_logged_member, _vault, server,
++)
++from tests.test_team_log_desktop import _forget_server_cache
++
++NEW = "a brand new password 42"
++
++
++def _change(vault, url):
++    try:
++        from tests.key_changes import change_keys
++        change_keys(vault, PASSWORD, NEW, rotate_identity=True)
++    except ImportError:
++        vault.change_password(PASSWORD, NEW, rotate_identity=True)
++        _client(vault, url).push()
++
++
++def _pull_ok(vault, url):
++    from sezam.vault.sync_common import TofuKeyChangeError
++    client = _client(vault, url)
++    for _ in range(3):
++        try:
++            client.pull()
++            return client
++        except TofuKeyChangeError as change:
++            print("  admin confirms Bob's new fingerprint", change.new_fingerprint[:12])
++            client.confirm_tofu_key_change(change, change.new_fingerprint)
++    return client
++
++
++def _sync(vault, url, consent=True):
++    client = SyncClient(vault.db, url, vault.keypair, vault.db.get_meta("user_id"))
++    client.set_dek_manager(vault.dek_mgr)
++    for step in range(8):
++        try:
++            client.full_resync(confirmed=True)
++            print("  full resync done at step", step)
++            break
++        except KeyEpochStale:
++            for pw in (PASSWORD, NEW):
++                try:
++                    try:
++                        client.adopt_rotated_key_material(vault, pw, resync={"confirmed": True})
++                    except TypeError:
++                        client.adopt_rotated_key_material(vault, pw)
++                    print("  adopted with", pw)
++                    break
++                except RuntimeError as exc:
++                    print("  adopt:", str(exc)[:160])
++        except RuntimeError as exc:
++            print("  resync:", type(exc).__name__, str(exc)[:200])
++            try:
++                client.push()
++            except Exception as exc2:
++                print("  push:", type(exc2).__name__, str(exc2)[:200])
++    for name in ("push", "pull"):
++        try:
++            r = getattr(client, name)()
++            print("  ", name, {k: v for k, v in r.items() if v} if isinstance(r, dict) else r)
++        except Exception as exc:
++            print("  ", name, type(exc).__name__, str(exc)[:200])
++    return client
++
++
++def _value(vault, eid, name="password"):
++    try:
++        return vault.get_field_value(eid, name)
++    except Exception as exc:
++        return f"<{type(exc).__name__}: {exc}>"
++
++
++def test_launder(server, tmp_path):  # noqa: F811
++    url, db = server
++    admin = _vault(tmp_path / "admin", "admin")
++    cli._server_connect_flow(url, admin, PASSWORD)
++    member_id = _logged_member(url, tmp_path, admin)
++    _client(admin, url).pull()
++    ops = admin.create_node("Ops")
++    vpn = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
++    _share_with_logged_member(url, admin, member_id, ops, "write")
++    bob = Vault(tmp_path / "member")
++    bob.unlock(PASSWORD)
++    _client(bob, url).pull()
++    assert _value(bob, vpn) == "ops-pw"
++    bob.lock()
++    shutil.copytree(tmp_path / "member", tmp_path / "thief")
++    backup = copy.deepcopy(db._storage)
++
++    bob.unlock(PASSWORD)
++    old_pk = bytes(bob.keypair.signing_pk)
++    _change(bob, url)
++    new_pk = bytes(bob.keypair.signing_pk)
++    assert new_pk != old_pk
++    _pull_ok(admin, url)
++    assert _client(admin, url).team_state().members[member_id].signing_pk == new_pk.hex()
++
++    # The server (lying, or put back) shows the state before; the thief writes with the old key.
++    db._storage.clear(); db._storage.update(copy.deepcopy(backup)); _forget_server_cache()
++    thief = Vault(tmp_path / "thief")
++    thief.unlock(PASSWORD)
++    assert bytes(thief.keypair.signing_pk) == old_pk
++    thief.update_entry(vpn, fields=[{"key": "password", "value": "THIEF", "sensitive": True}]) if False else None
++    evil = thief.create_entry(ops, "pay here", [{"key": "password", "value": "THIEF", "sensitive": True}])
++    r = _client(thief, url).push()
++    assert r["conflicts"] == [], r
++    print("BOB syncs")
++    _sync(bob, url)
++    print("bob key is new:", bytes(bob.keypair.signing_pk) == new_pk)
++    print("BOB sees the thief's item:", _value(bob, evil))
++    print("ADMIN syncs")
++    _sync(admin, url)
++    print("ADMIN sees the thief's item:", _value(admin, evil))
++    print("ADMIN log key of bob is new:", _client(admin, url).team_state().members[member_id].signing_pk == new_pk.hex())
++    print("BOB syncs again")
++    _sync(bob, url)
++    print("bob key is new:", bytes(bob.keypair.signing_pk) == new_pk)
++    print("server has bob's new key:", next(bytes(u["signing_pk"]) for u in db._storage["users"] if u["id"] == member_id) == new_pk)
++    print("BOB sees the thief's item:", _value(bob, evil))
++    print("ADMIN syncs again")
++    _sync(admin, url)
++    print("ADMIN sees the thief's item:", _value(admin, evil), "| vpn", _value(admin, vpn))
+diff --git a/tests/test_p31r2_mixed.py b/tests/test_p31r2_mixed.py
+new file mode 100644
+index 0000000..2901c4c
+--- /dev/null
++++ b/tests/test_p31r2_mixed.py
+@@ -0,0 +1,129 @@
++"""Review B: the server says 'refused', keeps the rows, and mixes them into the next change."""
++import base64
++import copy
++import pytest
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.sync_common import KeyEpochStale
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import NEW, pair, _opens_with  # noqa: F401
++
++
++def _read(v):
++    out = []
++    for f, t in (("Servers", "db01"), ("Mine", "bank")):
++        try:
++            out.append(_entry_value(v, f, t, "password"))
++        except Exception as exc:
++            out.append(f"<{type(exc).__name__} {str(exc)[:80]}>")
++    return out
++
++
++@pytest.mark.parametrize("bump", [False, True])
++def test_rows_of_the_refused_change_come_back(pair, tmp_path, monkeypatch, bump):  # noqa: F811
++    url, db, laptop, desktop = pair
++    kept = {}
++    real = SyncClient._request
++
++    def lying(client, method, path, body=None, *a, **k):
++        if path == "/api/sync" and method == "POST" and (body or {}).get("key_rotation") and not kept:
++            kept.update({o["id"]: copy.deepcopy(o) for o in body["objects"]})
++            raise RuntimeError('Server error 403: {"detail": "no"}')
++        return real(client, method, path, body, *a, **k)
++
++    monkeypatch.setattr(SyncClient, "_request", lying)
++    c = SyncClient(laptop.db, url, laptop.keypair, laptop.db.get_meta("user_id")); c.set_dek_manager(laptop.dek_mgr)
++    with pytest.raises(Exception) as e:
++        c.change_password(laptop, PASSWORD, "first try password!")
++    print("first:", e.value)
++    c = SyncClient(laptop.db, url, laptop.keypair, laptop.db.get_meta("user_id")); c.set_dek_manager(laptop.dek_mgr)
++    c.change_password(laptop, PASSWORD, NEW)
++    print("rows kept", len(kept), {o["object_type"] for o in kept.values()})
++    seq = max(o["commit_seq"] for o in db._storage["vault_objects"])
++    n = 0
++    for row in db._storage["vault_objects"]:
++        o = kept.get(row["id"])
++        if o and row["version"] == o["version"]:
++            n += 1
++            row["payload"] = base64.b64decode(o["payload"])
++            for f in ("payload_hash",):
++                if f in row:
++                    row[f] = o[f] if isinstance(row[f], str) else bytes.fromhex(o[f])
++            for f in ("signature", "client_signature"):
++                if f in row and o.get("signature"):
++                    row[f] = bytes.fromhex(o["signature"]) if not isinstance(row[f], str) else o["signature"]
++            if bump:
++                seq += 1; row["commit_seq"] = seq
++    if bump:
++        for r in db._storage["commit_counter"] if isinstance(db._storage.get("commit_counter"), list) else [db._storage["commit_counter"]]:
++            r["next_seq"] = seq + 1
++    print("swapped", n)
++    for who, v in (("laptop", laptop), ("desktop", desktop)):
++        c = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); c.set_dek_manager(v.dek_mgr)
++        if who == "desktop":
++            try:
++                c.pull()
++            except KeyEpochStale:
++                c.adopt_rotated_key_material(v, NEW)
++        for what in ("pull", "push", "full"):
++            try:
++                r = c.full_resync(confirmed=True) if what == "full" else getattr(c, what)()
++                print(who, what, "ok", {k: x for k, x in r.items() if x and k in ("equivocated", "conflicts", "pulled", "accepted")} if isinstance(r, dict) else r)
++            except Exception as exc:
++                print(who, what, type(exc).__name__, str(exc)[:200])
++            print("  ", _read(v))
++        v.lock()
++        v.unlock(NEW)
++        print(who, "reopened", _read(v))
++
++
++def test_rows_of_a_later_refused_change_are_served(pair, tmp_path, monkeypatch):  # noqa: F811
++    """The server says 'refused' to the change, keeps its key rows (validly signed, one version up,
++    under a password that was never taken) and serves them with the old login record."""
++    url, db, laptop, desktop = pair
++    kept = {}
++    real = SyncClient._request
++
++    def lying(client, method, path, body=None, *a, **k):
++        if path == "/api/sync" and method == "POST" and (body or {}).get("key_rotation") and not kept:
++            kept.update({o["id"]: copy.deepcopy(o) for o in body["objects"]})
++            raise RuntimeError('Server error 403: {"detail": "no"}')
++        return real(client, method, path, body, *a, **k)
++
++    monkeypatch.setattr(SyncClient, "_request", lying)
++    c = SyncClient(laptop.db, url, laptop.keypair, laptop.db.get_meta("user_id")); c.set_dek_manager(laptop.dek_mgr)
++    with pytest.raises(Exception) as e:
++        c.change_password(laptop, PASSWORD, NEW)
++    print("LATER first:", e.value)
++    seq = max(o["commit_seq"] for o in db._storage["vault_objects"])
++    n = 0
++    for row in db._storage["vault_objects"]:
++        o = kept.get(row["id"])
++        if o:
++            n += 1
++            assert row["version"] == o["version"] - 1
++            row["version"] = o["version"]
++            row["payload"] = base64.b64decode(o["payload"])
++            row["payload_hash"] = o["payload_hash"] if isinstance(row["payload_hash"], str) else bytes.fromhex(o["payload_hash"])
++            for f in ("signature", "client_signature"):
++                if f in row:
++                    row[f] = o["signature"] if isinstance(row[f], str) else bytes.fromhex(o["signature"])
++            seq += 1; row["commit_seq"] = seq
++    cc = db._storage["commit_counter"]
++    (cc[0] if isinstance(cc, list) else cc)["next_seq"] = seq + 1
++    print("LATER swapped", n)
++    for who, v in (("laptop", laptop), ("desktop", desktop)):
++        c = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); c.set_dek_manager(v.dek_mgr)
++        for what in ("pull", "push", "full"):
++            try:
++                r = c.full_resync(confirmed=True) if what == "full" else getattr(c, what)()
++                print("LATER", who, what, "ok", {k: x for k, x in r.items() if x and k in ("conflicts", "pulled")})
++            except Exception as exc:
++                print("LATER", who, what, type(exc).__name__, str(exc)[:200])
++            print("LATER   ", _read(v))
++        v.lock()
++        try:
++            v.unlock(PASSWORD)
++            print("LATER", who, "reopened", _read(v))
++        except Exception as exc:
++            print("LATER", who, "does not reopen", type(exc).__name__, exc)
++            v.unlock(PASSWORD) if False else None
+diff --git a/tests/test_p31r2_mixed_all.py b/tests/test_p31r2_mixed_all.py
+new file mode 100644
+index 0000000..221a401
+--- /dev/null
++++ b/tests/test_p31r2_mixed_all.py
+@@ -0,0 +1,69 @@
++"""Review B: rows of a refused change (one version up, validly signed, under a KEK never taken) on phone and page."""
++import os
++import pytest
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
++from tests.test_page_password_change import NEW, SECRETS, account  # noqa: F401
++from tests.test_phone_password_change import Phone, shown
++
++
++def _swap(account, bump):  # noqa: F811
++    db, vault = account.db, account.desktop
++    client = _client(vault, account.url)
++    kek = os.urandom(32)
++    seq = max(o["commit_seq"] for o in db._storage["vault_objects"])
++    n = 0
++    for row in db._storage["vault_objects"]:
++        if row["object_type"] != "dek" or row["is_deleted"]:
++            continue
++        raw = bytes(vault.dek_mgr.unlock_dek(row["id"]))
++        version = row["version"] + bump
++        parent = row["parent_ref"]
++        obj = client._make_sync_object(row["id"], "dek", encrypt_dek_wrap(
++            dek_to_wrap=raw, wrapping_key=kek, wrapping_key_id=ulid_to_bytes(new_ulid()),
++            dek_archive_id=ulid_to_bytes(row["id"]), version=version), parent_ref=parent, version=version)
++        import base64
++        row["version"] = version
++        row["payload"] = base64.b64decode(obj["payload"])
++        row["payload_hash"] = obj["payload_hash"] if isinstance(row["payload_hash"], str) else bytes.fromhex(obj["payload_hash"])
++        for f in ("signature", "client_signature"):
++            if f in row:
++                row[f] = obj["signature"] if isinstance(row[f], str) else bytes.fromhex(obj["signature"])
++        n += 1
++        seq += 1
++        row["commit_seq"] = seq
++    cc = db._storage["commit_counter"]
++    (cc[0] if isinstance(cc, list) else cc)["next_seq"] = seq + 1
++    print("MIX swapped", n)
++
++
++@pytest.mark.parametrize("bump", [0, 1])
++def test_phone(account, bump):  # noqa: F811
++    with Phone(account) as phone:
++        result = phone.change()
++        assert result["error"] is None
++        _swap(account, bump)
++        a = phone.do("sync")
++        print("MIX phone sync", bump, a["error"], shown(a) == SECRETS)
++        phone.do("lock")
++        a = phone.do("unlock", username="admin", password=NEW)
++        print("MIX phone sign in", a["error"], a["view"].get("unlocked"), shown(a) == SECRETS)
++        a = phone.do("sync")
++        print("MIX phone sync", a["error"], shown(a) == SECRETS)
++        phone.do("lock")
++        a = phone.do("unlock_offline", password=NEW)
++        print("MIX phone offline", a["error"], shown(a) == SECRETS, shown(a))
++
++
++@pytest.mark.parametrize("bump", [0, 1])
++def test_page(account, bump):  # noqa: F811
++    page = account.tab(PASSWORD, fresh=True)
++    _swap(account, bump)
++    for step in ("refresh", "refresh"):
++        a = page.do(step)
++        print("MIX page", step, a.get("error"), {e["name"]: e["password"] for e in a["view"]["entries"]} == SECRETS)
++    account.idb = page.close()
++    again = account.tab(PASSWORD)
++    a = again.do("refresh")
++    print("MIX page signed in again", a.get("error"), {e["name"]: e["password"] for e in a["view"]["entries"]} == SECRETS)
+diff --git a/tests/test_p31r2_planted.py b/tests/test_p31r2_planted.py
+new file mode 100644
+index 0000000..f52ec5e
+--- /dev/null
++++ b/tests/test_p31r2_planted.py
+@@ -0,0 +1,42 @@
++"""Review B: planted recovery key in a request of its own, then the password."""
++import os
++from sezam.vault.sync_common import sign_auth_challenge
++import pytest
++from tests.test_review2_rotation_server import _keypair, _rotation
++from tests.test_server_spec import app_client, mock_db  # noqa: F401
++from tests.test_team_log_server import ADMIN, Team, _auth, _founded, _row
++
++
++def _pw(db, proof):
++    from server.app.routers.auth import compute_auth_proof_hash
++    row = _row(db, ADMIN); row["verify_salt"] = b"s" * 16
++    row["auth_proof_hash"] = compute_auth_proof_hash(b"s" * 16, proof)
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("way", ["team-log", "sync"])
++async def test_planted_first(app_client, mock_db, way):  # noqa: F811
++    from nacl.signing import SigningKey
++    team = Team(mock_db)
++    await _founded(app_client, team)
++    _pw(mock_db, b"p" * 32)
++    planted = SigningKey.generate()
++    pk, wrap = bytes(planted.verify_key).hex(), "cd" * 72
++    records = []
++    for kind, data in (("org.recovery", {"recovery_pk": pk}),
++                       ("org.recovery.wrap", {"wrapped_kek": wrap, "key_epoch": 1, "threshold": 2, "total_shares": 3})):
++        records.append(team.record(kind, ADMIN, data)); team.accept(records[-1])
++    if way == "team-log":
++        r = await app_client.post("/api/team-log", json={"records": records}, headers=_auth(team.token[ADMIN]))
++    else:
++        r = await app_client.post("/api/sync", json={"objects": [], "team_log": records}, headers=_auth(team.token[ADMIN]))
++    print(way, "plant:", r.status_code, r.text[:200])
++    if r.status_code != 200:
++        return
++    ch = (await app_client.post("/api/org-recovery/challenge", json={})).json()["challenge"]
++    rot = await _rotation(app_client, team.sk[ADMIN], _keypair(), os.urandom(32))
++    rot.update(recovery_challenge=ch, recovery_signature=sign_auth_challenge(planted, ch))
++    r = await app_client.post("/api/sync", json={"objects": [], "atomic_batch": True, "key_epoch": 1, "key_rotation": rot},
++                              headers=_auth(team.token[ADMIN]))
++    print(way, "new password by the planted key:", r.status_code, r.text[:200])
++    assert r.status_code >= 400
+diff --git a/tests/test_p31r2_unopened.py b/tests/test_p31r2_unopened.py
+new file mode 100644
+index 0000000..9ce1691
+--- /dev/null
++++ b/tests/test_p31r2_unopened.py
+@@ -0,0 +1,52 @@
++"""Review B: a key one device cannot open and the other can."""
++from sezam.vault import oplock
++from sezam.vault.sync_client import SyncClient
++from tests.test_key_change_cut_everywhere import STALE_OWN_WRAPS_META
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import NEW, _change, _learns, _new_device, _opens_with, _syncs, pair  # noqa: F401
++
++
++def _val(v, e):
++    try:
++        return v.get_field_value(e, "password")
++    except Exception as exc:
++        return f"<{type(exc).__name__} {exc}>"
++
++
++def test_the_other_device_keeps_it(pair, tmp_path):  # noqa: F811
++    url, db, laptop, desktop = pair
++    lab = laptop.create_node("Old lab")
++    item = laptop.create_entry(lab, "x", [{"key": "password", "value": "KEEP", "sensitive": True}])
++    _syncs(laptop, url); _syncs(desktop, url)
++    assert _val(desktop, item) == "KEEP"
++    key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (lab,))["dek_id"]
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (b"\1" * 72, key))
++        for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++            laptop.db.set_meta_json(meta, [key])
++    laptop.lock(); laptop.unlock(PASSWORD)
++    done = _change(laptop, url, "password")
++    print("unopened", done.unopened)
++    _learns(desktop, url, NEW)
++    print("desktop after take over:", _val(desktop, item), desktop.is_unlocked)
++    desktop.lock() if desktop.is_unlocked else None
++    desktop = _opens_with(tmp_path / "desktop", NEW, PASSWORD)
++    print("desktop reopened:", _val(desktop, item))
++    c = SyncClient(desktop.db, url, desktop.keypair, desktop.db.get_meta("user_id")); c.set_dek_manager(desktop.dek_mgr)
++    print("full resync", c.full_resync(confirmed=True))
++    print("desktop after full resync:", _val(desktop, item))
++    desktop.lock(); desktop = _opens_with(tmp_path / "desktop", NEW, PASSWORD)
++    print("desktop after full resync, reopened:", _val(desktop, item))
++    _syncs(desktop, url)
++    laptop.lock() if laptop.is_unlocked else None
++    laptop = _opens_with(tmp_path / "laptop", NEW, PASSWORD)
++    _syncs(laptop, url)
++    print("laptop:", _val(laptop, item))
++    c = SyncClient(laptop.db, url, laptop.keypair, laptop.db.get_meta("user_id")); c.set_dek_manager(laptop.dek_mgr)
++    print("laptop full resync", c.full_resync(confirmed=True))
++    print("laptop:", _val(laptop, item))
++    c = SyncClient(desktop.db, url, desktop.keypair, desktop.db.get_meta("user_id")); c.set_dek_manager(desktop.dek_mgr)
++    d2 = c.change_password(desktop, NEW, "yet another password 7")
++    print("desktop changes again, unopened", d2.unopened)
++    _learns(laptop, url, "yet another password 7")
++    print("laptop at the end:", _val(laptop, item))
 diff --git a/tests/test_page_password_change.py b/tests/test_page_password_change.py
 new file mode 100644
 index 0000000..3b2d44a
@@ -20658,6 +21352,66 @@ index 0000000..3412df8
 +    """(No server.) Which DEKs move and which stay as they are."""
 +    for name in ("key_rotation", "lockout_review"):
 +        _phone("http://127.0.0.1:9", tmp_path / name, {}, {}, f"test/{name}_test.dart")
+diff --git a/tests/test_probe_twice.py b/tests/test_probe_twice.py
+new file mode 100644
+index 0000000..ab710ae
+--- /dev/null
++++ b/tests/test_probe_twice.py
+@@ -0,0 +1,54 @@
++"""The answer lost, and the answer about the salt too: the same request goes out again."""
++import pytest
++from urllib.error import URLError
++from sezam.vault.crud import Vault
++from sezam.vault.sync_client import SyncClient
++from tests.test_key_change_cut_everywhere import *  # noqa
++from tests.test_key_change_cut_everywhere import _change, _learns, _new_device, _opens_with, _syncs, KINDS, NEW, PASSWORD
++from tests.test_org_recovery_in_one_request import founded, _setup, _reset  # noqa
++
++@pytest.fixture
++def twice(monkeypatch):
++    real = SyncClient._request
++    seen = {"change": 0, "meta": 0, "log": []}
++    def request(client, method, path, body=None, *a, **kw):
++        change = path == "/api/sync" and method == "POST" and bool((body or {}).get("key_rotation") or (body or {}).get("org_recovery"))
++        if path.startswith("/api/meta") and seen["change"] == 1 and seen["meta"] == 0:
++            seen["meta"] += 1
++            raise URLError("reset")
++        try:
++            answer = real(client, method, path, body, *a, **kw)
++        except Exception as exc:
++            seen["log"].append((method, path, repr(exc)[:200])); raise
++        if change:
++            seen["change"] += 1
++            seen["log"].append((method, path, "taken"))
++            if seen["change"] == 1:
++                raise URLError("reset")
++        return answer
++    monkeypatch.setattr(SyncClient, "_request", request)
++    return seen
++
++@pytest.mark.parametrize("kind", KINDS)
++def test_change(pair, tmp_path, twice, kind):
++    url, _db, laptop, desktop = pair
++    try:
++        _change(laptop, url, kind)
++    finally:
++        print(twice["log"])
++    new = KINDS[kind][0]
++    _syncs(laptop, url)
++    laptop.lock()
++    _opens_with(tmp_path / "laptop", new, PASSWORD).lock()
++
++def test_reset(founded, tmp_path, twice):
++    url, _db, laptop, desktop = founded
++    shares = _setup(laptop)
++    twice.update(change=0, meta=0, log=[])
++    laptop.lock()
++    try:
++        _reset(tmp_path / "laptop", shares, NEW)
++    finally:
++        print(twice["log"])
++    _opens_with(tmp_path / "laptop", NEW, PASSWORD).lock()
++    _new_device(url, tmp_path, NEW, PASSWORD)
 diff --git a/tests/test_projected_state_s3.py b/tests/test_projected_state_s3.py
 index a6206b4..10fef18 100644
 --- a/tests/test_projected_state_s3.py
@@ -28845,6 +29599,1188 @@ index fe15bb7..20e6223 100644
      assert finish < login.index("await renderSetAsideWebChanges()") < login.index("showScreen('vault-screen')")
      assert "document.getElementById('set-aside-banner')?.remove();" in _function("clearSensitiveDom")
      assert "kdf: state.kdf || null" in _function("sealWebDirtyState")
+diff --git a/tests/test_zy_keeps_a.py b/tests/test_zy_keeps_a.py
+new file mode 100644
+index 0000000..cc36d78
+--- /dev/null
++++ b/tests/test_zy_keeps_a.py
+@@ -0,0 +1,152 @@
++"""A key change takes nothing away that could still be opened.
++
++Review A of package 3.1: (1) an own folder key whose copy on this device does
++not open, while the server's copy does (SPEC G4, section 2: "takes a login
++record only if it contains the key of every private folder"); (2) a right
++raised on one device of the admin while the member changed his keys (SPEC G3).
++"""
++
++from __future__ import annotations
++
++import os
++from urllib.error import URLError
++
++import pytest
++
++from sezam import cli
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from sezam.vault import oplock
++from sezam.vault.revocation import grant_member, push_with_queued_revocations
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.sync_common import STALE_OWN_WRAPS_META
++from tests.test_integration_client_server import (  # noqa: F401
++    PASSWORD, _client, _logged_member, _vault, server,
++)
++from tests.test_key_change_cut_everywhere import NEW, _change, _syncs, pair  # noqa: F401
++
++
++def _reads(vault, title: str) -> str | None:
++    """In whichever folder: a member has a shared one under a name of its own."""
++    return next((vault.get_field_value(entry["id"], "password") for node in vault.list_nodes()
++                 for entry in vault.list_entries(node["id"]) if entry["name"] == title), None)
++
++
++def _new_device_reads(url, path, name, password, title) -> str | None:
++    device = _vault(path, name)
++    cli._server_connect_flow(url, device, password)
++    try:
++        return _reads(device, title)
++    finally:
++        device.lock()
++
++
++@pytest.mark.parametrize("kind", ["password", "own keys"])
++@pytest.mark.parametrize(("bad", "flagged"), [
++    ("stale", False), ("stale", True), ("damaged", False), ("damaged", True), ("no key at all", True)])
++def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, flagged, kind):  # noqa: F811
++    """With the last one the key the device kept is not used either: only the
++    server's copy opens."""
++    url, _db, laptop, _desktop = pair
++    folder = laptop.create_node("Old lab")
++    laptop.create_entry(folder, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    _syncs(laptop, url)
++    row = laptop.db.fetchone(
++        "SELECT d.id, d.version, d.encrypted_dek FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ?", (folder,))
++    held = bytes(row["encrypted_dek"])
++    wrap = held[:-1] + bytes([held[-1] ^ 1]) if bad == "damaged" else b"\1" * 72 if bad != "stale" else encrypt_dek_wrap(
++        dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
++        dek_archive_id=ulid_to_bytes(row["id"]), version=row["version"])
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (wrap, row["id"]))
++        if flagged:
++            for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++                laptop.db.set_meta_json(meta, [row["id"]])
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++    assert _new_device_reads(url, tmp_path / "before", "admin", PASSWORD, "gone") == "treasure"
++
++    done = _change(laptop, url, kind)
++
++    now = NEW if kind == "password" else PASSWORD
++    assert not done.unopened
++    assert _reads(laptop, "gone") == "treasure"
++    assert _new_device_reads(url, tmp_path / "after", "admin", now, "gone") == "treasure"
++
++
++def test_a_key_only_this_device_keeps_open_goes_with_the_change(pair, tmp_path):  # noqa: F811
++    """Neither its own row nor the server's copy opens; the device still shows
++    the folder with the key it kept. The change seals that one again."""
++    url, db, laptop, _desktop = pair
++    folder = laptop.create_node("Old lab")
++    laptop.create_entry(folder, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    _syncs(laptop, url)
++    key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
++    served = next(o for o in db._storage["vault_objects"] if o["id"] == key)
++    wrap = encrypt_dek_wrap(
++        dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
++        dek_archive_id=ulid_to_bytes(key), version=served["version"])
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (wrap, key))
++    sent = _client(laptop, url)._make_sync_object(
++        id=key, object_type="dek", payload=wrap, parent_ref=served["parent_ref"], version=served["version"])
++    served["payload"], served["payload_hash"] = wrap, sent["payload_hash"]
++    served["client_signature"] = bytes.fromhex(sent["signature"])
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++    assert _reads(laptop, "gone") == "treasure"
++
++    done = _change(laptop, url, "password")
++
++    assert not done.unopened
++    assert _new_device_reads(url, tmp_path / "after", "admin", NEW, "gone") == "treasure"
++
++
++def _pulls(vault, url) -> None:
++    client = _client(vault, url)
++    for _ in range(3):
++        changes = client.pull().get("key_changes")
++        if not changes:
++            return
++        for change in changes:
++            client.confirm_tofu_key_change(change, change.new_fingerprint)
++
++
++def _in_step(vault, url) -> None:
++    _pulls(vault, url)
++    push_with_queued_revocations(vault, _client(vault, url))
++
++
++def test_a_right_raised_while_the_member_changed_his_keys_reaches_him(server, tmp_path, monkeypatch):  # noqa: F811
++    """The read right was sealed to his new key, the waiting write right to the
++    old one: at the level the log names, nothing opened with any key he has."""
++    url, db = server
++    desk = _vault(tmp_path / "desk", "admin")
++    lab = desk.create_node("Lab")
++    desk.create_entry(lab, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++    cli._server_connect_flow(url, desk, PASSWORD)
++    bob_id, bob = _logged_member(url, tmp_path, desk, "bob", keep=True)
++    grant_member(desk, _client(desk, url), bob_id, lab, "read", confirm_fingerprint=lambda _fp: True)
++    travel = _vault(tmp_path / "travel", "admin")
++    cli._server_connect_flow(url, travel, PASSWORD)
++    _in_step(travel, url)
++    _in_step(bob, url)
++
++    def down(*_args, **_kwargs):
++        raise URLError("no network")
++
++    grants = _client(travel, url)  # signed in while the network was there
++    with monkeypatch.context() as offline:
++        offline.setattr(SyncClient, "_request", down)
++        with pytest.raises(RuntimeError, match="was not sent"):  # it waits on this device
++            grant_member(travel, grants, bob_id, lab, "write", confirm_fingerprint=lambda _fp: True)
++    _client(bob, url).change_password(bob, PASSWORD, PASSWORD, rotate_identity=True)
++
++    for _ in range(2):
++        for device in (desk, travel, bob):
++            _in_step(device, url)
++
++    assert [o["access_level"] for o in db._storage["vault_objects"]  # the raised right did arrive
++            if o["object_type"] == "envelope" and o["target_user_id"] == bob_id and not o["is_deleted"]].count("write")
++    assert _reads(bob, "db01") == "s3cret"
++    assert _new_device_reads(url, tmp_path / "new", "bob", PASSWORD, "db01") == "s3cret"
+diff --git a/tests/test_zy_server_b.py b/tests/test_zy_server_b.py
+new file mode 100644
+index 0000000..e8a5631
+--- /dev/null
++++ b/tests/test_zy_server_b.py
+@@ -0,0 +1,255 @@
++"""The server's half of a key change in one request (docs/ROOT_CAUSE_PLAN.md, step 3.1).
++
++A password, own keys or printed recovery shares change on the server or not at
++all. For that one push has to carry everything that belongs together:
++- what a person with new keys seals to himself (the shared folders the log
++  lets him open), so nobody waits for the admin's next visit;
++- an own key his device cannot open, by name: it stays as it is and stops
++  nothing, while one the device did not know still refuses the change;
++- the printed shares' blob with its records in the team log.
++"""
++
++from __future__ import annotations
++
++import os
++
++import pytest
++
++from tests.test_lone_admin_org_recovery import _store_body
++from tests.test_review2_rotation_server import (
++    DEK_ID,
++    _dek,
++    _keypair,
++    _rotation,
++    _seeded,
++    _server_dek,
++)
++from tests.test_server_spec import (  # noqa: F401  (fixtures)
++    _create_jwt,
++    _sign_sync_object,
++    app_client,
++    mock_db,
++)
++from tests.test_team_log_server import ADMIN, BOB, CAROL, FOLDER, K1, Team, _auth, _founded, _row
++from tests.test_team_log_server_push import _errors, _obj, _push, _team_folder
++
++ENVELOPE = "01JV0000000000000000000021"
++OTHER_DEK = "ROTDEK00000000000000000002"
++NEW_KEY = "7a" * 32
++
++
++def _own(team, who: str, target: str, level: str, obj_id: str = ENVELOPE, **kw) -> dict:
++    return _obj(team.sk[who], obj_id, "envelope", b"e" * 80, parent=K1, target=target, level=level, **kw)
++
++
++# ── What a person seals to himself ──
++
++
++@pytest.mark.asyncio
++async def test_a_member_seals_to_himself_what_the_log_lets_him_open(app_client, mock_db):  # noqa: F811
++    team = Team(mock_db)
++    await _team_folder(app_client, team)
++    for who, level, obj_id in ((BOB, "write", ENVELOPE), (CAROL, "read", ENVELOPE[:-1] + "2")):
++        resp = await _push(app_client, team, who, [_own(team, who, who, level, obj_id)])
++        assert resp.status_code == 200, resp.text
++        assert [a["id"] for a in resp.json()["accepted"]] == [obj_id]
++    # His next keys: the envelope to the old ones is his to take back.
++    gone = await _push(app_client, team, BOB, [_own(team, BOB, BOB, "write", version=2, deleted=1)])
++    assert gone.status_code == 200, gone.text
++
++
++@pytest.mark.asyncio
++async def test_a_member_seals_only_to_himself_and_only_what_he_holds(app_client, mock_db):  # noqa: F811
++    team = Team(mock_db)
++    await _team_folder(app_client, team)
++    # Not more than the log gives him, and to nobody else.
++    assert _errors(await _push(app_client, team, CAROL, [_own(team, CAROL, CAROL, "write")])) == [
++        "envelope access differs from the team log"
++    ]
++    assert _errors(await _push(app_client, team, BOB, [_own(team, BOB, CAROL, "read")])) == [
++        "target_user_id is admin only"
++    ]
++    # Taken off the folder he seals nothing of it, also before its new key.
++    record = team.record("access.set", ADMIN, {"folder": FOLDER, "user_id": BOB, "level": None})
++    team.accept(record)
++    assert (await _push(app_client, team, ADMIN, [], [record])).status_code == 200
++    assert _errors(await _push(app_client, team, BOB, [_own(team, BOB, BOB, "write")])) == [
++        "team log gives this account no access to the key"
++    ]
++
++
++@pytest.mark.asyncio
++async def test_a_member_does_not_replace_the_admins_envelope(app_client, mock_db):  # noqa: F811
++    team = Team(mock_db)
++    await _team_folder(app_client, team)
++    assert (await _push(app_client, team, ADMIN, [_own(team, ADMIN, BOB, "write")])).status_code == 200
++    assert _errors(await _push(app_client, team, BOB, [_own(team, BOB, BOB, "write", version=2)])) == [
++        "target_user_id is admin only"
++    ]
++
++
++# ── A key the device cannot open ──
++
++
++@pytest.mark.asyncio
++async def test_a_named_key_that_does_not_open_stops_no_change(app_client, mock_db):  # noqa: F811
++    sk, token = await _seeded(app_client, mock_db)
++    lost = {**_dek(sk, 1, b"opens under no known password"), "id": OTHER_DEK}
++    lost["signature"] = _sign_sync_object(
++        sk, OTHER_DEK, "dek", lost["parent_ref"], None, 0, 1, lost["payload_hash"])
++    assert (await app_client.post("/api/sync", json={
++        "objects": [lost], "atomic_batch": False}, headers=_auth(token))).status_code == 200
++
++    async def change(named: list[str]):
++        rotation = await _rotation(app_client, sk, _keypair(), os.urandom(32))
++        return await app_client.post("/api/sync", json={
++            "objects": [_dek(sk, 2, b"dek under new KEK")], "atomic_batch": True, "key_epoch": 1,
++            "key_rotation": {**rotation, "unopened_deks": named},
++        }, headers=_auth(token))
++
++    unknown = await change([])
++    assert unknown.status_code == 409 and unknown.json()["code"] == "key_change_misses_deks", unknown.text
++    assert _server_dek(mock_db)["version"] == 1
++    assert (await change([OTHER_DEK])).status_code == 200
++    held = {o["id"]: o["version"] for o in mock_db._storage["vault_objects"]}
++    assert held == {DEK_ID: 2, OTHER_DEK: 1}
++
++
++# ── Who gave the admin role away ──
++
++
++@pytest.mark.asyncio
++async def test_a_former_admin_seals_the_folder_keys_he_made_again(app_client, mock_db):  # noqa: F811
++    """With his new password, each for the folder it is for already: refused,
++    he could never change his password again, nor set one with the printed shares."""
++    sk, _admin_token = await _seeded(app_client, mock_db)
++    (row,) = mock_db._storage["users"]
++    row["is_admin"] = 0
++    headers = _auth(_create_jwt(row["id"], row["username"], False))
++
++    async def push(dek: dict, change: bool):
++        body = {"objects": [dek], "atomic_batch": True}
++        if change:
++            body |= {"key_epoch": 1, "key_rotation": await _rotation(app_client, sk, _keypair(), os.urandom(32))}
++        return await app_client.post("/api/sync", json=body, headers=headers)
++
++    again = _dek(sk, 2, b"dek under new KEK")
++    other = {**again, "parent_ref": FOLDER}
++    other["signature"] = _sign_sync_object(sk, DEK_ID, "dek", FOLDER, None, 0, 2, other["payload_hash"])
++    for dek, change in ((other, True), (again, False)):
++        assert _errors(await push(dek, change)) == ["invalid personal DEK metadata"]
++        assert _server_dek(mock_db)["version"] == 1
++    taken = await push(again, True)
++    assert taken.status_code == 200, taken.text
++    assert (_server_dek(mock_db)["version"], _server_dek(mock_db)["parent_ref"]) == (2, again["parent_ref"])
++
++
++# ── The printed shares ──
++
++
++def _recovery_records(team: Team, pk: str, wrap: str) -> list[dict]:
++    records = []
++    for kind, data in (
++        ("org.recovery", {"recovery_pk": pk}),
++        ("org.recovery.wrap", {"wrapped_kek": wrap, "key_epoch": 0, "threshold": 2, "total_shares": 3}),
++    ):
++        records.append(team.record(kind, ADMIN, data))
++        team.accept(records[-1])
++    return records
++
++
++async def _set_up_shares(client, team: Team, **over):
++    wrap = "cd" * 72
++    body = {
++        "objects": [], "atomic_batch": True, "team_log": _recovery_records(team, NEW_KEY, wrap),
++        "org_recovery": _store_body(
++            recovery_signing_pk=NEW_KEY, wrapped_kek=wrap, threshold=2, total_shares=3, key_epoch=0, **over),
++    }
++    return await client.post("/api/sync", json=body, headers=_auth(team.token[ADMIN]))
++
++
++def _password(db, proof: bytes) -> None:
++    from server.app.routers.auth import compute_auth_proof_hash
++
++    row = _row(db, ADMIN)
++    row["verify_salt"] = b"s" * 16
++    row["auth_proof_hash"] = compute_auth_proof_hash(b"s" * 16, proof)
++
++
++@pytest.mark.asyncio
++async def test_shares_and_their_records_land_together(app_client, mock_db):  # noqa: F811
++    team = Team(mock_db)
++    await _founded(app_client, team)
++    _password(mock_db, b"p" * 32)
++    resp = await _set_up_shares(app_client, team, current_auth_proof=(b"p" * 32).hex())
++    assert resp.status_code == 200, resp.text
++    [blob] = mock_db._storage["org_recovery_blobs"]
++    assert bytes(blob["recovery_signing_pk"]).hex() == NEW_KEY
++    # As new as the records it came with: it is the current one.
++    assert blob["log_seq"] == team.state.head_seq == 4
++    status = await app_client.get("/api/org-recovery/status", headers=_auth(team.token[ADMIN]))
++    assert status.json()["configured"] is True
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("proof", [None, "00" * 32])
++async def test_new_shares_without_the_password_change_nothing(app_client, mock_db, proof):  # noqa: F811
++    team = Team(mock_db)
++    await _founded(app_client, team)
++    _password(mock_db, b"p" * 32)
++    resp = await _set_up_shares(app_client, team, current_auth_proof=proof)
++    assert resp.status_code == 403, resp.text
++    assert not mock_db._storage.get("org_recovery_blobs")
++    assert len(mock_db._storage["team_log"]) == 3
++    # A guess is counted like one at a sign-in.
++    assert int(_row(mock_db, ADMIN).get("recovery_attempts") or 0) == (1 if proof else 0)
++
++
++@pytest.mark.asyncio
++async def test_a_planted_recovery_key_does_not_vouch_for_a_new_password(app_client, mock_db):  # noqa: F811
++    """A thief of the signing key names a recovery key of his own and signs the
++    new password with it, all in one request."""
++    from nacl.signing import SigningKey
++
++    team = Team(mock_db)
++    await _founded(app_client, team)
++    _password(mock_db, b"p" * 32)
++    before = dict(_row(mock_db, ADMIN))
++    planted = SigningKey.generate()
++    pk, wrap = bytes(planted.verify_key).hex(), "cd" * 72
++    challenge = (await app_client.post(
++        "/api/org-recovery/challenge", json={"username": "admin"})).json().get("challenge", "00" * 40)
++    rotation = await _rotation(app_client, team.sk[ADMIN], _keypair(), os.urandom(32))
++    rotation.update(
++        recovery_challenge=challenge, recovery_signature=planted.sign(bytes.fromhex(challenge)).signature.hex())
++    resp = await app_client.post("/api/sync", json={
++        "objects": [], "atomic_batch": True, "key_epoch": 1, "key_rotation": rotation,
++        "team_log": _recovery_records(team, pk, wrap),
++        "org_recovery": _store_body(
++            recovery_signing_pk=pk, wrapped_kek=wrap, threshold=2, total_shares=3, key_epoch=1),
++    }, headers=_auth(team.token[ADMIN]))
++    assert resp.status_code == 403, resp.text
++    assert not mock_db._storage.get("org_recovery_blobs")
++    assert len(mock_db._storage["team_log"]) == 3
++    assert _row(mock_db, ADMIN)["auth_proof_hash"] == before["auth_proof_hash"]
++
++
++@pytest.mark.asyncio
++async def test_a_key_change_sent_again_does_not_vouch_for_other_shares(app_client, mock_db):  # noqa: F811
++    """Whoever has the signing key alone sends the login record the server
++    already has once more: that needs no password, so what the printed shares
++    open is not replaced with it."""
++    team = Team(mock_db)
++    await _founded(app_client, team)
++    _password(mock_db, b"p" * 32)
++    assert (await _set_up_shares(app_client, team, current_auth_proof=(b"p" * 32).hex())).status_code == 200
++    kept = bytes(mock_db._storage["org_recovery_blobs"][0]["wrapped_kek"])
++    stored = _row(mock_db, ADMIN)["encrypted_keypair"] = _keypair()
++    resp = await app_client.post("/api/sync", json={
++        "objects": [], "atomic_batch": True, "key_epoch": 0,
++        "key_rotation": await _rotation(app_client, team.sk[ADMIN], stored, os.urandom(32)),
++        "org_recovery": _store_body(
++            recovery_signing_pk=NEW_KEY, wrapped_kek="ee" * 72, threshold=2, total_shares=3, key_epoch=0),
++    }, headers=_auth(team.token[ADMIN]))
++    assert resp.status_code == 403, resp.text
++    assert bytes(mock_db._storage["org_recovery_blobs"][0]["wrapped_kek"]) == kept
+diff --git a/tests/test_zz_p1.py b/tests/test_zz_p1.py
+new file mode 100644
+index 0000000..4a52c25
+--- /dev/null
++++ b/tests/test_zz_p1.py
+@@ -0,0 +1,19 @@
++from __future__ import annotations
++from sezam import cli
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, server  # noqa: F401
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.web_tab import WebTab
++CHANGE = {"method": "POST", "path": "/api/sync"}
++def test_p1(server, tmp_path):
++    url, db = server; d = _vault(tmp_path / "d", "admin"); f = d.create_node("Servers"); d.create_entry(f, "db01", [{"key": "password", "value": "s", "sensitive": True}]); cli._server_connect_flow(url, d, PASSWORD)
++    tab = WebTab(url, tmp_path / "t.log"); r = tab.do("login", username="admin", password=PASSWORD); print("RES", r["error"])
++    down = {**CHANGE, "mode": "before", "always": True}
++    tab.do("save_object", mode="folder", name="Off", parent="ROOT", fail=down)
++    folder = next(n["id"] for n in tab.do("refresh")["view"]["nodes"] if n["name"] == "Off")
++    r = tab.do("save_object", mode="entry", name="typed", parent=folder, fail=down, fields=[{"key": "password", "value": "typed"}]); print("RES dirty", len(r["view"]["dirty"]))
++    c = SyncClient(d.db, url, d.keypair, d.db.get_meta("user_id")); c.set_dek_manager(d.dek_mgr); c.prepare_key_change(); d.change_password(PASSWORD, "desktop-was-first-pw"); _client(d, url).push()
++    r = tab.do("retry"); print("RES retry", r["error"])
++    r = tab.do("login", username="admin", password="desktop-was-first-pw", confirm=True, old_password=PASSWORD); print("RES login", r["error"], r["alerts"], r["view"].get("set_aside"))
++    r = tab.do("retry"); print("RES after", [e["name"] for e in r["view"]["entries"]], r["view"]["dirty"], r["view"].get("set_aside"))
++    tab.kill(); assert 0
+diff --git a/tests/test_zz_ra1.py b/tests/test_zz_ra1.py
+new file mode 100644
+index 0000000..61329fa
+--- /dev/null
++++ b/tests/test_zz_ra1.py
+@@ -0,0 +1,54 @@
++"""Review A scratch: an own key whose copy here does not open while the server's does."""
++from __future__ import annotations
++import os
++import pytest
++from sezam import cli
++from sezam.vault import oplock
++from sezam.vault.sync_common import STALE_OWN_WRAPS_META
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from tests.test_key_change_cut_everywhere import (  # noqa: F401
++    NEW, PASSWORD, _change, _client, _entry_value, _learns, _syncs, _vault, pair, server, wire)
++
++
++def _read(v):
++    try: return _entry_value(v, "Old lab", "gone", "password")
++    except Exception as e: return f"LOST {type(e).__name__}"
++
++def _new(url, tmp_path, name, pw):
++    f = _vault(tmp_path / name, "admin"); cli._server_connect_flow(url, f, pw)
++    try: return _read(f)
++    finally: f.lock()
++
++@pytest.mark.parametrize("bad", ["stale", "garbage"])
++@pytest.mark.parametrize("flagged", [False, True])
++@pytest.mark.parametrize("synced", [False, True])
++@pytest.mark.parametrize("kind", ["password", "own keys"])
++def test_LC1(pair, tmp_path, bad, flagged, synced, kind):
++    url, db, laptop, desktop = pair
++    lost = laptop.create_node("Old lab")
++    laptop.create_entry(lost, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    _syncs(laptop, url)
++    row = laptop.db.fetchone("SELECT n.dek_id, d.version FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ?", (lost,)); key = row["dek_id"]
++    wrap = b"\1" * 72 if bad == "garbage" else encrypt_dek_wrap(dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()), dek_archive_id=ulid_to_bytes(key), version=row["version"])
++    laptop.lock(); laptop.db.open() if hasattr(laptop.db, "open") else None
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (wrap, key))
++        if flagged:
++          for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++            laptop.db.set_meta_json(meta, [key])
++    try: laptop.unlock(PASSWORD)
++    except Exception as e: print("RES", bad, flagged, synced, kind, "| unlock refused", type(e).__name__); return
++    out = [f"here {_read(laptop)}"]
++    if synced:
++        try: _syncs(laptop, url); out.append("sync ok")
++        except Exception as e: out.append(f"sync {type(e).__name__} {str(e)[:60]}")
++        out.append(f"here {_read(laptop)}")
++    out.append(f"new device before {_new(url, tmp_path, 'f0', PASSWORD)}")
++    try: done = _change(laptop, url, kind); out.append(f"changed, named {done.unopened}")
++    except Exception as e: out.append(f"NOT changed {type(e).__name__} {str(e)[:90]}")
++    out.append(f"here {_read(laptop)}"); laptop.lock()
++    pw = NEW if "changed, named" in out[-2] and kind == "password" else PASSWORD
++    laptop.unlock(pw); out.append(f"here again {_read(laptop)}")
++    out.append(f"new device after {_new(url, tmp_path, 'f1', pw)}")
++    print("RES", bad, "flagged" if flagged else "-", "synced" if synced else "-", kind, "|", " | ".join(out))
+diff --git a/tests/test_zz_ra1b.py b/tests/test_zz_ra1b.py
+new file mode 100644
+index 0000000..ce08bfa
+--- /dev/null
++++ b/tests/test_zz_ra1b.py
+@@ -0,0 +1,52 @@
++from __future__ import annotations
++import os
++import pytest
++from sezam import cli
++from sezam.vault import oplock
++from sezam.vault.sync_common import STALE_OWN_WRAPS_META
++from sezam.vault.sync_client import SyncClient
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, server  # noqa: F401
++NEW = "Different-Horse-Battery-9!"
++
++@pytest.mark.parametrize("bad", ["flagged", "unflagged"])
++def test_base(server, tmp_path, bad):
++    url, db = server
++    laptop = _vault(tmp_path / "laptop", "admin")
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    lost = laptop.create_node("Old lab")
++    laptop.create_entry(lost, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    c = _client(laptop, url); c.pull(); c.push()
++    key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (lost,))["dek_id"]
++    ver = laptop.db.fetchone("SELECT version FROM deks WHERE id = ?", (key,))["version"]
++    stale = encrypt_dek_wrap(dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()), dek_archive_id=ulid_to_bytes(key), version=ver)
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (stale, key))
++        if bad == "flagged":
++            for m in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++                laptop.db.set_meta_json(m, [key])
++    laptop.lock()
++    try:
++        laptop.unlock(PASSWORD)
++    except Exception as e:
++        print("UNLOCK", type(e).__name__, e); assert 0
++    try:
++        c = _client(laptop, url); print("PULL", c.pull()["objects"] if False else bool(c.pull()))
++        print("READ", _entry_value(laptop, "Old lab", "gone", "password"))
++    except Exception as e:
++        print("PULL/READ", type(e).__name__, e)
++    try:
++        c = _client(laptop, url); c.prepare_key_change()
++        laptop.change_password(PASSWORD, NEW); c.set_dek_manager(laptop.dek_mgr)
++        print("CHANGED locally"); print("PUSH", c.push())
++    except Exception as e:
++        print("CHANGE", type(e).__name__, e)
++    f = _vault(tmp_path / "f", "admin")
++    for p in (NEW, PASSWORD):
++        try:
++            cli._server_connect_flow(url, f, p)
++            print("NEW DEVICE", p, _entry_value(f, "Old lab", "gone", "password")); break
++        except BaseException as e:
++            print("NEW DEVICE", p, type(e).__name__, e)
++    assert 0
+diff --git a/tests/test_zz_ra2.py b/tests/test_zz_ra2.py
+new file mode 100644
+index 0000000..259d025
+--- /dev/null
++++ b/tests/test_zz_ra2.py
+@@ -0,0 +1,23 @@
++from __future__ import annotations
++import pytest
++from sezam import cli
++from tests.test_key_change_cut_everywhere import (  # noqa: F401
++    NEW, PASSWORD, _change, _client, _entry_value, _learns, _logged_member, _share_with_logged_member, _syncs, _vault, pair, server, wire)
++from sezam.vault.sync_client import SyncClient
++
++def _c(v, url):
++    c = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); c.set_dek_manager(v.dek_mgr); return c
++
++def _tell(v):
++    return [(n["name"], [e["name"] for e in v.list_entries(n["id"])]) for n in v.list_nodes()]
++
++def test_bob(pair, tmp_path):
++    url, db, laptop, desktop = pair
++    mid, bob = _logged_member(url, tmp_path, laptop, "bob", keep=True)
++    node = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
++    _share_with_logged_member(url, laptop, mid, node, "write")
++    _syncs(laptop, url)
++    c = _c(bob, url); print("bob pull", {k: v for k, v in c.pull().items() if k != "objects"}); print(_tell(bob), _entry_value(bob, "Servers", "db01", "password"))
++    _change(laptop, url, "own keys"); _syncs(laptop, url)
++    c = _c(bob, url); c.pull(); print(_tell(bob), _entry_value(bob, "Servers", "db01", "password"))
++    assert 0
+diff --git a/tests/test_zz_ra3.py b/tests/test_zz_ra3.py
+new file mode 100644
+index 0000000..e73de31
+--- /dev/null
++++ b/tests/test_zz_ra3.py
+@@ -0,0 +1,73 @@
++from __future__ import annotations
++import copy
++import pytest
++from sezam import cli
++from sezam.vault.crud import Vault
++from sezam.vault.sync_client import SyncClient, KeyEpochStale
++from sezam.vault.org_recovery_server import reset_with_shares, setup_and_register
++from tests.test_key_change_cut_everywhere import (  # noqa: F401
++    NEW, PASSWORD, _change, _client, _entry_value, _learns, _syncs, _vault, pair, server, wire, _server_opens_with, _reads_everything)
++R = "integration-reset-pw!"; R2 = "integration-reset-two!"
++
++def c(v, url):
++    x = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); x.set_dek_manager(v.dek_mgr); return x
++def new_device(url, tmp_path, name, pw):
++    f = _vault(tmp_path / name, "admin")
++    try: cli._server_connect_flow(url, f, pw); _reads_everything(f); return "reads all"
++    except BaseException as e: return f"{type(e).__name__} {str(e)[:80]}"
++    finally: f.lock()
++def reset(path, shares, pw, **k):
++    v = Vault(path)
++    try: reset_with_shares(v, shares[:2], pw, **k); r = "reset ok"; _reads_everything(v)
++    except BaseException as e: r = f"{type(e).__name__}: {str(e)[:260]}"
++    v.lock() if v.is_unlocked else None
++    return r
++def opens(path, *pws):
++    out = []
++    for p in pws:
++        v = Vault(path)
++        try: v.unlock(p); _reads_everything(v); out.append(p)
++        except ValueError: pass
++        finally: v.lock() if v.is_unlocked else None
++    return out
++def shares_open(path, shares):
++    v = Vault(path)
++    try: v.open_with_shares(shares[:2]); _reads_everything(v); return "shares open this device"
++    except Exception as e: return f"shares: {type(e).__name__} {e}"
++    finally: v.lock() if v.is_unlocked else None
++
++@pytest.mark.parametrize("story", ["A", "B", "C", "D", "E", "F", "G", "H"])
++def test_shares(pair, tmp_path, wire, story):
++    url, db, laptop, desktop = pair; lap, desk = tmp_path / "laptop", tmp_path / "desktop"
++    P = [PASSWORD, NEW, R, R2]
++    say = lambda *a: print("RES", story, *a)
++    snap = {k: copy.deepcopy(list(v)) for k, v in db._storage.items()}
++    shares = setup_and_register(laptop, PASSWORD, 2, 3).shares
++    if story in "AB":
++        _syncs(desktop, url); _change(desktop, url, "password")
++        if story == "A": _learns(laptop, url, NEW)
++        laptop.lock(); say("reset", reset(lap, shares, R)); say("opens", opens(lap, *P), shares_open(lap, shares)); 
++        say("server takes", [p for p in P if _server_opens_with(url, p)]); say("fresh", new_device(url, tmp_path, "f", R))
++        say("again", reset(lap, shares, R2)); say("server takes", [p for p in P if _server_opens_with(url, p)])
++    if story == "C":  # the change taken, never known here; then forgotten
++        wire.dead_after = True
++        with pytest.raises(Exception): _change(laptop, url, "password")
++        wire.heal(); laptop.lock()
++        say("reset", reset(lap, shares, R)); say("opens", opens(lap, *P), shares_open(lap, shares)); say("server takes", [p for p in P if _server_opens_with(url, p)])
++    if story == "D":  # the reset taken, its answer lost; the second try types another password
++        laptop.lock(); wire.dead_after = True; say("reset", reset(lap, shares, R)); wire.heal()
++        say("opens", opens(lap, *P), shares_open(lap, shares)); say("server takes", [p for p in P if _server_opens_with(url, p)])
++        say("other password", reset(lap, shares, R2)); say("same password", reset(lap, shares, R)); say("opens", opens(lap, *P)); say("fresh", new_device(url, tmp_path, "f", R))
++        say("once more", reset(lap, shares, R2)); say("server takes", [p for p in P if _server_opens_with(url, p)]); say("fresh", new_device(url, tmp_path, "g", R2))
++    if story in "EF":  # the server restored to before the shares (E) or before shares and a password change (F)
++        if story == "F": _change(laptop, url, "password")
++        db._storage.clear(); db._storage.update(snap); laptop.lock()
++        say("reset", reset(lap, shares, R)); say("opens", opens(lap, *P), shares_open(lap, shares)); say("server takes", [p for p in P if _server_opens_with(url, p)])
++        say("reset, server state", reset(lap, shares, R, take_server_state=True)); say("opens", opens(lap, *P), shares_open(lap, shares)); say("server takes", [p for p in P if _server_opens_with(url, p)])
++        say("fresh", new_device(url, tmp_path, "f", R))
++    if story == "G":  # shares, password change here, forgotten
++        _change(laptop, url, "password"); laptop.lock()
++        say("reset", reset(lap, shares, R)); say("opens", opens(lap, *P)); say("fresh", new_device(url, tmp_path, "f", R)); say("again", reset(lap, shares, R2)); say("fresh", new_device(url, tmp_path, "g", R2))
++    if story == "H":  # new keys here, forgotten; desktop then follows
++        _change(laptop, url, "own keys"); laptop.lock()
++        say("reset", reset(lap, shares, R)); say("opens", opens(lap, *P)); _learns(desktop, url, R); say("desk reads"); say("fresh", new_device(url, tmp_path, "f", R))
+diff --git a/tests/test_zz_ra4.py b/tests/test_zz_ra4.py
+new file mode 100644
+index 0000000..2382cc9
+--- /dev/null
++++ b/tests/test_zz_ra4.py
+@@ -0,0 +1,61 @@
++"""Review A: a grant that waits here while the member changes his keys. Runs on the base too."""
++from __future__ import annotations
++import pytest
++from urllib.error import URLError
++from sezam import cli
++from sezam.vault.revocation import grant_member, push_with_queued_revocations
++from sezam.vault.sync_client import SyncClient, KeyEpochStale
++from tests.test_integration_client_server import PASSWORD, _entry_value, _vault, server, _logged_member  # noqa: F401
++
++def c(v, url):
++    x = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); x.set_dek_manager(v.dek_mgr); return x
++def pull(v, url):
++    x = c(v, url)
++    for _ in range(3):
++        r = x.pull()
++        if not r.get("key_changes"): return
++        for ch in r["key_changes"]: x.confirm_tofu_key_change(ch, ch.new_fingerprint)
++def sync(v, url): pull(v, url); return push_with_queued_revocations(v, c(v, url))
++def keys(v, url, pw=PASSWORD, new=PASSWORD):
++    x = c(v, url)
++    if hasattr(x, "change_password"): x.change_password(v, pw, new, rotate_identity=True)
++    else: x.prepare_key_change(); v.change_password(pw, new, rotate_identity=True); c(v, url).push()
++def reads(v):
++    have = {}
++    for n in v.list_nodes():
++        for e in v.list_entries(n["id"]):
++            try: have[e["name"]] = v.get_field_value(e["id"], "password")
++            except Exception as x: have[e["name"]] = type(x).__name__
++    return have
++
++@pytest.mark.parametrize("first", ["none", "read"])
++@pytest.mark.parametrize("why", ["offline", "admin keys", "admin password"])
++@pytest.mark.parametrize("who_syncs", ["a2", "a1 a2"])
++def test_G(server, tmp_path, monkeypatch, first, why, who_syncs):
++    url, db = server
++    a1 = _vault(tmp_path / "a1", "admin"); lab = a1.create_node("Lab"); a1.create_entry(lab, "l1", [{"key": "password", "value": "x1", "sensitive": True}])
++    cli._server_connect_flow(url, a1, PASSWORD)
++    bob, b1 = _logged_member(url, tmp_path, a1, "bob", keep=True)
++    yes = dict(confirm_fingerprint=lambda fp: True)
++    if first == "read": grant_member(a1, c(a1, url), bob, lab, "read", **yes)
++    a2 = _vault(tmp_path / "a2", "admin"); cli._server_connect_flow(url, a2, PASSWORD); sync(a2, url); sync(b1, url)
++    if why == "admin keys": keys(a1, url)
++    if why == "admin password":
++        x = c(a1, url)
++        if hasattr(x, "change_password"): x.change_password(a1, PASSWORD, "integration-new-pw!")
++        else: x.prepare_key_change(); a1.change_password(PASSWORD, "integration-new-pw!"); c(a1, url).push()
++    out = []
++    with monkeypatch.context() as mp:
++        if why == "offline":
++            def off(*a, **k): raise URLError("off")
++            mp.setattr(SyncClient, "_request", off)
++        try: grant_member(a2, c(a2, url), bob, lab, "write", **yes); out.append("grant sent")
++        except Exception as e: out.append(f"grant: {type(e).__name__} {str(e)[:70]}")
++    if why != "offline":
++        c(a2, url).adopt_rotated_key_material(a2, PASSWORD if why == "admin keys" else "integration-new-pw!")
++    keys(b1, url); sync(b1, url)
++    for _ in range(4):
++        for w in who_syncs.split(): sync({"a1": a1, "a2": a2}[w], url)
++        sync(b1, url)
++    f = _vault(tmp_path / "f", "bob"); cli._server_connect_flow(url, f, PASSWORD); pull(f, url)
++    print("RES", first, "|", why, "|", who_syncs, "|", *out, "| bob", reads(b1), "| bob new device", reads(f))
+diff --git a/tests/test_zz_ra5.py b/tests/test_zz_ra5.py
+new file mode 100644
+index 0000000..3682292
+--- /dev/null
++++ b/tests/test_zz_ra5.py
+@@ -0,0 +1,51 @@
++"""Review A: the admin's new keys while another person's keys wait to be confirmed. Base too."""
++from __future__ import annotations
++import pytest
++from sezam import cli
++from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.team_migration import hand_over_admin
++from tests.test_integration_client_server import PASSWORD, _vault, server, _logged_member  # noqa: F401
++from tests.test_zz_ra4 import c, pull, sync, keys, reads
++yes = dict(confirm_fingerprint=lambda fp: True)
++
++@pytest.mark.parametrize("order", ["confirmed", "unconfirmed"])
++@pytest.mark.parametrize("who", ["former admin", "new admin"])
++def test_H(server, tmp_path, order, who):
++    url, db = server
++    a = _vault(tmp_path / "a", "admin"); lab = a.create_node("Lab"); a.create_entry(lab, "l1", [{"key": "password", "value": "x1", "sensitive": True}])
++    cli._server_connect_flow(url, a, PASSWORD)
++    bob, b = _logged_member(url, tmp_path, a, "bob", keep=True); carol, cv = _logged_member(url, tmp_path, a, "carol", keep=True)
++    for u in (bob, carol): grant_member(a, c(a, url), u, lab, "write", **yes)
++    sync(b, url)
++    def hand(v, to): hand_over_admin(v, c(v, url), to, lambda fp: True)
++    out = []
++    def t(label, fn):
++        try: fn(); out.append(f"{label} ok")
++        except Exception as e: out.append(f"{label} {type(e).__name__} {str(e)[:150]}")
++    if who == "former admin":  # a hands over to b; b removes carol (new key), changes his keys, hands back; a changes his keys unconfirmed
++        t("hand over", lambda: hand(a, bob)); pull(b, url); t("b sync", lambda: sync(b, url)); t("a sync", lambda: sync(a, url))
++        t("b keys", lambda: keys(b, url)); t("b removes carol", lambda: revoke_member(b, c(b, url), carol)); t("b sync", lambda: sync(b, url))
++        b.create_entry(lab, "l2", [{"key": "password", "value": "x2", "sensitive": True}]); t("b sync", lambda: sync(b, url))
++        t("hand back", lambda: hand(b, a.db.get_meta("user_id")))
++        if order == "confirmed": pull(a, url)
++        t("a keys", lambda: keys(a, url)); 
++    else:  # a changes his keys, removes carol, writes; b (unconfirmed) changes his
++        t("a keys", lambda: keys(a, url)); t("a removes carol", lambda: revoke_member(a, c(a, url), carol)); t("a sync", lambda: sync(a, url))
++        a.create_entry(lab, "l2", [{"key": "password", "value": "x2", "sensitive": True}]); t("a sync", lambda: sync(a, url))
++        if order == "confirmed": pull(b, url)
++        t("b keys", lambda: keys(b, url))
++    before = None
++    for i in range(3):
++        for v, n in ((b, "b"), (a, "a")): t(f"{n} sync", lambda: sync(v, url))
++    f = _vault(tmp_path / "f", "bob"); g = _vault(tmp_path / "g", "admin")
++    for v in (f, g): t("connect", lambda: cli._server_connect_flow(url, v, PASSWORD)); t("pull", lambda: pull(v, url))
++    from sezam.vault import pending_states
++    print("RES out", out)
++    print("RES a pending", [(x.key, x.summary[:200], x.resolve[:200]) for x in pending_states.pending_states(a)])
++    def tell(v):
++        try: return reads(v)
++        except Exception as x: return f"LOCKED OUT {type(x).__name__} {x}"
++    print("RES a", tell(a), "b", tell(b), "new a", tell(g))
++    t2 = len(out); t("way out: a hands over to b", lambda: hand(a, bob)); t("b sync", lambda: sync(b, url)); t("a sync", lambda: sync(a, url)); t("b hands back", lambda: hand(b, a.db.get_meta("user_id"))); t("a sync", lambda: sync(a, url)); print("RES way out", out[t2:], "a", tell(a))
++    print("RES", who, order, "|", " ; ".join(o for o in out if not o.endswith(" ok")), "| b", tell(b), "a", tell(a), "| new b", tell(f), "new a", tell(g))
+diff --git a/tests/test_zz_ra6.py b/tests/test_zz_ra6.py
+new file mode 100644
+index 0000000..1241552
+--- /dev/null
++++ b/tests/test_zz_ra6.py
+@@ -0,0 +1,40 @@
++"""Review A: a grant waits on one admin device; another device grants it too and removes somebody. Base too."""
++from __future__ import annotations
++import pytest
++from urllib.error import URLError
++from sezam import cli
++from sezam.vault.revocation import grant_member, revoke_member
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import PASSWORD, _logged_member, _vault, server  # noqa: F401
++from tests.test_zz_ra4 import c, keys, pull, reads, sync
++
++@pytest.mark.parametrize("why", ["offline", "admin keys"])
++@pytest.mark.parametrize("a1_grants", [False, True])
++@pytest.mark.parametrize("bob_keys", [False, True])
++@pytest.mark.parametrize("remove", [False, True])
++def test_w(server, tmp_path, monkeypatch, why, a1_grants, bob_keys, remove):
++    url, db = server
++    a1 = _vault(tmp_path / "a1", "admin"); lab = a1.create_node("Lab"); a1.create_entry(lab, "l1", [{"key": "password", "value": "x1", "sensitive": True}])
++    cli._server_connect_flow(url, a1, PASSWORD); yes = dict(confirm_fingerprint=lambda fp: True)
++    bob, b1 = _logged_member(url, tmp_path, a1, "bob", keep=True); carol, cv = _logged_member(url, tmp_path, a1, "carol", keep=True)
++    for u in (bob, carol): grant_member(a1, c(a1, url), u, lab, "read", **yes)
++    a2 = _vault(tmp_path / "a2", "admin"); cli._server_connect_flow(url, a2, PASSWORD); sync(a2, url); sync(b1, url)
++    a2.create_entry(lab, "typed", [{"key": "password", "value": "typed", "sensitive": True}])
++    if why == "admin keys": keys(a1, url)
++    x = c(a2, url)
++    with monkeypatch.context() as mp:
++        def off(*a, **k): raise URLError("off")
++        if why == "offline": mp.setattr(SyncClient, "_request", off)
++        with pytest.raises(RuntimeError, match="was not sent"): grant_member(a2, x, bob, lab, "write", **yes)
++    if why != "offline": c(a2, url).adopt_rotated_key_material(a2, PASSWORD)
++    if bob_keys: keys(b1, url)
++    pull(a1, url)
++    if a1_grants: grant_member(a1, c(a1, url), bob, lab, "write", **yes)
++    if remove: revoke_member(a1, c(a1, url), carol)
++    out = []
++    for i in range(4):
++        for n, v in (("a1", a1), ("a2", a2), ("b1", b1)):
++            try: sync(v, url)
++            except Exception as e: out.append(f"{n}#{i} {type(e).__name__} {str(e)[:45]}")
++    f = _vault(tmp_path / "f", "bob"); cli._server_connect_flow(url, f, PASSWORD); pull(f, url)
++    print("RES", why, "| a1 grants" if a1_grants else "|", "| bob keys" if bob_keys else "|", "| remove" if remove else "|", "|", out[:2], len(out), "| a1", reads(a1), "b1", reads(b1), "new", reads(f))
+diff --git a/tests/test_zz_ra7.py b/tests/test_zz_ra7.py
+new file mode 100644
+index 0000000..cbcb403
+--- /dev/null
++++ b/tests/test_zz_ra7.py
+@@ -0,0 +1,55 @@
++from __future__ import annotations
++import pytest
++from urllib.error import URLError
++from click.testing import CliRunner
++from sezam import cli
++from sezam.vault import pending_states
++from sezam.vault.revocation import grant_member, revoke_member
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import PASSWORD, _logged_member, _vault, server  # noqa: F401
++from tests.test_zz_ra4 import c, keys, pull, reads, sync
++yes = dict(confirm_fingerprint=lambda fp: True)
++def new(url, path):
++    f = _vault(path, "bob"); cli._server_connect_flow(url, f, PASSWORD); pull(f, url); return reads(f)
++def start(server, tmp_path, monkeypatch):
++    url, db = server
++    a1 = _vault(tmp_path / "a1", "admin"); lab = a1.create_node("Lab"); a1.create_entry(lab, "l1", [{"key": "password", "value": "x1", "sensitive": True}])
++    cli._server_connect_flow(url, a1, PASSWORD)
++    bob, b1 = _logged_member(url, tmp_path, a1, "bob", keep=True); carol, cv = _logged_member(url, tmp_path, a1, "carol", keep=True)
++    for u in (bob, carol): grant_member(a1, c(a1, url), u, lab, "read", **yes)
++    a2 = _vault(tmp_path / "a2", "admin"); cli._server_connect_flow(url, a2, PASSWORD); sync(a2, url); sync(b1, url)
++    x = c(a2, url)
++    with monkeypatch.context() as mp:
++        def off(*a, **k): raise URLError("off")
++        mp.setattr(SyncClient, "_request", off)
++        with pytest.raises(RuntimeError, match="was not sent"): grant_member(a2, x, bob, lab, "write", **yes)
++    return url, lab, bob, carol, a1, a2, b1
++
++def test_way_out_of_2(server, tmp_path, monkeypatch):
++    url, lab, bob, carol, a1, a2, b1 = start(server, tmp_path, monkeypatch); keys(b1, url)
++    for _ in range(2):
++        for v in (a1, a2, b1): sync(v, url)
++    print("RES stuck new device", new(url, tmp_path / "f0"))
++    for n, v in (("a1", a1), ("a2", a2), ("b1", b1)): print("RES pending", n, [(s.key, s.summary[:90]) for s in pending_states.pending_states(v)])
++    for i, (n, v, lvl) in enumerate((("a1", a1, "write"), ("a2", a2, "write"), ("a1", a1, "read"), ("a1", a1, "write"))):
++        try: grant_member(v, c(v, url), bob, lab, lvl, **yes); r = "ok"
++        except Exception as e: r = f"{type(e).__name__} {str(e)[:120]}"
++        sync(v, url); print("RES", n, "grants", lvl, "again:", r, "| new device", new(url, tmp_path / f"g{i}"))
++
++def test_way_out_of_batch(server, tmp_path, monkeypatch):
++    url, lab, bob, carol, a1, a2, b1 = start(server, tmp_path, monkeypatch)
++    a2.create_entry(lab, "typed", [{"key": "password", "value": "typed", "sensitive": True}])
++    revoke_member(a1, c(a1, url), carol)
++    try: sync(a2, url)
++    except Exception as e: print("RES stuck", str(e)[:150])
++    print("RES pending", [(s.key, s.summary[:120], s.resolve[:120]) for s in pending_states.pending_states(a2)])
++    x = c(a2, url)
++    from sezam.vault.rekey_abandon import abandon_pending_rekey
++    for what in (lambda: x.pull(), lambda: abandon_pending_rekey(x)):
++        try: r = what(); print("RES way out", {k: r[k] for k in r if k in ("conflicts", "requeued")} if isinstance(r, dict) else r)
++        except Exception as e: print("RES way out", type(e).__name__, str(e)[:200])
++    for i in range(2):
++        for n, v in (("a2", a2), ("a1", a1), ("b1", b1)):
++            try: sync(v, url)
++            except Exception as e: print("RES", n, str(e)[:120])
++    print("RES after a1", reads(a1), "a2", reads(a2), "b1", reads(b1))
+diff --git a/tests/test_zz_ra_page.py b/tests/test_zz_ra_page.py
+new file mode 100644
+index 0000000..421271c
+--- /dev/null
++++ b/tests/test_zz_ra_page.py
+@@ -0,0 +1,66 @@
++"""Review A: page stories."""
++from __future__ import annotations
++import pytest
++from sezam import cli
++from tests.key_changes import change_keys, print_shares
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, server  # noqa: F401
++from tests.test_page_password_change import CHANGE, DEAD, NEW, SECRETS, account, opened  # noqa: F401
++from tests.test_review_web import pytestmark  # noqa: F401
++OTHER = "desktop-was-first-pw"; THIRD = "Third-Password-2026!Xy"
++
++def _all(v):
++    out = {}
++    for n in v.list_nodes():
++        for e in v.list_entries(n["id"]):
++            try: out[e["name"]] = v.get_field_value(e["id"], "password")
++            except Exception as x: out[e["name"]] = type(x).__name__
++    return out
++def fresh(account, name, pw):
++    f = _vault(account.tmp_path / name, "admin")
++    try: cli._server_connect_flow(account.url, f, pw); return _all(f)
++    except BaseException as e: return f"{type(e).__name__} {str(e)[:60]}"
++    finally: f.lock()
++def adopt(account, pw):
++    c = _client(account.desktop, account.url); c.adopt_rotated_key_material(account.desktop, pw); c.pull(); return c.push()["conflicts"]
++def off(tab, name="offline"):
++    down = {**CHANGE, "mode": "before", "always": True}
++    tab.do("save_object", mode="folder", name="Off", parent="ROOT", fail=down)
++    folder = next(n["id"] for n in tab.do("refresh")["view"]["nodes"] if n["name"] == "Off")
++    tab.do("save_object", mode="entry", name=name, parent=folder, fail=down, fields=[{"key": "password", "value": "typed"}])
++def alerts(r): return [a[:90] for a in r["alerts"]]
++
++@pytest.mark.parametrize("same_tab", [True, False])
++@pytest.mark.parametrize("prev", [None, PASSWORD])
++def test_P1_offline_work_then_changed_elsewhere(account, same_tab, prev):
++    tab = account.tab(); off(tab)
++    change_keys(account.desktop, PASSWORD, OTHER)
++    r = tab.do("retry"); print("RES P1 retry", r["error"], alerts(r), "unlocked", r["view"]["unlocked"], "dirty", len(r["view"]["dirty"]))
++    if not same_tab:
++        account.idb = tab.close(); tab = account.tab(None)
++    r = tab.do("login", username="admin", password=OTHER, confirm=True, **({"old_password": prev} if prev else {}))
++    print("RES P1 login", same_tab, prev and "with the old one", r["error"], alerts(r), r.get("prompts"), r["view"].get("set_aside"))
++    r = tab.do("retry"); print("RES P1 after", opened(r) if r["view"]["unlocked"] else r["view"]["unlocked"], "dirty", len(r["view"]["dirty"]), r["view"].get("set_aside"))
++    c = _client(account.desktop, account.url); c.pull(); print("RES P1 desktop", _all(account.desktop))
++    print("RES P1 fresh", fresh(account, "f", OTHER))
++
++def test_P2_page_then_desktop_then_page_with_offline_desktop(account):
++    d = account.desktop; mine = d.create_personal_folder("Week"); d.create_entry(mine, "w1", [{"key": "password", "value": "w1", "sensitive": True}])
++    e = next(e for n in d.list_nodes() for e in d.list_entries(n["id"]) if e["name"] == "db01"); d.update_entry(e["id"], "db01", [{"key": "password", "value": "edited", "sensitive": True}])
++    b = next(e for n in d.list_nodes() for e in d.list_entries(n["id"]) if e["name"] == "bank"); d.delete_entry(b["id"])
++    tab = account.tab(); r = tab.do("change_password", password=PASSWORD, new_password=NEW); print("RES P2", r["error"], alerts(r))
++    r = tab.do("change_password", password=NEW, new_password=THIRD); print("RES P2 second", r["error"])
++    d.lock(); d.unlock(PASSWORD)
++    print("RES P2 desktop adopt conflicts", adopt(account, THIRD), _all(d)); print("RES P2 fresh", fresh(account, "f", THIRD))
++    print("RES P2 page", opened(tab.do("refresh")))
++
++@pytest.mark.parametrize("lost", ["reply", "dead"])
++def test_P3_shares_on_the_page(account, lost):
++    tab = account.tab(); setup = tab.do("org_recovery_setup", threshold=2, total_shares=3, password=PASSWORD)
++    print("RES P3 setup", setup["error"], list(k for k in setup if k not in ("view",)))
++    shares = setup.get("shares") or setup["view"].get("shares"); print("RES P3", shares and len(shares))
++    account.idb = tab.close(); tab = account.tab(None, fresh=True)
++    fail = {**CHANGE, "mode": "after"} if lost == "reply" else {**CHANGE, "mode": "after", "then": DEAD}
++    r = tab.do("org_recovery", username="admin", shares=shares[:2], total_shares=3, password=NEW, fail=fail); print("RES P3 reset", r["error"], alerts(r), "server", [p for p in (PASSWORD, NEW, THIRD) if account.server_takes(p)])
++    r = tab.do("org_recovery", username="admin", shares=shares[:2], total_shares=3, password=THIRD); print("RES P3 other password", r["error"], alerts(r), "server", [p for p in (PASSWORD, NEW, THIRD) if account.server_takes(p)])
++    now = [p for p in (PASSWORD, NEW, THIRD) if account.server_takes(p)][0]
++    print("RES P3 desktop", adopt(account, now), _all(account.desktop)); print("RES P3 fresh", fresh(account, "f", now))
+diff --git a/tests/test_zz_ra_phone.py b/tests/test_zz_ra_phone.py
+new file mode 100644
+index 0000000..adef5be
+--- /dev/null
++++ b/tests/test_zz_ra_phone.py
+@@ -0,0 +1,39 @@
++from __future__ import annotations
++import pytest
++from sezam import cli
++from tests.key_changes import change_keys
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, server  # noqa: F401
++from tests.test_page_password_change import NEW, SECRETS, account  # noqa: F401
++from tests.test_phone_password_change import Phone, shown
++
++def _all(v):
++    return {e["name"]: v.get_field_value(e["id"], "password") for n in v.list_nodes() for e in v.list_entries(n["id"])}
++def fresh(account, name, pw):
++    f = _vault(account.tmp_path / name, "admin")
++    try: cli._server_connect_flow(account.url, f, pw); return _all(f)
++    except BaseException as x: return f"LOST {type(x).__name__} {str(x)[:80]}"
++    finally: f.lock()
++
++@pytest.mark.parametrize("keys", [False, True])
++def test_phone_week_offline(account, keys):
++    say = lambda *a: print("RES keys" if keys else "RES pw", *a)
++    with Phone(account) as phone:
++        view = phone.ok("view")["view"]; ids = {e["name"]: e["id"] for e in view["entries"]}
++        off = {"fault": {"down": ["/api/"]}}
++        phone.do("create_personal", name="Week", **off)
++        week = next(n["id"] for n in phone.ok("view")["view"]["nodes"] if n["name"] == "Week")
++        say("create", phone.do("create_entry", parent=week, name="w1", value="w1", **off)["error"])
++        say("edit", phone.do("edit_entry", id=ids["db01"], name="db01", value="edited", **off)["error"])
++        change_keys(account.desktop, PASSWORD, NEW, rotate_identity=keys)
++        d = account.desktop; n = d.create_personal_folder("Desk"); d.create_entry(n, "d1", [{"key": "password", "value": "d1", "sensitive": True}])
++        c = _client(d, account.url); c.pull(); say("desk push", c.push()["conflicts"])
++        phone.ok("lock"); a = phone.do("unlock_offline", password=PASSWORD); say("offline old", a["error"], shown(a))
++        a = phone.do("sync"); say("sync old", a["error"])
++        phone.ok("lock"); a = phone.do("unlock", username="admin", password=NEW); say("unlock new only", a["error"])
++        a = phone.do("unlock", username="admin", password=NEW, previous=PASSWORD); say("unlock new+previous", a["error"], shown(a))
++        a = phone.do("sync"); say("sync", a["error"], shown(a), "dirty", len(a["view"]["dirty"]))
++        a = phone.do("sync"); say("sync", a["error"], "dirty", len(a["view"]["dirty"]))
++        say("fresh", fresh(account, "f", NEW)); c = _client(d, account.url); c.pull(); say("desk", _all(d))
++        a = phone.change(old=NEW, new="Third-Password-2026!Xy"); say("phone change", a["error"], a["told"], shown(a))
++        say("fresh", fresh(account, "g", "Third-Password-2026!Xy"))
++        c = _client(d, account.url); c.adopt_rotated_key_material(d, "Third-Password-2026!Xy"); c.pull(); say("desk", _all(d), c.push()["conflicts"])
+diff --git a/tests/test_zz_var.py b/tests/test_zz_var.py
+new file mode 100644
+index 0000000..3d1da50
+--- /dev/null
++++ b/tests/test_zz_var.py
+@@ -0,0 +1,30 @@
++from __future__ import annotations
++import pytest
++from urllib.error import URLError
++from sezam import cli
++from sezam.vault.revocation import grant_member
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import PASSWORD, _logged_member, _vault, server  # noqa: F401
++from tests.test_zz_ra4 import c, keys, pull, reads, sync
++
++@pytest.mark.parametrize("bob_first", [False, True])
++@pytest.mark.parametrize("rounds", [1, 2, 4])
++def test_v(server, tmp_path, monkeypatch, bob_first, rounds):
++    url, db = server
++    a1 = _vault(tmp_path / "a1", "admin"); lab = a1.create_node("Lab"); a1.create_entry(lab, "l1", [{"key": "password", "value": "x1", "sensitive": True}])
++    cli._server_connect_flow(url, a1, PASSWORD)
++    bob, b1 = _logged_member(url, tmp_path, a1, "bob", keep=True); yes = dict(confirm_fingerprint=lambda fp: True)
++    grant_member(a1, c(a1, url), bob, lab, "read", **yes)
++    a2 = _vault(tmp_path / "a2", "admin"); cli._server_connect_flow(url, a2, PASSWORD); sync(a2, url); sync(b1, url)
++    with monkeypatch.context() as mp:
++        def off(*a, **k): raise URLError("off")
++        mp.setattr(SyncClient, "_request", off)
++        try: grant_member(a2, c(a2, url), bob, lab, "write", **yes)
++        except Exception as e: print("RES grant", type(e).__name__)
++    keys(b1, url)
++    if bob_first: sync(b1, url)
++    for _ in range(rounds):
++        for v in (a1, a2, b1): sync(v, url)
++    f = _vault(tmp_path / "f", "bob"); cli._server_connect_flow(url, f, PASSWORD); first = reads(f); pull(f, url)
++    env = [(o["access_level"], o["is_deleted"]) for o in db._storage["vault_objects"] if o["object_type"] == "envelope" and o["target_user_id"] == bob]
++    print("RES bob_first", bob_first, "rounds", rounds, "| b1", reads(b1), "| new after connect", first, "after pull", reads(f), "| envelopes", env)
+diff --git a/tests/test_zz_var2.py b/tests/test_zz_var2.py
+new file mode 100644
+index 0000000..1019ca2
+--- /dev/null
++++ b/tests/test_zz_var2.py
+@@ -0,0 +1,122 @@
++"""A key change takes nothing away that could still be opened.
++
++Review A of package 3.1: (1) an own folder key whose copy on this device does
++not open, while the server's copy does (SPEC G4, section 2: "takes a login
++record only if it contains the key of every private folder"); (2) a right
++raised on one device of the admin while the member changed his keys (SPEC G3).
++"""
++
++from __future__ import annotations
++
++import os
++from urllib.error import URLError
++
++import pytest
++
++from sezam import cli
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from sezam.vault import oplock
++from sezam.vault.revocation import grant_member, push_with_queued_revocations
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.sync_common import STALE_OWN_WRAPS_META
++from tests.test_integration_client_server import (  # noqa: F401
++    PASSWORD, _client, _logged_member, _vault, server,
++)
++from tests.test_key_change_cut_everywhere import NEW, _change, _syncs, pair  # noqa: F401
++
++
++def _reads(vault, title: str) -> str | None:
++    """In whichever folder: a member has a shared one under a name of its own."""
++    return next((vault.get_field_value(entry["id"], "password") for node in vault.list_nodes()
++                 for entry in vault.list_entries(node["id"]) if entry["name"] == title), None)
++
++
++def _new_device_reads(url, path, name, password, title) -> str | None:
++    device = _vault(path, name)
++    cli._server_connect_flow(url, device, password)
++    try:
++        return _reads(device, title)
++    finally:
++        device.lock()
++
++
++@pytest.mark.parametrize("kind", ["password", "own keys"])
++@pytest.mark.parametrize("flagged", [False, True])
++@pytest.mark.parametrize("bad", ["stale", "damaged"])
++def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, flagged, kind):  # noqa: F811
++    url, _db, laptop, _desktop = pair
++    folder = laptop.create_node("Old lab")
++    laptop.create_entry(folder, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    _syncs(laptop, url)
++    row = laptop.db.fetchone(
++        "SELECT d.id, d.version, d.encrypted_dek FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ?", (folder,))
++    held = bytes(row["encrypted_dek"])
++    wrap = held[:-1] + bytes([held[-1] ^ 1]) if bad == "damaged" else encrypt_dek_wrap(
++        dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
++        dek_archive_id=ulid_to_bytes(row["id"]), version=row["version"])
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (wrap, row["id"]))
++        if flagged:
++            for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++                laptop.db.set_meta_json(meta, [row["id"]])
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++    assert _new_device_reads(url, tmp_path / "before", "admin", PASSWORD, "gone") == "treasure"
++
++    done = _change(laptop, url, kind)
++
++    now = NEW if kind == "password" else PASSWORD
++    assert not done.unopened
++    assert _reads(laptop, "gone") == "treasure"
++    assert _new_device_reads(url, tmp_path / "after", "admin", now, "gone") == "treasure"
++
++
++def _pulls(vault, url) -> None:
++    client = _client(vault, url)
++    for _ in range(3):
++        changes = client.pull().get("key_changes")
++        if not changes:
++            return
++        for change in changes:
++            client.confirm_tofu_key_change(change, change.new_fingerprint)
++
++
++def _in_step(vault, url) -> None:
++    _pulls(vault, url)
++    push_with_queued_revocations(vault, _client(vault, url))
++
++
++def test_a_right_raised_while_the_member_changed_his_keys_reaches_him(server, tmp_path, monkeypatch):  # noqa: F811
++    """The read right was sealed to his new key, the waiting write right to the
++    old one: at the level the log names, nothing opened with any key he has."""
++    url, _db = server
++    desk = _vault(tmp_path / "desk", "admin")
++    lab = desk.create_node("Lab")
++    desk.create_entry(lab, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++    cli._server_connect_flow(url, desk, PASSWORD)
++    bob_id, bob = _logged_member(url, tmp_path, desk, "bob", keep=True)
++    grant_member(desk, _client(desk, url), bob_id, lab, "read", confirm_fingerprint=lambda _fp: True)
++    travel = _vault(tmp_path / "travel", "admin")
++    cli._server_connect_flow(url, travel, PASSWORD)
++    _in_step(travel, url)
++    _in_step(bob, url)
++
++    def down(*_args, **_kwargs):
++        raise URLError("no network")
++
++    with monkeypatch.context() as offline:
++        offline.setattr(SyncClient, "_request", down)
++        try:
++            grant_member(travel, _client(travel, url), bob_id, lab, "write", confirm_fingerprint=lambda _fp: True)
++        except (RuntimeError, OSError):
++            pass  # it waits on this device
++    _client(bob, url).change_password(bob, PASSWORD, PASSWORD, rotate_identity=True)
++
++    for _ in range(2):
++        for device in (desk, travel, bob):
++            _in_step(device, url)
++
++    print("RES env", [(o["access_level"], o["is_deleted"], o["target_user_id"] == bob_id) for o in _db._storage["vault_objects"] if o["object_type"] == "envelope"])
++    assert _reads(bob, "db01") == "s3cret"
++    assert _new_device_reads(url, tmp_path / "new", "bob", PASSWORD, "db01") == "s3cret"
 diff --git a/tests/vectors/team_log.json b/tests/vectors/team_log.json
 index 3593822..ce22e0e 100644
 --- a/tests/vectors/team_log.json
@@ -29074,6 +31010,677 @@ index ae1139b..32988ae 100644
    reply({
      error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
      confirms: confirms.slice(confirmsAt), shares,
+diff --git a/tests/zz_check.py b/tests/zz_check.py
+new file mode 100644
+index 0000000..a632370
+--- /dev/null
++++ b/tests/zz_check.py
+@@ -0,0 +1,72 @@
++"""NEW program opens vaults the old one left half-done. python tests/zz_check.py DIR [act]"""
++import pickle, shutil, sys, inspect, hashlib, logging, traceback, io, contextlib
++from pathlib import Path
++from sezam import cli
++from sezam.vault import pending_states, oplock
++from sezam.vault.sync_client import SyncClient, KeyEpochStale
++from sezam.vault.crud import Vault
++from sezam.vault.org_recovery_server import setup_and_register, reset_with_shares
++from tests.test_integration_client_server import PASSWORD, _entry_value, _vault
++import tests.test_integration_client_server as ics
++logging.disable(logging.CRITICAL)
++NEW = "integration-new-pw!"; THIRD = "integration-third-pw!"
++fx = getattr(ics.server, "_fixture_function", None) or ics.server.__wrapped__
++root = Path(sys.argv[1])
++READS = [("Servers", "db01", "s3cret"), ("Mine", "bank", "pin"), ("Mine", "later", "typed")]
++def reads(v):
++    out = []
++    for f, e, w in READS:
++        try: out.append(_entry_value(v, f, e, "password") == w)
++        except Exception as x: out.append(type(x).__name__)
++    return out
++def t(label, fn):
++    try:
++        with contextlib.redirect_stdout(io.StringIO()): r = fn()
++        print("   ", label, "->", "ok" if not isinstance(r, (list, bool, str, dict)) else str(r)[:200])
++        return r
++    except BaseException as e:
++        print("   ", label, "->", type(e).__name__, str(e)[:230]); return e
++only = sys.argv[2:] 
++for d in sorted(root.iterdir()):
++    if only and d.name not in only: continue
++    work = root.parent / "work"; shutil.rmtree(work, ignore_errors=True); shutil.copytree(d, work)
++    data = pickle.load(open(work / "server.pkl", "rb")); info = data["info"]
++    (work / "s").mkdir()
++    g = fx(**({"tmp_path": work / "s"} if "tmp_path" in inspect.signature(fx).parameters else {})); url, db = next(g)
++    for k, rows in data["storage"].items(): db._storage[k] = rows
++    print("==", d.name, info["pw"], "server", info["server_pw"])
++    v = Vault(work / "laptop")
++    t("unlock", lambda: v.unlock(info["pw"])); 
++    if v.is_unlocked:
++        with oplock.exclusive(v.db.path):
++            if v.db.get_meta("server_url"): v.db.set_meta("server_url", url)
++        print("    reads", reads(v), "unfinished", pending_states.old_change_unfinished(v.db))
++        def client(v=v):
++            c = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); c.set_dek_manager(v.dek_mgr); return c
++        t("edit", lambda: v.create_entry(next(n["id"] for n in v.list_nodes() if n["name"] == "Servers"), "x1", [{"key": "password", "value": "x", "sensitive": True}]))
++        if info["kind"] == "alone":
++            t("shares open", lambda: (v.lock(), reset_with_shares(v, info["shares"][:2], NEW))[1]); v.lock() if v.is_unlocked else None
++            t("unlock NEW", lambda: v.unlock(NEW)); print("    reads", reads(v))
++            t("connect", lambda: cli._server_connect_flow(url, v, NEW))
++            print("    reads", reads(v), "unfinished", pending_states.old_change_unfinished(v.db))
++            t("push", lambda: client().push()["conflicts"])
++            t("change", lambda: client().change_password(v, NEW, THIRD).unopened)
++            fr = _vault(work / "fresh", "admin"); t("fresh", lambda: cli._server_connect_flow(url, fr, THIRD)); print("    fresh reads", reads(fr)); fr.lock()
++        else:
++            r = t("pull", lambda: client().pull() and True)
++            t("push", lambda: client().push()["conflicts"])
++            t("change", lambda: client().change_password(v, info["pw"], THIRD).unopened)
++            t("print", lambda: setup_and_register(v, info["pw"], 2, 3, replace=True) and True)
++            if info["shares"]:
++                def rs():
++                    v.lock(); reset_with_shares(v, info["shares"][:2], "integration-reset-pw!")
++                t("reset by shares", rs)
++            v.lock(); 
++            for p in (info["pw"], THIRD, "integration-reset-pw!"):
++                x = t(f"unlock {p}", lambda: v.unlock(p)); 
++                if v.is_unlocked: print("    reads", reads(v)); break
++            print("    pending", [s.key for s in pending_states.pending_states(v)])
++    if v.is_unlocked: v.lock()
++    try: next(g)
++    except StopIteration: pass
++shutil.rmtree(root.parent / "work", ignore_errors=True)
+diff --git a/tests/zz_make.py b/tests/zz_make.py
+new file mode 100644
+index 0000000..6faccaf
+--- /dev/null
++++ b/tests/zz_make.py
+@@ -0,0 +1,69 @@
++"""Runs under the OLD program: real half-done changes. python tests/zz_make.py OUT"""
++import pickle, shutil, sys, inspect, json, logging
++from pathlib import Path
++from urllib.error import URLError
++import pytest
++from sezam import cli
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.crud import Vault
++from sezam.vault.org_recovery_server import setup_and_register
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, _logged_member, _share_with_logged_member
++import tests.test_integration_client_server as ics
++NEW = "integration-new-pw!"
++out = Path(sys.argv[1]); shutil.rmtree(out, ignore_errors=True); out.mkdir()
++fx = getattr(ics.server, "_fixture_function", None) or ics.server.__wrapped__
++def cut(mode):
++    real = SyncClient._request; mp = pytest.MonkeyPatch(); dead = []
++    def request(client, method, path, body=None, *a, **k):
++        if dead: raise URLError("dead")
++        big = path == "/api/sync" and method == "POST" or path.startswith("/api/org-recovery")
++        if big and mode == "never": dead.append(1); raise URLError("lost")
++        r = real(client, method, path, body, *a, **k)
++        if big and mode == "landed": dead.append(1); raise URLError("lost reply")
++        return r
++    mp.setattr(SyncClient, "_request", request); return mp
++cases = {}
++for kind in ("password", "keys", "setup", "reset", "healthy", "healthy-keys", "alone"):
++    for mode in ("never", "landed") if kind not in ("healthy", "healthy-keys", "alone") else ("done",):
++        name = f"{kind}-{mode}"; d = out / name; d.mkdir()
++        g = fx(**({"tmp_path": d} if "tmp_path" in inspect.signature(fx).parameters else {})); url, db = next(g)
++        v = _vault(d / "laptop", "admin")
++        f = v.create_node("Servers"); v.create_entry(f, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++        m = v.create_personal_folder("Mine"); v.create_entry(m, "bank", [{"key": "password", "value": "pin", "sensitive": True}])
++        info = {"pw": PASSWORD, "server_pw": PASSWORD, "kind": kind, "mode": mode, "shares": None}
++        if kind == "alone":
++            v.change_password(PASSWORD, NEW); info["pw"] = NEW
++            s = v.setup_org_recovery(2, 3); info["shares"] = getattr(s, "shares", s)
++            v.change_password(NEW, PASSWORD); info["pw"] = PASSWORD
++        else:
++            cli._server_connect_flow(url, v, PASSWORD)
++            mid, mem = _logged_member(url, d, v, "bob", keep=True); 
++            node = next(n["id"] for n in v.list_nodes() if n["name"] == "Servers")
++            _share_with_logged_member(url, v, mid, node, "write"); mem.lock()
++            desk = _vault(d / "desktop", "admin"); cli._server_connect_flow(url, desk, PASSWORD); desk.lock()
++            def client():
++                c = SyncClient(v.db, url, v.keypair, v.db.get_meta("user_id")); c.set_dek_manager(v.dek_mgr); return c
++            if kind in ("reset",):
++                info["shares"] = setup_and_register(v, PASSWORD, 2, 3).shares
++            client().prepare_key_change()
++            mp = cut(mode)
++            try:
++                if kind in ("password", "healthy"): v.change_password(PASSWORD, NEW); info["pw"] = NEW
++                if kind in ("keys", "healthy-keys"): v.change_password(PASSWORD, PASSWORD, rotate_identity=True)
++                if kind == "setup":
++                    try: info["shares"] = setup_and_register(v, PASSWORD, 2, 3).shares
++                    except Exception as e: print(name, "setup:", type(e).__name__, str(e)[:100])
++                if kind == "reset": v.lock(); v = Vault(d / "laptop"); v.org_recovery(info["shares"][:2], NEW); info["pw"] = NEW
++                try: client().push()
++                except Exception as e: print(name, "push:", type(e).__name__, str(e)[:100])
++            finally: mp.undo()
++            if mode in ("landed", "done") and kind in ("password", "reset", "healthy"): info["server_pw"] = NEW
++        # typed after the cut
++        mine = next(n["id"] for n in v.list_nodes() if n["name"] == "Mine")
++        v.create_entry(mine, "later", [{"key": "password", "value": "typed", "sensitive": True}])
++        print(name, "epoch", v.db.get_meta("key_epoch"), "pushed", v.db.get_meta("last_pushed_key_epoch"), "outbox", [tuple(r) for r in v.db.fetchall("SELECT kind, state, length(body) FROM outbox")])
++        v.lock()
++        info["url"] = url
++        pickle.dump({"storage": {k: list(x) for k, x in db._storage.items()}, "info": info}, open(d / "server.pkl", "wb"))
++        try: next(g)
++        except StopIteration: pass
+diff --git a/tests/zz_ra_fuzz.py b/tests/zz_ra_fuzz.py
+new file mode 100644
+index 0000000..5b79482
+--- /dev/null
++++ b/tests/zz_ra_fuzz.py
+@@ -0,0 +1,301 @@
++"""Review A: random stories of one account on two desktops; not part of the suite.
++usage: python tests/zz_ra_fuzz.py FROM TO"""
++from __future__ import annotations
++import copy, logging, os, random, shutil, sys, tempfile, traceback
++from pathlib import Path
++from urllib.error import URLError
++import pytest
++from sezam import cli
++from sezam.vault import oplock
++from sezam.vault.crud import Vault
++from sezam.vault.sync_client import KeyEpochStale, SyncClient
++from sezam.vault.key_change import NotChanged, NotConfirmed, Offline, ServerWentBack
++from sezam.vault.org_recovery_server import reset_with_shares, setup_and_register
++from sezam.vault.sync_common import ServerError
++from sezam.crypto.kdf import Argon2Params
++from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault
++import tests.test_integration_client_server as ics
++
++
++class Cut(BaseException):
++    pass
++
++
++class Net:
++    def __init__(self, mp):
++        self.fault = None; self.n = 0; self.at = 0; self.calls = []; self.dead = False
++        real = SyncClient._request
++        def request(client, method, path, body=None, *a, **k):
++            if self.dead:
++                raise URLError("dead")
++            self.n += 1
++            hit = self.fault and self.n == self.at
++            if hit and self.fault in ("lose_request", "dead_before", "kill_before"):
++                if self.fault == "dead_before": self.dead = True
++                if self.fault == "kill_before": raise Cut()
++                raise URLError("lost request")
++            r = real(client, method, path, body, *a, **k)
++            if hit:
++                if self.fault == "dead_after": self.dead = True
++                if self.fault == "kill_after": raise Cut()
++                raise URLError("lost reply")
++            return r
++        mp.setattr(SyncClient, "_request", request)
++    def arm(self, rng):
++        self.n = 0; self.dead = False
++        self.fault = rng.choice([None, None, "lose_request", "lose_reply", "dead_before", "dead_after", "kill_before", "kill_after"])
++        self.at = rng.randint(1, 12)
++    def heal(self):
++        self.fault = None; self.dead = False; self.n = 0
++
++
++FAULTS = ["disk"]
++
++
++class Dev:
++    def __init__(self, name, path):
++        self.name, self.path, self.pws, self.pw = name, path, [PASSWORD], PASSWORD
++        self.v = None
++
++
++class Story:
++    def __init__(self, seed, mp, url, db, root):
++        self.rng = random.Random(seed); self.url, self.db, self.root = url, db, root
++        self.net = Net(mp); self.log = []; self.truth = {}; self.n = 0
++        self.typed = [PASSWORD]  # every password ever typed as new, newest last
++        self.devs = []
++        self.shares = []; self.owner = {}; self.gone = set()
++        for name in ("lap", "desk"):
++            v = _vault(root / name, "admin")
++            if name == "lap":
++                f = v.create_node("Servers"); v.create_entry(f, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}]); self.truth[("Servers", "db01")] = "s3cret"
++                f = v.create_personal_folder("Mine"); v.create_entry(f, "bank", [{"key": "password", "value": "pin", "sensitive": True}]); self.truth[("Mine", "bank")] = "pin"
++            cli._server_connect_flow(url, v, PASSWORD)
++            d = Dev(name, root / name); d.v = v; self.devs.append(d)
++    def say(self, *a): self.log.append(" ".join(str(x) for x in a))
++    def reopen(self, d):
++        if d.v is not None and d.v.is_unlocked: d.v.lock()
++        d.v = Vault(d.path)
++        opened = []
++        for p in dict.fromkeys(reversed(d.pws)):
++            try:
++                d.v.unlock(p); opened.append(p); d.pw = p; break
++            except ValueError as e:
++                last = e
++        assert opened, f"{d.name}: no password of {d.pws} opens the vault: {last}"
++        d.pws = [q for q in d.pws if q == opened[0]] or opened
++        self.say(d.name, "opens with", opened[0])
++    def client(self, d):
++        c = SyncClient(d.v.db, self.url, d.v.keypair, d.v.db.get_meta("user_id")); c.set_dek_manager(d.v.dek_mgr); return c
++    def guarded(self, d, what, fn):
++        """One operation under the armed network; the program is killed or goes on."""
++        try:
++            r = fn(); self.say(d.name, what, "ok"); return r
++        except Cut:
++            self.say(d.name, what, "KILLED"); self.net.heal(); self.crash(d); return None
++        except (NotChanged, NotConfirmed, Offline, ServerWentBack, KeyEpochStale) as e:
++            self.say(d.name, what, type(e).__name__, str(e)[:90]); return e
++        except (URLError, ConnectionError, OSError) as e:
++            self.say(d.name, what, type(e).__name__, str(e)[:90]); return e
++        except ServerError as e:
++            self.say(d.name, what, "ServerError", str(e)[:200]); return e
++        except (RuntimeError, ValueError) as e:
++            self.say(d.name, what, type(e).__name__, str(e)[:200]); return e
++        finally:
++            self.net.heal()
++    def crash(self, d):
++        copy = self.root / f"{d.name}-c{self.n}"; self.n += 1
++        shutil.copytree(d.path, copy)
++        try:
++            d.v.lock()
++        except BaseException: pass
++        shutil.rmtree(d.path); shutil.move(copy, d.path)
++        d.v = None; self.reopen(d)
++    # ops
++    def op_edit(self, d):
++        self.n += 1
++        folders = [n for n in d.v.list_nodes()]
++        rng = self.rng
++        if rng.random() < .35 or not folders:
++            name = f"F{self.n}"; f = d.v.create_personal_folder(name) if rng.random() < .5 else d.v.create_node(name)
++        else:
++            f = rng.choice(folders); name, f = f["name"], f["id"]
++        d.v.create_entry(f, f"e{self.n}", [{"key": "password", "value": f"v{self.n}", "sensitive": True}])
++        self.truth[(name, f"e{self.n}")] = f"v{self.n}"; self.owner[f"e{self.n}"] = d.name; self.say(d.name, "edit", name, f"e{self.n}")
++    def mine(self, d):
++        """An entry this device wrote (nobody else edits it), where it is now."""
++        for n in d.v.list_nodes():
++            for e in d.v.list_entries(n["id"]):
++                if self.owner.get(e["name"]) == d.name and (n["name"], e["name"]) in self.truth: yield n, e
++    def op_rewrite(self, d):
++        have = list(self.mine(d))
++        if not have: return
++        self.n += 1; n, e = self.rng.choice(have)
++        what = self.rng.choice(["edit", "edit", "delete", "move"])
++        if what == "edit":
++            d.v.update_entry(e["id"], e["name"], [{"key": "password", "value": f"w{self.n}", "sensitive": True}]); self.truth[(n["name"], e["name"])] = f"w{self.n}"
++        elif what == "delete":
++            d.v.delete_entry(e["id"]); del self.truth[(n["name"], e["name"])]; self.gone.add(e["name"])
++        else:
++            to = self.rng.choice(d.v.list_nodes()); 
++            if to["id"] == n["id"]: return
++            try: d.v.move_entry(e["id"], to["id"])
++            except (ValueError, RuntimeError, AttributeError) as x: self.say(d.name, "move refused", str(x)[:80]); return
++            self.truth[(to["name"], e["name"])] = self.truth.pop((n["name"], e["name"])); what = f"move to {to['name']}"
++        self.say(d.name, what, n["name"], e["name"])
++    def op_sync(self, d):
++        c = self.client(d)
++        def go():
++            c.pull(); return c.push()
++        r = self.guarded(d, "sync", go)
++        if isinstance(r, KeyEpochStale): self.adopt(d)
++    def adopt(self, d):
++        self.net.arm(self.rng) if self.rng.random() < .4 else self.net.heal()
++        for p in dict.fromkeys(reversed(self.typed)):
++            r = self.guarded(d, f"adopt {p}", lambda: self.client(d).adopt_rotated_key_material(d.v, p))
++            if d.v is None or not isinstance(r, Exception):
++                d.pws.append(p)
++                if r is not None: d.pws = [p]; d.pw = p; return True
++            if isinstance(r, RuntimeError) and "Wrong" not in str(r): break
++            if isinstance(r, OSError): d.pws.append(p); break
++        return False
++    def op_password(self, d, **opt):
++        self.n += 1
++        new = f"integration-pw-{self.n}!" if not opt.get("same") else d.pw
++        opt.pop("same", None)
++        self.net.arm(self.rng)
++        self.typed.append(new) if new != d.pw else None
++        d.pws = [d.pw, new]
++        old = d.pw
++        r = self.guarded(d, f"change {old}->{new} {opt} fault {self.net.fault}@{self.net.at}", lambda: self.client(d).change_password(d.v, old, new, **opt))
++        if r is None or isinstance(r, Exception):
++            if isinstance(r, Exception): d.pws = [old] ; assert d.v.dek_mgr is not None
++        else: d.pw = new; d.pws = [new]
++        self.maybe_reopen(d)
++    def op_keys(self, d): self.op_password(d, rotate_identity=True, same=self.rng.random() < .5)
++    def op_kdf(self, d): self.op_password(d, new_params=Argon2Params(time_cost=self.rng.choice([3, 4]), memory_cost=65536, parallelism=1), same=self.rng.random() < .7)
++    def op_print(self, d):
++        self.net.arm(self.rng)
++        r = self.guarded(d, f"print shares fault {self.net.fault}@{self.net.at}", lambda: setup_and_register(d.v, d.pw, 2, 3, **({"replace": True} if REPLACE else {})).shares)
++        if isinstance(r, list): self.shares.append((d.name, r))
++        self.maybe_reopen(d)
++    def op_reset(self, d):
++        mine = [s for n, s in self.shares if n == d.name]
++        if not mine: return
++        self.n += 1; new = f"integration-reset-{self.n}!"
++        old = d.pw; d.v.lock(); d.v = Vault(d.path)
++        self.net.arm(self.rng); self.typed.append(new); d.pws = [old, new]
++        def go():
++            reset_with_shares(d.v, mine[-1][:2], new); return True
++        r = self.guarded(d, f"reset {old}->{new} fault {self.net.fault}@{self.net.at}", go)
++        if r is True: d.pw = new; d.pws = [new]
++        elif isinstance(r, Exception): d.pws = [old]
++        self.reopen(d)
++    def maybe_reopen(self, d):
++        if self.rng.random() < .6: self.reopen(d)
++    def op_both(self, d):
++        """The other device changes the password between this one's look and its request."""
++        other = next(x for x in self.devs if x is not d)
++        real = SyncClient._request; story = self; fired = []
++        def request(client, method, path, body=None, *a, **k):
++            if not fired and path == "/api/sync" and (body or {}).get("key_rotation") and client._db.path != other.v.db.path:
++                fired.append(1); f, n, at = story.net.fault, story.net.n, story.net.at
++                story.net.heal(); story.net_locked = True
++                if story.rng.random() < .5:
++                    story.op_edit(other); story.op_edit(other)
++                    try:
++                        c = story.client(other); c.pull(); c.push(); story.say(other.name, "wrote in between")
++                    except (RuntimeError, OSError) as e: story.say(other.name, "wrote in between:", type(e).__name__)
++                    story.net.fault, story.net.n, story.net.at = f, n, at
++                    return real(client, method, path, body, *a, **k)
++                story.n += 1; new = f"integration-both-{story.n}!"; story.typed.append(new)
++                try:
++                    story.client(other).change_password(other.v, other.pw, new); other.pw = new; other.pws = [new]; story.say(other.name, "changed first ->", new)
++                except (KeyEpochStale, NotChanged) as e: story.say(other.name, "first:", type(e).__name__)
++                story.net.fault, story.net.n, story.net.at = f, n, at
++            return real(client, method, path, body, *a, **k)
++        SyncClient._request = request
++        try: self.rng.choice([self.op_password, self.op_keys, self.op_kdf])(d)
++        finally: SyncClient._request = real
++    def run(self, steps):
++        ops = [self.op_edit] * 4 + [self.op_rewrite] * 4 + [self.op_sync] * 3 + [self.op_password] * 2 + [self.op_keys, self.op_kdf, self.op_print, self.op_reset, self.op_both]
++        for _ in range(steps):
++            self.rng.choice(ops)(self.rng.choice(self.devs))
++        self.finish()
++    def finish(self):
++        self.net.heal(); self.say("--- finish")
++        for round_ in range(4):
++            for d in self.devs:
++                self.reopen(d); c = self.client(d)
++                for _ in range(3):
++                    try:
++                        c = self.client(d); c.pull(); r = c.push(); assert r["conflicts"] == [], r["conflicts"]; break
++                    except KeyEpochStale:
++                        ok = False
++                        for p in dict.fromkeys(reversed(self.typed)):
++                            try:
++                                self.client(d).adopt_rotated_key_material(d.v, p); d.pw = p; d.pws = [p]; ok = True; break
++                            except RuntimeError as e: err = e
++                        assert ok, f"{d.name} cannot take the server's login over: {err}"
++                else:
++                    raise AssertionError(f"{d.name} does not come to rest")
++        for d in self.devs:
++            self.reads(d.v, d.name)
++        pw = self.devs[0].pw; assert pw == self.devs[1].pw, "two passwords"
++        fresh = _vault(self.root / "fresh", "admin"); cli._server_connect_flow(self.url, fresh, pw); self.reads(fresh, "fresh"); fresh.lock()
++        for name, s in self.shares[-1:]:
++            pass
++    def reads(self, v, who):
++        missing = []
++        for (f, e), val in self.truth.items():
++            try:
++                got = _entry_value(v, f, e, "password")
++            except Exception as x: got = f"{type(x).__name__} {x}"
++            if got != val: missing.append((f, e, val, got))
++        assert not missing, f"{who} misses {missing}"
++        names = [e["name"] for n in v.list_nodes() for e in v.list_entries(n["id"])]
++        assert not self.gone & set(names), f"{who} has deleted {self.gone & set(names)}"
++        assert len(names) == len(set(names)), f"{who} has twice {names}"
++
++
++REPLACE = True
++
++
++def one(seed, steps=14):
++    mp = pytest.MonkeyPatch(); root = Path(tempfile.mkdtemp(prefix="z", dir=os.environ["TMPDIR"]))
++    gen = ics.server.__wrapped__ if hasattr(ics.server, "__wrapped__") else ics.server
++    import inspect
++    fx = getattr(ics.server, "_fixture_function", None) or gen
++    kw = {}
++    for p in inspect.signature(fx).parameters:
++        kw[p] = mp if p == "monkeypatch" else (root / "srv") if p == "tmp_path" else None
++    (root / "srv").mkdir()
++    g = fx(**kw); url, db = next(g)
++    s = None
++    try:
++        s = Story(seed, mp, url, db, root); s.run(steps)
++        if os.environ.get('SHOW'): sys.__stdout__.write(f'seed {seed}\n' + '\n'.join('   '+x for x in s.log)+'\n')
++        return None
++    except BaseException as e:
++        if isinstance(e, KeyboardInterrupt): raise
++        return (seed, s.log if s else [], f"{type(e).__name__}: {e}", traceback.format_exc(limit=-6))
++    finally:
++        for d in (s.devs if s else []):
++            try: d.v.lock()
++            except BaseException: pass
++        try: next(g)
++        except StopIteration: pass
++        mp.undo(); shutil.rmtree(root, ignore_errors=True)
++
++
++if __name__ == "__main__":
++    import io, contextlib, time
++    logging.disable(logging.CRITICAL)
++    a, b = int(sys.argv[1]), int(sys.argv[2]); bad = 0; t = time.time()
++    for seed in range(a, b):
++        buf = io.StringIO()
++        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
++            r = one(seed)
++        if r:
++            bad += 1; print("=== seed", r[0], r[2][:1200]); print("\n".join("   " + x for x in r[1])); print(r[3][-1500:], flush=True)
++    print("done", a, b, "bad", bad, f"{time.time()-t:.0f}s", flush=True)
+diff --git a/tests/zz_ra_look.py b/tests/zz_ra_look.py
+new file mode 100644
+index 0000000..f0bdb00
+--- /dev/null
++++ b/tests/zz_ra_look.py
+@@ -0,0 +1,34 @@
++import sys, os, io, contextlib, logging, traceback
++sys.path.insert(0, os.getcwd())
++import tests.zz_ra_fuzz as base, tests.zz_ra_team as team
++from sezam import teamlog
++team.REMOVE = os.environ.get("REMOVE", "1") == "1"
++class T(team.Team):
++    def check(self, v, who, me):
++        try: super().check(v, who, me); self.say("CHECK", who, "ok")
++        except AssertionError as e:
++            self.say("CHECK", who, e)
++            if who.startswith("b"):
++                db = v.db; st = self.client([d for d in self.devs if d.name == who][0]).team_state()
++                for f, name in zip(self.shared, ("Servers", "Lab")):
++                    node = db.fetchone("SELECT dek_id FROM nodes WHERE id=?", (f,))
++                    self.say("   ", name, f[-4:], "level", self.level.get(f), "log", st.access.get(f) if st else None, "node here", dict(node) if node else None)
++                    key = teamlog.current_key(st, f) if st and f in st.folders else None
++                    self.say("      current key", key, "dek row", bool(db.fetchone("SELECT 1 FROM deks WHERE id=?", (key,))))
++                    for r in db.fetchall("SELECT id, dek_id, user_id, access_level, created_by FROM access_envelopes WHERE dek_id=?", (key,)): self.say("      env here", dict(r))
++                    for o in self.db._storage["vault_objects"]:
++                        if o["object_type"] == "envelope" and o["parent_ref"] == key: self.say("      env server", {k: str(o.get(k)) for k in ("id", "target_user_id", "owner_id", "signature_user_id", "access_level", "version", "is_deleted", "commit_seq")})
++                        if o["id"] == f: self.say("      node server", {k: str(o.get(k)) for k in ("version", "is_deleted", "commit_seq", "signature_user_id")})
++                self.say("    me", db.get_meta("user_id"), "alice", self.accts[0].devs[0].v.db.get_meta("user_id"))
++                self.say("    outbox", [tuple(r) for r in db.fetchall("SELECT kind, object_id, state FROM outbox")])
++                from sezam.vault import pending_states
++                self.say("    pending", [(s.key, s.summary[:150]) for s in pending_states.pending_states(v)])
++            self.bad = True
++    def finish(self):
++        self.bad = False; super().finish(); assert not self.bad
++base.Story = T
++if not os.environ.get("LOUD"): logging.disable(logging.CRITICAL)
++seed = int(sys.argv[1]); buf = io.StringIO()
++with contextlib.redirect_stdout(buf): r = base.one(seed, int(os.environ.get("STEPS", "18")))
++if r: print(r[2][:600]); print("\n".join(x[:int(os.environ.get("CUT", "420"))] for x in r[1])); print(r[3][-800:])
++else: print("fine")
+diff --git a/tests/zz_ra_team.py b/tests/zz_ra_team.py
+new file mode 100644
+index 0000000..b4786d6
+--- /dev/null
++++ b/tests/zz_ra_team.py
+@@ -0,0 +1,165 @@
++"""Review A: random stories of a team (Alice the admin and Bob, two devices each). FROM TO"""
++from __future__ import annotations
++import logging, os, sys, shutil, tempfile, traceback, inspect, io, contextlib, time
++from pathlib import Path
++import pytest
++sys.path.insert(0, str(Path(__file__).parent.parent))
++from tests.zz_ra_fuzz import *
++from tests.zz_ra_fuzz import Net, Dev, Story
++from tests.test_integration_client_server import PASSWORD, _logged_member, _share_with_logged_member, _vault
++from sezam.vault.revocation import grant_member, revoke_member, push_with_queued_revocations
++import random
++
++
++class Acct:
++    def __init__(self, name): self.name = name; self.typed = [PASSWORD]; self.devs = []
++
++
++class Team(Story):
++    def __init__(self, seed, mp, url, db, root):
++        self.rng = random.Random(seed); self.url, self.db, self.root = url, db, root
++        self.net = Net(mp); self.log = []; self.n = 0; self.shares = []; self.typed = None
++        self.private = {"alice": {}, "bob": {}}   # title -> value
++        self.shared = {}                            # folder id -> {title: value}
++        self.level = {}; self.removed = False; self.bobs = set(); self.typedon = {'bm': 'b1'}
++        a, b = Acct("alice"), Acct("bob"); self.accts = [a, b]
++        v = _vault(root / "a1", "alice"); f1 = v.create_node("Servers"); f2 = v.create_node("Lab"); m = v.create_personal_folder("Mine")
++        for f, t in ((f1, "s1"), (f2, "l1")): v.create_entry(f, t, [{"key": "password", "value": t, "sensitive": True}]); self.shared[f] = {t: t}
++        v.create_entry(m, "am", [{"key": "password", "value": "am", "sensitive": True}]); self.private["alice"]["am"] = "am"
++        cli._server_connect_flow(url, v, PASSWORD); self.add(a, "a1", v)
++        self.bob, bv = _logged_member(url, root, v, "b1", keep=True); self.bobname = bv.db.get_meta("username")
++        m = bv.create_personal_folder("BobMine"); bv.create_entry(m, "bm", [{"key": "password", "value": "bm", "sensitive": True}]); self.private["bob"]["bm"] = "bm"
++        self.add(b, "b1", bv); self.client(b.devs[0]).pull(); self.client(b.devs[0]).push()
++        for f in (f1, f2):
++            if self.rng.random() < .8: self.grant_now(a.devs[0], f, self.rng.choice(["read", "write"]))
++        self.carol = None
++        if CAROL:
++            self.carol, cv = _logged_member(url, root, v, "carol", keep=True); cv.lock()
++            for f in (f1, f2): grant_member(a.devs[0].v, self.client(a.devs[0]), self.carol, f, self.rng.choice(["read", "write"]), confirm_fingerprint=lambda fp: True)
++        for ac, n in ((a, "a2"), (b, "b2")):
++            v = _vault(root / n, ac.devs[0].v.db.get_meta("username")); cli._server_connect_flow(url, v, PASSWORD); self.add(ac, n, v)
++    def add(self, ac, n, v):
++        d = Dev(n, v.db.path.parent); d.v = v; d.acct = ac; ac.devs.append(d); self.devs = [x for q in self.accts for x in q.devs] if hasattr(self, "accts") else []
++    def grant_now(self, d, f, level):
++        grant_member(d.v, self.client(d), self.bob, f, level, confirm_fingerprint=lambda fp: True); self.level[f] = level; self.say("granted", f[-4:], level)
++    def with_acct(self, d): self.typed = d.acct.typed
++    def op_edit(self, d):
++        self.n += 1; t = f"t{self.n}"; rng = self.rng; me = d.acct.name
++        fs = [f for f in self.shared if me == "alice" or (self.level.get(f) == "write")]
++        fs = [f for f in fs if any(n["id"] == f for n in d.v.list_nodes())]
++        if fs and rng.random() < .6:
++            f = rng.choice(fs)
++            try: d.v.create_entry(f, t, [{"key": "password", "value": t, "sensitive": True}])
++            except Exception as e: self.say(d.name, "edit refused", type(e).__name__, str(e)[:120]); return
++            self.bobs.add(t) if me == "bob" else None
++            if not (self.removed and me == "bob"): self.shared[f][t] = t
++            self.say(d.name, "edit shared", f[-4:], t)
++        else:
++            own = [n for n in d.v.list_nodes() if n["name"].startswith(("P", "Mine", "BobMine"))]
++            f = rng.choice(own)["id"] if own and rng.random() < .5 else d.v.create_personal_folder(f"P{self.n}")
++            d.v.create_entry(f, t, [{"key": "password", "value": t, "sensitive": True}]); self.private[me][t] = t; self.typedon[t] = d.name; self.say(d.name, "edit private", t)
++    def pull(self, c):
++        for _ in range(3):
++            r = c.pull()
++            if not r.get("key_changes"): return r
++            for ch in r["key_changes"]: c.confirm_tofu_key_change(ch, ch.new_fingerprint)
++    def push(self, d, c): return push_with_queued_revocations(d.v, c)
++    def op_sync(self, d):
++        def go():
++            c = self.client(d); self.pull(c); return self.push(d, c)
++        r = self.guarded(d, "sync", go)
++        if isinstance(r, KeyEpochStale): self.adopt(d)
++    def op_grant(self, d):
++        d = self.rng.choice(self.accts[0].devs)
++        if self.removed: return
++        f = self.rng.choice(list(self.shared)); lv = self.rng.choice(["read", "write"])
++        if self.level.get(f) == "write": lv = "write"
++        r = self.guarded(d, f"grant {f[-4:]} {lv}", lambda: grant_member(d.v, self.client(d), self.bob, f, lv, confirm_fingerprint=lambda fp: True))
++        if isinstance(r, str): self.level[f] = lv
++        elif isinstance(r, KeyEpochStale): self.with_acct(d); self.adopt(d)
++    def op_remove(self, d):
++        if self.removed or not REMOVE or self.rng.random() < .5: return
++        d = self.rng.choice(self.accts[0].devs)
++        self.removed = True
++        for f in self.shared: self.shared[f] = {t: x for t, x in self.shared[f].items() if t not in self.bobs}
++        r = self.guarded(d, "remove bob", lambda: (revoke_member(d.v, self.client(d), self.bob), True)[1])
++        if isinstance(r, KeyEpochStale): self.with_acct(d); self.adopt(d)
++    def op_carol(self, d):
++        if not self.carol: return
++        d = self.rng.choice(self.accts[0].devs); self.net.arm(self.rng)
++        r = self.guarded(d, f"remove carol fault {self.net.fault}@{self.net.at}", lambda: (revoke_member(d.v, self.client(d), self.carol), True)[1])
++        if r is True: self.carol = None
++        elif isinstance(r, KeyEpochStale): self.with_acct(d); self.adopt(d)
++    def op_password(self, d, **opt): 
++        self.with_acct(d); super().op_password(d, **opt)
++    def op_both(self, d):
++        self.with_acct(d); devs = self.devs; self.devs = d.acct.devs
++        try: super().op_both(d)
++        finally: self.devs = devs
++    def run(self, steps):
++        ops = [self.op_edit] * 4 + [self.op_sync] * 5 + [self.op_password, self.op_keys, self.op_keys, self.op_keys, self.op_kdf, self.op_both, self.op_grant, self.op_grant, self.op_remove, self.op_carol]
++        for _ in range(steps):
++            d = self.rng.choice(self.devs); self.with_acct(d); self.rng.choice(ops)(d)
++        self.finish()
++    def finish(self):
++        self.net.heal(); self.say("--- finish")
++        for round_ in range(5):
++            for d in self.devs:
++                self.with_acct(d); self.reopen(d); err = None
++                for _ in range(4):
++                    c = self.client(d)
++                    try:
++                        self.pull(c); r = self.push(d, c); err = None; assert r["conflicts"] == [] or round_ < 3, r["conflicts"]; break
++                    except KeyEpochStale:
++                        if self.removed and d.acct.name == "bob": break
++                        ok = False
++                        for p in dict.fromkeys(reversed(self.typed)):
++                            try: self.client(d).adopt_rotated_key_material(d.v, p); d.pw = p; d.pws = [p]; ok = True; self.say(d.name, "adopted", p); break
++                            except RuntimeError as e: err = e
++                        assert ok, f"{d.name} cannot take the server's login over: {err}"
++                    except RuntimeError as e:
++                        err = e
++                        if self.removed and d.acct.name == "bob": break
++                if err and not (self.removed and d.acct.name == "bob"):
++                    self.say(d.name, "round", round_, type(err).__name__, str(err)[:200])
++                    assert round_ < 4, f"{d.name} does not come to rest: {err}"
++        for d in self.devs:
++            self.check(d.v, d.name, d.acct.name)
++        for ac in self.accts:
++            if ac.name == "bob" and self.removed: continue
++            assert ac.devs[0].pw == ac.devs[1].pw, "two passwords"
++            v = _vault(self.root / f"fresh-{ac.name}", ac.devs[0].v.db.get_meta("username")); cli._server_connect_flow(self.url, v, ac.devs[0].pw)
++            try: self.check(v, "fresh " + ac.name, ac.name)
++            finally: v.lock()
++    def check(self, v, who, me):
++        have = {}
++        def walk(p=None):
++            for n in v.list_nodes(p):
++                for e in v.list_entries(n["id"]):
++                    try: have[e["name"]] = v.get_field_value(e["id"], "password")
++                    except Exception as x: have[e["name"]] = type(x).__name__
++                walk(n["id"])
++        walk()
++        want = dict(self.private[me]) if not (self.removed and me == "bob" and who.startswith("b")) else {}
++        if me == "bob" and self.removed: want = {t: x for t, x in self.private["bob"].items() if t in have or self.typedon.get(t) == who}
++        for f, es in self.shared.items():
++            if me == "alice" or (f in self.level and not self.removed): want.update(es)
++        missing = {t: (x, have.get(t)) for t, x in want.items() if have.get(t) != x}
++        assert not missing, f"{who} misses {missing}"
++
++
++CAROL = os.environ.get("CAROL", "0") == "1"
++REMOVE = os.environ.get("REMOVE", "1") == "1"
++
++if __name__ == "__main__":
++    import tests.zz_ra_fuzz as base
++    base.Story = Team
++    logging.disable(logging.CRITICAL)
++    a, b = int(sys.argv[1]), int(sys.argv[2]); bad = 0; t = time.time()
++    for seed in range(a, b):
++        buf = io.StringIO()
++        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
++            r = base.one(seed, int(os.environ.get("STEPS", "18")))
++        if r:
++            bad += 1; print("=== seed", r[0], r[2][:1500]); print("\n".join("   " + x for x in r[1])); print(r[3][-1200:], flush=True)
++    print("done", a, b, "bad", bad, f"{time.time()-t:.0f}s", flush=True)
 diff --git a/web/static/js/app.js b/web/static/js/app.js
 index f716ed6..a20ded0 100644
 --- a/web/static/js/app.js

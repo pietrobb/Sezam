@@ -1,8 +1,420 @@
+diff --git a/mobile/lib/services/database_service.dart b/mobile/lib/services/database_service.dart
+index 024df68..7b82398 100644
+--- a/mobile/lib/services/database_service.dart
++++ b/mobile/lib/services/database_service.dart
+@@ -410,6 +410,15 @@ class DatabaseService {
+     _db = null;
+   }
+ 
++  /// Keeps the key a text typed here is sealed under, in the transaction that
++  /// stores the text (VaultService); every write that queues one calls it.
++  Future<void> Function(
++    DatabaseExecutor txn,
++    String objectType,
++    Uint8List payload,
++  )?
++  keepKeyOfText;
++
+   // ── CRUD for vault_objects ──
+ 
+   /// Insert or replace a vault object. [queued]: a local change, its write
+@@ -496,6 +505,7 @@ class DatabaseService {
+         'base_hash': base.hash,
+       }, conflictAlgorithm: ConflictAlgorithm.replace);
+       await (queued ? _queueWrite(txn, id) : _dropWrite(txn, id));
++      if (queued) await keepKeyOfText?.call(txn, objectType, payload);
+     });
+   }
+ 
+@@ -732,6 +742,7 @@ class DatabaseService {
+       );
+       if (revived == 0) return;
+       await _queueWrite(txn, id);
++      await keepKeyOfText?.call(txn, 'node', payload);
+       final below = await txn.rawQuery(
+         'SELECT o.object_id FROM outbox o JOIN vault_objects c '
+         "ON o.kind = 'write' AND o.object_id = c.id "
+diff --git a/mobile/lib/services/key_store.dart b/mobile/lib/services/key_store.dart
+index c907284..8fab2b5 100644
+--- a/mobile/lib/services/key_store.dart
++++ b/mobile/lib/services/key_store.dart
+@@ -10,7 +10,9 @@
+ // * a row is written only for bytes VaultService opened through its
+ //   authority checks (the trusted team log lets this account hold the key);
+ //   it is written on write paths only (end of a pull, before a full resync,
+-//   before the KEK or the identity changes), never by unlock or a read;
++//   before the KEK or the identity changes, and in the transaction that
++//   stores a text typed here), never by a read; an unlock writes one only
++//   when an older version left unsent text without it;
+ // * nothing deletes or replaces a row (the triggers below); a second key
+ //   under a held id is a new row: quarantined when a held row matches the
+ //   confirmed log, held but inert otherwise (review C7);
+diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
+index fb9beb0..81b5170 100644
+--- a/mobile/lib/services/sync_service.dart
++++ b/mobile/lib/services/sync_service.dart
+@@ -2072,7 +2072,6 @@ class SyncService {
+     await _finishInterruptedResyncExports();
+     final dirty = await _db.getDirtyObjects();
+     final dirtyCount = dirty.length;
+-    if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
+     // R1 (review C11): what the mirror opens is kept before the server's
+     // rows replace it.
+     await _vault.keepAllOpenable();
+@@ -2197,9 +2196,6 @@ class SyncService {
+     _ensureAuthenticated();
+     // A full resync finished those before it wrote its own.
+     if (!fullResync) await _finishInterruptedResyncExports();
+-    // Review c78fd19 (medium): a re-key this pull brings drops the envelope
+-    // a member's unsent rows were sealed with; their key is kept first.
+-    if (_vault.isUnlocked) await _vault.keepKeysOfUnsent();
+ 
+     final checkpoint = await _loadSyncCheckpoint();
+     final storedSeq = await _db.getLastCommitSeq();
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..cddb408 100644
+index f283550..8483a06 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
-@@ -1975,6 +1975,16 @@ class VaultService {
+@@ -14,8 +14,9 @@ import 'dart:convert';
+ import 'dart:math';
+ import 'dart:typed_data';
+ 
+-import 'package:flutter/foundation.dart' show visibleForTesting;
++import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:sqflite/sqflite.dart' show DatabaseException, DatabaseExecutor;
+ 
+ import '../models/vault_models.dart';
+ import 'below_refused.dart';
+@@ -281,9 +282,8 @@ String resolveWriteDekId({
+ class _KeyLoad {
+   final deks = <String, Uint8List>{};
+ 
+-  /// How each key of [deks] was opened: kek, envelope, archive or import.
++  /// How each key of [deks] was opened: kek, envelope or archive.
+   final openedBy = <String, String>{};
+-  final keptOnly = <String>{};
+   final contested = <String>{};
+   String? firstKek;
+   bool trusted = false;
+@@ -299,7 +299,9 @@ const maxFoldersAbove = 64;
+ class VaultService {
+   static final VaultService _instance = VaultService._();
+   factory VaultService() => _instance;
+-  VaultService._();
++  VaultService._() {
++    _db.keepKeyOfText = _keepKeyOfText;
++  }
+ 
+   final _crypto = CryptoService();
+   final _db = DatabaseService();
+@@ -523,19 +525,19 @@ class VaultService {
+       _crypto.zeroize(key);
+     }
+     _deks.clear();
+-    _keptOnly.clear();
++    _openedBy.clear();
+     _fromKeyStore.clear();
+ 
+     final load = await _openMirrorKeys(teamLog, teamLogRefusal != null);
+     _deks.addAll(load.deks);
+-    _keptOnly.addAll(load.keptOnly);
++    _openedBy.addAll(load.openedBy);
+     _rootDekId ??= load.firstKek;
+     if (load.contested.contains(_rootDekId)) _rootDekId = null;
++    await _keepKeysOfUnsent(load);
+     await _openFromKeyStore(load);
+   }
+ 
+-  /// What the mirror (key rows, envelopes, own archives, keys kept for
+-  /// unsent rows) opens under [log] ([refused]: the log is refused, INV-7),
++  /// What the mirror (key rows, envelopes, own archives) opens under [log] ([refused]: the log is refused, INV-7),
+   /// into a load of its own: [_loadDEKs] takes it as the phone's keys,
+   /// [keepAllOpenable] keeps it.
+   Future<_KeyLoad> _openMirrorKeys(LocalTeamLog? log, bool refused) async {
+@@ -661,14 +663,13 @@ class VaultService {
+     }
+     if (team != null && trusted && !refused) {
+       await _openThroughOwnArchive(team, kekOpened, contested, load);
+-      await _openKeptKeys(team, contested, load);
+     }
+     return load;
+   }
+ 
+-  /// Team keys held only through [unsentKeysSetting] (no key row or envelope
+-  /// gave them this load). [keepKeysOfUnsent] keeps them until one does.
+-  final Set<String> _keptOnly = {};
++  /// How each key of [_deks] was opened ([_KeyLoad.openedBy]), or 'created'
++  /// here; none for one the key store itself gave ([_fromKeyStore]).
++  final Map<String, String> _openedBy = {};
+ 
+   /// R1 (review C11): keys of [_deks] the key store gave this load (the
+   /// mirror no longer opens them).
+@@ -678,37 +679,6 @@ class VaultService {
+   @visibleForTesting
+   Set<String> get keysFromKeyStore => Set.unmodifiable(_fromKeyStore);
+ 
+-  /// R11-P0-3 (review 11 of de4a8891): a team key the restored server lost
+-  /// (row and envelope) that an imported file brought back sealed the items
+-  /// sent with it; dropped from the phone at the next load, they were sent
+-  /// but unreadable here. A kept key opens only as an envelope would: the
+-  /// trusted log names it and lets this account hold it, and no other copy
+-  /// of it disagrees.
+-  Future<void> _openKeptKeys(
+-    TeamState team,
+-    Set<String> contested,
+-    _KeyLoad load,
+-  ) async {
+-    final raw = await _db.getSetting(_unsentKeysSetting);
+-    if (raw == null) return;
+-    for (final MapEntry(key: dekId, value: wrapped)
+-        in (jsonDecode(raw) as Map<String, dynamic>).entries) {
+-      if (wrapped is! String ||
+-          load.deks.containsKey(dekId) ||
+-          contested.contains(dekId) ||
+-          !team.dekIndex.containsKey(dekId) ||
+-          !TeamLog.mayHoldKey(team, _userId!, dekId)) {
+-        continue;
+-      }
+-      // Null: wrapped under a KEK before a password change this phone missed.
+-      final dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
+-      if (dek == null) continue;
+-      load.deks[dekId] = dek;
+-      load.openedBy[dekId] = 'import';
+-      load.keptOnly.add(dekId);
+-    }
+-  }
+-
+   /// R19 #523 (capability run 823), as the desktop's _open_through_own_archive
+   /// and the web's Step 1c: this account's re-key withdrew the envelope
+   /// another admin's re-key had given it and left the old key in an archive
+@@ -886,55 +856,168 @@ class VaultService {
+   });
+ 
+   Future<int> _keep(_KeyLoad load, TeamState? team) async {
+-    final db = await _db.database;
+-    final user = _userId!;
+-    final kek = _kek!;
+-    final kekId = keyStoreKekId(_kekDekId!, kek);
+     var added = 0;
+-    await db.transaction((txn) async {
++    await (await _db.database).transaction((txn) async {
+       for (final MapEntry(key: dekId, value: source) in load.openedBy.entries) {
+         final raw = load.deks[dekId];
+         if (raw == null) continue;
+-        // Only a trusted log's record: under an untrusted log [load] holds
+-        // no key the log names (the key rows it names are skipped, the
+-        // envelopes need the pinned genesis, which the core's trust rule
+-        // takes as trust (core/src/trust.rs log_trusted), and the archive
+-        // and import paths need a trusted log), so the record is null there.
+-        final record = _namedRecord(team, dekId);
+-        // Review C5a: an own key (its KEK opened it) is bound only to a
+-        // record of this account.
+-        final binding =
+-            record != null &&
+-                (source == 'kek' || source == 'created') &&
+-                record.author != user
+-            ? null
+-            : record;
+-        final named = record == null
+-            ? null
+-            : {
+-                'genesis': record.genesis,
+-                'folder': record.folder,
+-                'author': record.author,
+-                'may_use': true,
+-              };
+-        final outcome = await keepKey(
+-          txn,
+-          crypto: _crypto,
+-          kek: kek,
+-          kekId: kekId,
+-          dekId: dekId,
+-          raw: raw,
+-          source: source,
+-          binding: binding,
+-          matchesLog: (entry) =>
+-              heldKeyUse(entry, named, user)['use'] == 'open',
+-        );
++        final outcome = await _keepKey(txn, dekId, raw, source, team);
+         if (outcome == 'kept' || outcome == 'conflict') added++;
+       }
+     });
+     return added;
+   }
+ 
++  /// Keeps [raw], opened by way of [source], under the record [team] has of
++  /// it ([keepKey]).
++  Future<String> _keepKey(
++    DatabaseExecutor txn,
++    String dekId,
++    Uint8List raw,
++    String source,
++    TeamState? team,
++  ) {
++    final user = _userId!;
++    // Only a trusted log's record: under an untrusted log no key it names is
++    // opened (the key rows it names are skipped, the envelopes need the
++    // pinned genesis, which the core's trust rule takes as trust
++    // (core/src/trust.rs log_trusted), and the archive and import paths need
++    // a trusted log), so the record is null there.
++    final record = _namedRecord(team, dekId);
++    // Review C5a: an own key (its KEK opened it) is bound only to a record of
++    // this account.
++    final binding =
++        record != null &&
++            (source == 'kek' || source == 'created') &&
++            record.author != user
++        ? null
++        : record;
++    final named = record == null
++        ? null
++        : {
++            'genesis': record.genesis,
++            'folder': record.folder,
++            'author': record.author,
++            'may_use': true,
++          };
++    return keepKey(
++      txn,
++      crypto: _crypto,
++      kek: _kek!,
++      kekId: keyStoreKekId(_kekDekId!, _kek!),
++      dekId: dekId,
++      raw: raw,
++      source: source,
++      binding: binding,
++      matchesLog: (entry) => heldKeyUse(entry, named, user)['use'] == 'open',
++    );
++  }
++
++  /// The key a text typed here is sealed under is kept in the transaction
++  /// that stores the text ([DatabaseService.keepKeyOfText]). Whatever a pull
++  /// brings later (another key for the folder, a right taken away, a full
++  /// resync), the text opens on this phone.
++  Future<void> _keepKeyOfText(
++    DatabaseExecutor txn,
++    String objectType,
++    Uint8List payload,
++  ) async {
++    final dekId = _sealedUnder(objectType, payload);
++    final raw = _deks[dekId];
++    final source = _openedBy[dekId];
++    // The store gave it (kept already), or the vault was locked meanwhile:
++    // the next unlock keeps it ([_keepKeysOfUnsent]).
++    if (dekId == null || raw == null || source == null) return;
++    await _keepKey(txn, dekId, raw, source, teamLog?.team);
++  }
++
++  /// A key made here, usable from now on.
++  void _holdNewKey(String dekId, Uint8List dek) {
++    _deks[dekId] = dek;
++    _openedBy[dekId] = 'created';
++  }
++
++  /// Before the rule of [_keepKeyOfText] the keys of unsent text lay in
++  /// [unsentKeysSetting], or nowhere but in this account's own key row. They
++  /// go among the kept keys here, in one transaction; the setting goes only
++  /// when every key in it is there, else it stays and the next load tries
++  /// again. So it does while the log is refused or not trusted yet: a key
++  /// kept without the record the log has of it would not open again as the
++  /// folder's key.
++  Future<void> _keepKeysOfUnsent(_KeyLoad load) async {
++    final log = teamLog;
++    if (load.refused || (log != null && !load.trusted)) return;
++    final db = await _db.database;
++    final kept = await keptIds(db);
++    final keys = <(String, Uint8List?, String)>[];
++    for (final row in await _db.getDirtyObjects()) {
++      final dekId = _sealedUnder(
++        row['object_type'] as String,
++        row['payload'] as Uint8List,
++      );
++      if (dekId == null || !kept.add(dekId)) continue;
++      final held = _deks[dekId];
++      keys.add(
++        held != null
++            ? (dekId, Uint8List.fromList(held), _openedBy[dekId]!)
++            : (dekId, await _ownWrappedDek(dekId), 'kek'),
++      );
++    }
++    final left = await _db.getSetting(unsentKeysSetting);
++    if (left != null) {
++      for (final MapEntry(key: dekId, value: wrapped)
++          in (jsonDecode(left) as Map<String, dynamic>).entries) {
++        keys.add((
++          dekId,
++          // Null: under a KEK before a password change this phone missed.
++          _crypto.unwrapDEKOrNull('$wrapped', _kek!, dekId),
++          'import',
++        ));
++      }
++    }
++    if (keys.isEmpty && left == null) return;
++    try {
++      await db.transaction((txn) async {
++        var all = true;
++        for (final (dekId, raw, source) in keys) {
++          final outcome = raw == null
++              ? 'skipped'
++              : await _keepKey(txn, dekId, raw, source, log?.team);
++          if (source == 'import' && outcome == 'skipped') all = false;
++        }
++        if (all) {
++          await txn.delete(
++            'settings',
++            where: 'key = ?',
++            whereArgs: [unsentKeysSetting],
++          );
++        }
++      });
++    } on DatabaseException catch (e) {
++      // A full disk keeps nobody out of his vault (INV-7); nothing moved.
++      debugPrint('Keys of unsent text not kept yet: ${e.runtimeType}');
++    } finally {
++      for (final (_, raw, _) in keys) {
++        if (raw != null) _crypto.zeroize(raw);
++      }
++    }
++  }
++
++  /// Every key this phone kept as [dekId], whatever the log says of it today,
++  /// and one still in [unsentKeysSetting]: only to read this phone's own
++  /// unsent text and the copy it was made on. What leaves the phone is sealed
++  /// with a key of [_deks].
++  Future<List<Uint8List>> _keptKeys(String dekId) async {
++    if (_kek == null) return const [];
++    final left = await _db.getSetting(unsentKeysSetting);
++    final wrapped = left == null ? null : (jsonDecode(left) as Map)[dekId];
++    return [
++      for (final row in await keptRows(await _db.database, dekId))
++        ?openKept(_crypto, _kek!, row),
++      if (wrapped is String) ?_crypto.unwrapDEKOrNull(wrapped, _kek!, dekId),
++    ];
++  }
++
+   /// Review f474fc4 R18-M2: an organisation an older server made has members
+   /// and no team log. The phone keeps the folders other accounts shared with
+   /// this one out of view (S6.4: their writes count only through the log),
+@@ -1755,7 +1838,7 @@ class VaultService {
+       ),
+       queued: true,
+     );
+-    _deks[dekId] = dek;
++    if (dekId != named) _holdNewKey(dekId, dek);
+     _folderDekIds[folderId] = dekId;
+   }
+ 
+@@ -1802,7 +1885,7 @@ class VaultService {
+       queued: true,
+     );
+ 
+-    _deks[personalDekId] = personalDekBytes;
++    _holdNewKey(personalDekId, personalDekBytes);
+ 
+     // 2. Create the personal folder node, encrypted with the personal DEK
+     final id = _generateId();
+@@ -1975,6 +2058,16 @@ class VaultService {
      // [rebaseOn]: keep a conflicting local change on top of the server's.
      final newVersion = (rebaseOn?.version ?? existing.version) + 1;
  
@@ -19,7 +431,7 @@ index f283550..cddb408 100644
      final dekId = _writeDekId(
        existing.parentRef,
        existingDekId: existing.dekId,
-@@ -1982,16 +1992,21 @@ class VaultService {
+@@ -1982,16 +2075,21 @@ class VaultService {
      );
      final dek = _deks[dekId]!;
  
@@ -51,7 +463,7 @@ index f283550..cddb408 100644
  
      final payload = _crypto.encryptEntryPayload(
        metaJson,
-@@ -2021,7 +2036,6 @@ class VaultService {
+@@ -2021,7 +2119,6 @@ class VaultService {
        signingSecretKey: _signingSecretKey!,
      );
  
@@ -59,7 +471,7 @@ index f283550..cddb408 100644
      try {
        await _db.upsertObject(
          id: entryId,
-@@ -2032,14 +2046,14 @@ class VaultService {
+@@ -2032,14 +2129,14 @@ class VaultService {
          version: newVersion,
          // Keep the last server-confirmed sequence: a local edit is not a new
          // never-synced object (see SyncService._computeStateHash).
@@ -77,7 +489,7 @@ index f283550..cddb408 100644
          replacesVersion: rebaseOn == null ? existing.version : null,
        );
      } on StaleRowException catch (e) {
-@@ -2068,6 +2082,55 @@ class VaultService {
+@@ -2068,6 +2165,55 @@ class VaultService {
      return updated;
    });
  
@@ -133,6 +545,368 @@ index f283550..cddb408 100644
    /// R13 small-ends 2: this phone's change of [objectId], deleted on another
    /// device, goes on the tombstone the server collected ([over]), whose copy
    /// no pull brings. An edit brings the item back.
+@@ -2474,37 +2620,28 @@ class VaultService {
+     // A team key the verified log lets this account hold is held again (the
+     // restored server lost its envelope, a full resync put the log's record
+     // back): the item is written under the folder's current key, which the
+-    // file alone still has. It is kept until no unsent row needs it.
++    // file alone still has. It goes among the kept keys.
+     final team = teamLog?.team;
+-    final adopted = <String, String>{};
+     // R12-N7: a file saved before a password change is sealed under a
+     // former KEK; what it opens is kept under the current one.
+     final former = await _formerKeks();
+     try {
+       for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
+         if (readDeks.containsKey(dekId)) continue;
+-        var current = wrapped;
+         var dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
+         for (final kek in former) {
+-          if (dek != null) break;
+-          dek = _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
+-          if (dek != null) {
+-            current = base64Encode(
+-              _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!),
+-            );
+-          }
++          dek ??= _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
+         }
+         if (dek == null) continue; // another account's file
+         readDeks[dekId] = dek;
+         if (team != null &&
+             teamLogRefusal == null &&
+             TeamLog.mayHoldKey(team, _userId!, dekId)) {
+-          _deks[dekId] = readDeks[dekId]!;
+-          _keptOnly.add(dekId);
+-          adopted[dekId] = current;
++          _deks[dekId] = dek;
++          _openedBy[dekId] = 'import';
++          await _keepKey(await _db.database, dekId, dek, 'import', team);
+         }
+       }
+-      if (adopted.isNotEmpty) await _keepAdoptedKeys(adopted);
+       for (final object in objects) {
+         if (object['object_type'] != 'dek' ||
+             readDeks.containsKey(object['id'])) {
+@@ -2531,7 +2668,7 @@ class VaultService {
+       }
+     }
+     // A key the resync no longer holds (a retired one the server lost),
+-    // kept for the unsent rows by keepKeysOfUnsent.
++    // kept with the text.
+     for (final object in objects) {
+       final type = object['object_type'];
+       if ((type != 'node' && type != 'entry') || object['is_deleted'] == 1) {
+@@ -3021,7 +3158,7 @@ class VaultService {
+           ),
+           queued: true,
+         );
+-        _deks[ownKeyId] = ownKey;
++        _holdNewKey(ownKeyId, ownKey);
+       };
+     } else {
+       dekId = _writeDekId(parentRef);
+@@ -3406,7 +3543,7 @@ class VaultService {
+       queued: true,
+     );
+ 
+-    _deks[dekId] = dekBytes;
++    _holdNewKey(dekId, dekBytes);
+     _rootDekId = dekId;
+   }
+ 
+@@ -3482,9 +3619,10 @@ class VaultService {
+     }
+   }
+ 
+-  /// Keys kept for unsent rows ([keepKeysOfUnsent]); a KEK move re-wraps them.
++  /// Where versions before package 3.2 kept the keys of unsent text; the
++  /// first load moves them among the kept keys ([_keepKeysOfUnsent]). While
++  /// it is there a KEK move re-wraps it.
+   static const unsentKeysSetting = 'unsent_team_keys';
+-  static const _unsentKeysSetting = unsentKeysSetting;
+ 
+   /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
+   /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
+@@ -3553,81 +3691,9 @@ class VaultService {
+     return keys;
+   });
+ 
+-  /// Review c78fd19 (medium): a member holds a team folder's key only through
+-  /// the admin's access envelope, never under its own KEK (the admin's case),
+-  /// and the pull that brings a re-key drops that envelope. Its unsent rows
+-  /// under the replaced key could then not be sealed again and stayed on the
+-  /// phone for good. So each key sealing an unsent row that this account does
+-  /// not wrap itself is kept here, under the KEK, until no unsent row needs it.
+-  ///
+-  /// Manual stateful-phone 46855934415 (R19): [evenOwn] before a full resync.
+-  /// The resync takes the server's key rows; a key of this account a
+-  /// handover re-key retired and the restored server lost went with them,
+-  /// and the unsent folder sealed with it could not be put back (the export
+-  /// had no key to read it): lost on every device.
+-  Future<void> keepKeysOfUnsent({bool evenOwn = false}) =>
+-      whileKekFixed(() async {
+-        if (!isUnlocked || _kekDekId == null) return;
+-        final needed = <String>{};
+-        for (final row in await _db.getDirtyObjects()) {
+-          final type = row['object_type'] as String;
+-          if (type != 'node' && type != 'entry') continue;
+-          final payload = row['payload'] as Uint8List;
+-          if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
+-            needed.add(_crypto.entryPayloadDekId(payload));
+-          } else if (type == 'node' && _crypto.isEncryptedEnvelope(payload)) {
+-            needed.add(_crypto.envelopeDekId(payload));
+-          }
+-        }
+-        final raw = await _db.getSetting(_unsentKeysSetting);
+-        final kept = raw == null
+-            ? <String, dynamic>{}
+-            : jsonDecode(raw) as Map<String, dynamic>;
+-        final before = jsonEncode(kept);
+-        kept.removeWhere(
+-          (dekId, _) => !needed.contains(dekId) && !_keptOnly.contains(dekId),
+-        );
+-        for (final dekId in needed) {
+-          final key = _deks[dekId];
+-          if (key == null || kept.containsKey(dekId)) continue;
+-          // The key row of the folder is its admin's: this account's KEK opens
+-          // it only when this account is that admin.
+-          final own = evenOwn ? null : await _ownWrappedDek(dekId);
+-          if (own != null) {
+-            _crypto.zeroize(own);
+-            continue;
+-          }
+-          kept[dekId] = base64Encode(
+-            _crypto.wrapDEK(key, dekId, _kek!, _kekDekId!),
+-          );
+-        }
+-        final after = jsonEncode(kept);
+-        if (after != before) await _db.setSetting(_unsentKeysSetting, after);
+-      });
+-
+-  /// R11-P0-3: team keys an imported file brought back ([adopted], dek id ->
+-  /// wrap under the current KEK), kept like [keepKeysOfUnsent]'s until no
+-  /// unsent row needs them.
+-  Future<void> _keepAdoptedKeys(Map<String, String> adopted) async {
+-    final raw = await _db.getSetting(_unsentKeysSetting);
+-    final kept = raw == null
+-        ? <String, dynamic>{}
+-        : jsonDecode(raw) as Map<String, dynamic>;
+-    kept.addAll(adopted);
+-    await _db.setSetting(_unsentKeysSetting, jsonEncode(kept));
+-  }
+-
+-  /// [dekId] kept by [keepKeysOfUnsent], or null (a KEK changed since).
+-  Future<Uint8List?> _keptUnsentDek(String dekId) async {
+-    final raw = await _db.getSetting(_unsentKeysSetting);
+-    final wrapped = raw == null ? null : (jsonDecode(raw) as Map)[dekId];
+-    if (wrapped is! String || _kek == null) return null;
+-    try {
+-      return _crypto.unwrapDEK(base64Decode(wrapped), _kek!, dekId);
+-    } catch (_) {
+-      return null;
+-    }
+-  }
++  /// The first of [_keptKeys].
++  Future<Uint8List?> _keptUnsentDek(String dekId) async =>
++      (await _keptKeys(dekId)).firstOrNull;
+ 
+   /// [dekId] opened from an access envelope addressed to this account, while
+   /// the phone still holds it (the log moved on before the objects were
+@@ -4181,7 +4247,7 @@ class VaultService {
+       queued: true,
+     );
+ 
+-    _deks[dekId] = dekBytes;
++    _holdNewKey(dekId, dekBytes);
+   }
+ 
+   /// Create the root node (top-level folder that contains all other folders).
+diff --git a/mobile/test/key_store_test.dart b/mobile/test/key_store_test.dart
+index 9558e7e..9ac129f 100644
+--- a/mobile/test/key_store_test.dart
++++ b/mobile/test/key_store_test.dart
+@@ -266,6 +266,41 @@ void main() {
+     );
+   });
+ 
++  test('the key of a text typed here is kept with the text, or neither is '
++      'stored', () async {
++    final db = await freshDb();
++    final vault = VaultService();
++    await vault.createVault('correct horse battery');
++    final own = await vault.createPersonalFolder(name: 'own');
++    final item = await vault.createEntry(
++      parentRef: own.id,
++      name: 'typed',
++      fields: const [],
++    );
++    await vault.reloadData();
++    expect(await keptIds(db), {
++      vault.nodes[vault.rootNodeId]!.dekId,
++      own.dekId,
++    });
++    final [row] = await keptRows(db, item.dekId!);
++    expect(openKept(crypto, vault.currentKek!, row), isNotNull);
++
++    await db.execute(
++      'CREATE TRIGGER killed BEFORE INSERT ON key_store '
++      "BEGIN SELECT RAISE(ABORT, 'killed'); END",
++    );
++    final before = await db.query('vault_objects', columns: ['id']);
++    await expectLater(
++      vault.createPersonalFolder(name: 'other'),
++      throwsA(isA<DatabaseException>()),
++    );
++    final made = [
++      for (final row in await db.query('vault_objects'))
++        if (!before.any((b) => b['id'] == row['id'])) row['object_type'],
++    ];
++    expect(made, ['dek'], reason: 'no folder without its key');
++  });
++
+   test('a full resync keeps the keys the mirror opened; the vault reads '
+       'through them', () async {
+     await freshDb();
+@@ -277,7 +312,8 @@ void main() {
+       name: 'kept',
+       fields: const [EntryField(key: 'password', value: 'k1', sensitive: true)],
+     );
+-    expect(await vault.keepAllOpenable(), greaterThanOrEqualTo(2));
++    // A key made and not used yet (the vault's audit key): kept here.
++    expect(await vault.keepAllOpenable(), greaterThanOrEqualTo(1));
+     expect(await vault.keepAllOpenable(), 0, reason: 'nothing kept twice');
+ 
+     // The server's state, without the key rows (it lost them): the mirror
+diff --git a/mobile/test/phone_b896ea5_test.dart b/mobile/test/phone_b896ea5_test.dart
+new file mode 100644
+index 0000000..72e9289
+--- /dev/null
++++ b/mobile/test/phone_b896ea5_test.dart
+@@ -0,0 +1,123 @@
++// Package 3.2: a phone of b896ea5 (tests/fixtures/phone_b896ea5, made by that
++// version's own code) opens with this one. tests/test_phone_of_b896ea5.py
++// sets it up and runs this file with SEZAM_X3_* set; without them the tests
++// are skipped.
++
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:http/http.dart' as http;
++import 'package:sezam_mobile/services/auth_service.dart';
++import 'package:sezam_mobile/services/database_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++
++import 'support/key_store_rows.dart';
++import 'support/real_server_phone.dart';
++
++const setting = 'unsent_team_keys';
++
++void main() {
++  final dir = env['SEZAM_X3_DIR'];
++
++  /// The old phone's app folder, Keychain and preferences.
++  Future<Map<String, dynamic>> oldPhone() async {
++    await setUpPhone('$dir/app');
++    final old =
++        jsonDecode(File('$dir/phone.json').readAsStringSync())
++            as Map<String, dynamic>;
++    for (final e in (old['keychain'] as Map).entries) {
++      await const FlutterSecureStorage().write(
++        key: e.key as String,
++        value: e.value as String,
++      );
++    }
++    SharedPreferences.setMockInitialValues(
++      (old['preferences'] as Map).cast<String, Object>(),
++    );
++    Directory('$dir/app/vault').createSync(recursive: true);
++    File('$dir/phone.db').copySync('$dir/app/vault/sezam_vault.db');
++    return jsonDecode(File('$dir/config.json').readAsStringSync())
++        as Map<String, dynamic>;
++  }
++
++  test(
++    'the keys of unsent text go among the kept keys, whole or not at all',
++    () async {
++      final cfg = await oldPhone();
++      await http.runWithClient(() async {
++        final auth = AuthService();
++        final vault = VaultService();
++        final db = DatabaseService();
++        initPhoneCrypto();
++        await vault.init();
++        final file = await db.database;
++        final keys = (cfg['old_keys'] as Map).values.toSet();
++
++        /// The kept keys, each opened, that lay in the setting before.
++        Future<Set<Object?>> kept() async => {
++          for (final row in await file.query('key_store'))
++            if (keys.contains(row['id']) &&
++                openKeptRow(row, vault.currentKek!) != null)
++              row['id'],
++        };
++        Future<void> unlock() async {
++          final r = await auth.unlockOffline(
++            password: cfg['password'] as String,
++          );
++          expect(r.success, isTrue, reason: r.error);
++        }
++
++        Future<void> everyTextOpens() async {
++          await vault.reloadData();
++          final shown = passwords(vault);
++          for (final name in cfg['typed'] as List) {
++            expect(shown[name], '$name typed');
++          }
++        }
++
++        // The team log's copy is damaged: it says of no key whose it is, so
++        // none is moved yet.
++        const log = 'team_log_records';
++        final records = (await db.getSetting(log))!;
++        await db.setSetting(log, '[]');
++        await unlock();
++        expect(vault.teamLogRefusal, isNotNull);
++        expect(await db.getSetting(setting), isNotNull);
++        expect(await kept(), isEmpty);
++        await auth.lock();
++        await db.setSetting(log, records);
++
++        // The app dies while the setting is taken away: nothing has moved.
++        await file.execute(
++          'CREATE TRIGGER killed BEFORE DELETE ON settings '
++          "WHEN OLD.key = '$setting' BEGIN SELECT RAISE(ABORT, 'killed'); END",
++        );
++        await unlock();
++        expect(await db.getSetting(setting), isNotNull);
++        expect(await kept(), isEmpty);
++        await everyTextOpens();
++
++        await auth.lock();
++        await file.execute('DROP TRIGGER killed');
++        await unlock();
++        expect(await kept(), keys);
++        expect(await db.getSetting(setting), isNull);
++        await everyTextOpens();
++
++        // One key in it does not open (a password change this phone missed):
++        // the setting stays for the next time, the others are kept.
++        await db.setSetting(setting, jsonEncode({cfg['bob']: 'AAAA'}));
++        await auth.lock();
++        await unlock();
++        expect(await db.getSetting(setting), isNotNull);
++        await auth.lock();
++      }, Net.new);
++    },
++    skip: dir == null ? 'run by tests/test_phone_of_b896ea5.py' : false,
++    timeout: const Timeout(Duration(minutes: 5)),
++  );
++}
 diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
 index 7d642cb..54409af 100644
 --- a/mobile/test/phone_device_test.dart
@@ -188,10 +962,73 @@ index 5a4cf99..6a4e1ba 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..f682037 100644
+index de6b2e4..06ba847 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -14156,6 +14156,21 @@ MUTANTS += (
+@@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
+ DPT = "tests/test_decide_pulled_vectors.py::"
+ OTT = "tests/test_own_unsent_text_opens.py::"
+ KCD = "tests/test_phone_password_change.py::"
++OLD_PHONE_KEYS = "tests/test_phone_of_b896ea5.py::test_the_keys_of_unsent_text_go_among_the_kept_keys"
+ KCDS = "mobile/lib/services/sync_service.dart"
+ KCDA = "mobile/lib/services/auth_service.dart"
+ KCDK = "mobile/lib/services/key_rotation.dart"
+@@ -573,7 +574,7 @@ MUTANTS = (
+     ),
+     Mutant(
+         "KX3", "revert", "mobile/lib/services/vault_service.dart",
+-        "      await _openKeptKeys(team, contested, load);\n",
++        "          await _keepKey(await _db.database, dekId, dek, 'import', team);\n",
+         "",
+         ("tests/test_r11_phone_export_keys.py",),
+         "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
+@@ -839,13 +840,6 @@ MUTANTS = (
+         (f"{UNSENT_DELETE}::test_an_unsent_delete_gives_the_removed_member_nothing[stays]",),
+         "leak: \"keep my changes\" sends the phone's delete, with the unsent edit in it, under the key a removed member holds",
+     ),
+-    Mutant(
+-        "UD2", "revert", "mobile/lib/services/vault_service.dart",
+-        "          if (type != 'node' && type != 'entry') continue;\n          final payload",
+-        "          if (type != 'node' && type != 'entry' || row['is_deleted'] == 1) continue;\n          final payload",
+-        (f"{UNSENT_DELETE}::test_nor_does_a_members_phone",),
+-        "leak: the same on a member's phone, which no longer opens the key of its unsent delete after the pull",
+-    ),
+     Mutant(
+         "UD3", "revert", "mobile/lib/services/vault_service.dart",
+         "      final newest = deleted && to['send'] == 'wait'\n",
+@@ -1098,8 +1092,8 @@ MUTANTS = (
+     ),
+     Mutant(
+         "N7c", "revert", "mobile/lib/services/vault_service.dart",
+-        "        for (final kek in former) {\n          if (dek != null) break;\n",
+-        "        for (final kek in const <Uint8List>[]) {\n          if (dek != null) break;\n",
++        "        for (final kek in former) {\n          dek ??=",
++        "        for (final kek in const <Uint8List>[]) {\n          dek ??=",
+         ("tests/test_r11_phone_export_keys.py",),
+         "R12-N7: the phone's import does not try the KEKs before a password change",
+     ),
+@@ -4678,13 +4672,13 @@ MUTANTS = (
+     ),
+     Mutant(
+         "KP13", "open", "mobile/lib/services/vault_service.dart",
+-        "        final binding =\n"
+-        "            record != null &&\n"
+-        "                (source == 'kek' || source == 'created') &&\n"
+-        "                record.author != user\n"
+-        "            ? null\n"
+-        "            : record;\n",
+-        "        final binding = record;\n",
++        "    final binding =\n"
++        "        record != null &&\n"
++        "            (source == 'kek' || source == 'created') &&\n"
++        "            record.author != user\n"
++        "        ? null\n"
++        "        : record;\n",
++        "    final binding = record;\n",
+         (PHONE_KEY_STORE_GUARDS,),
+         "Review C5a: an own-KEK copy of another author's key is kept under that author's record and opens as theirs",
+     ),
+@@ -14156,6 +14150,57 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -210,9 +1047,2725 @@ index de6b2e4..f682037 100644
 +        (UKT + "test_an_edit_on_the_phone_keeps_what_the_desktop_wrote",),
 +        "an edit on the phone forgets that a field is a TOTP seed",
 +    ),
++    # Package 3.2, part C1: the key of unsent text is kept with it on the phone.
++    Mutant(
++        "KT1", "revert", "mobile/lib/services/database_service.dart",
++        "      if (queued) await keepKeyOfText?.call(txn, objectType, payload);\n",
++        "",
++        (PHONE_KEY_STORE_RULES,),
++        "a text typed on the phone is stored without its key: a pull that takes the key leaves it shut for good",
++    ),
++    Mutant(
++        "KT2", "open", "mobile/lib/services/vault_service.dart",
++        "          if (source == 'import' && outcome == 'skipped') all = false;\n",
++        "",
++        (OLD_PHONE_KEYS,),
++        "'unsent_team_keys' goes although one key in it could not be opened and kept",
++    ),
++    Mutant(
++        "KT3", "revert", "mobile/lib/services/vault_service.dart",
++        "    await _keepKeysOfUnsent(load);\n",
++        "",
++        (OLD_PHONE_KEYS,),
++        "the keys an older version left in 'unsent_team_keys' never reach the kept keys",
++    ),
++    Mutant(
++        "KT4", "revert", "mobile/lib/services/vault_service.dart",
++        "      if (wrapped is String) ?_crypto.unwrapDEKOrNull(wrapped, _kek!, dekId),\n",
++        "",
++        (OLD_PHONE_KEYS,),
++        "while 'unsent_team_keys' cannot be moved yet, the text sealed under a key in it does not open",
++    ),
++    Mutant(
++        "KT5", "open", "mobile/lib/services/vault_service.dart",
++        "    if (load.refused || (log != null && !load.trusted)) return;\n",
++        "",
++        (OLD_PHONE_KEYS,),
++        "a key moved while the team log is refused is kept without its record: it never again opens as the folder's key",
++    ),
      # Package 3.2, part 0: what a pulled copy does to an unsent change (tests/vectors/decide_pulled.json).
      Mutant(
          "DP1", "revert", "core/src/pull.rs",
+diff --git a/tests/fixtures/make_phone_b896ea5.py b/tests/fixtures/make_phone_b896ea5.py
+new file mode 100644
+index 0000000..f3fdedf
+--- /dev/null
++++ b/tests/fixtures/make_phone_b896ea5.py
+@@ -0,0 +1,214 @@
++"""Make tests/fixtures/phone_b896ea5/ with the code of b896ea5 (the last one before package 3.2).
++
++Not a test: run it from a checkout of b896ea5, so the phone's database, its
++Keychain and the server's rows are written by that version's own code:
++
++    git worktree add ../sz-old b896ea5
++    cd ../sz-old
++    PYTHONPATH=$PWD/src:$PWD python <this repo>/tests/fixtures/make_phone_b896ea5.py <this repo>/tests/fixtures/phone_b896ea5
++
++Bob's phone holds unsent work in the team folders Ops and Dev and in a folder
++of his own:
++* Ops: a new item, an item changed, an item deleted, and an item changed again
++  after the answer to its first push was lost. Then the admin removed Carol
++  (Ops got another key), the phone pulled and was killed before it sealed the
++  work again. The old key lies only in the setting 'unsent_team_keys': the key
++  store is gone, as on a phone that is still at database version 10.
++* Dev: a new item and an item changed. The admin removed Dana (Dev got another
++  key) after the phone's last pull.
++* Bob's own folder with an item in it, never sent.
++A phone cannot move an item, so none is moved.
++
++phone.db: the phone's database; phone.json: its Keychain and settings;
++server.json: the server's rows (bytes as {"b64": ...}); admin.db: the admin's
++desktop, to read what arrives; about.json: ids, passwords and what was typed.
++The keys and passwords were made for this file and are used nowhere else.
++"""
++
++from __future__ import annotations
++
++import base64
++import json
++import shutil
++import sqlite3
++import sys
++from pathlib import Path
++
++import pytest
++
++from sezam import cli
++from sezam.crypto.envelope_crypto import compute_fingerprint
++from sezam.vault import revocation
++from tests.test_cross_client_password_change import _phone
++from tests.test_integration_client_server import PASSWORD, _client, _vault, server
++from tests.test_team_log_desktop import _found_with_bob, team
++from tests.test_team_log_desktop_changes import _member
++
++PHONE = r"""
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:http/http.dart' as http;
++import 'package:sezam_mobile/models/vault_models.dart';
++import 'package:sezam_mobile/services/auth_service.dart';
++import 'package:sezam_mobile/services/database_service.dart';
++import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++
++import 'support/real_server_phone.dart';
++
++void main() {
++  test('unsent work of an old phone', () async {
++    final dir = env['SEZAM_X3_DIR']!;
++    final cfg = jsonDecode(File('$dir/config.json').readAsStringSync()) as Map<String, dynamic>;
++    await setUpPhone('$dir/app');
++    final net = Net();
++    await http.runWithClient(() async {
++      final auth = AuthService();
++      final sync = SyncService();
++      final vault = VaultService();
++      initPhoneCrypto();
++      await vault.init();
++      final c = await auth.connectToServer(
++        serverUrl: env['SEZAM_X3_SERVER']!,
++        password: cfg['password'] as String,
++        username: 'bob',
++      );
++      expect(c.outcome, ConnectOutcome.connected, reason: c.message);
++      await net.settle();
++      await vault.confirmTeamFounder(await vault.reviewTeamFounder(), cfg['fingerprint'] as String);
++      await sync.sync();
++      await vault.reloadData();
++
++      List<EntryField> typed(String value) => [EntryField(key: 'password', value: value, sensitive: true)];
++      final made = {...(cfg['ids'] as Map).cast<String, String>()};
++      String id(String name) => made[name]!;
++      Future<void> create(String name, String parent, [String value = 'typed']) async => made[name] =
++          (await vault.createEntry(parentRef: parent, name: name, fields: typed('$name $value'))).id;
++      for (final name in const ['ops-lost', 'ops-changed', 'ops-deleted', 'dev-changed']) {
++        await create(name, id(name.startsWith('ops') ? 'Ops' : 'Dev'), 'before');
++      }
++      expect((await sync.sync()).push.errors, isEmpty);
++      await vault.reloadData();
++
++      await vault.updateEntry(entryId: id('ops-lost'), fields: typed('ops-lost typed first'));
++      net.dropResponsePath = '/api/sync';
++      await expectLater(sync.push(), throwsA(anything));
++      await vault.updateEntry(entryId: id('ops-lost'), fields: typed('ops-lost typed'));
++      await create('ops-new', id('Ops'));
++      await vault.updateEntry(entryId: id('ops-changed'), fields: typed('ops-changed typed'));
++      await vault.deleteEntry(id('ops-deleted'));
++      await create('dev-new', id('Dev'));
++      await vault.updateEntry(entryId: id('dev-changed'), fields: typed('dev-changed typed'));
++      final own = await vault.createPersonalFolder(name: 'Bob only');
++      made['Bob only'] = own.id;
++      await create('own-new', own.id);
++
++      await handshake(dir, 'rekeyed');
++      await sync.pull();
++      // Killed here: no reload, no push.
++      final prefs = await SharedPreferences.getInstance();
++      File('$dir/phone.json').writeAsStringSync(jsonEncode({
++        'keychain': await const FlutterSecureStorage().readAll(),
++        'preferences': {for (final key in prefs.getKeys()) key: prefs.get(key)},
++      }));
++      File('$dir/made.json').writeAsStringSync(jsonEncode(made));
++      final kept = await DatabaseService().getSetting('unsent_team_keys');
++      expect((jsonDecode(kept!) as Map).keys, unorderedEquals(cfg['keys'] as List));
++      await DatabaseService().close();
++      final file = await databaseFactory.openDatabase(await DatabaseService.vaultDbPath());
++      await file.execute('DROP TABLE key_store');
++      await file.execute('DROP TABLE key_store_rewrap');
++      await file.setVersion(10);
++      await file.execute('VACUUM');
++      await file.close();
++    }, () => net);
++  }, timeout: const Timeout(Duration(minutes: 5)));
++}
++"""
++
++
++def _joined(url, client, tmp: Path, name: str) -> str:
++    invitation = client.create_invitation()
++    vault = _vault(tmp / name, name)
++    cli._server_register_and_upload(url, vault, PASSWORD, is_bootstrap=False,
++                                    invitation_token=invitation["invitation_token"],
++                                    genesis_hash=invitation.get("genesis_hash"))
++    client.approve_user(vault.db.get_meta("user_id"))
++    client.append_team_log([("member.add", _member(vault))])
++    user_id = vault.db.get_meta("user_id")
++    vault.lock()
++    return user_id
++
++
++def _copy(vault, out: Path) -> None:
++    vault.lock()
++    with sqlite3.connect(vault.path / "sezam.db") as source, sqlite3.connect(out) as target:
++        source.backup(target)
++    with sqlite3.connect(out) as target:
++        target.execute("PRAGMA journal_mode = DELETE")
++        target.execute("VACUUM")
++
++
++def main(out: Path) -> None:
++    from sezam import teamlog
++
++    tmp = Path("/tmp/sz-old-phone")
++    shutil.rmtree(tmp, ignore_errors=True)
++    tmp.mkdir(parents=True)
++    out.mkdir(parents=True, exist_ok=True)
++    patch = pytest.MonkeyPatch()
++    running = server.__wrapped__(tmp)
++    url, db = next(running)
++    people = team.__wrapped__((url, db), tmp, patch)
++    _, admin, client, bob, _ = next(people)
++    _found_with_bob(client, bob)
++    bob_id = bob.db.get_meta("user_id")
++    ids = {"Ops": admin.db.fetchone("SELECT id FROM nodes WHERE dek_id IS NOT NULL AND is_deleted = 0 "
++                                    "AND id IN (SELECT node_id FROM deks)")["id"], "Dev": admin.create_node("Dev")}
++    assert client.push()["conflicts"] == []
++    carol, dana = (_joined(url, client, tmp, name) for name in ("carol", "dana"))
++    for member, folder in ((carol, "Ops"), (dana, "Dev")):
++        revocation.grant_member(admin, client, bob_id, ids[folder], "write")
++        revocation.grant_member(admin, client, member, ids[folder], "read")
++    bob.lock()
++    keys = {name: teamlog.current_key(client.team_state(), ids[name]) for name in ("Ops", "Dev")}
++
++    def removed(member, folder):
++        def run():
++            client.pull()
++            revocation.revoke_member(admin, client, member)
++            assert teamlog.current_key(client.team_state(), ids[folder]) != keys[folder]
++        return run
++
++    test = Path("mobile/test/make_phone_b896ea5_test.dart")
++    test.write_text(PHONE, encoding="utf-8")
++    try:
++        _phone(url, tmp, {
++            "password": PASSWORD, "ids": ids, "keys": list(keys.values()),
++            "fingerprint": compute_fingerprint(admin.keypair.signing_pk, admin.keypair.encryption_pk),
++        }, {"rekeyed": removed(carol, "Ops")}, "test/make_phone_b896ea5_test.dart")
++    finally:
++        test.unlink()
++    removed(dana, "Dev")()
++    client.pull()
++
++    work = tmp / "phone"
++    shutil.copyfile(work / "app" / "vault" / "sezam_vault.db", out / "phone.db")
++    shutil.copyfile(work / "phone.json", out / "phone.json")
++    _copy(admin, out / "admin.db")
++    (out / "server.json").write_text(json.dumps(
++        db._storage, default=lambda v: {"b64": base64.b64encode(bytes(v)).decode()}, indent=0), encoding="utf-8")
++    ids.update(json.loads((work / "made.json").read_text()))
++    (out / "about.json").write_text(json.dumps({
++        "password": PASSWORD, "bob": bob_id, "ids": ids, "old_keys": keys}, indent=1), encoding="utf-8")
++    running.close()
++    shutil.rmtree(tmp)
++
++
++if __name__ == "__main__":
++    main(Path(sys.argv[1]).resolve())
+diff --git a/tests/fixtures/phone_b896ea5/about.json b/tests/fixtures/phone_b896ea5/about.json
+new file mode 100644
+index 0000000..cfaa28d
+--- /dev/null
++++ b/tests/fixtures/phone_b896ea5/about.json
+@@ -0,0 +1,20 @@
++{
++ "password": "integration-test-pw!",
++ "bob": "01MAYNAD0ATW853V7QQ331Q9GG",
++ "ids": {
++  "Ops": "01MAYNAC6F6THEQ860N7DD5RXS",
++  "Dev": "01MAYNAD9V7642PEWA8PDRWT1X",
++  "ops-lost": "01MAYNAP536DDAXYSXJBPK8V6Z",
++  "ops-changed": "01MAYNAP60X357Q7AREPP0H71K",
++  "ops-deleted": "01MAYNAP6J8FRZ0QTVBDTZ64F0",
++  "dev-changed": "01MAYNAP7180675QSXNMT0JW5B",
++  "ops-new": "01MAYNAPP88XDFZR50NZYH6QSW",
++  "dev-new": "01MAYNAPSFT90PGJBKV4D2HQHZ",
++  "Bob only": "01MAYNAPTWHT5MC3KRT7EZFRBD",
++  "own-new": "01MAYNAPV29Q0ZWN6XNW6ZRSV3"
++ },
++ "old_keys": {
++  "Ops": "01MAYNAC6GFJJ2DVKFWZSE5WMJ",
++  "Dev": "01MAYNAD9V7642PEWA8PDRWT1Y"
++ }
++}
+\ No newline at end of file
+diff --git a/tests/fixtures/phone_b896ea5/admin.db b/tests/fixtures/phone_b896ea5/admin.db
+new file mode 100644
+index 0000000000000000000000000000000000000000..c70509ff9353a4ba07a2d88d02af72a4270a2059
+GIT binary patch
+literal 270336
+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
+z(s@?dn6tkv`QWH6%0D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
+
+literal 0
+HcmV?d00001
+
+diff --git a/tests/fixtures/phone_b896ea5/phone.db b/tests/fixtures/phone_b896ea5/phone.db
+new file mode 100644
+index 0000000000000000000000000000000000000000..115873cec4e99c817f00bca32136c692de46dad7
+GIT binary patch
+literal 106496
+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
+OfEKA460)JCi~kpF)5W9!
+
+literal 0
+HcmV?d00001
+
+diff --git a/tests/fixtures/phone_b896ea5/phone.json b/tests/fixtures/phone_b896ea5/phone.json
+new file mode 100644
+index 0000000..733732e
+--- /dev/null
++++ b/tests/fixtures/phone_b896ea5/phone.json
+@@ -0,0 +1 @@
++{"keychain":{"sezam_encrypted_keypair":"01010730314d41594e41435a5433473933414a52424d5a455a5348475142f33c3daa8ee2899e318af34c1a121b09b57122d53b32a1f9687e6aa3045a59f7268a4bffb5082f681780d1d0dfd6a22830f1231b8031b83a71d00069f00e1ecdc8225f12f4205eeb60acd3f8202fbd2d21bd6a597188a8cf36450db1cac5b0d79d98b5ae1ad5a655c8331b8fc3400f98de5312d693c232cbb6d047ffcd06adcc06084c9fc94535711fbc1bf50090ecebc1afc55e2d75ad4ab57602b1e0135c4ab5d88c630430a2","sezam_argon2_salt":"00278eae3d54c1ee665b68f05a8b16ba","sezam_argon2_time_cost":"2","sezam_argon2_memory_cost":"65536","sezam_argon2_parallelism":"1","sezam_user_object_id":"01MAYNAD0ATW853V7QQ331Q9GG","sezam_confirmed_team_genesis:01MAYNAD0ATW853V7QQ331Q9GG":"{\"user_id\":\"01MAYNAD0ATW853V7QQ331Q9GG\",\"genesis_hash\":\"0b6fe53f790f418e0c195e05e49b8eee29117bb71dc3472e7f20c721662f937e\"}"},"preferences":{"sezam_username":"bob","sezam_server_url":"http://127.0.0.1:53413","sezam_is_admin":false}}
+\ No newline at end of file
+diff --git a/tests/fixtures/phone_b896ea5/server.json b/tests/fixtures/phone_b896ea5/server.json
+new file mode 100644
+index 0000000..e511b59
+--- /dev/null
++++ b/tests/fixtures/phone_b896ea5/server.json
+@@ -0,0 +1,1119 @@
++{
++"users": [
++{
++"id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"username": "admin",
++"signing_pk": {
++"b64": "qkJoWYlGF9xiKjF3zcHT+syeaMPs/4Uy0mCaPfPHGLk="
++},
++"encryption_pk": {
++"b64": "5tSRS5kUMq/Omkiq2tNhfeHNrtUdT4nh/CTVSxrW6Wk="
++},
++"key_fingerprint": "cb4d423e7c3b745c9fceb8f713e93be2c4fb4b7abee3dc06c5bede8a23792c6e",
++"status": "active",
++"is_admin": 1,
++"created_at": 1798472806676,
++"recovery_trusted_nets": "[{\"n\": \"eeb86397cbffef6ee477713ec414ad1081722c1467d43db19f3050de3598581c\", \"d\": 2, \"t\": 1798472807148}]",
++"encrypted_keypair": {
++"b64": "AQEHMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlHUOxrRf4ZWC9pWiyLnImnhSlzA9k+euiP+jhxb6pJu6/+h15Wb79XUkd87LI1xSDmZWAQRfBgbueDCG4U7nqYHTOe10RfrEm45pkYYLZIgxsKNl1OFCtwYFwPMi6KsyXJJd4ROsvV2xFUKyo428Pf0wJDPXGfHbw3mMy+KFbDpd2p3qVW1vl04pJzJ+hxh+LYOZ8tuzJIZYJ3VItrvNPGsrlPlcAJQQp4="
++},
++"argon2_salt": {
++"b64": "RRD5MM/WAm7wREpl0rryxA=="
++},
++"auth_salt": {
++"b64": "SUHX8CWnwVBhVrfNqOCcEA=="
++},
++"verify_salt": {
++"b64": "hynINosZpm7jSNKOQCRXcf7pl4gHLssMzu2cWa9kagk="
++},
++"auth_proof_hash": "bda966bfaa2079a435ed8df678e4aa29a819186af2017ee1ef150879e95864e0",
++"argon2_params": "{\"hash_len\": 64, \"memory_cost\": 65536, \"parallelism\": 1, \"time_cost\": 2}",
++"token_epoch": 0
++},
++{
++"id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"username": "bob",
++"signing_pk": {
++"b64": "t2iZdQ1NkWQ9mFr4SFngUCt9VsSN8kjQ+VRV3X3GAW4="
++},
++"encryption_pk": {
++"b64": "gV+eUekias9fAXjPRDHn6yFPrIEVAiL/jfGfG+8iFGI="
++},
++"key_fingerprint": "720fac787391c05880b4d41c1e460b61b8fcdef6cc53e032932eaf9448b96935",
++"status": "active",
++"is_admin": 0,
++"created_at": 1798472807434,
++"recovery_trusted_nets": "[{\"n\": \"eeb86397cbffef6ee477713ec414ad1081722c1467d43db19f3050de3598581c\", \"d\": 2, \"t\": 1798472807726}]",
++"encrypted_keypair": {
++"b64": "AQEHMDFNQVlOQUNaVDNHOTNBSlJCTVpFWlNIR1FC8zw9qo7iiZ4xivNMGhIbCbVxItU7MqH5aH5qowRaWfcmikv/tQgvaBeA0dDf1qIoMPEjG4AxuDpx0ABp8A4ezcgiXxL0IF7rYKzT+CAvvS0hvWpZcYiozzZFDbHKxbDXnZi1rhrVplXIMxuPw0APmN5TEtaTwjLLttBH/80GrcwGCEyfyUU1cR+8G/UAkOzrwa/FXi11rUq1dgKx4BNcSrXYjGMEMKI="
++},
++"argon2_salt": {
++"b64": "ACeOrj1Uwe5mW2jwWosWug=="
++},
++"auth_salt": {
++"b64": "ot5z8YL+t8jTNqBfeWiN4g=="
++},
++"verify_salt": {
++"b64": "+JDqMP1WLhXgRApi5wvNeqEqr50zvTdLpnww4v5nyyo="
++},
++"auth_proof_hash": "b69fe5b38a769324156c78b3f6e1510d49a4f1f657c70c1482f299830c2e2fde",
++"argon2_params": "{\"hash_len\": 64, \"memory_cost\": 65536, \"parallelism\": 1, \"time_cost\": 2}",
++"token_epoch": 0,
++"recovery_attempts": 0,
++"recovery_attempts_hour": 0,
++"recovery_locked": 0,
++"last_recovery_attempt": 1798472815141,
++"recovery_unlock_hash": null,
++"recovery_unlock_until": null
++},
++{
++"id": "01MAYNADHWJ69FGVGH42EEBGQ7",
++"username": "carol",
++"signing_pk": {
++"b64": "f3Rn5hYqmz8Bw/WWsVAUO2QSI0+Ta4GpFIIG6q501Ac="
++},
++"encryption_pk": {
++"b64": "ySwH3SnxLixplj7bCs0fXHLaPP+xIfAsq82YGcPh8BA="
++},
++"key_fingerprint": "a6f64ef6a8854946715d74f778422c00cab0ea5183758882c05d836149ede2f7",
++"status": "revoked",
++"is_admin": 0,
++"created_at": 1798472807996,
++"recovery_trusted_nets": "[\"eeb86397cbffef6ee477713ec414ad1081722c1467d43db19f3050de3598581c\"]",
++"encrypted_keypair": {
++"b64": "AQEHMDFNQVlOQURISjRTSzhGQlFUSkNRRzZLV1ZzvSFce/eDBSpggRK3lR5zBgGGJIGRivFnzpZ45SEkbhtFXTkMYTz9fMZqU9x38MgFW5n1Yb4tqXzBmqP3MErLUvWDWEStbZTjTA9upxHX5zYtRO7Kh8u2BX4kLveJ+zTiocyQ5OAPEgm9zOmZXhphAlC/PvW0h2IpKI5dnkdsnQMTCNZcjGO7vaWpPfIQVbfgr35mMSW6YLOrBjYckUSqvRCMQJnQXwo="
++},
++"argon2_salt": {
++"b64": "MO/+AgszmNwv6kTzPx77LQ=="
++},
++"auth_salt": {
++"b64": "7+yektNSj3Fkoq6U+HjJrg=="
++},
++"verify_salt": {
++"b64": "5Ppjye5Za8XefXOdBYB2taPPnH+3WhJ+wr5U4JSyyC4="
++},
++"auth_proof_hash": "a60d00d6bfcd3ae279f3cc176c4b164431378ea1df4c26a9387083e3dfc63fab",
++"argon2_params": "{\"hash_len\": 64, \"memory_cost\": 65536, \"parallelism\": 1, \"time_cost\": 2}",
++"token_epoch": 1
++},
++{
++"id": "01MAYNAE9SGKN51XTS2A5DNTP0",
++"username": "dana",
++"signing_pk": {
++"b64": "gXkdQ8J6XVNHd1OtzzJw8Qlm/zVUtabiEwK1CjF36Fg="
++},
++"encryption_pk": {
++"b64": "30CCsq4oI4sCAZ2/bHiXzK4bWL+YZ9fCSEWOP6O9gH0="
++},
++"key_fingerprint": "2dc1d3398d09d5842a9c6940748a3615846e8a1363dc72789c5a62b822d4b3db",
++"status": "revoked",
++"is_admin": 0,
++"created_at": 1798472808761,
++"recovery_trusted_nets": "[\"eeb86397cbffef6ee477713ec414ad1081722c1467d43db19f3050de3598581c\"]",
++"encrypted_keypair": {
++"b64": "AQEHMDFNQVlOQUU5OUFTSE0ySlJBREExSzFDSlAhiBzEB0zcqQvT3C/zw4PI/KIy4KRqVm+FzciaqhC1NqO/EVQPXsAVqFdiqhOhdBDvDM3zRXOS2wmAm/pYdNYj8N5net4w8MC9ExGjedizgxah4doc2aMEF0KSC0oOiFSuOLJTOomOIhCvK5lObEUvoPaz7Op/OZVSSjwJCOGIhASY2EWRESlhwr3sunIsyyJ6FrlTCP/iANHOZF73UTqVBa/XgqoWnYg="
++},
++"argon2_salt": {
++"b64": "f0QTPk+nFlM3s7i1zGBj0w=="
++},
++"auth_salt": {
++"b64": "juURRDw0dBtrxhBB6JPuCg=="
++},
++"verify_salt": {
++"b64": "N4+5Nja+A+ZCmDFm4HM+/Kle47UNqDU4MB2i0ffBdKY="
++},
++"auth_proof_hash": "6f153ca77b09dc2cb3029dbe8455b54d6b7bccde021351ba358fc873ad431a45",
++"argon2_params": "{\"hash_len\": 64, \"memory_cost\": 65536, \"parallelism\": 1, \"time_cost\": 2}",
++"token_epoch": 1
++}
++],
++"user_key_archives": [],
++"user_key_material_archive": [],
++"vault_objects": [
++{
++"id": "01MAYNAC67R6NX7YZ0PBBXM0ZZ",
++"object_type": "node",
++"payload": {
++"b64": "AQEBMDFNQVlOQUM2NkRFSzZLV0hHNlhINkRTOE6mbuNU4mOVet8HJvgjH+oO3LJ2dTKamQaBMfCoOdz7whSX6e7sO3fzATGttlsZd4pArN2vw1nlWxgfjX80KPlpbZGTBUaPyrk/nUSg5CGdRdjfYoN3wqCQdoL5CWDgfxeTnpkmlEHTDQ5v9TPigTLPEJzk7XgCTj/DxWVg7tBq9/F3QoevEeVfz0PRRzL5Fa37638mF71Kusgsxrw/VXuXs6E55/TnhhE="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 1,
++"commit_seq": 1,
++"is_deleted": 0,
++"payload_hash": "224c1b44f8e6afa1f2b25591a366c8a3b136b911fe18d07a6f804db44df29b14",
++"client_signature": {
++"b64": "vFRrQzR48ob9guC5m2vANdtjM1s9EfzvyUimRk+TP4EWa6JxsmIiGGMnZRyyXSR8QrbzCZaVEXOv+Kuc8656AA=="
++},
++"modified_at": 1798472807160,
++"dek_scope": null
++},
++{
++"id": "01MAYNAC6F6THEQ860N7DD5RXS",
++"object_type": "node",
++"payload": {
++"b64": "AQEBMDFNQVlOQUM2NkRFSzZLV0hHNlhINkRTOE4b3WouQjFov+ryN9/jBmH8G97BUjYDPl/ZJsJKCd5+/J5f2E2ehHK1tA1pHxzobZb/smwa9ruZ+LEJpr8WAN8mBH4YW/b38mo3PWsHti9x4xWcYWYz3BXcB+htbDnl9U3hnGg/QXmS9GLj1Q7b6R6hIDc/SFEkR7Qet1fOBdI4OVQCfHGzTP+iWTwtnZKu46MQhsaSvDTqmJwUIy0QfUA4P/+UQMqzhKM="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC67R6NX7YZ0PBBXM0ZZ",
++"version": 1,
++"commit_seq": 2,
++"is_deleted": 0,
++"payload_hash": "ec262925ea3445639afce4693a85ebc461c7c094dd1338b8ed19c6086319d8dd",
++"client_signature": {
++"b64": "rrqaJXuI/40kU/+4yitT0r4hmZltoMgWMwXh+7bIDeWdsxkuB7IHrY9QNmjSPDKZuEThngOoLNv4nrZ4bRbsCQ=="
++},
++"modified_at": 1798472807160,
++"dek_scope": null
++},
++{
++"id": "01MAYNAC66DEK6KWHG6XH6DS8N",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlFgBlG3BXYS+cB9U+5LYPCw6SF7pawoOUarmnUgVBesoXS08GX2DmPGF5TH4Gjydo6bTB0faqPhwOSrNFB7+casm+KnEGlYarFAZU/wl0HEEJwF/3mBa7xoVCGJelpBRxDSJyTsRYCubQ=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 1,
++"commit_seq": 3,
++"is_deleted": 0,
++"payload_hash": "51858c295d6459b6565cf584bfce62f2da08f24f05247e24bbfab4864a9f9e82",
++"client_signature": {
++"b64": "IKk5acKpXV07Yc6ZQ3ZXyDMct401irDqk6Hanpld2lEn0UHc+9aNDAip9h5zuGlPzrvizSYVgJuZSGA1bOmMCw=="
++},
++"modified_at": 1798472807160,
++"dek_scope": "root"
++},
++{
++"id": "01MAYNAC67R6NX7YZ0PBBXM0ZY",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlFPe7N8c7e+ihmbvaFZ1ScMJmn0S1o7cXLyfeyQGy1H99YaTH9XshtnUqw8Fz+q0mxO1t/z5eNctND5kkI38ZN9LtAGAxmf/WUB0NuPUUJ6VWOQgwyq2l1rhoqN5m8NllR9RFII++B1aw=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 1,
++"commit_seq": 4,
++"is_deleted": 0,
++"payload_hash": "75c72a4b7d029c7442b7cef382605b7f516ce92e520ff7fc746853fe8e8eda5e",
++"client_signature": {
++"b64": "uQpvHQjzBuQ6Sq+yUCmUPfgqpMCSbxrdNlkunBPWrL0nyzsczsD9pi/SCH4Kcvw63G4RFRZVxogBKOj4M98MDw=="
++},
++"modified_at": 1798472807160,
++"dek_scope": "audit"
++},
++{
++"id": "01MAYNAC6GFJJ2DVKFWZSE5WMJ",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlGtpy/7SUIt48GEq7SaiEeQheyw4MKvbBbRWQ9nfgYBkkkU9BtL7DisARCBnn9RWFbU3TtPwT9l/v6MCpsWQH5J5wm73gBAqS//j4Jd++Ykml9wIPJ78p++MYEGgsvw13wIfoNeI4nCJQ=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC6F6THEQ860N7DD5RXS",
++"version": 1,
++"commit_seq": 5,
++"is_deleted": 0,
++"payload_hash": "f22348e89bf1abcc65f830d23c67f42c2324313c458a761cf43e460a06d8a260",
++"client_signature": {
++"b64": "Ed2LP+jC07pjY5R2yY9k30OcPSgSQ6hQKZR5RmKRZziCcYIJ/vwCeclNNSszkO3J0hM4dQYfcng4PcLF1ANvBg=="
++},
++"modified_at": 1798472807160,
++"dek_scope": "folder"
++},
++{
++"id": "01MAYNAC6JWQ3J30K516QB8YYJ",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJ3cml0ZSIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsazlCM29uQlUwK1Y5b2VwbWY2cU5xdFdENGV5akJhMHF4R0ZHV0NJb2J3bUc0bmpoQXliZXlwR2ZaL1A4MFpiRnl3SnZMVGs5ZldpY0J0c1kzTjh2ZktPekU4UmMyaWRZaHhKMEt2N3VwdlNZQ1hadUNrdzV0dFB0d1gxWlYwQlBkc2JIWVpuWU9KVFE9PSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BQzZKV1EzSjMwSzUxNlFCOFlZSiIsInBhcmVudF9pZHMiOltdLCJzaWduYXR1cmUiOiIwNDllNDFiNTExYjM5Mjk1OWYxYjEyOWY5NzgwNDVjM2NiYTE1YTMwMzYzZGZmZGVkMTNjZDRiYWMxOWQxZTM4Nzk3YmU2OTMzNGRjZDI3MTFmMDJhYTYyNTJkNjcxZjI2YjFlNjVkYzBjNDhmMmEwZDczNWNiYmYwYmM5NzgwNiIsInRpbWVzdGFtcCI6MTc5ODQ3MjgwNjYxMH0="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 6,
++"is_deleted": 0,
++"payload_hash": "ba91c3a7378b3fea315dceeb63fdb61aea50a8b48ce4caf64969dfd8dfb7ccd4",
++"client_signature": {
++"b64": "f6gYLX/q70eXLTnjnd38//YWvnKju4o50v49S4+OHjnSzfbLP8hHa17ZgSxba22iB9H5sLw7yL4vLshiHyQuDw=="
++},
++"modified_at": 1798472807160,
++"dek_scope": null
++},
++{
++"id": "01MAYNAD9V7642PEWA8PDRWT1X",
++"object_type": "node",
++"payload": {
++"b64": "AQEBMDFNQVlOQUM2NkRFSzZLV0hHNlhINkRTOE4HbyM3RxwXzv0ZCjsip741SGZKelIjc/IbVX0yT+uKpgC39d4VcME1RxWtUqYfbHyywW609ZsolXK5J9vaZaMMcC2a0bbnBzac16bSgG3ycqU01iOKRfGegPYxcMQVFEhep7twIwu4M1/BHdeKJ9Yz5E3bi8T8LnMexZBwj3sYo2Xcezct7arNJ+7enK/PcCMrVSGkisw9vqfpP/BE/IC2voN06NXGF/E="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC67R6NX7YZ0PBBXM0ZZ",
++"version": 1,
++"commit_seq": 7,
++"is_deleted": 0,
++"payload_hash": "e58301afce650cebd7b61f91faf8514d6b161b27cecf1d8121b1f5f24c60141b",
++"client_signature": {
++"b64": "k/TspANyUlosG2lgwF7QW0flz1uOChprI2gqZhPJhiHd95LigUt/55EOr3bnsK5nEhnNi0utN64m2umcCE9vAw=="
++},
++"modified_at": 1798472807753,
++"dek_scope": null
++},
++{
++"id": "01MAYNAD9V7642PEWA8PDRWT1Y",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlEwj9lqZ+dd27mcSZdwRFkCE+9k6GBQ6Aju2TNMg5iDs2NXWk1AiQZBQdhYHOcAJfiV/SLUpfEiGVofsFrsxfexomayGAgYGzEsMUZeRXX877iPFyGvB3mMOUf/a79hPCVumUlmCCor1A=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAD9V7642PEWA8PDRWT1X",
++"version": 1,
++"commit_seq": 8,
++"is_deleted": 0,
++"payload_hash": "19dd1bbc1104f8c09ebcc1d135d002926f5f0b6fc192d53170318df060a9457c",
++"client_signature": {
++"b64": "l8wMhJsBnbFliG3bxxUt8vGmIbPJNNNl/PAC8ChBg5JUTIOx6MJDyxPd/pV987Vtkm09Z2o1GaDy3vKH2wXeCA=="
++},
++"modified_at": 1798472807753,
++"dek_scope": "folder"
++},
++{
++"id": "01MAYNAD9X1S4M7SXEKTH10KMD",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJ3cml0ZSIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsbWMwaVpKQmN3dWdjM0FQQVEvN1MwTUdOOTNmQ1JvZUUydmJnRmswUElYaDdvYmd4azZZZTNFQmhjZzZhSFlzMmVWK0QzeCtaSUFvUnhIL2Nua0hsT1M1QXhId1dTN200UUZWS3RtYnoydzdsRE82TnliYlJpdzZLZlduYlZtdWhUTzVGY21PcHgrVkE9PSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BRDlYMVM0TTdTWEVLVEgxMEtNRCIsInBhcmVudF9pZHMiOlsiMDFNQVlOQUM2SldRM0ozMEs1MTZRQjhZWUoiXSwic2lnbmF0dXJlIjoiMTgxNDE4N2QyNjUwZTJiODc2NmRiMDYzNjNlN2MyZTRmYTAzYWEwMTMxODMyMGJkMmQxYjgxNjQ4OWEwNmRlZGJhNDlkMWRiNDNlZjk2Mjc1NmU4ZWM3ZTYwZDY4ODBhNmQzNWY5ODNiZWYwMTIzZDE5NjA4Yzk5MmZjMzQ4MDMiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MDc3NDF9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 9,
++"is_deleted": 0,
++"payload_hash": "a2bf0b10c925a04b453617cf6b014ce4afb062d813f163917945b0ea2792f80f",
++"client_signature": {
++"b64": "7UOWjxd/M/rD0m41UfIp3MskM4gwO7CCRT/bHsx95oU7mw7SP/gyRNpjwJPusPk/wExCA7Mrz54ui/y1QE6cCQ=="
++},
++"modified_at": 1798472807753,
++"dek_scope": null
++},
++{
++"id": "01MAYNAETGYZ3WSHX9XFVR2ZNH",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJncmFudCIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsbThHRVp1azVBdUhaLy9tT2M2d0JZUGJCRWpiakUwSG94d3JjWG1KTFI1U25XQ1ZSbGVkZFN1NGplbEJ6eVYwUkdxRFE0RWNuamhtWEc4TlVZUlgzM2owa1BQTDBjN1NxaklMT29OYWJMb0ZxUm9Jb3k1YjByRzd0NStmNk9CVlpJcTI2bkY5aTNqbjhoUXhCUzFWYmtjUDhFVmJSbSt6eDYvNjR1ZkExWU9LS2MwSGNjakNvN2tOQW9rWkNNYmhlYXNmTDVuS2MvS2ZDQkhTWStxcXF4K3F1ZU94NWNzUWQwPSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BRVRHWVozV1NIWDlYRlZSMlpOSCIsInBhcmVudF9pZHMiOlsiMDFNQVlOQUQ5WDFTNE03U1hFS1RIMTBLTUQiXSwic2lnbmF0dXJlIjoiZGFmYmNmOWI0MjU2NDE1MTMxODcxOWNmN2E3MmE4OGViMjkwNWI3ZGVmZGFlZGZhNjhkNDUwZDIzMDg5YzRmMDUzZGE2ZmI0MTEzMDU4OTA0ZWI3ZjMzMTU0ZGQ4Mjk4NWM4MmIwMTEwN2ZmODJjYTNiNjI1Yzc2MTExZDFmMDUiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MDkyOTZ9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 10,
++"is_deleted": 0,
++"payload_hash": "524abb6fef42c626fe6e3cd0824c51fdbd54b0a01e4c74f63c60fb7d2b45466a",
++"client_signature": {
++"b64": "XE+5oBhZJfDWIGI1LsrCMo0sRHRN3BxTX8BOH/nzmP58HLa2WDnPxkYGhIJDOyXs4Dd4uadBhQw7P94vvK47Aw=="
++},
++"modified_at": 1798472809308,
++"dek_scope": null
++},
++{
++"id": "01MAYNAETCHF6NEYSW28SQQZGS",
++"object_type": "envelope",
++"payload": {
++"b64": "X1nFaXKrPC+KFihmhkYMDrKt9dOM5PVk4hrsfigtTqilJyjkrSjEplQj8UPZfxtNeKOaQUcGi2J6GNJW+qnKXfoEEfFte8NS"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": "write",
++"target_user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"parent_ref": "01MAYNAC6GFJJ2DVKFWZSE5WMJ",
++"version": 2,
++"commit_seq": 26,
++"is_deleted": 1,
++"payload_hash": "0e7b2cab0e24c3d9c564998e2dd6d2904613d870340550ca450f79be713a7cc5",
++"client_signature": {
++"b64": "sd5Rtnu15CXoh7c9oNK/xmLgrGYwVvMNTmS67eVbGMxPXL7ywgSEfIBeOerwuIIfT+G1/EqT1lhvyoVc9EViCQ=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAEWZDY5Z5AEPYHCZQHQ4",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJncmFudCIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsbDV0YWN1YlNZZzhtUHpVVnE3alRLYWdDR2MzeUNSWlYzSk16aHV2Wi9mNGg3eVA5N1RHaDBSRjZHMThCLzZjNjM0eVQwL2U2WTE2cnVrNFNQWEpGZVhaSGJZT1VZdEpDQS9RaTMxbGdpa2hiVm5ORXg5ZlJ5SnJhWjEydXNUSDREbDJvaHRNUEltM2RaVmMyZFZpeWVVNFdadFI4TWJnV2QyeUFGR3BGT3RTZVlVRFdBajJDTEFzWllRQVNHVTcrNDYySWpqRHp5dVhMUDV6WmtlUG5SZkt2OHQxVmlZeE1RPSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BRVdaRFk1WjVBRVBZSENaUUhRNCIsInBhcmVudF9pZHMiOlsiMDFNQVlOQUVUR1laM1dTSFg5WEZWUjJaTkgiXSwic2lnbmF0dXJlIjoiN2VhYWVkZWI5MTFkZDgyNGM0YjFmZTNkNzU1YTA3OWUxZWQ4MDhhOTQ2ZmQxOWFhMDQzMTQ4NDJiYWVhNThkZTc5ZGYwMDYyYzIwYWUyYmM3Mzg0MjVlNjE2ZjE5NmI5YzExYjg1YmE2Mjk2YjZmNWJhNTE4ZmE5ZjJkZDIyMDIiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MDkzNzV9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 12,
++"is_deleted": 0,
++"payload_hash": "290f955ab1e104bc0977087ed24341ff33cae4c694b4e256b606603cbe2aa286",
++"client_signature": {
++"b64": "ozo+TLFtG51/T37ugUJrh2+OPKmvkc3nzbl1hq6KF45i98Mh4w/+hCKIuGjSlrk23sXiYP/g6tn0cnfCinTSDw=="
++},
++"modified_at": 1798472809385,
++"dek_scope": null
++},
++{
++"id": "01MAYNAEWYB7AT2NWQZA05F5EK",
++"object_type": "envelope",
++"payload": {
++"b64": "w1Fa3CnIEjTa6ytjORWNz7rxX1QpkuO1o9TqTe8mDZ3H3SqtdU6C01ITHM3wfpwFa7+Owb+caYPZGD22agwFOd+c5u98XQ6G"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": "read",
++"target_user_id": "01MAYNADHWJ69FGVGH42EEBGQ7",
++"parent_ref": "01MAYNAC6GFJJ2DVKFWZSE5WMJ",
++"version": 2,
++"commit_seq": 27,
++"is_deleted": 1,
++"payload_hash": "67fbd68c85045764654717cafc6e1ac401b6392d65302443ccd20d45a67a5d8f",
++"client_signature": {
++"b64": "F5KAyMd/KJCghe7NkxGiQtOv4TdjGF1wFxflNgQsEiHuoB4rSpAYsz3J53LAqXMitv/MG3F3lvjnS5NqEMY9Bg=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAEY59CHKQWV91SBZ690B",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJncmFudCIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsa1RpQmozM3prTmgzeVhMY05ZdU92YUw4cVpXSURFVVFhcHdHSXhyeDVBRW10Zi9QS0xUbFp3bHRFaWl6azVpeWdjTXhNd29ydFBoaW5VclNUNUxEZGU5N1BldUZxekF4Y0VJV3hjVExSdUIzNW95SDVDU1l5akJFUWdxZXIxNThWbGhzNEwySnk2YWNXMVpENzA0K3RuYXpPUUd2Y3JOVyt2Q1E4Qnd4ZnY1ZzBSZmVpUHcwSU5SRURPc1ZXV0NLQlo0UU95RVNqOGMxWGY0eUsxbFRMWXlrd0lpU2pjSG9NPSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BRVk1OUNIS1FXVjkxU0JaNjkwQiIsInBhcmVudF9pZHMiOlsiMDFNQVlOQUVXWkRZNVo1QUVQWUhDWlFIUTQiXSwic2lnbmF0dXJlIjoiZGI2ZGMwYzgwMjYwY2I0YWNjNTVkNjllNjE0M2RlMWExOWE3NTU1NjM1ODVkZTlkMzA0YmI2ZDZkNzI0YzZjNTIzZDk3ZDcyODA2ZTNmMzU4NDQ2OWM4NTU3MWQ3MjRhNTllN2UwMjkxZjcwZmFkZWMzMDRjNzUxZWNiNmI1MDEiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MDk0MTN9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 14,
++"is_deleted": 0,
++"payload_hash": "d8103b39c99bd81da4cd131c4b40edafc3df6ffdc3c2555abe5ce075fc8b62f7",
++"client_signature": {
++"b64": "q+OU2+x6m8+r0v+fQtI47vkWwi5bfnZ3kTxs1ZXqjA45vS15Qm6t2tcCi5zkpW791iU1EvPsrDeQ4Lv4LBLnAQ=="
++},
++"modified_at": 1798472809421,
++"dek_scope": null
++},
++{
++"id": "01MAYNAEY59CHKQWV91SBZ690A",
++"object_type": "envelope",
++"payload": {
++"b64": "inzq67mbr44EECBa9r3FgpQHzJuJGf8GMMpGwbBKbqhDeffeAM46j8i/8kQVfJFjopmZRycE58cikZjzcJknumPk84A5N1r1"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": "write",
++"target_user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"parent_ref": "01MAYNAD9V7642PEWA8PDRWT1Y",
++"version": 2,
++"commit_seq": 35,
++"is_deleted": 1,
++"payload_hash": "8473e8e090bbd41e0733586edb923c3862c42df8a3a33699dd547a2cfc132505",
++"client_signature": {
++"b64": "4F+QRLkp8SGOnaSQfuPvxC12+jSrdKbvguMwIuluLsZn/zk0x20vK6UjbZrKxCiG9ANKIFU3UkhM+pUl9PFLAg=="
++},
++"modified_at": 1798472818379,
++"dek_scope": null
++},
++{
++"id": "01MAYNAEZ9VF2G2BVDFZNYRE3H",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJncmFudCIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsbHJKS0N2UVN6ckd3UDVDY1grQ2dlVjR6Nk81Wi9NbytLQnp1WW5mS3oxRkQrY1RnWDBlTVM3RktCb2poanFVY293UmZXTEdCNDFTZndHdmlZb2xCeWZMWjJHdzV5OWV4ZCtQVWRYZlZhTUtqcm1RWW1PNE5TTVBENVY1NnY3Y0prZ1d5K2E0SmdveTh5Zll0emYvM1NsdkJ2N2dGdkl2a1JYZFMydGhnMUdDTjhtWTJ6bStBdnpma2VDZ1VTaTI1OFVEaUhuZWVKNUdrQlI1b09pSDNZM2FQdnVUVUFsZ1VrPSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BRVo5VkYyRzJCVkRGWk5ZUkUzSCIsInBhcmVudF9pZHMiOlsiMDFNQVlOQUVZNTlDSEtRV1Y5MVNCWjY5MEIiXSwic2lnbmF0dXJlIjoiMTc4ODE1N2RiN2JhZjJkMDZkMjI2MTUyNjkwNGRiNGJlNWUwMTc0NzFmY2QxZGQyYTc0YTBjZTAxMjIxMDEyNzA2OTg5YmU0MmY2MzMzOWQxNGVjOWJhMjgxNDU4Y2I4OTc1ODZjNDk3OGUyZjYzY2M2MWQ0ZWM2ZDZlNTI3MDMiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MDk0NDl9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 16,
++"is_deleted": 0,
++"payload_hash": "88f52e5f7ddca1bc78132684a495c66c23c97c3811640b9fa5399d1b8aa94b22",
++"client_signature": {
++"b64": "yZLEtrvclQJObMorx97vCyA+EtEiYEhRZfKDKZrZDphb+OrPnAseku5QuLJxOd/3HM9tKzENk/DsEdE6D5uhDA=="
++},
++"modified_at": 1798472809456,
++"dek_scope": null
++},
++{
++"id": "01MAYNAEZ9VF2G2BVDFZNYRE3G",
++"object_type": "envelope",
++"payload": {
++"b64": "TEFiJeiIVM4FWfDr5KEa1V/Aq457H3lyd3LBzCNYk54HhNZFyA6Xq2ooJxfpEdMaOEcAaW5Q1NzdVdcWHljTys9JmquZNBx+"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": "read",
++"target_user_id": "01MAYNAE9SGKN51XTS2A5DNTP0",
++"parent_ref": "01MAYNAD9V7642PEWA8PDRWT1Y",
++"version": 2,
++"commit_seq": 36,
++"is_deleted": 1,
++"payload_hash": "e4c375c382f98f7d0be82fc1ca7a9bf742f16f14ad74cd0dbb04637c99afaf0b",
++"client_signature": {
++"b64": "tydbXiq7YMlmjLyu2m0YBj0W0PpA/Anh7o/KgLxhFQUkSIpokbgiJs3QWoU56GYkNZBLYIK0kVMLZX6P7oJvBg=="
++},
++"modified_at": 1798472818379,
++"dek_scope": null
++},
++{
++"id": "01MAYNAN2GKP8WWR901MAZ0EBG",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQU1ONVBUR1lRREYxNTJGWDZHNEQJhz/l1ylbMdCfOL5g1qTiZuRm/GPGx1sH++5vK6VAGf7wxTJICbOdyapmu6haf0P1V/J9/NDXlXJxOI+jisE45Q3gGauKYmTDdGkRhLA1fx/56jYLggZ7dvhZb8qSEwgFA0XPE9HaUw=="
++},
++"owner_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"signature_user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 1,
++"commit_seq": 18,
++"is_deleted": 0,
++"payload_hash": "6989dcf9118dfded26075f690912b7f026f589614795a62d767414752ee41138",
++"client_signature": {
++"b64": "KKZW39jIFbZnoxGUrIF4aUznv8G/C4RV+HIQ3ImXCd8SbccVjHrvr8SRv+5qslPClrRVML84XfEZMlDJHDMjCg=="
++},
++"modified_at": 1798472816494,
++"dek_scope": null
++},
++{
++"id": "01MAYNAN32XF61MP8WRBWYVJ0P",
++"object_type": "node",
++"payload": {
++"b64": "AQEBMDFNQVlOQU4yR0tQOFdXUjkwMU1BWjBFQkfQKbCEr53jC+5qZdDccQ0UHiD3Jb62v5MeKc1vC+n09uhkjKpQ1mnOh71GWfadf4pnOLROWciAMQ8CwiQ6041D5uTIQa+GIUI="
++},
++"owner_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"signature_user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 1,
++"commit_seq": 19,
++"is_deleted": 0,
++"payload_hash": "2cff75dc05abc88476d8156110470cceb11951a8f3e1614b648e74a5e8d76d24",
++"client_signature": {
++"b64": "+FyAZ2xreY1GuIzzLcHjK3gopcwwsLQhKBbSO8BgJikGCzrpXkkhxmhFw7aXmxWoXavYPMOqxe54IET43GVzDw=="
++},
++"modified_at": 1798472816494,
++"dek_scope": null
++},
++{
++"id": "01MAYNAP536DDAXYSXJBPK8V6Z",
++"object_type": "entry",
++"payload": {
++"b64": "AAAAZQEBAjAxTUFZTkFRMUMyS1FISkVSV1JLQTlHVDNYQnsU6VV/ZILyMVtSEcV1P1HnBG2WBEytR3Web5xJkKcBPyA7bLeSYxVEMkXYyibV6C/WEA4eeFJSII1OIY7wS+AqtWHZLv8hAQEDMDFNQVlOQVExQzJLUUhKRVJXUktBOUdUM1i1EZUnWzYh7+sLyaQ9JFWEQVxwet/pI/kAtYrBQ3yxEt9FkeEdZiyHchlEJO+FyK0GO8DOx4pQogiPHqIWIyOfny4+xB2LM0hhGRgKx/VBk9cJiQI+PKoilnaSqP2uupcZQ2q+JfaA//ycOl/+9oGtOJ5Vm5tuvBEAMisbcKyiFfZdgWREj3TWdha5L01Jyb5C8ZmKXoW25KU8XC73504i7dBzsq1F79A="
++},
++"owner_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC6F6THEQ860N7DD5RXS",
++"version": 3,
++"commit_seq": 30,
++"is_deleted": 0,
++"payload_hash": "43e9d3122e79e9f358fb2d1441f28537509bcb64b7ca6cf2d25c49301935b9a8",
++"client_signature": {
++"b64": "CDBMfZs8I6c13bgJWFqvAi4TdJEt7NgE7Yq/oeK34qBYnyZWWViOw0fA8fwk09oW/ChcWdkpQ5eomZbYmtRJCQ=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAP60X357Q7AREPP0H71K",
++"object_type": "entry",
++"payload": {
++"b64": "AAAAhQEBAjAxTUFZTkFRMUMyS1FISkVSV1JLQTlHVDNYE4gSGw5bNXdVWh1SqDFwgcoKcEsIgXL2AEmEPh+DaeWrj5aiWM2aKX/x9f08WaH586U6R2333Q4j15tveBja5bTsjrLRpWRxpeeDXhR4qdeG1a2KI6SYRIK1qCIT3bip3OXv5lw3lDEBAQMwMU1BWU5BUTFDMktRSEpFUldSS0E5R1QzWL+nzf0+01RBVe3rg3Bt9VgM5jBQjHq82kCN2B4Lrsfiq8+1SUsL3kg1gBb5Te28yfWrod9tI7LR1fZ82Vf/ijA8YpbMvz1sqCjkrjd9YKr+7Qm6gWbWFTBkaZiO/qsm038Z2tMvV5KsL0BXedYv9NJjBjwTJvqqYNQ3pJpR5hO4vugEcMLgCOCj1kq6K9cYjT5YuV7WGUcUpKIpVfDE84aWo5Q84DJ5/A=="
++},
++"owner_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC6F6THEQ860N7DD5RXS",
++"version": 2,
++"commit_seq": 28,
++"is_deleted": 0,
++"payload_hash": "7d03bc52aa5a3cbd80729ca5c95074d3b427257cf2589532b7e6c73e7868f461",
++"client_signature": {
++"b64": "Ni9NY69DtcoSzrctFREI0CJW1aguNv4YCZ3KaK8NGNt21rgTOc+XfxgaP24jYdhjsts96JCZ76HLaIi8FojoDQ=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAP6J8FRZ0QTVBDTZ64F0",
++"object_type": "entry",
++"payload": {
++"b64": "AAAAhQEBAjAxTUFZTkFRMUMyS1FISkVSV1JLQTlHVDNYLqrJlESOztuaFIF8ZzqQSETlP76L92CeuVSyWkJSb8r1ZQhf7uDkgpNGyozQKkd3IoUekwJEEXxiflFQFZaaCVtfe24gjGobLeGmMBBQZOmcoE6lxWSAKbgAeA+Bt1IMrBhmTpvpak4BAQMwMU1BWU5BUTFDMktRSEpFUldSS0E5R1QzWBQ82wdRpMJRGwm8HQV0AGpCRT6KIJ/v3sy7/Tgt2uMKy1YnCL6Q+fbr39fNN6XFGCjJsSp5H0DvyNy/Ez6zR2pdSYiLIiknBh7ZS0u9uLW6GVRIRq1H9pqzszBiDOcTHy6CGaIGYvhLzyF1pOvxKzBnivd7oXOHLZxkrwlm2pUQC1Cf+FlMhFq1AYDchQeFVe2EDOajabP4vos9ivLWwJ/mUtQccWpOZg=="
++},
++"owner_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC6F6THEQ860N7DD5RXS",
++"version": 2,
++"commit_seq": 29,
++"is_deleted": 0,
++"payload_hash": "3f45ef08c7c35c6985b622739985e56d3bb06458bc31d8545bd0bd410668208d",
++"client_signature": {
++"b64": "aa4AfzwItRzYT2e/TACqs1dSSYZ2yzAQj3oLRatGCTtQ1od4Tm11lDwfzBWIYLo3HbMa90LPrqJLS6+4E96HBA=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAP7180675QSXNMT0JW5B",
++"object_type": "entry",
++"payload": {
++"b64": "AAAAhQEBAjAxTUFZTkFRTlM5NDJCVlcyVDVEMVpIMEZD3hQhyGUpTIJPzrhhpcKUYA7ww1wU1RlCHDXpo76y+IygXOm3sZ6q399wSwY1RL69+UKzLwne7AtqwsL4VE5vYBrc9kNJpvKrseZ9wXP3G/hxXgmy8rFPaB6qKnZB7/KQjr17jDQXTssBAQMwMU1BWU5BUU5TOTQyQlZXMlQ1RDFaSDBGQ1J4UNdZf3vUdPOQU8fefMfL260vvv7C6DbAoMin8PRbD8P0xime3NQFR2ecaAORgzaAga2t0nMEpjTSXY30DpPI2rTCFb6EJ/lbmo0bZwM7+mDy66YC2hVm+HJKzK2WsN3NRrLKXBZAIKJJ4o5QmA8sJbrNvtHjf4VYVE+ycWcqJg4yfMo0qdMH3VC7f54ajYgsaa2klOlRS++mbBS0kwlikM1ynPIllQ=="
++},
++"owner_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAD9V7642PEWA8PDRWT1X",
++"version": 2,
++"commit_seq": 37,
++"is_deleted": 0,
++"payload_hash": "711bedddb589835279da73786b4b2db2fee64f1f8297d92da2d8d5a82efe81eb",
++"client_signature": {
++"b64": "0WHuuwh073XcDJ22BBB24g5DJSqoHYsShjNB5i3WHjm3gLtIN3dr9mP2GN2X3HlQjTpgAnt0S149zKxszE7xAA=="
++},
++"modified_at": 1798472818379,
++"dek_scope": null
++},
++{
++"id": "01MAYNAQ1C2KQHJERWRKA9GT3X",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlFlAWK//T9Qki6WeHEtySAhVUnGoU/NqIS3RzZMH5/UT+8j+nWMB6fa3+L2Ip4MGFE/IQxSGDdvQRLiQpI85hYu+f/IU60NGihE+iMLP22eBG79bD3+2+aKzi8YDbFo9jn0gHeiMRn8Wg=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAC6F6THEQ860N7DD5RXS",
++"version": 1,
++"commit_seq": 25,
++"is_deleted": 0,
++"payload_hash": "4e0f9a90481cb1d67de00fc28b7e2d598c4f937e1db3da38855e8b926bf3c4a6",
++"client_signature": {
++"b64": "jCQ5s07lHwlMROfR6VB15z5IOKLY011zacFjpSxnTSaaOJo8QRC75/4ngqR9NzZkEATqWBiuaYj0BfOR3sfsBQ=="
++},
++"modified_at": 1798472817741,
++"dek_scope": "folder"
++},
++{
++"id": "01MAYNAQ1EQGMKX2D8N76NNC57",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJyZWtleSIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsa3ZLZTJWdTlCSmVnY2NDSVZab0NUQ1hqOHZUS2piU2hXSW4zd2pOOS9YRCtrR254YmFxUnJZR2R5NW9SdHViZnkra2FpbkdQSnl5UnUvcGdvbUpoMitQYzZjeHZDaCs4eE50aEVNOUJLY1JUR2FTelJpQm1laWtUT2dqa1NsNFJuTkRjTGhDTVBMK3Z0a2t1OWl5Wks3Yk80LzUvd1Uya0gybi9UVWZpNHgzWGJjWldkM2dvVW5PdGpFdGFYeGdTMlNNRlB2eS9zOVVPUklvdkJNaGt5SHNmTHRhOGFJeFBFPSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BUTFFUUdNS1gyRDhONzZOTkM1NyIsInBhcmVudF9pZHMiOlsiMDFNQVlOQUVaOVZGMkcyQlZERlpOWVJFM0giXSwic2lnbmF0dXJlIjoiNjY5MDZmZTQ0MDEwMmRjMmQ2ODlkNTYyZjUwNTZhYWFhNWFmN2NiZWMyYzczMjBmMGZlZmU1N2Q3NThmYTA4YWU4OTc4Nzg5ZWM3Y2FmNzgzYmMyNjI0MjUzMjhmOTFmZTUxYjUyZjMyODVmZTViMGEwNWIyZGE3Njg3MWI4MGQiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MTc3MTB9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 31,
++"is_deleted": 0,
++"payload_hash": "b5a689a34df610e894186de3c07f33cca888a5689b1168192c6f3ee90bebd0f9",
++"client_signature": {
++"b64": "aX+n8krx+f7xnoHU5qN1wIKC6UvdLbwUaYzVOOlsNTd9Q6LSDcubGuubay0Efo5zs7iEoDedIrIUUQAMr9/lCA=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAQ1CMM0QZW2G8V0413YN",
++"object_type": "dek_archive",
++"payload": {
++"b64": "AQEGMDFNQVlOQVExQzJLUUhKRVJXUktBOUdUM1g1f1PrFUhW2L9wBaZe+idgDrFh1fzBxg+tlkqS4jb3WN5Ymn70OoYPHE5o/y7wfxJda8zNxxHedh/YbH5nQVoizi9DXQAJZDjbTOWZgMuVyJHZIXOT7VVijkasnpBvuj24j4XSmIXzAg=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAQ1C2KQHJERWRKA9GT3X",
++"version": 1,
++"commit_seq": 32,
++"is_deleted": 0,
++"payload_hash": "8f7cbd46087258f8569e69acf5c1c80625bf81857e82279728335fdf331dc973",
++"client_signature": {
++"b64": "OTFF0wwg3i9QaTJgshJNf5jZvUkeMFnbZ/WoeiSF+ynduFVbisZ8gAC9Rx71cqJmHYxFtG7I+VhupiCh4Yz4Cw=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAQ1EQGMKX2D8N76NNC56",
++"object_type": "envelope",
++"payload": {
++"b64": "xcm3qfdX2B/BzFyIDFTlwDMK5joX0XEFMAdffbRE2IQnwh9UEzEh/PnpLm60BiwK7gGnMI85pbWYk41Zo1jxrjvUFGz2ne2S"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": "write",
++"target_user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"parent_ref": "01MAYNAQ1C2KQHJERWRKA9GT3X",
++"version": 1,
++"commit_seq": 33,
++"is_deleted": 0,
++"payload_hash": "674b08bee97615e396a94f46c961ee96fca8d33b5e0032de19ccf0afbc182ce0",
++"client_signature": {
++"b64": "VCtifdKVxptv5oeqRc+dnsVLsz2iZvPsl1X/h7/RbriqurJcNgDS/QBPDNxmOKwB4kZjoj4fp5ceffU37S6qDA=="
++},
++"modified_at": 1798472817741,
++"dek_scope": null
++},
++{
++"id": "01MAYNAQNS942BVW2T5D1ZH0FC",
++"object_type": "dek",
++"payload": {
++"b64": "AQEGMDFNQVlOQUM2MkNIUjUwRVg0RVZEUUM1TlG4b26rn9p4wlJBwdA9vk6KzJQnhhUai3lIwCUw/5bYyL2Q+3tVAC+eJuRDy64aoYOcJ7XVB/ZVDV2EmQ/soDUQsyOsdzaTXHaUHN+Qz1OB3jfNUgyNU/PmB44bRcpS0NsUMfvyK0gthg=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAD9V7642PEWA8PDRWT1X",
++"version": 1,
++"commit_seq": 34,
++"is_deleted": 0,
++"payload_hash": "d1deab55dae33c133273b0b787261ee8992d5ef2a54774650d5f37f48174abd8",
++"client_signature": {
++"b64": "tDdJY5PC6FYoOLbcq8pUsdzcsVMghPg3baJD4CbZqmlqeIg2o5KP/POwxTNMc8oxLBgVUlaPZyHC2W7LEIXSBw=="
++},
++"modified_at": 1798472818379,
++"dek_scope": "folder"
++},
++{
++"id": "01MAYNAQNV87A46221Y6DDBHB9",
++"object_type": "audit",
++"payload": {
++"b64": "eyJhY3Rpb24iOiJyZWtleSIsImFjdG9yX2lkIjoiMDFNQVlOQUM4TTExU1c0MVo5RFAxUEtTRDciLCJlbmNyeXB0ZWRfZGV0YWlscyI6IkFRRUZNREZOUVZsT1FVTTJOMUkyVGxnM1dWb3dVRUpDV0Uwd1dsa1hpVjZHc0FYN0dlUExUdHFNZmYxSGpsRWJFeVVvUmw2V1FPQ01RTVhIM1hDMDRzRTFLU01RRUdjNWlNOWlkNjJ3SGdKUEhoUmdtTUgxTUduUFIyY1RhM05SelpjcmpCT0dIM1NUVVYraU8wNVRLYmlrWFJMR0lLSTF1N29RTEg3M21NTFVsbGNTU25peG85YnVVeE91WUdLdTVZWkNJWHlVN0RZZ1dINXFhT2U3ZVdldUZLdkxYWHd4NW1uNHJaVG4vMTVaWEYwYkhQUWFsaGY1NUZsUmFzTTQ0aHFVMkpZPSIsImZvcm1hdCI6InNlemFtLWF1ZGl0LXYxIiwiaWQiOiIwMU1BWU5BUU5WODdBNDYyMjFZNkREQkhCOSIsInBhcmVudF9pZHMiOlsiMDFNQVlOQVExRVFHTUtYMkQ4Tjc2Tk5DNTciXSwic2lnbmF0dXJlIjoiOTAzZjIyNWFmNGI5ODY0NGJjOGVjMWZkMzVjNTEyOTY0Mzk5NWQwYmExMjhiMDY2YjZhZDQxYWRiYWIyYzcxNDRjZjc3NmQwMzQzZWQyMDg2NzUyNWIzMDAwZDgzMTllNGZkZGU4NmIwNmE3OGE4YTU3NWQ2N2Q1NTRkZDVkMDgiLCJ0aW1lc3RhbXAiOjE3OTg0NzI4MTgzNjN9"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": null,
++"version": 2,
++"commit_seq": 38,
++"is_deleted": 0,
++"payload_hash": "53c5d6c12febd407f22b9eff42b6b87de95c7d6948db73448c1874153cbbd9e7",
++"client_signature": {
++"b64": "XFhyyGc3u/tPbl616kdTC8JehI8KH5FR0WWESq7CMkq5sHt3OSXN2jzoWfcOVZLs+x2TjzlFkPnwGh/LgEbUCQ=="
++},
++"modified_at": 1798472818379,
++"dek_scope": null
++},
++{
++"id": "01MAYNAQNT62TSEWAE5DSZ0NNG",
++"object_type": "dek_archive",
++"payload": {
++"b64": "AQEGMDFNQVlOQVFOUzk0MkJWVzJUNUQxWkgwRkNndmTRuO0aHDWNGXEaJ8igZT9BiETWcOzemWcqw1yK3lfor3Wke2o23sBkYEx0ZHyvO95CJDBP3V/wfhCIedSCehuVcCgLaXQ90IwseGJvtlVG8bYBNjV3m7kyNEvW1BXMP55kgl18NA=="
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": null,
++"target_user_id": null,
++"parent_ref": "01MAYNAQNS942BVW2T5D1ZH0FC",
++"version": 1,
++"commit_seq": 39,
++"is_deleted": 0,
++"payload_hash": "16ff6e390c97a4c87df829ec21d20c70768fa0d287dd0e280e5e38b0a36ffc98",
++"client_signature": {
++"b64": "Khfl7oijvJGFopdnZUOs5tHxQQQanmMZqcKjf89MVTmuKrfdb0XllYZCl3HBhp61Nx8hPrHy/xCjxxIdPL25Ag=="
++},
++"modified_at": 1798472818379,
++"dek_scope": null
++},
++{
++"id": "01MAYNAQNV87A46221Y6DDBHB8",
++"object_type": "envelope",
++"payload": {
++"b64": "eWrBG/49UHWSml58cG0JeA2t9+CvuIG8gzBa7GDHPIPiBtRJVSVFB8kYAy+Y0rY+SelpuUWjNfaLLWZu3QINtcs+rj9cTyxC"
++},
++"owner_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"signature_user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"write_policy": "owner_only",
++"access_level": "write",
++"target_user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"parent_ref": "01MAYNAQNS942BVW2T5D1ZH0FC",
++"version": 1,
++"commit_seq": 40,
++"is_deleted": 0,
++"payload_hash": "e1c32360ff4ffb63652f756bd1b2afd09e71dc9ac94cba48d411e91991b6bc36",
++"client_signature": {
++"b64": "fRxzOzIwpLy2GxGd59EB2gcUyxCU6BkrEXsGb1BekyrI+mfxrAxI3ceVkFfSC/eXuiYrEp5iqOea1TbQURy5Ag=="
++},
++"modified_at": 1798472818379,
++"dek_scope": null
++}
++],
++"shared_links": [],
++"share_views": [],
++"share_pin_rate_limits": [],
++"server_audit": [],
++"provisioning_tokens": [],
++"invitation_tokens": [
++{
++"token_hash": "7b006f1ce05fb10f40d9f09bf4cc61392e21dab90845cb24d6b5843aac8f3c12",
++"created_by": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472807252,
++"expires_at": 1798732007252,
++"is_used": 1
++},
++{
++"token_hash": "a2d1db58857b9c3ffe488c04b8acae941d3c4554fe89b13dfd2b16486e33df28",
++"created_by": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472807771,
++"expires_at": 1798732007771,
++"is_used": 1
++},
++{
++"token_hash": "b1d288ac77f6e3d2f766fbf3359a8e3de3bb037d965ac626565c3f1f1eca02b4",
++"created_by": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472808474,
++"expires_at": 1798732008474,
++"is_used": 1
++}
++],
++"spent_challenges": [
++{
++"challenge_hash": "ff03dc83bf3fb8157603dd52fb7fdcdd364068d7b5af43a67ba8daa4d2bfe830",
++"used_at": 1798472807148
++},
++{
++"challenge_hash": "bdfa57a6813cdda2c41ffb0873e0e18ee5d6c6990c9a66da95ffce2ac890f89f",
++"used_at": 1798472807185
++},
++{
++"challenge_hash": "a2d6b9c332dac7216b88a34abde333b7d9e14d754bd898bbf73278b3f5c01113",
++"used_at": 1798472807726
++},
++{
++"challenge_hash": "b9ee02de9e0cbbe3d0a004dd36d6195a00bc299e845b2c49e4bb1b92f6140589",
++"used_at": 1798472815259
++}
++],
++"auth_challenge_limits": [],
++"org_recovery_rate_limits": [],
++"recovery_ip_limits": [
++{
++"ip_hmac": "eeb86397cbffef6ee477713ec414ad1081722c1467d43db19f3050de3598581c",
++"window_started_at": 1798472815141,
++"failure_count": 0
++}
++],
++"recovery_probe_slots": [],
++"recovery_name_rations": [],
++"revoked_tokens": [],
++"write_acl": [
++{
++"user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"node_id": "01MAYNAC6F6THEQ860N7DD5RXS",
++"granted_at": 1798472809328
++},
++{
++"user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"node_id": "01MAYNAD9V7642PEWA8PDRWT1X",
++"granted_at": 1798472809428
++}
++],
++"commit_counter": [
++{
++"id": 1,
++"next_seq": 41,
++"gc_floor_seq": 0,
++"log_seq": 13,
++"log_hash": "637b96037a87afa0363aad252077e8d8bb84b48a69d2e1628c9da6607b8d4fd6"
++}
++],
++"sync_state": [
++{
++"user_id": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"last_activity": 1798472818379,
++"last_push_seq": 0,
++"last_pull_seq": 0,
++"key_epoch": 0
++},
++{
++"user_id": "01MAYNAD0ATW853V7QQ331Q9GG",
++"last_activity": 1798472817325,
++"last_push_seq": 0,
++"last_pull_seq": 0,
++"key_epoch": 0
++}
++],
++"org_recovery_blobs": [],
++"key_vouchers": [],
++"team_log": [
++{
++"seq": 0,
++"prev": "0000000000000000000000000000000000000000000000000000000000000000",
++"hash": "0b6fe53f790f418e0c195e05e49b8eee29117bb71dc3472e7f20c721662f937e",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"encryption_pk\":\"e6d4914b991432afce9a48aadad3617de1cdaed51d4f89e1fc24d54b1ad6e969\",\"org\":\"01MAYNACSQVF1ATVS3B3HWFV1G\",\"signing_pk\":\"aa426859894617dc622a3177cdc1d3facc9e68c3ecff8532d2609a3df3c718b9\",\"user_id\":\"01MAYNAC8M11SW41Z9DP1PKSD7\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"seq\":0,\"type\":\"genesis\",\"v\":2}",
++"sig": "c50a19b84c18a1b57941a069af9143083942f4dcbd3df02da263d3393e0ebe7dc03734304a897e32be57b183f96fa33cbf7663e09b91250d7e23698d573e4e01",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472807234
++},
++{
++"seq": 1,
++"prev": "0b6fe53f790f418e0c195e05e49b8eee29117bb71dc3472e7f20c721662f937e",
++"hash": "e91dcd69d607ebb1bcd800aa630ef29a5fde85557c507c0ff789f68d7c3db127",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"encryption_pk\":\"815f9e51e9226acf5f0178cf4431e7eb214fac81150222ff8df19f1bef221462\",\"role\":\"member\",\"signing_pk\":\"b76899750d4d91643d985af84859e0502b7d56c48df248d0f95455dd7dc6016e\",\"user_id\":\"01MAYNAD0ATW853V7QQ331Q9GG\"},\"prev\":\"0b6fe53f790f418e0c195e05e49b8eee29117bb71dc3472e7f20c721662f937e\",\"seq\":1,\"type\":\"member.add\",\"v\":2}",
++"sig": "2ae4b90a4ffef5bd72b5f0f4cd1131d920d59da00002fb96a2e99f3fe9569197670aea9b99dc4f5b6eee09151f05e2def2f6ecd5d10d81f4b311a0d850d53902",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472807735
++},
++{
++"seq": 2,
++"prev": "e91dcd69d607ebb1bcd800aa630ef29a5fde85557c507c0ff789f68d7c3db127",
++"hash": "153ba44da081215dfacfe43b2374f2998a55e83119ab7ece0dd97346eb0448bf",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"encryption_pk\":\"c92c07dd29f12e2c69963edb0acd1f5c72da3cffb121f02cabcd9819c3e1f010\",\"role\":\"member\",\"signing_pk\":\"7f7467e6162a9b3f01c3f596b150143b6412234f936b81a9148206eaae74d407\",\"user_id\":\"01MAYNADHWJ69FGVGH42EEBGQ7\"},\"prev\":\"e91dcd69d607ebb1bcd800aa630ef29a5fde85557c507c0ff789f68d7c3db127\",\"seq\":2,\"type\":\"member.add\",\"v\":2}",
++"sig": "55426b5bc7352c7b7e38af2e9ae53458f8f3c9de37cda747407c1af6cb40ee7c3c04b602c68e0dfb21a392634f81ca4b31d7d3ef64d3e1f40bf1ede3069fbd0e",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472808443
++},
++{
++"seq": 3,
++"prev": "153ba44da081215dfacfe43b2374f2998a55e83119ab7ece0dd97346eb0448bf",
++"hash": "1f436b5385f1b9b818e53b0c4228c0138b9b23b0be08ab5ffdfa1b1f32c9a8e3",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"encryption_pk\":\"df4082b2ae28238b02019dbf6c7897ccae1b58bf9867d7c248458e3fa3bd807d\",\"role\":\"member\",\"signing_pk\":\"81791d43c27a5d53477753adcf3270f10966ff3554b5a6e21302b50a3177e858\",\"user_id\":\"01MAYNAE9SGKN51XTS2A5DNTP0\"},\"prev\":\"153ba44da081215dfacfe43b2374f2998a55e83119ab7ece0dd97346eb0448bf\",\"seq\":3,\"type\":\"member.add\",\"v\":2}",
++"sig": "ac4e9843539352db7c5d17e347a30e57410c16ce19dc410cbe622d85175598d38ffeb4a3c800b3ffbdcb22f47d26644729b071bc96541894594ac185b6874508",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809242
++},
++{
++"seq": 4,
++"prev": "1f436b5385f1b9b818e53b0c4228c0138b9b23b0be08ab5ffdfa1b1f32c9a8e3",
++"hash": "d4a389c5ef3a979a6ab2dcb095bb045056d96279b8eb72b15fe90c98118b45f6",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"dek_id\":\"01MAYNAC6GFJJ2DVKFWZSE5WMJ\",\"folder\":\"01MAYNAC6F6THEQ860N7DD5RXS\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"1f436b5385f1b9b818e53b0c4228c0138b9b23b0be08ab5ffdfa1b1f32c9a8e3\",\"seq\":4,\"type\":\"folder.key\",\"v\":2}",
++"sig": "5ecfd749dd2e2d63f8dd7d3fd64df9a00fccd1c3ede94b3658e8f855ecff9c216bbbd5642856775a873b9e7f3f0fa0052718bb5e4140d12aa9beee213d3ebc0c",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809328
++},
++{
++"seq": 5,
++"prev": "d4a389c5ef3a979a6ab2dcb095bb045056d96279b8eb72b15fe90c98118b45f6",
++"hash": "f9d7c2aa1c6e3812bad4cd037aec0277f40f9cc8f0248c77679b265153c83cb4",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"folder\":\"01MAYNAC6F6THEQ860N7DD5RXS\",\"level\":\"write\",\"user_id\":\"01MAYNAD0ATW853V7QQ331Q9GG\"},\"prev\":\"d4a389c5ef3a979a6ab2dcb095bb045056d96279b8eb72b15fe90c98118b45f6\",\"seq\":5,\"type\":\"access.set\",\"v\":2}",
++"sig": "c83d41c4d449368ed6de548f09ea7baaba78c7ce6bee54e61aa656ca56f0bdb89ead5a910e618475410307d6538b7e7447696823726b041a1d86f3a2f7df7c06",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809328
++},
++{
++"seq": 6,
++"prev": "f9d7c2aa1c6e3812bad4cd037aec0277f40f9cc8f0248c77679b265153c83cb4",
++"hash": "a7a858d12a1ba6e264cdc0a7b92087074e34e4279bb2df91b3005fbfa1daa554",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"folder\":\"01MAYNAC6F6THEQ860N7DD5RXS\",\"level\":\"read\",\"user_id\":\"01MAYNADHWJ69FGVGH42EEBGQ7\"},\"prev\":\"f9d7c2aa1c6e3812bad4cd037aec0277f40f9cc8f0248c77679b265153c83cb4\",\"seq\":6,\"type\":\"access.set\",\"v\":2}",
++"sig": "c07379e47a648c507bde904b2001ca8904f35cb0e0aeef223f2a0a0887d17a91d2c04b57c0eb9c1571f27da685483fe0bc9299682a091562bd14dc5e094e9008",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809393
++},
++{
++"seq": 7,
++"prev": "a7a858d12a1ba6e264cdc0a7b92087074e34e4279bb2df91b3005fbfa1daa554",
++"hash": "bdb304e606ca2ce9c11e3c5710dc675548774e879382031e7f2c7fc0edbecb56",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"dek_id\":\"01MAYNAD9V7642PEWA8PDRWT1Y\",\"folder\":\"01MAYNAD9V7642PEWA8PDRWT1X\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"a7a858d12a1ba6e264cdc0a7b92087074e34e4279bb2df91b3005fbfa1daa554\",\"seq\":7,\"type\":\"folder.key\",\"v\":2}",
++"sig": "bc4af23e28e90624d525a2753478d70f52f964a86deb8fb3870c127d35bffd7d2873f78110525503133b85e36035e25d4668a5394d837057421cdfa05e97130d",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809428
++},
++{
++"seq": 8,
++"prev": "bdb304e606ca2ce9c11e3c5710dc675548774e879382031e7f2c7fc0edbecb56",
++"hash": "69277fc6024900464c49a032de5b39b6529b36e17d8aca2f8827efefbda1250d",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"folder\":\"01MAYNAD9V7642PEWA8PDRWT1X\",\"level\":\"write\",\"user_id\":\"01MAYNAD0ATW853V7QQ331Q9GG\"},\"prev\":\"bdb304e606ca2ce9c11e3c5710dc675548774e879382031e7f2c7fc0edbecb56\",\"seq\":8,\"type\":\"access.set\",\"v\":2}",
++"sig": "65aa6edd1ff97dadba24aa034924ceb8a8719d988d59a4e0e921f142ef9da041752742bcc4c5f4d4c79d866f8db0f5dc357b1c3a032189d5ac416a8b0003ea0d",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809428
++},
++{
++"seq": 9,
++"prev": "69277fc6024900464c49a032de5b39b6529b36e17d8aca2f8827efefbda1250d",
++"hash": "8a6bf152e8289073d9bbe60c583fdafbd4810ee5103b822bc17cd1a421709d60",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"folder\":\"01MAYNAD9V7642PEWA8PDRWT1X\",\"level\":\"read\",\"user_id\":\"01MAYNAE9SGKN51XTS2A5DNTP0\"},\"prev\":\"69277fc6024900464c49a032de5b39b6529b36e17d8aca2f8827efefbda1250d\",\"seq\":9,\"type\":\"access.set\",\"v\":2}",
++"sig": "46a890c1267f67f4a25655deea5d954d1a026e7ae4452d4bb1c5312bac44a7f406550444a412d36e8eb560526b60a1a9960c0b256fd3b99a178d7a61d16fbb04",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472809463
++},
++{
++"seq": 10,
++"prev": "8a6bf152e8289073d9bbe60c583fdafbd4810ee5103b822bc17cd1a421709d60",
++"hash": "f382dcef92e9f38b817ded80dea89c192ef5b67dbf9beae9312ed6c4243262d2",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"user_id\":\"01MAYNADHWJ69FGVGH42EEBGQ7\"},\"prev\":\"8a6bf152e8289073d9bbe60c583fdafbd4810ee5103b822bc17cd1a421709d60\",\"seq\":10,\"type\":\"member.remove\",\"v\":2}",
++"sig": "93741f852fa1caa56eb76ea141d8da6bc737da682520287091c9ac83131e6d875aa3056355bd446c4e54c7b680dc2440a4150fa1770cf5996f38b2a899b29801",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472817684
++},
++{
++"seq": 11,
++"prev": "f382dcef92e9f38b817ded80dea89c192ef5b67dbf9beae9312ed6c4243262d2",
++"hash": "948a5621265653f566222bb4d9c390e1ae5693de434b2308d9e38fc9a2c2a037",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"dek_id\":\"01MAYNAQ1C2KQHJERWRKA9GT3X\",\"folder\":\"01MAYNAC6F6THEQ860N7DD5RXS\",\"gen\":1,\"prev_dek_id\":\"01MAYNAC6GFJJ2DVKFWZSE5WMJ\"},\"prev\":\"f382dcef92e9f38b817ded80dea89c192ef5b67dbf9beae9312ed6c4243262d2\",\"seq\":11,\"type\":\"folder.key\",\"v\":2}",
++"sig": "58650f86218af844eb9439561827e0a9b6427d040585013c4f1cbf50ec802ea913e8a9f049e2898b35742c94a1a583b5b03e3e8745513631554797309598d800",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472817748
++},
++{
++"seq": 12,
++"prev": "948a5621265653f566222bb4d9c390e1ae5693de434b2308d9e38fc9a2c2a037",
++"hash": "9c1b80f3ce7d9f598fbd9fdc130b5fe3d86cf9a10fd73b9a210c896907c20c88",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"user_id\":\"01MAYNAE9SGKN51XTS2A5DNTP0\"},\"prev\":\"948a5621265653f566222bb4d9c390e1ae5693de434b2308d9e38fc9a2c2a037\",\"seq\":12,\"type\":\"member.remove\",\"v\":2}",
++"sig": "53bd195877216e5f7aa483b136bd96e563c23f06b7ed21b65efd90badc67004d6e60b5def9d8877a6fb2dece712ffb16e9158fafe755919f53a32139be04b50f",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472818351
++},
++{
++"seq": 13,
++"prev": "9c1b80f3ce7d9f598fbd9fdc130b5fe3d86cf9a10fd73b9a210c896907c20c88",
++"hash": "637b96037a87afa0363aad252077e8d8bb84b48a69d2e1628c9da6607b8d4fd6",
++"body": "{\"author\":\"01MAYNAC8M11SW41Z9DP1PKSD7\",\"data\":{\"dek_id\":\"01MAYNAQNS942BVW2T5D1ZH0FC\",\"folder\":\"01MAYNAD9V7642PEWA8PDRWT1X\",\"gen\":1,\"prev_dek_id\":\"01MAYNAD9V7642PEWA8PDRWT1Y\"},\"prev\":\"9c1b80f3ce7d9f598fbd9fdc130b5fe3d86cf9a10fd73b9a210c896907c20c88\",\"seq\":13,\"type\":\"folder.key\",\"v\":2}",
++"sig": "2bc9ffd7c37545beb9d948d978f4f97e595ef3587415363e3752b05181647ab3c3feb166beff3214b183de769f0005ab4277004d978e2a2a28483a1d0a781503",
++"author": "01MAYNAC8M11SW41Z9DP1PKSD7",
++"created_at": 1798472818385
++}
++],
++"collected_objects": [],
++"commit_log": [
++{
++"last_seq": 6,
++"first_seq": 1,
++"token": "daad46a32af99b5e10c652b8f538f108"
++},
++{
++"last_seq": 9,
++"first_seq": 7,
++"token": "6b0a85bf3bfd9a923f7f7ac4c4144fcd"
++},
++{
++"last_seq": 10,
++"first_seq": 10,
++"token": "7296875529b0e15bf32826a889eaddea"
++},
++{
++"last_seq": 11,
++"first_seq": 11,
++"token": "2dec1c3ba32fa207ffeef660d2954b35"
++},
++{
++"last_seq": 12,
++"first_seq": 12,
++"token": "ae7897ed6e38e4cb4efdf722a6784a64"
++},
++{
++"last_seq": 13,
++"first_seq": 13,
++"token": "c23989c72e3305d4cbdaf4bfad9070c2"
++},
++{
++"last_seq": 14,
++"first_seq": 14,
++"token": "b2c95e0b1665bd19fd1cb38b09ce7ec2"
++},
++{
++"last_seq": 15,
++"first_seq": 15,
++"token": "887f60c38453b9698b4800813eb7f84c"
++},
++{
++"last_seq": 16,
++"first_seq": 16,
++"token": "0c650995ae2aa00185b49da370376418"
++},
++{
++"last_seq": 17,
++"first_seq": 17,
++"token": "f15c8b11fbc29bf0c79b111bfac8506a"
++},
++{
++"last_seq": 19,
++"first_seq": 18,
++"token": "7f95a6cd36d1028539801ed8bbf62db2"
++},
++{
++"last_seq": 23,
++"first_seq": 20,
++"token": "7b2b9789a5a60596842fef108b960ca4"
++},
++{
++"last_seq": 24,
++"first_seq": 24,
++"token": "a24c89b88f57e3a5dc2f1f2187e04864"
++},
++{
++"last_seq": 33,
++"first_seq": 25,
++"token": "d00d27cd667e704fda109e4b7953344e"
++},
++{
++"last_seq": 40,
++"first_seq": 34,
++"token": "6e79ec609d41ee2cda699414838d84bd"
++}
++]
++}
+\ No newline at end of file
+diff --git a/tests/test_cross_client_password_change.py b/tests/test_cross_client_password_change.py
+index ed69a6d..7c90694 100644
+--- a/tests/test_cross_client_password_change.py
++++ b/tests/test_cross_client_password_change.py
+@@ -372,7 +372,7 @@ def _mobile_build_lock_file():
+                 fcntl.flock(fh, fcntl.LOCK_UN)
+ 
+ 
+-def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TEST) -> str:
++def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TEST, *options: str) -> str:
+     """Phone B: ``test_file`` (a test under mobile/) run by ``flutter test``
+     against ``url``. When B reaches a step it waits until ``steps[name]()``
+     (A's part) has run. Returns its output."""
+@@ -389,7 +389,7 @@ def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TE
+     with _mobile_build_lock(), open(log, "w", encoding="utf-8") as out:
+         proc = subprocess.Popen(
+             # expanded: under GITHUB_ACTIONS flutter defaults to the github reporter
+-            [flutter, "test", "--reporter", "expanded", test_file], cwd=MOBILE, env=env,
++            [flutter, "test", "--reporter", "expanded", *options, test_file], cwd=MOBILE, env=env,
+             stdout=out, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+         )
+         try:
+diff --git a/tests/test_phone_of_b896ea5.py b/tests/test_phone_of_b896ea5.py
+new file mode 100644
+index 0000000..2332d46
+--- /dev/null
++++ b/tests/test_phone_of_b896ea5.py
+@@ -0,0 +1,34 @@
++"""Package 3.2: the phone's own unsent work of the version before it.
++
++tests/fixtures/phone_b896ea5 was made by the code of b896ea5 (see
++make_phone_b896ea5.py there): Bob's phone with everything he can have typed and
++not sent, and a folder key that lies in one setting only. Runs
++mobile/test/phone_b896ea5_test.dart on it.
++"""
++
++from __future__ import annotations
++
++import json
++import shutil
++from pathlib import Path
++
++from tests.test_cross_client_password_change import _phone
++
++OLD = Path(__file__).parent / "fixtures" / "phone_b896ea5"
++ABOUT = json.loads((OLD / "about.json").read_text(encoding="utf-8"))
++TYPED = ["ops-lost", "ops-new", "ops-changed", "dev-new", "dev-changed", "own-new"]
++
++
++def _old_phone(url: str, tmp_path: Path, name: str, steps: dict | None = None) -> str:
++    work = tmp_path / "phone"
++    work.mkdir()
++    for file in ("phone.db", "phone.json"):
++        shutil.copyfile(OLD / file, work / file)
++    return _phone(url, tmp_path, {**ABOUT, "typed": TYPED}, steps or {},
++                  "test/phone_b896ea5_test.dart", "--plain-name", name)
++
++
++def test_the_keys_of_unsent_text_go_among_the_kept_keys(tmp_path):
++    """The setting 'unsent_team_keys' goes only when each key in it is kept: a
++    phone killed in between still has it, and every text opens."""
++    _old_phone("http://127.0.0.1:9", tmp_path, "the keys of unsent text go among the kept keys, whole or not at all")
 diff --git a/tests/test_unknown_fields_are_kept.py b/tests/test_unknown_fields_are_kept.py
 index 354919b..e091869 100644
 --- a/tests/test_unknown_fields_are_kept.py
