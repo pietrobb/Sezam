@@ -41,6 +41,8 @@ void main() {
         final resolved = <String>[];
         // web-p7 review 2 B1: what the last pull gave the conflict dialog.
         var pulledConflicts = <String>[];
+        Map<String, Object>?
+        told; // what the password dialog tells after the change
 
         Future<Map<String, dynamic>> view() async {
           if (!unlocked) {
@@ -161,6 +163,34 @@ void main() {
               }
               unlocked = r.success;
               return r.success ? null : 'unlock: ${r.error}';
+            case 'unlock_offline':
+              final r = await auth.unlockOffline(
+                password: cmd['password'] as String,
+              );
+              unlocked = r.success;
+              return r.success ? null : 'unlock: ${r.error}';
+            // Settings: Zmeniť heslo účtu (password_change_dialog.dart).
+            case 'change_password':
+              // dynamic: this file also runs on the code before the change.
+              final dynamic r = await (auth as dynamic).changePassword(
+                currentPassword: cmd['password'] as String,
+                newPassword: cmd['new_password'] as String,
+              );
+              unlocked = vault.isUnlocked;
+              if (r.success as bool) {
+                told = {
+                  'unopened': r.unopenedKeys as int,
+                  'print_shares': r.printShares as bool,
+                };
+              }
+              return r.error as String?;
+            // The dialog a sync opens after a change made on another device.
+            case 'adopt':
+              final r = await auth.adoptPasswordChangedElsewhere(
+                currentPassword: cmd['password'] as String,
+              );
+              unlocked = vault.isUnlocked;
+              return r.error;
             case 'lock':
               await auth.lock();
               unlocked = false;
@@ -295,8 +325,46 @@ void main() {
           String? error;
           resolved.clear();
           pulledConflicts = [];
+          told = null;
+          // What fails during this command: {"down": [path], "drop": path (a
+          // POST's answer), "refuse": {path, method, status, body}, "lock_at":
+          // path (the vault locks itself as it is sent), "kill": {at, n}}.
+          final fault = cmd['fault'] as Map<String, dynamic>? ?? const {};
+          net.downPaths.addAll([
+            for (final path in fault['down'] as List? ?? const [])
+              path as String,
+          ]);
+          net.dropResponsePath = fault['drop'] as String?;
+          final refuse = fault['refuse'] as Map<String, dynamic>?;
+          if (refuse != null) {
+            net.refusePath = refuse['path'] as String;
+            net.refuseMethod = refuse['method'] as String?;
+            net.refuseStatus = refuse['status'] as int;
+            net.refuseBody = jsonEncode(refuse['body'] ?? {'detail': 'no'});
+          }
+          net.onSend = fault['lock_at'] == null
+              ? null
+              : (path) => path == fault['lock_at'] ? vault.lock() : null;
+          final kill = fault['kill'] as Map<String, dynamic>?;
+          appKill = kill == null
+              ? null
+              : AppKill(kill['at'] as String, kill['n'] as int);
           try {
-            error = await run(cmd);
+            error = await (appKill == null
+                ? run(cmd)
+                : Future.any([
+                    run(cmd),
+                    appKill!.done.future.then((_) => 'killed'),
+                  ]));
+            if (appKill?.done.isCompleted ?? false) {
+              // The app starts again.
+              appKill = null;
+              sync.forgetRunningSyncsForTesting();
+              vault.lock();
+              unlocked = false;
+              await DatabaseService().close();
+              await vault.init();
+            }
             await net.settle();
           } on Error catch (e, stack) {
             // A programming error is the phone's bug, not a refusal.
@@ -304,11 +372,16 @@ void main() {
           } on Object catch (e) {
             error = 'refused: ${e.runtimeType}: $e';
           }
+          net.downPaths.clear();
+          net.onSend = null;
+          net.dropResponsePath = net.refusePath = net.refuseMethod = null;
+          appKill = null;
           final out = jsonEncode({
             'error': error,
             'view': await view(),
             'resolved': resolved,
             'pulled_conflicts': pulledConflicts,
+            'told': told,
           });
           File('$dir/res$n.json.tmp').writeAsStringSync(out);
           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');

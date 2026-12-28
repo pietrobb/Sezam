@@ -9,7 +9,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/key_rotation.dart';
+import 'package:sezam_mobile/widgets/password_change_dialog.dart';
 
 class _FakeCrypto implements DekRekeyCrypto {
   int signed = 0;
@@ -55,6 +57,7 @@ Map<String, dynamic> _dek(
   String id,
   Uint8List kek, {
   String? owner = _me,
+  String? signer,
   int version = 3,
   int dirty = 0,
   int deleted = 0,
@@ -63,6 +66,7 @@ Map<String, dynamic> _dek(
   'object_type': 'dek',
   'payload': Uint8List.fromList([kek[0], version, 7, 7, 7]),
   'owner_id': owner,
+  'signer_id': signer,
   'version': version,
   'commit_seq': dirty == 1 ? null : 42,
   'queued': dirty,
@@ -73,11 +77,10 @@ Map<String, dynamic> _dek(
 
 List<Map<String, dynamic>> _plan(
   List<Map<String, dynamic>> rows, {
-  Uint8List? oldKek,
+  required Uint8List oldKek,
   _FakeCrypto? crypto,
 }) => planLocalDekRekey(
   rows: rows,
-  userId: _me,
   newKek: _new,
   oldKek: oldKek,
   crypto: crypto ?? _FakeCrypto(),
@@ -145,26 +148,82 @@ void main() {
       expect(changed.single['id'], 'LOCAL');
     });
 
-    test('own DEK neither key opens -> nothing changes', () {
-      expect(
-        () => _plan([_dek('OK', _old), _dek('LOST', _other)], oldKek: _old),
-        throwsA(
-          isA<LocalDekRekeyException>().having(
-            (e) => e.unreadableDekIds,
-            'ids',
-            ['LOST'],
-          ),
-        ),
-      );
+    // SPEC G4: it stopped the whole move, so no password opened this phone.
+    test('own DEK neither key opens stays as it is, the rest moves', () {
+      final changed = _plan([
+        _dek('OK', _old),
+        _dek('LOST', _other),
+      ], oldKek: _old);
+      expect(changed.single['id'], 'OK');
     });
 
-    test('check-only mode reports own DEKs that need the previous KEK', () {
-      expect(_plan([_dek('DONE', _new)]), isEmpty);
+    test('the own DEKs a KEK does not open are named', () {
+      List<String> notUnder(List<Map<String, dynamic>> rows) => ownDeksNotUnder(
+        rows: rows,
+        userId: _me,
+        kek: _new,
+        crypto: _FakeCrypto(),
+        isEnvelope: (payload) => payload.isNotEmpty,
+      );
+      expect(notUnder([_dek('DONE', _new)]), isEmpty);
       expect(
-        () => _plan([_dek('DONE', _new), _dek('OLD', _old)]),
-        throwsA(isA<LocalDekRekeyException>()),
+        notUnder([
+          _dek('DONE', _new),
+          _dek('OLD', _old),
+          _dek('THEIRS', _other, owner: _colleague),
+          _dek('GONE', _old, deleted: 1),
+        ]),
+        ['OLD'],
       );
     });
+  });
+
+  group('planKeyEpochDekRewrap (a password change made here)', () {
+    test('every own DEK the server has, at the next version; the rest named', () {
+      final crypto = _FakeCrypto();
+      final plan = planKeyEpochDekRewrap(
+        rows: [
+          _dek('MINE', _old),
+          // The server calls it a colleague's; we signed it.
+          _dek('OURS', _old, owner: _colleague, signer: _me),
+          _dek('LOST', _other),
+          _dek('THEIRS', _old, owner: _colleague, signer: _colleague),
+          _dek('UNSENT', _old, dirty: 1), // goes with the next push
+          _dek('GONE', _old, deleted: 1),
+        ],
+        userId: _me,
+        oldKek: _old,
+        newKek: _new,
+        crypto: crypto,
+        isEnvelope: (payload) => payload.isNotEmpty,
+      );
+      expect(plan.objects.map((o) => o['id']), ['MINE', 'OURS']);
+      expect(plan.unopened, ['LOST']);
+      for (final object in plan.objects) {
+        expect(object['payload'], [_new[0], 4, 7, 7, 7]);
+        expect(object['version'], 4);
+        expect(
+          utf8.decode(object['signature'] as Uint8List),
+          'sig:${object['payload_hash']}',
+        );
+      }
+    });
+  });
+
+  test('what the person is told after a change of the password', () {
+    String told({int unopened = 0, bool shares = false}) => passwordChangedText(
+      AuthResult.passwordChanged(
+        userId: 'me',
+        unopenedKeys: unopened,
+        printShares: shares,
+      ),
+    );
+    expect(
+      told(),
+      'Heslo je zmenené. Na ostatných zariadeniach sa prihláste novým.',
+    );
+    expect(told(unopened: 2), contains('(2), ostali, ako boli'));
+    expect(told(shares: true), contains('vytlačte nové'));
   });
 
   group('service wiring', () {

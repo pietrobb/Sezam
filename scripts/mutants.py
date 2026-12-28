@@ -61,6 +61,10 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
 KCP = "tests/test_page_password_change.py::"
 KCPS = "tests/test_page_printed_shares.py::"
 KCJ = "web/static/js/app.js"
+KCD = "tests/test_phone_password_change.py::"
+KCDS = "mobile/lib/services/sync_service.dart"
+KCDA = "mobile/lib/services/auth_service.dart"
+KCDK = "mobile/lib/services/key_rotation.dart"
 DATABASE = "server/app/database.py"
 WHOLE = "server/app/whole.py"
 S1W = "tests/test_s1_whole_database.py"
@@ -4695,12 +4699,12 @@ MUTANTS = (
     ),
     Mutant(
         "KP15", "revert", "mobile/lib/services/auth_service.dart",
-        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||\n"
+        "              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) ||\n"
         "          ((previousPassword != null ||\n"
         "                  (continuityKek != null &&\n"
         "                      !_bytesEqual(continuityKek, kek))) &&\n"
         "              await _sync.keptKeysBehind(kek))) {\n",
-        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) {\n",
+        "              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty)) {\n",
         (PHONE_KEY_STORE_TAKEOVER + "[locked]",),
         "D2: a locked takeover of a password changed elsewhere, on a phone without an own key row, leaves the "
         "kept keys under the old KEK",
@@ -4715,11 +4719,10 @@ MUTANTS = (
     # Review 2 of the phone package (B1): every KEK move takes the store along.
     Mutant(
         "KP17", "revert", "mobile/lib/services/auth_service.dart",
-        "    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty &&\n"
-        "        _bytesEqual(currentKek, backupKek)) {\n"
-        "      return _vault.kekMatchesServer;\n",
-        "    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
-        "      return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n",
+        "      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;\n",
+        "      if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
+        "        return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n"
+        "      }\n",
         (PHONE_KEY_STORE_KEK_MOVE + "[import]",),
         "D2: a .sezam-key import with another KEK, on a phone without an own key row, leaves the kept keys "
         "under the old KEK; the next keep quarantines the keys it holds (x1 once the envelope is lost)",
@@ -14007,6 +14010,142 @@ MUTANTS += (
         "",
         (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
         "a folder made offline goes out after the change with its key under the password before: nobody opens it",
+    ),
+    # The phone's half.
+    Mutant(
+        "KC62", "open", KCDS,
+        "        await _sync(); // what the server has now, and what waits here goes out\n",
+        "",
+        (KCD + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
+        "a key made on another device refuses the phone's password change every time",
+    ),
+    Mutant(
+        "KC63", "open", KCDS,
+        "            ? await _servesSalt(username, keyRotation['argon2_salt'] as String)\n",
+        "            ? false\n",
+        (KCD + "test_an_answer_that_does_not_come_is_asked_for",),
+        "the phone does not ask what became of a try without an answer: the server has the new password, the phone "
+        "says that nothing was changed",
+    ),
+    Mutant(
+        "KC64", "open", KCDS,
+        "          if (last) throw const KeyChangeNotConfirmed();\n",
+        "          if (last) rethrow;\n",
+        (KCD + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
+        "the phone says that nothing was changed when it does not know",
+    ),
+    Mutant(
+        "KC65", "open", KCDS,
+        "      (e.statusCode == 401 ||\n"
+        "          const {\n"
+        "            'atomic_batch_conflict',\n",
+        "      (const {\n"
+        "            'atomic_batch_conflict',\n",
+        (KCD + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
+        "a token that ran out while the person typed refuses the phone's password change",
+    ),
+    Mutant(
+        "KC66", "open", KCDS,
+        "            'key_change_misses_deks',\n",
+        "",
+        (KCD + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
+        "a key made on another device between the phone's pull and its request refuses the change",
+    ),
+    Mutant(
+        "KC67", "open", KCDS,
+        "          'unopened_deks': unopened,\n",
+        "",
+        (KCD + "test_a_key_no_password_opens_stops_nothing",),
+        "one own key that opens under no password refuses every password change on the phone, for good",
+    ),
+    Mutant(
+        "KC68", "revert", KCDA,
+        "    final kek = Uint8List.fromList(unlockedKek);\n"
+        "    final keys = Uint8List.fromList([...signingSk, ...encryptionSk]);\n",
+        "    final kek = unlockedKek;\n"
+        "    final keys = Uint8List.fromList([...signingSk, ...encryptionSk]);\n",
+        (KCD + "test_the_phones_rules_of_a_key_change",),
+        "a phone that locks itself during the change goes on with a wiped KEK: no own key opens, all are named as "
+        "left behind and stay under a password the server no longer takes",
+    ),
+    Mutant(
+        "KC69", "revert", KCDA,
+        "      if ((recoveredUserObjectId != null &&\n"
+        "              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) ||\n",
+        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||\n",
+        (KCD + "test_a_key_no_password_opens_stops_nothing",),
+        "one own key that opens under no password keeps the phone shut offline: it asks for a previous password "
+        "that no one has",
+    ),
+    Mutant(
+        "KC70", "revert", "mobile/lib/services/vault_service.dart",
+        "        // and the rest opens. It kept the whole vault shut (SPEC G4).\n",
+        "        if (row['owner_id'] == _userId) rethrow;\n",
+        (KCD + "test_a_key_no_password_opens_stops_nothing",),
+        "one own key that opens under no password keeps the whole vault shut",
+    ),
+    Mutant(
+        "KC71", "open", KCDA,
+        "          recovery['configured'] == true && recovery['created_by'] == userId;\n",
+        "          false;\n",
+        (KCD + "test_an_account_with_printed_shares_is_told_to_print_them_again",),
+        "nobody hears that the printed shares belong to the password before",
+    ),
+    Mutant(
+        "KC72", "revert", KCDK,
+        "    final dek = _rawDek(row, oldKek, crypto, isEnvelope);\n"
+        "    if (dek == null) continue;\n"
+        "    try {\n"
+        "      final version = row['version'] as int? ?? 1;\n",
+        "    final dek = _rawDek(row, oldKek, crypto, isEnvelope)!;\n"
+        "    try {\n"
+        "      final version = row['version'] as int? ?? 1;\n",
+        (KCD + "test_the_phones_rules_of_a_key_change",),
+        "an own key that neither password opens keeps the phone on the password before, for good",
+    ),
+    Mutant(
+        "KC73", "open", KCDK,
+        "    if (!_isOwnDek(row, userId) || row['queued'] == 1) continue;\n",
+        "    if (!_isOwnDek(row, userId)) continue;\n",
+        (KCD + "test_the_phones_rules_of_a_key_change",),
+        "the change makes a key the server never had, at a version it refuses: no password change until it is sent",
+    ),
+    Mutant(
+        "KC74", "revert", KCDA,
+        "    final currentKek = Uint8List.fromList(unlocked);\n",
+        "    final currentKek = unlocked;\n",
+        (KCD + "test_the_phones_rules_of_a_key_change",),
+        "a lock during a .sezam-key import wipes the KEK the keys move from: none moves, the import then drops it",
+    ),
+    Mutant(
+        "KC75", "open", KCDA,
+        "    final genesis = named ?? await readConfirmedTeamGenesis(userId);\n",
+        "    const String? genesis = null;\n",
+        (KCD + "test_a_change_keeps_the_team_the_keys_name",),
+        "a new password drops what the account's keys say of the team: a new device trusts whatever the server shows",
+    ),
+    Mutant(
+        "KC76", "open", KCDA,
+        "    if (await _crypto.passwordReopensPreAnchor(newPassword, known)) return null;\n",
+        "",
+        (KCD + "test_a_change_keeps_the_team_the_keys_name",),
+        "the password from before the anchor again: the server can hand a new device the keys without it",
+    ),
+    Mutant(
+        "KC78", "open", KCDK,
+        "          ownerId == userId ||\n"
+        "          row['signer_id'] == userId);\n",
+        "          ownerId == userId);\n",
+        (KCD + "test_the_phones_rules_of_a_key_change",),
+        "a server that calls an own key a colleague's keeps it under the password before the change",
+    ),
+    Mutant(
+        "KC77", "open", KCDS,
+        "        if (unsure && (!refused || taken == null)) {\n",
+        "        if (unsure && !refused) {\n",
+        (KCD + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
+        "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
+        "password and nothing was changed here",
     ),
 )
 

@@ -1376,19 +1376,13 @@ class SyncService {
         (await _db.getAllObjects()).isEmpty) {
       return const [];
     }
-    try {
-      planLocalDekRekey(
-        rows: await _db.getAllObjects(),
-        userId: userId,
-        newKek: kek,
-        oldKek: null,
-        crypto: await _rekeyCrypto(null),
-        isEnvelope: _crypto.isEncryptedEnvelope,
-      );
-      return const [];
-    } on LocalDekRekeyException catch (e) {
-      return e.unreadableDekIds;
-    }
+    return ownDeksNotUnder(
+      rows: await _db.getAllObjects(),
+      userId: userId,
+      kek: kek,
+      crypto: await _rekeyCrypto(null),
+      isEnvelope: _crypto.isEncryptedEnvelope,
+    );
   }
 
   /// D2 (R1, review C11): the key store holds rows and none of them under
@@ -1409,13 +1403,12 @@ class SyncService {
   }
 
   /// Move the local vault from [oldKek] to [newKek]: DEK wraps in place and
-  /// the sync checkpoint, in one transaction. Throws
-  /// [LocalDekRekeyException] (nothing changed) when [oldKek] is not the
-  /// previous KEK either. Safe to resume: wraps already under [newKek] stay.
+  /// the sync checkpoint, in one transaction. [oldKek] is the KEK this vault
+  /// runs on: the caller opened its keypair with it. Safe to resume: wraps
+  /// already under [newKek] stay.
   Future<void> rekeyLocalVault({
     required Uint8List oldKek,
     required Uint8List newKek,
-    required String? userId,
     required String? checkpointUserId,
     required Uint8List signingSecretKey,
     Map<String, String> settings = const {},
@@ -1427,7 +1420,6 @@ class SyncService {
       await _rekeyLocalVault(
         oldKek: oldKek,
         newKek: newKek,
-        userId: userId,
         checkpointUserId: checkpointUserId,
         signingSecretKey: signingSecretKey,
         settings: settings,
@@ -1438,117 +1430,152 @@ class SyncService {
     }),
   );
 
-  /// Review 1141a20 H2 (capability run 264): a password change made on this
-  /// phone. Own DEKs go under [newKek] at the next version, in one atomic
-  /// push with [keyRotation] (new key material, the current password's
-  /// proof) and the epoch advance. Only the server changes: the caller then
-  /// takes the change over like one made elsewhere. Refuses unsent changes.
-  /// Returns the server's answer.
-  Future<Map<String, dynamic>> advanceKeyEpoch({
+  /// A new password goes to the server (SPEC sections 2 and 3,
+  /// docs/ROOT_CAUSE_PLAN.md step 3.1): the new login record ([keyRotation])
+  /// and every own DEK the server has, from [oldKek] to [newKek], in one
+  /// request. Nothing of it is stored here: the caller takes the change over
+  /// like one made elsewhere. Returns, once the server has it, the ids of the
+  /// own DEKs that do not open here (they stay as they are). Throws
+  /// [KeyChangeNotConfirmed] when no answer came; any other error means that
+  /// nothing was changed. The keys are the caller's copies: a lock meanwhile
+  /// wipes the vault's, and under a wiped KEK no DEK would open.
+  Future<List<String>> advanceKeyEpoch({
     required String username,
+    required String userId,
+    required Uint8List oldKek,
     required Uint8List newKek,
     required Uint8List signingSecretKey,
     required Map<String, dynamic> keyRotation,
   }) => _exclusive(() async {
-    _ensureConfigured();
-    final oldKek = _vault.currentKek;
-    if (oldKek == null) throw StateError('Vault must be unlocked');
-    if ((await _db.getDirtyObjects()).isNotEmpty) {
-      throw StateError('Send the unsent changes first');
+    var unsure = false; // a try the server may have taken: no answer came
+    var unopened = const <String>[];
+    for (var tries = 1; ; tries++) {
+      var sending = false;
+      try {
+        await _sync(); // what the server has now, and what waits here goes out
+        final plan = planKeyEpochDekRewrap(
+          rows: await _db.getAllObjects(),
+          userId: userId,
+          oldKek: oldKek,
+          newKek: newKek,
+          crypto: await _rekeyCrypto(signingSecretKey),
+          isEnvelope: _crypto.isEncryptedEnvelope,
+        );
+        unopened = plan.unopened;
+        final body = await _stagedKeyChange(plan.objects);
+        // Replacing key material needs a fresh challenge signed by this account.
+        final challenge =
+            (await _posted('/api/auth/challenge', {
+                  'username': username,
+                }))['challenge']
+                as String;
+        body['key_rotation'] = {
+          ...keyRotation,
+          'unopened_deks': unopened,
+          'challenge': challenge,
+          'signature': bytesToHex(
+            _crypto.signAuthChallenge(hexToBytes(challenge), signingSecretKey),
+          ),
+        };
+        sending = true;
+        final reply = await _posted('/api/sync', body);
+        _token = reply['token'] as String? ?? _token;
+        return unopened;
+      } catch (e) {
+        final refused = sending
+            ? e is SyncException && e.statusCode < 500
+            : !isNoAnswer(e);
+        unsure = unsure || (sending && !refused);
+        // Only this change can have made the salt. After a try without an
+        // answer it is asked for whatever the next one gets: the server takes
+        // one of them and refuses the other as stale.
+        final taken = unsure
+            ? await _servesSalt(username, keyRotation['argon2_salt'] as String)
+            : false;
+        if (taken == true) return unopened;
+        final last = tries == _keyChangeTries;
+        if (unsure && (!refused || taken == null)) {
+          if (last) throw const KeyChangeNotConfirmed();
+        } else if (!refused || last || !_movedOn(e)) {
+          rethrow;
+        }
+      }
     }
-    final keyEpoch =
-        (int.tryParse(await _db.getSetting('key_epoch') ?? '0') ?? 0) + 1;
-    final objects = [
-      for (final obj in planKeyEpochDekRewrap(
-        rows: await _db.getAllObjects(),
-        userId: _vault.userId,
-        oldKek: oldKek,
-        newKek: newKek,
-        crypto: await _rekeyCrypto(signingSecretKey),
-        isEnvelope: _crypto.isEncryptedEnvelope,
-      ))
+  });
+
+  static const _keyChangeTries = 3;
+
+  /// Something moved on since the pull the request was built on (or the token
+  /// ran out): pull, build again.
+  static bool _movedOn(Object e) =>
+      e is SyncException &&
+      (e.statusCode == 401 ||
+          const {
+            'atomic_batch_conflict',
+            'key_change_misses_deks',
+            'stale_key_epoch',
+          }.contains(e.code));
+
+  Future<Map<String, dynamic>> _posted(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _http.post(
+      Uri.parse('$_serverUrl$path'),
+      headers: _authHeaders(),
+      body: jsonEncode(body),
+    );
+    _checkResponse(response, path);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Whether the server serves [salt] for [username] (null: no answer).
+  Future<bool?> _servesSalt(String username, String salt) async {
+    try {
+      final meta = await fetchMeta(username: username);
+      return (meta['argon2_salt'] as String?)?.toLowerCase() == salt;
+    } catch (e) {
+      debugPrint('The server does not say which password it has: $e');
+      return null;
+    }
+  }
+
+  /// The request that changes [objects] at the next key epoch; what does not
+  /// fit into it is staged first.
+  Future<Map<String, dynamic>> _stagedKeyChange(
+    List<Map<String, dynamic>> objects,
+  ) async {
+    final chunks = splitForPush([
+      for (final obj in objects)
         {
           ...obj,
           'payload': base64Encode(obj['payload'] as Uint8List),
           'signature': bytesToHex(obj['signature'] as Uint8List),
         },
-    ];
-    final chunks = splitForPush(objects);
+    ]);
     final body = <String, dynamic>{
       'objects': chunks.isEmpty ? const [] : chunks.last,
       'atomic_batch': true,
-      'key_epoch': keyEpoch,
+      'key_epoch':
+          (int.tryParse(await _db.getSetting('key_epoch') ?? '0') ?? 0) + 1,
     };
-    if (chunks.length > 1) {
-      const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-      final batchId = [
-        '0',
-        for (final b in _crypto.randomBytes(25)) alphabet[b % 32],
-      ].join();
-      var staged = 0;
-      for (final chunk in chunks.sublist(0, chunks.length - 1)) {
-        final staging = await _http.post(
-          Uri.parse('$_serverUrl/api/sync/stage'),
-          headers: _authHeaders(),
-          body: jsonEncode({
-            'batch_id': batchId,
-            'start': staged,
-            'objects': chunk,
-          }),
-        );
-        _checkResponse(staging, 'stage');
-        staged += chunk.length;
-      }
-      body['staged_batch_id'] = batchId;
-      body['staged_count'] = staged;
+    if (chunks.length < 2) return body;
+    const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    final batchId = [
+      '0',
+      for (final b in _crypto.randomBytes(25)) alphabet[b % 32],
+    ].join();
+    var staged = 0;
+    for (final chunk in chunks.sublist(0, chunks.length - 1)) {
+      await _posted('/api/sync/stage', {
+        'batch_id': batchId,
+        'start': staged,
+        'objects': chunk,
+      });
+      staged += chunk.length;
     }
-    // Replacing key material needs a fresh challenge signed by this account.
-    final challengeResp = await _http.post(
-      Uri.parse('$_serverUrl/api/auth/challenge'),
-      headers: _headers(),
-      body: jsonEncode({'username': username}),
-    );
-    _checkResponse(challengeResp, 'challenge');
-    final challenge =
-        (jsonDecode(challengeResp.body) as Map<String, dynamic>)['challenge']
-            as String;
-    body['key_rotation'] = {
-      ...keyRotation,
-      'challenge': challenge,
-      'signature': bytesToHex(
-        _crypto.signAuthChallenge(hexToBytes(challenge), signingSecretKey),
-      ),
-    };
-    final response = await _http.post(
-      Uri.parse('$_serverUrl/api/sync'),
-      headers: _authHeaders(),
-      body: jsonEncode(body),
-    );
-    if (response.statusCode == 409 && response.body.contains('key epoch')) {
-      throw const KeyEpochStaleException();
-    }
-    _checkResponse(response, 'key epoch advance');
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    final accepted = {
-      for (final a in data['accepted'] as List? ?? const []) a['id'],
-    };
-    final conflicts = {
-      for (final c in data['conflicts'] as List? ?? const []) c['id']: c,
-    };
-    for (final obj in objects) {
-      if (accepted.contains(obj['id'])) continue;
-      if (conflicts[obj['id']]?['server_payload_hash'] != obj['payload_hash']) {
-        throw SyncException(
-          operation: 'key epoch advance',
-          statusCode: 409,
-          message: 'A key was refused: ${obj['id']}',
-        );
-      }
-    }
-    final token = data['token'];
-    if (token is String && token.isNotEmpty) _token = token;
-    return data;
-  });
+    return {...body, 'staged_batch_id': batchId, 'staged_count': staged};
+  }
 
   /// Org recovery state: whether this account set it up (signed in: the
   /// server tells who set it up only to a session).
@@ -1565,14 +1592,12 @@ class SyncService {
   Future<void> _rekeyLocalVault({
     required Uint8List oldKek,
     required Uint8List newKek,
-    required String? userId,
     required String? checkpointUserId,
     required Uint8List signingSecretKey,
     required Map<String, String> settings,
   }) async {
     final changed = planLocalDekRekey(
       rows: await _db.getAllObjects(),
-      userId: userId,
       newKek: newKek,
       oldKek: oldKek,
       crypto: await _rekeyCrypto(signingSecretKey),
@@ -3874,6 +3899,7 @@ class SyncService {
       operation: operation,
       statusCode: response.statusCode,
       message: message,
+      code: _errorCode(response),
     );
   }
 
@@ -4177,6 +4203,25 @@ class SyncIntegrityException implements Exception {
 /// The server's key_epoch moved on (password changed on another device) and
 /// this session's KEK is the previous one: take the change over with the
 /// current password (AuthService.adoptPasswordChangedElsewhere).
+/// No answer the server stands by: the network, or a proxy's 5xx.
+bool isNoAnswer(Object e) =>
+    e is SyncException && e.statusCode >= 500 ||
+    e is IOException ||
+    e is http.ClientException ||
+    e is TimeoutException ||
+    e is FormatException;
+
+/// The answer to a new password never came. This phone changed nothing.
+class KeyChangeNotConfirmed implements Exception {
+  const KeyChangeNotConfirmed();
+
+  @override
+  String toString() =>
+      "Not confirmed, checking: the server's answer did not arrive. The "
+      'current password still opens this phone. If the server took the change, '
+      'the next sync asks for the new password; if not, the current one stays.';
+}
+
 class KeyEpochStaleException extends SyncIntegrityException {
   final int? serverKeyEpoch;
 
@@ -4263,10 +4308,14 @@ class SyncException implements Exception {
   final int statusCode;
   final String message;
 
+  /// The server's machine-readable word for it (server/app/errors.py).
+  final String? code;
+
   const SyncException({
     required this.operation,
     required this.statusCode,
     required this.message,
+    this.code,
   });
 
   @override

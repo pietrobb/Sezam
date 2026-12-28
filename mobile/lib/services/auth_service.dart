@@ -27,7 +27,6 @@ import '../models/vault_models.dart';
 import 'biometric_kek_store.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
-import 'key_rotation.dart';
 import 'sync_core.dart';
 import 'sync_service.dart';
 import 'team_log_client.dart';
@@ -583,7 +582,11 @@ class AuthService {
       // move too, also on a phone without an own key row. Asked for only
       // with the previous password or KEK at hand, so a store under a KEK
       // neither opens never asks for one.
-      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||
+      // Only of keys taken from the server: a password that opens this
+      // phone's own keypair has no previous one to ask for, and a DEK it does
+      // not open is one no password does (SPEC G4: it stops no sign-in).
+      if ((recoveredUserObjectId != null &&
+              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) ||
           ((previousPassword != null ||
                   (continuityKek != null &&
                       !_bytesEqual(continuityKek, kek))) &&
@@ -620,7 +623,6 @@ class AuthService {
           await _sync.rekeyLocalVault(
             oldKek: oldKek,
             newKek: kek,
-            userId: userObjectId,
             checkpointUserId: userObjectId,
             signingSecretKey: Uint8List.fromList(keypairBytes.sublist(0, 64)),
             settings: {
@@ -628,10 +630,6 @@ class AuthService {
                 _dbKeypairMigrationSetting: jsonEncode(migration),
             },
           );
-        } on LocalDekRekeyException {
-          _crypto.zeroize(keypairBytes);
-          _crypto.zeroize(derived);
-          return AuthResult.needsPreviousPassword();
         } finally {
           _crypto.zeroize(oldKek);
         }
@@ -1230,13 +1228,10 @@ class AuthService {
           await _sync.rekeyLocalVault(
             oldKek: oldKek,
             newKek: kek,
-            userId: userObjectId,
             checkpointUserId: localUserId,
             signingSecretKey: signingSecretKey,
             settings: {_dbKeypairMigrationSetting: jsonEncode(migration)},
           );
-        } on LocalDekRekeyException catch (e) {
-          return AuthResult.failure(e.toString());
         } finally {
           _crypto.zeroize(oldKek);
         }
@@ -1891,7 +1886,6 @@ class AuthService {
           await _sync.rekeyLocalVault(
             oldKek: oldKek,
             newKek: kek,
-            userId: previousUserId,
             checkpointUserId: previousUserId,
             signingSecretKey: signingSecretKey,
             settings: {_dbKeypairMigrationSetting: jsonEncode(migration)},
@@ -3127,9 +3121,9 @@ class AuthService {
     required String userObjectId,
     Map<String, String> settings = const {},
   }) async {
-    final currentKek = _vault.currentKek;
+    final unlocked = _vault.currentKek;
     final localUserId = _vault.userId;
-    if (currentKek == null || localUserId == null) {
+    if (unlocked == null || localUserId == null) {
       throw StateError('Unlock the vault before importing a .sezam-key backup');
     }
     final localSigningPk = _vault.signingPublicKey;
@@ -3140,49 +3134,45 @@ class AuthService {
         !_bytesEqual(localEncryptionPk, backup.encryptionPublicKey)) {
       throw StateError('This backup holds a different keypair than this vault');
     }
-    if (await _changedAccountAnchor(
+    // A copy: a lock meanwhile wipes the vault's own, and under a wiped KEK
+    // no key would move to the backup's.
+    final currentKek = Uint8List.fromList(unlocked);
+    try {
+      if (await _changedAccountAnchor(
+            userObjectId,
+            confirmedGenesis,
+            currentKek,
+          ) !=
+          null) {
+        throw const FormatException('Account anchor changed or removed');
+      }
+      if (confirmedGenesis != null) {
+        await importAccountTeamGenesis(
           userObjectId,
           confirmedGenesis,
-          currentKek,
-        ) !=
-        null) {
-      throw const FormatException('Account anchor changed or removed');
-    }
-    if (confirmedGenesis != null) {
-      await importAccountTeamGenesis(
-        userObjectId,
-        confirmedGenesis,
-        held: await _vault.heldTeamLogPins(userObjectId, [
-          currentKek,
-          backupKek,
-        ]),
-      );
-    }
-    // D2 (R1; review 2 of the phone package, B1): every KEK move goes
-    // through rekeyLocalVault, which takes the kept keys (and the checkpoint
-    // and the kept wraps) along. A phone with no own key row (the server
-    // lost it and a full resync took it from the mirror: only the store
-    // holds it) moved nothing here before: its store stayed under the old
-    // KEK, inert under the new one, and the next keep quarantined the very
-    // keys it held (x1 once the server lost the envelope).
-    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty &&
-        _bytesEqual(currentKek, backupKek)) {
-      return _vault.kekMatchesServer;
-    }
-    final oldKek = Uint8List.fromList(currentKek);
-    try {
+          held: await _vault.heldTeamLogPins(userObjectId, [
+            currentKek,
+            backupKek,
+          ]),
+        );
+      }
+      // D2 (R1; review 2 of the phone package, B1): every KEK move goes
+      // through rekeyLocalVault, which takes the kept keys (and the checkpoint
+      // and the kept wraps) along. A phone with no own key row (the server
+      // lost it and a full resync took it from the mirror: only the store
+      // holds it) moved nothing here before: its store stayed under the old
+      // KEK, inert under the new one, and the next keep quarantined the very
+      // keys it held (x1 once the server lost the envelope).
+      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;
       await _sync.rekeyLocalVault(
-        oldKek: oldKek,
+        oldKek: currentKek,
         newKek: backupKek,
-        userId: localUserId,
         checkpointUserId: localUserId,
         signingSecretKey: Uint8List.fromList(keypair.sublist(0, 64)),
         settings: settings,
       );
-    } on LocalDekRekeyException catch (e) {
-      throw StateError(e.toString());
     } finally {
-      _crypto.zeroize(oldKek);
+      _crypto.zeroize(currentKek);
     }
     return false;
   }
@@ -3350,7 +3340,6 @@ class AuthService {
       await _sync.rekeyLocalVault(
         oldKek: oldKek,
         newKek: newKek,
-        userId: userId,
         checkpointUserId: userId,
         signingSecretKey: signingSecretKey,
         settings: {_dbKeypairMigrationSetting: jsonEncode(migration)},
@@ -3409,24 +3398,46 @@ class AuthService {
     }
   }
 
-  /// Review 1141a20 H2: the genesis this phone confirmed independently goes
-  /// into the encrypted account bundle, so the account's next phone, browser
-  /// or desktop trusts the same team log without the server. Capability run
-  /// 264: only together with a NEW password. The keypair wrap binds no
-  /// epoch, so under the same password a server could hand a fresh device the
-  /// older salt + bundle without the genesis; the new password opens neither.
-  /// The server takes the change on the proof of [currentPassword]; this
-  /// phone then takes it over like a change made elsewhere. A lost response
-  /// is told apart by the salt the server serves.
+  /// Review 1141a20 H2: [changePassword] with a team founder confirmed on
+  /// this phone, so the account's next phone, browser or desktop trusts the
+  /// same team log without the server. Only together with a NEW password
+  /// (capability run 264): the keypair wrap binds no epoch, so under the same
+  /// one a server could hand a fresh device the older salt + bundle without
+  /// the genesis.
   Future<AuthResult> publishTeamAnchor({
     required String currentPassword,
     required String newPassword,
   }) async {
-    final kek = _vault.currentKek;
+    final userId = _vault.userId;
+    final genesis = userId == null
+        ? null
+        : await readConfirmedTeamGenesis(userId);
+    if (genesis == null || _vault.teamLog?.team.genesisHash != genesis) {
+      return AuthResult.failure('Confirm the team founder on this phone first');
+    }
+    return changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+  }
+
+  /// The person changes the account's password (SPEC sections 2 and 3,
+  /// docs/ROOT_CAUSE_PLAN.md step 3.1): one request, and this phone stores
+  /// nothing of it before the server has it. So one of the two passwords
+  /// always opens the vault, and there is nothing to finish later:
+  /// - refused, or offline: nothing was changed;
+  /// - taken: this phone takes it over like a change made elsewhere;
+  /// - cut in between (no answer, the app killed): the current one opens this
+  ///   phone, and the next sign-in with the new one takes the change over.
+  Future<AuthResult> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final unlockedKek = _vault.currentKek;
     final userId = _vault.userId;
     final signingSk = _vault.signingSecretKey;
     final encryptionSk = _vault.encryptionSecretKey;
-    if (kek == null ||
+    if (unlockedKek == null ||
         userId == null ||
         signingSk == null ||
         encryptionSk == null ||
@@ -3438,31 +3449,31 @@ class AuthService {
         'Take over the password change made on another device first',
       );
     }
-    final genesis = await readConfirmedTeamGenesis(userId);
-    if (genesis == null || _vault.teamLog?.team.genesisHash != genesis) {
-      return AuthResult.failure('Confirm the team founder on this phone first');
-    }
     if (newPassword.length < newPasswordMinLength) {
       return AuthResult.failure(
         'The new password needs at least $newPasswordMinLength characters',
       );
     }
-    final prefs = await SharedPreferences.getInstance();
-    final username = prefs.getString(_usernameKey) ?? '';
-    final serverUrl = prefs.getString(_serverUrlKey) ?? '';
-    final local = await _localKdf();
-    final kekDekId = await DatabaseService().getSetting('kek_dek_id');
-    if (username.isEmpty ||
-        serverUrl.isEmpty ||
-        local == null ||
-        kekDekId == null) {
-      return AuthResult.failure('No server account on this phone');
-    }
+    // Copies: a lock while the request is on its way wipes the vault's own.
+    final kek = Uint8List.fromList(unlockedKek);
+    final keys = Uint8List.fromList([...signingSk, ...encryptionSk]);
+    final signingKey = Uint8List.sublistView(keys, 0, 64);
     Uint8List? current;
     Uint8List? derived;
-    Uint8List? keys;
-    final newSalt = _crypto.randomBytes(16);
+    final List<String> unopened;
+    final bool printShares;
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString(_usernameKey) ?? '';
+      final serverUrl = prefs.getString(_serverUrlKey) ?? '';
+      final local = await _localKdf();
+      final kekDekId = await DatabaseService().getSetting('kek_dek_id');
+      if (username.isEmpty ||
+          serverUrl.isEmpty ||
+          local == null ||
+          kekDekId == null) {
+        return AuthResult.failure('No server account on this phone');
+      }
       current = await _deriveExisting(
         currentPassword,
         hexToBytes(local.saltHex),
@@ -3480,141 +3491,142 @@ class AuthService {
           'hand a new device the account keys without the team anchor',
         );
       }
-      // Capability run 269: the password states left here opened bundles
-      // without the anchor; the anchored bundle records them so no client
-      // moves the account back to one.
-      final localEnvelope = await _secureStorage.read(
-        key: _encryptedKeypairKey,
-      );
-      if (localEnvelope == null) {
-        return AuthResult.failure('Local keypair state is incomplete');
-      }
-      final localAccount = _crypto.openAccountKeypair(
-        hexToBytes(localEnvelope),
-        kek,
+      final anchor = await _anchorForNewPassword(
+        newPassword,
         userId,
-      );
-      _crypto.zeroize(localAccount.keypairData);
-      // Capability run 273: with every earlier state this phone left.
-      final known = _crypto.mergePreAnchor(
-        localAccount.preAnchor,
-        await _preAnchorHistory(),
-      );
-      if (await _crypto.passwordReopensPreAnchor(newPassword, known)) {
-        return AuthResult.failure(preAnchorPasswordRefused);
-      }
-      final preAnchor = _crypto.addPreAnchor(
-        known,
-        hexToBytes(local.saltHex),
-        local.kdf.timeCost,
-        local.kdf.memoryCost,
-        local.kdf.parallelism,
         kek,
+        local,
       );
+      if (anchor == null) return AuthResult.failure(preAnchorPasswordRefused);
       _sync.configure(serverUrl);
       // Review c02cc47 R17-R9s: who set it up is told to a session only.
-      await _sync.authenticate(username: username, signingSecretKey: signingSk);
+      await _sync.authenticate(
+        username: username,
+        signingSecretKey: signingKey,
+      );
       final recovery = await _sync.orgRecoveryStatus();
-      if (recovery['configured'] == true &&
-          recovery['created_by'] == userId &&
-          recovery['stale'] != true) {
-        return AuthResult.failure(
-          'This account set up the org recovery; change the password where '
-          'it was set up (desktop or browser)',
-        );
-      }
+      printShares =
+          recovery['configured'] == true && recovery['created_by'] == userId;
+      final newSalt = bytesToHex(_crypto.randomBytes(16));
       derived = await _crypto.deriveKEK(
         newPassword,
-        newSalt,
+        hexToBytes(newSalt),
         timeCost: local.kdf.timeCost,
         memoryCost: local.kdf.memoryCost,
         parallelism: local.kdf.parallelism,
       );
       final newKek = Uint8List.sublistView(derived, 0, 32);
-      keys = Uint8List.fromList([...signingSk, ...encryptionSk]);
-      final envelope = _crypto.wrapAccountKeypair(
-        keys,
-        genesis,
-        newKek,
-        kekDekId,
-        userId,
-        preAnchor,
-      );
-      try {
-        await _sync.advanceKeyEpoch(
-          username: username,
-          newKek: newKek,
-          signingSecretKey: signingSk,
-          keyRotation: {
-            'encrypted_keypair': bytesToHex(envelope),
-            'argon2_salt': bytesToHex(newSalt),
-            'auth_salt': bytesToHex(newSalt),
-            'auth_proof': bytesToHex(Uint8List.sublistView(derived, 32, 64)),
-            'argon2_params': {
-              'time_cost': local.kdf.timeCost,
-              'memory_cost': local.kdf.memoryCost,
-              'parallelism': local.kdf.parallelism,
-              'hash_len': 64,
-            },
-            'current_auth_proof': bytesToHex(
-              Uint8List.sublistView(current, 32, 64),
-            ),
+      final genesis = anchor.genesis;
+      final envelope = genesis == null
+          ? _crypto.wrapKeypair(keys, newKek, kekDekId, userId)
+          : _crypto.wrapAccountKeypair(
+              keys,
+              genesis,
+              newKek,
+              kekDekId,
+              userId,
+              anchor.preAnchor,
+            );
+      unopened = await _sync.advanceKeyEpoch(
+        username: username,
+        userId: userId,
+        oldKek: kek,
+        newKek: newKek,
+        signingSecretKey: signingKey,
+        keyRotation: {
+          'encrypted_keypair': bytesToHex(envelope),
+          'argon2_salt': newSalt,
+          'auth_salt': newSalt,
+          'auth_proof': bytesToHex(Uint8List.sublistView(derived, 32, 64)),
+          'argon2_params': {
+            'time_cost': local.kdf.timeCost,
+            'memory_cost': local.kdf.memoryCost,
+            'parallelism': local.kdf.parallelism,
+            'hash_len': 64,
           },
-        );
-      } on KeyEpochStaleException {
-        return AuthResult.failure(
-          'The password was changed on another device; nothing was published',
-        );
-      } on SyncException catch (e) {
-        if (e.statusCode < 500) {
-          return AuthResult.failure('Nothing was published: ${e.message}');
-        }
-        final landed = await _servesSalt(username, newSalt);
-        if (landed != true) return _unpublished(landed, e.message);
-      } on StateError catch (e) {
-        return AuthResult.failure('Nothing was published: ${e.message}');
-      } on SyncCoreRefusal catch (e) {
-        return AuthResult.failure('Nothing was published: ${e.message}');
-      } on LocalDekRekeyException catch (e) {
-        return AuthResult.failure('Nothing was published: $e');
-      } catch (e) {
-        // No answer: the salt the server serves tells whether it landed.
-        final landed = await _servesSalt(username, newSalt);
-        if (landed != true) return _unpublished(landed, e);
-      }
-    } on StateError catch (e) {
-      return AuthResult.failure(e.message);
-    } on SyncCoreRefusal catch (e) {
-      return AuthResult.failure(e.message);
+          'current_auth_proof': bytesToHex(
+            Uint8List.sublistView(current, 32, 64),
+          ),
+        },
+      );
+    } on KeyChangeNotConfirmed catch (e) {
+      return AuthResult.failure('$e');
+    } on KeyEpochStaleException {
+      return AuthResult.failure(
+        'The password was changed on another device; nothing was changed here',
+      );
     } catch (e) {
-      return AuthResult.failure('Nothing was published: $e');
+      if (isNoAnswer(e)) {
+        return AuthResult.failure(
+          'You are offline. Nothing was changed; the current password stays.',
+        );
+      }
+      final reason = e is SyncException ? e.message : '$e';
+      return AuthResult.failure('Not done: $reason. Nothing was changed.');
     } finally {
+      _crypto.zeroize(kek);
+      _crypto.zeroize(keys);
       if (current != null) _crypto.zeroize(current);
       if (derived != null) _crypto.zeroize(derived);
-      if (keys != null) _crypto.zeroize(keys);
     }
     // The server holds the new key material: take it over with the new
     // password (DEK wraps, checkpoint, Keychain, biometrics), then pull.
-    return adoptPasswordChangedElsewhere(currentPassword: newPassword);
+    final taken = await adoptPasswordChangedElsewhere(
+      currentPassword: newPassword,
+    );
+    return taken.success
+        ? AuthResult.passwordChanged(
+            userId: userId,
+            unopenedKeys: unopened.length,
+            printShares: printShares,
+          )
+        : AuthResult.failure(
+            'The password is changed. This phone has not taken it over yet '
+            '(${taken.error}): sign in with the new password.',
+          );
   }
 
-  /// Whether the server serves [salt] for [username] (null: no answer).
-  Future<bool?> _servesSalt(String username, Uint8List salt) async {
-    try {
-      final served =
-          (await _sync.fetchMeta(username: username))['argon2_salt'] as String?;
-      return served?.toLowerCase() == bytesToHex(salt);
-    } catch (_) {
-      return null;
-    }
+  /// What the bundle under a new password says of the team: the genesis this
+  /// account's keys name or this phone confirmed, and the password states
+  /// left before it had one (capability runs 269, 273), so no client moves
+  /// the account back to one of them. Null: [newPassword] is one of them.
+  Future<({String? genesis, Uint8List? preAnchor})?> _anchorForNewPassword(
+    String newPassword,
+    String userId,
+    Uint8List kek,
+    ({String saltHex, AccountKdf kdf}) local,
+  ) async {
+    final envelope = await _secureStorage.read(key: _encryptedKeypairKey);
+    if (envelope == null) throw StateError('Local keypair state is incomplete');
+    final account = _crypto.openAccountKeypair(
+      hexToBytes(envelope),
+      kek,
+      userId,
+    );
+    _crypto.zeroize(account.keypairData);
+    final known = _crypto.mergePreAnchor(
+      account.preAnchor,
+      await _preAnchorHistory(),
+    );
+    // One this phone left (forgetTeamLogPin) is no anchor any more.
+    final named = await _changedAccountAnchor(userId, null, kek);
+    final genesis = named ?? await readConfirmedTeamGenesis(userId);
+    if (genesis == null) return (genesis: null, preAnchor: null);
+    if (await _crypto.passwordReopensPreAnchor(newPassword, known)) return null;
+    return (
+      genesis: genesis,
+      preAnchor: named != null
+          ? known
+          : _crypto.addPreAnchor(
+              known,
+              hexToBytes(local.saltHex),
+              local.kdf.timeCost,
+              local.kdf.memoryCost,
+              local.kdf.parallelism,
+              kek,
+            ),
+    );
   }
-
-  AuthResult _unpublished(bool? landed, Object error) => AuthResult.failure(
-    landed == null
-        ? 'No answer from the server ($error). If the change landed, the next '
-              'online unlock asks for the new password.'
-        : 'Nothing was published: $error',
-  );
 
   Future<void> _persistKeypairState({
     required String userObjectId,
@@ -3988,6 +4000,11 @@ class AuthResult {
   /// a wrong password; the lock screen shows its own page for it.
   final bool schemaRefused;
 
+  /// After a password change: own keys that do not open here (they stayed as
+  /// they were), and whether the printed recovery shares are of the old one.
+  final int unopenedKeys;
+  final bool printShares;
+
   const AuthResult._({
     required this.success,
     this.userId,
@@ -3997,7 +4014,20 @@ class AuthResult {
     this.usernameTaken = false,
     this.teamLog,
     this.schemaRefused = false,
+    this.unopenedKeys = 0,
+    this.printShares = false,
   });
+
+  factory AuthResult.passwordChanged({
+    required String userId,
+    required int unopenedKeys,
+    required bool printShares,
+  }) => AuthResult._(
+    success: true,
+    userId: userId,
+    unopenedKeys: unopenedKeys,
+    printShares: printShares,
+  );
 
   factory AuthResult.schemaRefused(VaultSchemaRefused refusal) =>
       AuthResult._(success: false, error: refusal.message, schemaRefused: true);

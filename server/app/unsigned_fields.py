@@ -707,10 +707,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushResponse.accepted": Field(
             HINT, "marks the sent version clean (markClean); a lie keeps it from the server, which could drop "
             "it anyway (withholding), and the next pull brings the server's copy checked",
-            ("_push", "markClean", "advanceKeyEpoch")),
-        "PushResponse.conflicts": Field(
-            HINT, "counted and shown; the write stays queued, a key-epoch advance with one is refused",
-            ("_push", "advanceKeyEpoch")),
+            ("_push", "markClean")),
+        "PushResponse.conflicts": Field(HINT, "counted and shown; the write stays queued", ("_push",)),
         "PushResponse.token": Field(HINT, _TOKEN, ("advanceKeyEpoch",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.commit_seq": Field(
@@ -719,10 +717,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "lie only drops a write the server may drop anyway (withholding)",
             ("markClean",)),
         "PushObjectResult.server_payload_hash": Field(
-            HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
-            "lie leaves a wrap the server did not keep, as dropping it would (withholding). With the code "
-            "collected_object, the base as .server_version",
-            ("advanceKeyEpoch", "_push")),
+            HINT, "with the code collected_object, the base as .server_version", ("_push",)),
         "PushObjectResult.server_version": Field(
             HINT, "with the code collected_object, the base of this phone's own queued change, for the server's "
             "version check only; one the server never takes (outside [0, 2^31-2], a hash that is no SHA-256 "
@@ -736,7 +731,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "MetaResponse.argon2_salt": Field(
             HINT, "the salt the keypair wrap opens under (AEAD); this phone's own params while it is the "
-            "local salt", ("_accountKdfFor",)),
+            "local salt. After a password change nobody answered: ours means that the server took it; a lie "
+            "only words the answer, the phone takes the change over from keys that open under the new password",
+            ("_accountKdfFor", "_servesSalt")),
         "MetaResponse.version": Field(UNREAD, "the name is an object's version; the server's is not read"),
         **_auth_fields("requireCanonicalUserObjectId", "signAuthChallenge", "_openAnchoredAccountKeypair"),
         "VerifyResponse.user_id": Field(
@@ -797,12 +794,12 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
                               "the phone never calls /api/ai-anchor"),
         # ── Org recovery ──
         **{key: Field(
-            HINT, "only refuses a password change of the account that set org recovery up (publishTeamAnchor); "
-            "a lie the other way leaves the recovery wrapping the old KEK, which the server could make useless "
-            "by dropping its blob anyway (withholding)", ("publishTeamAnchor",)) for key in (
-            "OrgRecoveryStatusResponse.configured", "OrgRecoveryStatusResponse.created_by",
-            "OrgRecoveryStatusResponse.stale")},
+            HINT, "after a password change only says whether to print the recovery shares again; a lie leaves "
+            "shares of the old KEK, which the server could make useless by dropping its blob anyway "
+            "(withholding)", ("changePassword",)) for key in (
+            "OrgRecoveryStatusResponse.configured", "OrgRecoveryStatusResponse.created_by")},
         **{key: Field(UNREAD, "the names read are a signed team log record's") for key in (
+            "OrgRecoveryStatusResponse.stale",
             "OrgRecoveryStatusResponse.threshold", "OrgRecoveryStatusResponse.total_shares")},
         **_ANCHOR_NOTE,
         **_not_called("/api/org-recovery/blob or /keypair (recovery is the desktop's and the web's)",

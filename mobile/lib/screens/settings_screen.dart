@@ -14,7 +14,7 @@ import '../services/document_service.dart';
 import '../services/team_log_client.dart';
 import '../services/unsent_changes.dart';
 import '../widgets/unsent_changes_dialog.dart';
-import '../widgets/team_anchor_publish_dialog.dart';
+import '../widgets/password_change_dialog.dart';
 import '../widgets/team_follow_server_dialog.dart';
 import '../widgets/team_forget_pin_dialog.dart';
 import '../widgets/team_trust_dialog.dart';
@@ -886,7 +886,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onTap: () => showDialog<bool>(
             context: context,
             barrierDismissible: false,
-            builder: (_) => const TeamAnchorPublishDialog(),
+            builder: (_) => const PasswordChangeDialog(publishTrust: true),
           ),
         ),
         if (_fingerprint != null)
@@ -935,6 +935,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         // ── Security ──
         _sectionHeader('Security'),
+        _settingsTile(
+          icon: Icons.password_rounded,
+          title: 'Zmeniť heslo účtu',
+          subtitle: 'Platí na všetkých zariadeniach',
+          onTap: () => showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => const PasswordChangeDialog(),
+          ),
+        ),
         if (_biometricAvailable)
           _switchTile(
             icon: Icons.fingerprint_rounded,

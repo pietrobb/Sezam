@@ -285,7 +285,6 @@ class _KeyLoad {
   final openedBy = <String, String>{};
   final keptOnly = <String>{};
   final contested = <String>{};
-  final unreadableOwn = <String>[];
   String? firstKek;
   bool trusted = false;
 
@@ -533,13 +532,6 @@ class VaultService {
     _rootDekId ??= load.firstKek;
     if (load.contested.contains(_rootDekId)) _rootDekId = null;
     await _openFromKeyStore(load);
-    if (load.unreadableOwn.isNotEmpty) {
-      throw StateError(
-        'Cannot unwrap ${load.unreadableOwn.length} own key(s); the password '
-        'was probably changed on another device. Sign in again with the '
-        'current password.',
-      );
-    }
   }
 
   /// What the mirror (key rows, envelopes, own archives, keys kept for
@@ -576,7 +568,6 @@ class VaultService {
           (!trusted || !TeamLog.mayHoldKey(team, _userId ?? '', dekId))) {
         continue;
       }
-      final ownerId = row['owner_id'] as String?;
       if (!_crypto.isEncryptedEnvelope(payload)) continue;
       try {
         final dekBytes = _crypto.unwrapDEK(
@@ -589,12 +580,10 @@ class VaultService {
         load.openedBy[dekId] = 'kek';
         kekOpened.add(dekId);
         load.firstKek ??= dekId;
-      } catch (e) {
-        // Other users' DEKs are wrapped with their KEK and stay opaque; an
-        // own DEK that cannot be opened means a stale KEK — never hide it.
-        if (ownerId == null || ownerId == _userId || _userId == 'local') {
-          load.unreadableOwn.add(dekId);
-        }
+      } catch (_) {
+        // Another user's, under his KEK, or an own one no password opens (the
+        // KEK opened the account's keypair): what it seals is shown as locked
+        // and the rest opens. It kept the whole vault shut (SPEC G4).
       }
     }
     final team = log?.team;
