@@ -14155,6 +14155,20 @@ MUTANTS += (
         "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
         "password and nothing was changed here",
     ),
+    Mutant(
+        "LK7", "revert", "src/sezam/cli.py",
+        "        sp.unlink(missing_ok=True)\n",
+        "        sp.unlink()\n",
+        ("tests/test_ai_p4_mcp_serve_lock.py",),
+        "'sezam lock' fails when a running mcp-serve deletes the overwritten marker first",
+    ),
+    Mutant(
+        "LK8", "revert", "src/sezam/cli.py",
+        "        content = sp.read_bytes()  # an overwritten marker is not text\n",
+        "        content = sp.read_text(encoding=\"utf-8\").encode()\n",
+        ("tests/test_ai_p4_mcp_serve_lock.py",),
+        "a session marker overwritten by a lock stops the next command with an error",
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the

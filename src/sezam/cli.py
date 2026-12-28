@@ -252,10 +252,10 @@ def _load_session_record() -> Optional[tuple[bytearray, float]]:
     if not sp.exists():
         return None
     try:
-        content = sp.read_text()
+        content = sp.read_bytes()  # an overwritten marker is not text
     except OSError:
         return None
-    if content != _SESSION_MARKER:
+    if content != _SESSION_MARKER.encode("ascii"):
         _clear_session()
         return None
     try:
@@ -291,7 +291,8 @@ def _clear_session() -> None:
             sp.write_bytes(os.urandom(size))
         except OSError:
             logger.debug("Session marker overwrite failed", exc_info=True)
-        sp.unlink()
+        # A running server that saw the overwritten marker has deleted it already.
+        sp.unlink(missing_ok=True)
     try:
         import keyring
         keyring.delete_password("sezam", "session")

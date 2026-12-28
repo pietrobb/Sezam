@@ -95,6 +95,34 @@ def test_sezam_lock_locks_running_server_and_closes_ssh_sessions(served):
     assert served.server.handle_tool_call("vault_list", {})["code"] == "vault_locked"
 
 
+def test_lock_ends_the_session_also_when_a_server_was_quicker(served, monkeypatch):
+    """The lock writes over the session marker and then deletes it. A server
+    that looks in between finds a marker it does not know and deletes it first."""
+    write = Path.write_bytes
+
+    def and_a_server_looks(path, data):
+        write(path, data)
+        if path.name == ".session":
+            monkeypatch.setattr(Path, "write_bytes", write)
+            write(path, b"\xff" * len(data))  # as the random bytes nearly always are: not text
+            assert cli._load_session_record() is None
+
+    monkeypatch.setattr(Path, "write_bytes", and_a_server_looks)
+    result = CliRunner().invoke(cli.main, ["lock"])
+    assert result.exit_code == 0, result.exception
+    assert "Vault locked." in result.output
+    assert not cli._session_path().exists()
+
+
+def test_a_marker_a_killed_lock_left_overwritten_is_no_session(served):
+    cli._session_path().write_bytes(b"\xff" * 14)
+    result = CliRunner().invoke(cli.main, ["status"], input=PASSWORD + "\n")
+    assert result.exit_code == 0, (result.exception, result.output)
+    assert not cli._session_path().exists()
+    assert CliRunner().invoke(cli.main, ["unlock"], input=PASSWORD + "\n").exit_code == 0
+    assert cli._load_session_record() is not None
+
+
 def test_idle_server_locks_after_idle_limit(served):
     served.watch(idle_limit=0.3)
 
