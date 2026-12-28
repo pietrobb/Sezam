@@ -442,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..2cd1fd0 100644
+index 50008bb..9dd3e73 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -679,7 +679,7 @@ index 50008bb..2cd1fd0 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,946 @@ MUTANTS += (
+@@ -14094,10 +14094,953 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1513,6 +1513,13 @@ index 50008bb..2cd1fd0 100644
 +        "                    raise CryptoError(NOT_READABLE)\n",
 +        ("tests/test_key_store_survives_full_resync.py::test_full_resync_keeps_first_what_no_pull_kept",),
 +        "what was typed in a vault that kept no keys yet is not sent",
++    ),
++    Mutant(
++        "SG26", "revert", "src/sezam/vault/own_text.py",
++        "made_from is None or same_place or _hung_here(db, row, made_from)):",
++        "made_from is None or same_place):",
++        ("tests/test_r13_i10_reseed_without_the_founder.py::test_daves_other_desktop_brings_what_the_reseeding_laptop_never_saw",),
++        "a folder whose name does not open here keeps back everything in it after a loss of the server",
 +    ),
 +    Mutant(
 +        "DC1", "revert", "src/sezam/vault/sync_collect.py",
@@ -2612,10 +2619,10 @@ index 6979236..73a046c 100644
          "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
 diff --git a/src/sezam/vault/own_text.py b/src/sezam/vault/own_text.py
 new file mode 100644
-index 0000000..85cf43e
+index 0000000..54b3f73
 --- /dev/null
 +++ b/src/sezam/vault/own_text.py
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,115 @@
 +"""My own unsent text opens with the key its header names (package 3.2, the reading rule).
 +
 +A folder can get a new key, or the team log can take a right away, while
@@ -2676,7 +2683,8 @@ index 0000000..85cf43e
 +    made_from = queued_base.made_from(db, object_id, base)
 +    same_place = made_from is not None and all(
 +        (made_from[k] or None) == (row[k] or None) for k in ("parent", "is_deleted"))
-+    if (row["version"], row_payload_hash(row["meta"], row["data"])) == base and (made_from is None or same_place):
++    if (row["version"], row_payload_hash(row["meta"], row["data"])) == base and (
++            made_from is None or same_place or _hung_here(db, row, made_from)):
 +        return False, None  # queued for another reason: nothing typed in it
 +    mine = opened(dek_mgr, object_id, row)
 +    if mine is not None and same_place:
@@ -2684,6 +2692,12 @@ index 0000000..85cf43e
 +        if theirs is not None and theirs.text == mine.text:
 +            return False, None  # only sealed again here
 +    return True, mine
++
++
++def _hung_here(db, row, made_from) -> bool:
++    """A pull put it below the root, for the folder it was in is gone (_reattach_orphans): nobody moved it."""
++    return (made_from["is_deleted"], row["parent"]) == (row["is_deleted"], db.get_meta("root_node_id")) and (
++        db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (made_from["parent"],)) is None)
 +
 +
 +def for_the_sender(db, dek_mgr) -> set[str]:

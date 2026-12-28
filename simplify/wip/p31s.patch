@@ -4354,6 +4354,45 @@ index 0000000..2b55239
 +    synced = phone.do("sync")
 +    assert synced["error"] is None and synced["view"]["dirty"] == [], synced
 +    assert _read(synced["view"]) == SECRETS and synced["view"]["closed"] == [], synced
+diff --git a/tests/test_r15_admin_from_log.py b/tests/test_r15_admin_from_log.py
+index f025205..6cbc0ef 100644
+--- a/tests/test_r15_admin_from_log.py
++++ b/tests/test_r15_admin_from_log.py
+@@ -28,7 +28,7 @@ GATED = ("canEditObject", "buildWebRekeyBatch", "openShamirSetupModal")
+ 
+ 
+ def _run(script: str):
+-    names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "openShamirSetupModal",
++    names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "openShamirSetupModal",
+              "webPinnedTeamGenesis", "webIsAdmin", "webLoneAccountWithoutLog"]
+     helpers = TEAMLOG_JS + "\n" + "\n".join(_function(n) for n in names)
+     prelude = f"""
+diff --git a/tests/test_review6_web_rekey_names_withdrawn.py b/tests/test_review6_web_rekey_names_withdrawn.py
+index 4086971..8c35af1 100644
+--- a/tests/test_review6_web_rekey_names_withdrawn.py
++++ b/tests/test_review6_web_rekey_names_withdrawn.py
+@@ -13,7 +13,7 @@ from __future__ import annotations
+ 
+ from tests.test_review_web import _run, pytestmark  # noqa: F401
+ 
+-FUNCTIONS = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId",
++FUNCTIONS = ["buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId",
+              "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId"]
+ 
+ SCRIPT = r"""
+diff --git a/tests/test_review8_web_rekey_h4.py b/tests/test_review8_web_rekey_h4.py
+index d8ea799..0cd271d 100644
+--- a/tests/test_review8_web_rekey_h4.py
++++ b/tests/test_review8_web_rekey_h4.py
+@@ -18,7 +18,7 @@ from __future__ import annotations
+ from tests.test_review_web import _run, pytestmark  # noqa: F401
+ 
+ SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
+-REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
++REKEY = ["buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
+ SWEEP = ["resealOwnWritesUnderSuccessors", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
+ 
+ STATE = r"""
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
 index 80d98ce..112897e 100644
 --- a/tests/test_sync_state_machine.py
@@ -4376,6 +4415,19 @@ index 80d98ce..112897e 100644
                  # Holds a key of its own in an older copy (a lying full
                  # resync): it says so and pulls stop until a full resync.
                  self.resync_due.add(device)
+diff --git a/tests/test_team_log_web_rekey.py b/tests/test_team_log_web_rekey.py
+index 8b5b998..1489b79 100644
+--- a/tests/test_team_log_web_rekey.py
++++ b/tests/test_team_log_web_rekey.py
+@@ -25,7 +25,7 @@ from tests.web_tab import WebTab
+ 
+ TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
+ FUNCTIONS = [
+-    "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
++    "buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
+     "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
+     "webFolderTree", "provenDekSuccessors", "generateULID",
+     "webLogAdmins", "removalArchiveId", "hexToBytes", "bytesToHex", "pushWebRekeyBatch", "handleInviteUser",
 diff --git a/web/static/css/app.css b/web/static/css/app.css
 index 4dcf3d1..bd3320b 100644
 --- a/web/static/css/app.css
