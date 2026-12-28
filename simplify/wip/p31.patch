@@ -1417,10 +1417,10 @@ index f934724..bed0abf 100644
        AuthResult._(success: false, error: refusal.message, schemaRefused: true);
  
 diff --git a/mobile/lib/services/key_rotation.dart b/mobile/lib/services/key_rotation.dart
-index 669a7c9..43c07ad 100644
+index 669a7c9..b935444 100644
 --- a/mobile/lib/services/key_rotation.dart
 +++ b/mobile/lib/services/key_rotation.dart
-@@ -67,61 +67,84 @@ class CryptoServiceRekey implements DekRekeyCrypto {
+@@ -67,61 +67,89 @@ class CryptoServiceRekey implements DekRekeyCrypto {
    void zeroize(Uint8List bytes) => _crypto.zeroize(bytes);
  }
  
@@ -1431,10 +1431,15 @@ index 669a7c9..43c07ad 100644
 +    row['object_type'] == 'dek' && row['is_deleted'] != 1;
  
 -  final List<String> unreadableDekIds;
++/// The owner is the server's word (review 7c10379): what this account signed
++/// is its own too.
 +bool _isOwnDek(Map<String, dynamic> row, String? userId) {
 +  final ownerId = row['owner_id'] as String?;
 +  return _isLiveDek(row) &&
-+      (ownerId == null || ownerId == 'local' || ownerId == userId);
++      (ownerId == null ||
++          ownerId == 'local' ||
++          ownerId == userId ||
++          row['signer_id'] == userId);
 +}
  
 -  @override
@@ -1543,7 +1548,7 @@ index 669a7c9..43c07ad 100644
        final payloadHash = crypto.sha256Hex(wrapped);
        changed.add({
          ...row,
-@@ -134,40 +157,37 @@ List<Map<String, dynamic>> planLocalDekRekey({
+@@ -134,40 +162,36 @@ List<Map<String, dynamic>> planLocalDekRekey({
        crypto.zeroize(dek);
      }
    }
@@ -1559,9 +1564,8 @@ index 669a7c9..43c07ad 100644
 +/// A password change made on this phone: every own DEK the server has,
 +/// wrapped under [newKek] at the next version and signed, as objects of its
 +/// one request; and the ids of those that do not open here. The request names
-+/// them, they stay as they are and do not stop it (SPEC G4). Ours is what our
-+/// KEK opens, whomever the server calls its owner. A key not sent yet goes
-+/// with the next push, under the KEK the phone has by then.
++/// them, they stay as they are and do not stop it (SPEC G4). A key not sent
++/// yet goes with the next push, under the KEK the phone has by then.
 +({List<Map<String, dynamic>> objects, List<String> unopened})
 +planKeyEpochDekRewrap({
    required List<Map<String, dynamic>> rows,
@@ -1578,7 +1582,7 @@ index 669a7c9..43c07ad 100644
    for (final row in rows) {
 -    if (row['object_type'] != 'dek' || row['is_deleted'] == 1) continue;
 -    if (!_isOwnDek(row, userId)) continue;
-+    if (!_isLiveDek(row) || row['queued'] == 1) continue;
++    if (!_isOwnDek(row, userId) || row['queued'] == 1) continue;
      final dekId = row['id'] as String;
 -    final payload = Uint8List.fromList(row['payload'] as List<int>);
 -    final version = row['version'] as int? ?? 1;
@@ -1588,7 +1592,7 @@ index 669a7c9..43c07ad 100644
 +    final dek = _rawDek(row, oldKek, crypto, isEnvelope);
      if (dek == null) {
 -      unreadable.add(dekId);
-+      if (_isOwnDek(row, userId)) unopened.add(dekId);
++      unopened.add(dekId);
        continue;
      }
      try {
@@ -1599,7 +1603,7 @@ index 669a7c9..43c07ad 100644
        final payloadHash = crypto.sha256Hex(wrapped);
        objects.add({
          'id': dekId,
-@@ -175,16 +195,19 @@ List<Map<String, dynamic>> planKeyEpochDekRewrap({
+@@ -175,16 +199,19 @@ List<Map<String, dynamic>> planKeyEpochDekRewrap({
          'payload': wrapped,
          'parent_ref': row['parent_ref'],
          'target_user_id': row['target_user_id'],
@@ -2320,7 +2324,7 @@ index 46aa1ac..90f33b4 100644
              signingSecretKey: rotated.sk,
            )
 diff --git a/mobile/test/key_rotation_test.dart b/mobile/test/key_rotation_test.dart
-index 6695cb2..290744b 100644
+index 6695cb2..0ecfdaf 100644
 --- a/mobile/test/key_rotation_test.dart
 +++ b/mobile/test/key_rotation_test.dart
 @@ -9,7 +9,9 @@ import 'dart:io';
@@ -2333,7 +2337,23 @@ index 6695cb2..290744b 100644
  
  class _FakeCrypto implements DekRekeyCrypto {
    int signed = 0;
-@@ -73,11 +75,10 @@ Map<String, dynamic> _dek(
+@@ -55,6 +57,7 @@ Map<String, dynamic> _dek(
+   String id,
+   Uint8List kek, {
+   String? owner = _me,
++  String? signer,
+   int version = 3,
+   int dirty = 0,
+   int deleted = 0,
+@@ -63,6 +66,7 @@ Map<String, dynamic> _dek(
+   'object_type': 'dek',
+   'payload': Uint8List.fromList([kek[0], version, 7, 7, 7]),
+   'owner_id': owner,
++  'signer_id': signer,
+   'version': version,
+   'commit_seq': dirty == 1 ? null : 42,
+   'queued': dirty,
+@@ -73,11 +77,10 @@ Map<String, dynamic> _dek(
  
  List<Map<String, dynamic>> _plan(
    List<Map<String, dynamic>> rows, {
@@ -2346,7 +2366,7 @@ index 6695cb2..290744b 100644
    newKek: _new,
    oldKek: oldKek,
    crypto: crypto ?? _FakeCrypto(),
-@@ -145,28 +146,83 @@ void main() {
+@@ -145,28 +148,84 @@ void main() {
        expect(changed.single['id'], 'LOCAL');
      });
  
@@ -2400,9 +2420,10 @@ index 6695cb2..290744b 100644
 +      final plan = planKeyEpochDekRewrap(
 +        rows: [
 +          _dek('MINE', _old),
-+          _dek('OURS', _old, owner: _colleague), // our KEK opens it
++          // The server calls it a colleague's; we signed it.
++          _dek('OURS', _old, owner: _colleague, signer: _me),
 +          _dek('LOST', _other),
-+          _dek('THEIRS', _other, owner: _colleague),
++          _dek('THEIRS', _old, owner: _colleague, signer: _colleague),
 +          _dek('UNSENT', _old, dirty: 1), // goes with the next push
 +          _dek('GONE', _old, deleted: 1),
 +        ],
@@ -2732,7 +2753,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..97ad39d 100644
+index 7af09d3..ac27b89 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,20 @@ class Mutant:
@@ -3221,7 +3242,7 @@ index 7af09d3..97ad39d 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13022,567 @@ MUTANTS += (
+@@ -13229,6 +13022,575 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -3752,8 +3773,8 @@ index 7af09d3..97ad39d 100644
 +    ),
 +    Mutant(
 +        "KC73", "open", KCDK,
-+        "    if (!_isLiveDek(row) || row['queued'] == 1) continue;\n",
-+        "    if (!_isLiveDek(row)) continue;\n",
++        "    if (!_isOwnDek(row, userId) || row['queued'] == 1) continue;\n",
++        "    if (!_isOwnDek(row, userId)) continue;\n",
 +        (KCD + "test_the_phones_rules_of_a_key_change",),
 +        "the change makes a key the server never had, at a version it refuses: no password change until it is sent",
 +    ),
@@ -3777,6 +3798,14 @@ index 7af09d3..97ad39d 100644
 +        "",
 +        (KCD + "test_a_change_keeps_the_team_the_keys_name",),
 +        "the password from before the anchor again: the server can hand a new device the keys without it",
++    ),
++    Mutant(
++        "KC78", "open", KCDK,
++        "          ownerId == userId ||\n"
++        "          row['signer_id'] == userId);\n",
++        "          ownerId == userId);\n",
++        (KCD + "test_the_phones_rules_of_a_key_change",),
++        "a server that calls an own key a colleague's keeps it under the password before the change",
 +    ),
 +    Mutant(
 +        "KC77", "open", KCDS,
@@ -19765,7 +19794,7 @@ index 3f0e114..e23f5a0 100644
  
 diff --git a/tests/test_phone_password_change.py b/tests/test_phone_password_change.py
 new file mode 100644
-index 0000000..5636d14
+index 0000000..3412df8
 --- /dev/null
 +++ b/tests/test_phone_password_change.py
 @@ -0,0 +1,385 @@
@@ -19989,7 +20018,7 @@ index 0000000..5636d14
 +            assert taken != account.server_takes(before), killed
 +            assert taken or opening == [before], killed
 +            now, other = (after, before) if taken else (before, after)
-+            phone.only(now, other)
++            assert shown(phone.sign_in(now, previous=other)) == SECRETS
 +        assert killed >= {"request": 10, "reply": 10, "write": 5}[at], killed
 +        phone.only(other, now)
 +    fresh = _vault(account.tmp_path / "fresh", "admin")
