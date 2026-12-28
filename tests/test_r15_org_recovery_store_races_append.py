@@ -53,8 +53,7 @@ async def _store(db, pk: str) -> None:
 
     req = OrgRecoveryStoreRequest(wrapped_kek="00" * 60, recovery_signing_pk=pk, key_epoch=0)
     await recovery._store_recovery_blob(
-        db, ServerConfig(hmac_server_secret=_SECRET), req, {"sub": A.uid},
-        b"\0" * 60, bytes.fromhex(pk), int(time.time() * 1000),
+        db, ServerConfig(hmac_server_secret=_SECRET), req, {"sub": A.uid, "is_admin": True},
     )
 
 

@@ -581,8 +581,12 @@ def test_complete_web_unconfirmed_member_write_refused_then_anchored_retry(team,
 
 
 @pytest.mark.parametrize("case", ["unconfirmed", "level", "withdrawn", "cached-withdrawn", "honest",
-                                  "kek-unconfirmed", "kek-withdrawn", "kek-honest", "member-signed", "rotated-honest"])
+                                  "kek-unconfirmed", "kek-withdrawn", "kek-honest", "member-signed-honest",
+                                  "member-signed-withdrawn", "rotated-honest"])
 def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_path, case):  # noqa: F811
+    """``member-signed``: the member sealed the folder's key to himself, as his
+    device does with his new keys (docs/ROOT_CAUSE_PLAN.md step 3.1, Q8). It
+    counts while the log gives him the folder."""
     from sezam import teamlog
     from sezam.vault import revocation
     from tests.test_team_log_desktop_changes import _ops
@@ -598,7 +602,7 @@ def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_pat
     key = teamlog.current_key(client.team_state(), ops)
     envelope = next(o for o in db._storage["vault_objects"]
                     if o["object_type"] == "envelope" and o["parent_ref"] == key)
-    if case == "member-signed":
+    if case.startswith("member-signed"):
         from sezam.crypto.envelope_crypto import create_envelope
         from tests.test_integration_client_server import _client
 
@@ -641,7 +645,7 @@ def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_pat
         assert client.push()["conflicts"] == []
     if case == "level":
         envelope["access_level"] = "write"
-    if case in ("withdrawn", "kek-withdrawn"):
+    if case in ("withdrawn", "kek-withdrawn", "member-signed-withdrawn"):
         client.append_team_log([("access.set", {"folder": ops, "user_id": bob_id, "level": None})])
     tab = WebTab(url, tmp_path / f"key-receipt-{case}.log", idb=profile)
     try:

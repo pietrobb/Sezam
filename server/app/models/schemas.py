@@ -271,6 +271,9 @@ class KeyRotationRequest(KeypairUploadRequest):
     current_auth_proof: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
     recovery_challenge: Optional[str] = Field(default=None, pattern=HEX_CHALLENGE)
     recovery_signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
+    # SPEC G4: own keys the sending device cannot open. They stay sealed as
+    # they are and do not stop the change; the person is told their names.
+    unopened_deks: list[Annotated[str, Field(pattern=OBJECT_ID)]] = Field(default_factory=list, max_length=MAX_SYNC_OBJECTS)
 
 
 class KdfParamsBackfillRequest(BaseModel):
@@ -468,6 +471,30 @@ class TeamLogResponse(BaseModel):
     records: list[TeamLogRecord]
     head: Optional[TeamLogHead] = None
 
+class OrgRecoveryStoreRequest(BaseModel):
+    wrapped_kek: str = Field(max_length=8192, pattern=HEX_BYTES)
+    recovery_signing_pk: str = Field(pattern=HEX_KEY)  # from the recovery key
+    threshold: int = Field(ge=2, le=255, default=3)
+    total_shares: int = Field(ge=2, le=255, default=5)
+    # Replacing another admin's setup voids every share they handed out.
+    replace_other_admin: bool = False
+    # Key epoch of the KEK the client wrapped (review 688edcb #3b); None
+    # from a client that does not report it.
+    key_epoch: Optional[int] = Field(default=None, ge=0)
+    # Review e4cd15a #1: a recovery key authorizes replacing the key material,
+    # so registering a NEW one proves the current account password; the
+    # identity key alone (a stolen one) must not plant its own.
+    current_auth_proof: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    # Review d615826: re-storing the account's own recovery key without the
+    # password needs the recovery key's signature over
+    # routers.recovery.org_recovery_rewrap_message.
+    recovery_signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
+    # Review c78fd19 R13-10: a registration sent later (desktop offline or
+    # before unlock) names the recovery key it replaces (null: none). Sent at
+    # all, the server stores it only while that is still the current one.
+    expected_signing_pk: Optional[str] = Field(default=None, pattern=HEX_KEY)
+
+
 class PushRequest(BaseModel):
     objects: list[SyncObject] = Field(max_length=MAX_SYNC_OBJECTS)
     # Team log records that land with this push in one transaction, onto the head.
@@ -478,6 +505,11 @@ class PushRequest(BaseModel):
     # batch and the epoch advance, so the server applies all three in one
     # transaction (never a new password with DEKs still under the old KEK).
     key_rotation: Optional[KeyRotationRequest] = None
+    # The admin's printed recovery shares: the blob of POST
+    # /api/org-recovery/store with the same checks, in this transaction with
+    # its org.recovery and org.recovery.wrap records (and, after a reset with
+    # the shares, with the new password it wraps).
+    org_recovery: Optional[OrgRecoveryStoreRequest] = None
     # Review d150605 #3: the first staged_count objects of this atomic batch
     # were sent earlier to /api/sync/stage under staged_batch_id.
     staged_batch_id: Optional[str] = Field(default=None, pattern=OBJECT_ID)
@@ -687,29 +719,6 @@ class AuditResponse(BaseModel):
 
 
 # ── Org Recovery (Shamir) ──
-
-class OrgRecoveryStoreRequest(BaseModel):
-    wrapped_kek: str = Field(max_length=8192, pattern=HEX_BYTES)
-    recovery_signing_pk: str = Field(pattern=HEX_KEY)  # from the recovery key
-    threshold: int = Field(ge=2, le=255, default=3)
-    total_shares: int = Field(ge=2, le=255, default=5)
-    # Replacing another admin's setup voids every share they handed out.
-    replace_other_admin: bool = False
-    # Key epoch of the KEK the client wrapped (review 688edcb #3b); None
-    # from a client that does not report it.
-    key_epoch: Optional[int] = Field(default=None, ge=0)
-    # Review e4cd15a #1: a recovery key authorizes replacing the key material,
-    # so registering a NEW one proves the current account password; the
-    # identity key alone (a stolen one) must not plant its own.
-    current_auth_proof: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
-    # Review d615826: re-storing the account's own recovery key without the
-    # password needs the recovery key's signature over
-    # routers.recovery.org_recovery_rewrap_message.
-    recovery_signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
-    # Review c78fd19 R13-10: a registration sent later (desktop offline or
-    # before unlock) names the recovery key it replaces (null: none). Sent at
-    # all, the server stores it only while that is still the current one.
-    expected_signing_pk: Optional[str] = Field(default=None, pattern=HEX_KEY)
 
 class OrgRecoveryStatusResponse(BaseModel):
     configured: bool

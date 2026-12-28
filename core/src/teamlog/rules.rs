@@ -323,8 +323,9 @@ pub fn move_refusal(
 }
 
 /// An envelope giving `target_id` the key `dek_id` (design §4.3.5), sealed
-/// by the admin or by an admin who handed the role over while that key was
-/// current (review c78fd19 R13-8).
+/// by the admin, by an admin who handed the role over while that key was
+/// current (review c78fd19 R13-8), or by `target_id`: a person with new keys
+/// seals to them what they may hold (SPEC Q8), so nobody waits for the admin.
 pub fn envelope_valid(
     state: &State,
     signer_id: &str,
@@ -339,7 +340,8 @@ pub fn envelope_valid(
     let Some((folder, _)) = state.dek_index.get(dek_id) else {
         return false;
     };
-    let signer_ok = is_admin(state, signer_id)
+    let signer_ok = signer_id == target_id
+        || is_admin(state, signer_id)
         || (state.members.get(signer_id).is_some_and(|m| m.active)
             && former_admin(state, folder, signer_id));
     if !signer_ok {

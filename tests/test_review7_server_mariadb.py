@@ -136,7 +136,7 @@ async def test_two_admins_first_org_recovery_store_is_one_setup_and_409s(
         try:
             await recovery._store_recovery_blob(
                 mariadb, ServerConfig(hmac_server_secret="r7h-test-secret-0123456789"),
-                req, {"sub": admin_id}, b"\0" * 60, b"\x11" * 32, int(time.time() * 1000),
+                req, {"sub": admin_id, "is_admin": True},
             )
         except HTTPException as exc:
             return exc.status_code

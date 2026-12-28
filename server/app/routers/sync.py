@@ -60,7 +60,7 @@ from .auth import (
     record_wrong_account_proof,
     require_kdf_params_json,
 )
-from .recovery import consume_org_recovery_proof
+from .recovery import WrongStoreProof, check_recovery_blob, consume_org_recovery_proof, write_recovery_blob
 from ..models.schemas import (
     normalize_username,
     CLIENT_DEFAULT_ACCOUNT_KDFS,
@@ -610,43 +610,6 @@ async def _sync_push(
                     "full resync required before pushing.",
                 )
             objects = await _with_staged_objects(cur, user_id, req, staged)
-            # Team log records land first, onto the head, in this transaction:
-            # a refused record or a moved head refuses the whole push.
-            # The objects below are then checked against the log as it stands
-            # after these records (None: no log yet, the old rules apply).
-            if team_log_records:
-                if log_refusal is not None:
-                    raise log_refusal
-                identity_keys = (
-                    (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
-                    if identity_pre is not None else None
-                )
-                # U9: a handover's envelopes for the new admin come in the
-                # push of its member.role records; their sender is the admin
-                # of the log these records continue, not of the log after them.
-                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
-                team_state = await team_log.append(
-                    cur, team_log_records, user_id,
-                    pending_identity=identity_keys, prepared=log_prepared,
-                )
-            else:
-                team_state = await team_log.load_state(cur)
-                is_admin = await authority.team_admin(cur, user_id, state=team_state)
-            # Review R17-R9s (V5): whether this account is the admin, from the
-            # log as it stands under this lock; the request's answer is from
-            # before it (a handover meanwhile).
-            # S6.3: the cache's admin next to other accounts and no log is no
-            # admin until the log is founded or put back; its admin objects are
-            # refused with that reason (team_log_required), not as a member's.
-            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
-                cur, user_id, state=team_state) else None
-            # Everything an identity rotated by this push could still have
-            # signed carries a commit_seq up to here (review 688edcb V4).
-            seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
-            # Review 7c10379: the commit_seq of each object is counted here and
-            # written once at the end, under the same row lock; two statements
-            # per object kept the global lock 67 s for a 100k-object push.
-            next_seq = seq_before_push + 1
             # Review e4cd15a (low): the identity key as of this lock. Read
             # before it, a rotation another device committed meanwhile left
             # the retired key verifying this batch, which then landed behind
@@ -701,6 +664,56 @@ async def _sync_push(
                         "Stale key epoch; another device changed the key material "
                         "first. Recover with the current password before push.",
                     )
+            if req.org_recovery is not None:
+                # Before the records below: a recovery key they name is
+                # vouched for by the present password, not by itself. Only a
+                # change that replaces the login record proves the new one: the
+                # record this server already has, sent again, proves nothing.
+                await check_recovery_blob(
+                    cur, config, req.org_recovery, user_id,
+                    await authority.team_admin(cur, user_id, state=await team_log.load_state(cur)),
+                    with_new_password=req.key_epoch > server_key_epoch,
+                )
+            # Team log records land first, onto the head, in this transaction:
+            # a refused record or a moved head refuses the whole push.
+            # The objects below are then checked against the log as it stands
+            # after these records (None: no log yet, the old rules apply).
+            if team_log_records:
+                if log_refusal is not None:
+                    raise log_refusal
+                identity_keys = (
+                    (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
+                    if identity_pre is not None else None
+                )
+                # U9: a handover's envelopes for the new admin come in the
+                # push of its member.role records; their sender is the admin
+                # of the log these records continue, not of the log after them.
+                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
+                team_state = await team_log.append(
+                    cur, team_log_records, user_id,
+                    pending_identity=identity_keys, prepared=log_prepared,
+                    stores_recovery_pk=(
+                        req.org_recovery.recovery_signing_pk.lower() if req.org_recovery else None
+                    ),
+                )
+            else:
+                team_state = await team_log.load_state(cur)
+                is_admin = await authority.team_admin(cur, user_id, state=team_state)
+            # Review R17-R9s (V5): whether this account is the admin, from the
+            # log as it stands under this lock; the request's answer is from
+            # before it (a handover meanwhile).
+            # S6.3: the cache's admin next to other accounts and no log is no
+            # admin until the log is founded or put back; its admin objects are
+            # refused with that reason (team_log_required), not as a member's.
+            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
+                cur, user_id, state=team_state) else None
+            # Everything an identity rotated by this push could still have
+            # signed carries a commit_seq up to here (review 688edcb V4).
+            seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
+            # Review 7c10379: the commit_seq of each object is counted here and
+            # written once at the end, under the same row lock; two statements
+            # per object kept the global lock 67 s for a 100k-object push.
+            next_seq = seq_before_push + 1
             if req.key_epoch > server_key_epoch:
                 if not req.atomic_batch:
                     raise HTTPException(
@@ -718,11 +731,14 @@ async def _sync_push(
                     (user_id,),
                 )
                 server_dek_ids = {row[0] for row in await cur.fetchall()}
-                missing_dek_ids = server_dek_ids - requested_dek_ids
+                # SPEC G4: a key the device named as one it cannot open stays as
+                # it is; one it did not name was made elsewhere meanwhile.
+                named = set(rotation.unopened_deks) if rotation is not None else set()
+                missing_dek_ids = server_dek_ids - requested_dek_ids - named
                 # An account without any own DEK (a member who only reads
                 # shared folders) has nothing to rewrap; review 1141a20 H2:
                 # its anchor publication must still advance the epoch.
-                if missing_dek_ids or (server_dek_ids and not requested_dek_ids):
+                if missing_dek_ids:
                     raise ApiError(
                         409, KEY_CHANGE_MISSES_DEKS,
                         "Key epoch advance must include every active DEK.",
@@ -838,7 +854,14 @@ async def _sync_push(
                 # Review a159e97 H7: only an admin names a target user (an
                 # envelope). A member's object naming one share-locked that
                 # users row to commit, and the admin's login waited (500).
-                if obj.target_user_id is not None and not is_admin:
+                # An envelope a person seals to himself, with new keys of his
+                # own: the log decides whether he may hold the key (below).
+                to_himself = (
+                    stored_type == "envelope" and team_state is not None
+                    and obj.target_user_id == user_id
+                    and (existing is None or (existing[2], existing[6]) == (user_id, user_id))
+                )
+                if obj.target_user_id is not None and not is_admin and not to_himself:
                     conflicts.append(PushObjectResult(
                         id=obj.id, error="target_user_id is admin only"
                     ))
@@ -858,7 +881,7 @@ async def _sync_push(
 
                 # Non-admins may manage only their own metadata-free personal DEKs.
                 # Shared envelopes, archives and audit records remain admin-only.
-                if not is_admin and stored_type in ("dek_archive", "envelope", "audit"):
+                if not is_admin and stored_type in ("dek_archive", "envelope", "audit") and not to_himself:
                     conflicts.append(PushObjectResult(
                         id=obj.id, error="admin only", code=admin_code,
                     ))
@@ -1308,6 +1331,8 @@ async def _sync_push(
                 "WHERE user_id = %s",
                 (req.key_epoch, now_ms, user_id),
             )
+            if req.org_recovery is not None:
+                await write_recovery_blob(cur, req.org_recovery, user_id)
         return PushResponse(
             accepted=accepted, conflicts=conflicts, commit_token=commit_token,
         ), rotated_token_epoch
@@ -1318,7 +1343,7 @@ async def _sync_push(
         # took the whole pool and /health answered 503.
         async with _push_gate():
             response, rotated_token_epoch = await run_transaction(db, _apply)
-    except WrongCurrentProof:
+    except (WrongCurrentProof, WrongStoreProof) as exc:
         # Counted outside the rolled-back push: guessing the password here
         # is bounded by the same per-name lock as /recover.
         async with db.transaction() as conn:
@@ -1326,7 +1351,7 @@ async def _sync_push(
                 locked = await record_wrong_account_proof(cur, config, user_id)
         if locked:
             raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
-        raise
+        raise WrongCurrentProof() from exc
     if req.key_rotation is not None and db.keeper is not None:
         await db.keeper.note()  # from now on no restore brings the old password back
     if rotated_token_epoch is not None:

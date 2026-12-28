@@ -256,6 +256,14 @@ def build_vectors() -> dict:
         _q("envelope_valid", B.uid, C.uid, K[1], "read", C.epk, answer=False),
         _q("envelope_valid", A.uid, C.uid, K[1], "read", E.epk, answer=False),
         _q("envelope_valid", A.uid, E.uid, K[1], "read", E.epk, answer=False),
+        # Sealed to oneself (SPEC Q8: a person with new keys): what the log lets
+        # them hold, at the level it gives, for the key it names.
+        _q("envelope_valid", B.uid, B.uid, K[1], "write", B.epk, answer=True),
+        _q("envelope_valid", C.uid, C.uid, K[1], "read", C.epk, answer=True),
+        _q("envelope_valid", C.uid, C.uid, K[1], "write", C.epk, answer=False),
+        _q("envelope_valid", C.uid, C.uid, K[1], "read", E.epk, answer=False),
+        _q("envelope_valid", E.uid, E.uid, K[1], "read", E.epk, answer=False),
+        _q("envelope_valid", E.uid, E.uid, K[1], "write", E.epk, answer=False),
         # item_refusal(user, object, team folder above, sealing key, own personal key, sealing)
         _q("item_refusal", B.uid, ITEM, F1, K[1], False, True, answer=None),
         _q("item_refusal", A.uid, ITEM, F1, K[1], False, True, answer=None),
@@ -318,6 +326,9 @@ def build_vectors() -> dict:
         _q("may_hold_key", B.uid, K[2], answer=False),
         _q("envelope_valid", A.uid, C.uid, K[1], "read", C.epk, answer=False),
         _q("envelope_valid", A.uid, C.uid, K[2], "read", C.epk, answer=True),
+        _q("envelope_valid", C.uid, C.uid, K[1], "read", C.epk, answer=False),
+        _q("envelope_valid", C.uid, C.uid, K[2], "read", C.epk, answer=True),
+        _q("envelope_valid", B.uid, B.uid, K[2], "write", B.epk, answer=False),
         _q("item_refusal", A.uid, ITEM, F1, K[1], False, False, answer="sealed with an old key generation"),
         _q("item_refusal", A.uid, ITEM, F1, K[2], False, True, answer=None),
     ]))

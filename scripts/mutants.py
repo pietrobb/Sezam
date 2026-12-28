@@ -78,6 +78,7 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+KCV = "tests/test_key_change_in_one_request_server.py::"
 I16C = "tests/test_r13_i16_imported_conflict_is_the_users.py"
 I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
@@ -13708,6 +13709,65 @@ MUTANTS += (
                 # R13 d12-sa1 (plan WP3)""",
         (STORY + "[edit again before the answer to the first one is there]",),
         "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
+    ),
+    # ── Step 3.1: a change of the password, the keys or the shares is on the
+    # server, or did not happen (docs/ROOT_CAUSE_PLAN.md) ──
+    Mutant(
+        "KC1", "open", RULES,
+        '    let signer_ok = signer_id == target_id\n        || is_admin',
+        '    let signer_ok = is_admin',
+        CORE_VECTORS, "SPEC Q8: a person's new keys wait for the admin again",
+        py=("tests/test_core_team_log.py::test_every_vector_with_libsodium_checking_the_signatures",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "KC2", "open", SERVER,
+        '    if not core.may_hold_key(state, target_id, dek_id):\n        return "team log gives this account no access to the key"\n    granted',
+        '    if user_id != target_id and not core.may_hold_key(state, target_id, dek_id):\n        return "team log gives this account no access to the key"\n    granted',
+        (KCV + "test_a_member_seals_only_to_himself_and_only_what_he_holds",),
+        "an account seals itself a team key the log does not let it hold",
+    ),
+    Mutant(
+        "KC3", "open", "server/app/routers/sync.py",
+        'and (existing is None or (existing[2], existing[6]) == (user_id, user_id))',
+        'and True',
+        (KCV + "test_a_member_does_not_replace_the_admins_envelope",),
+        "a member writes over the envelope the admin sealed for him",
+    ),
+    Mutant(
+        "KC4", "open", "server/app/routers/sync.py",
+        'missing_dek_ids = server_dek_ids - requested_dek_ids - named\n',
+        'missing_dek_ids = server_dek_ids - requested_dek_ids - (named or server_dek_ids)\n',
+        (KCV + "test_a_named_key_that_does_not_open_stops_no_change",),
+        "a change that misses a key made elsewhere meanwhile is taken: that key stays under the old password unseen",
+    ),
+    Mutant(
+        "KC5", "revert", "server/app/routers/sync.py",
+        'missing_dek_ids = server_dek_ids - requested_dek_ids - named\n',
+        'missing_dek_ids = server_dek_ids - requested_dek_ids\n',
+        (KCV + "test_a_named_key_that_does_not_open_stops_no_change",),
+        "SPEC G4: one own key that does not open stops every change of the password",
+    ),
+    Mutant(
+        "KC6", "open", "server/app/routers/recovery.py",
+        '    proven = same_key and (with_new_password or (',
+        '    proven = (same_key or with_new_password) and (with_new_password or (',
+        (KCV + "test_a_planted_recovery_key_does_not_vouch_for_a_new_password",),
+        "a thief of the signing key sets a new password with a recovery key of his own",
+    ),
+    Mutant(
+        "KC7", "open", "server/app/routers/recovery.py",
+        '    if req.key_epoch != account_epoch:\n        raise HTTPException(\n            status_code=status.HTTP_409_CONFLICT,\n            detail=(\n                f"The wrapped key',
+        '    if False:\n        raise HTTPException(\n            status_code=status.HTTP_409_CONFLICT,\n            detail=(\n                f"The wrapped key',
+        ("tests/test_org_recovery_blob_epoch_3b.py",),
+        "the blob of an older key is stored as the current one",
+    ),
+    Mutant(
+        "KC8", "open", "server/app/routers/sync.py",
+        'with_new_password=req.key_epoch > server_key_epoch,',
+        'with_new_password=req.key_rotation is not None,',
+        (KCV + "test_a_login_record_sent_again_does_not_vouch_for_other_shares",),
+        "lockout: a thief of the signing key alone makes the printed shares worthless",
     ),
 )
 

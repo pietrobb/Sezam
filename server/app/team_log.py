@@ -577,9 +577,12 @@ def _removals_of_unnamed(bodies: list[dict], before: TeamState, *, restore: bool
 
 async def append(
     cur, records: list, user_id: str, *, pending_identity: Optional[tuple[str, str]] = None,
-    prepared: Optional[Prepared] = None,
+    prepared: Optional[Prepared] = None, stores_recovery_pk: Optional[str] = None,
 ) -> TeamState:
     """Append ``records`` (all by ``user_id``) onto the current head.
+
+    ``stores_recovery_pk``: the recovery key whose blob the same request
+    stores, already let through (recovery.check_recovery_blob).
 
     Must run in the caller's transaction after ``commit_counter`` is locked;
     ``prepared``: ``prepare_append`` of the same records before the lock.
@@ -589,7 +592,7 @@ async def append(
     """
     prepared = await _under_lock(cur, records, user_id, prepared, restore=False)
     bodies, current, steps = prepared.bodies, prepared.current, prepared.steps
-    await _refuse_superseded_recovery(cur, bodies, restored=current)
+    await _refuse_superseded_recovery(cur, bodies, restored=current, stores=stores_recovery_pk)
     now_ms = int(time.time() * 1000)
     unnamed = _removals_of_unnamed(bodies, prepared.before, restore=False)
     for index, (record, body, step) in enumerate(zip(records, bodies, steps)):
@@ -614,7 +617,7 @@ async def append(
 
 async def _refuse_superseded_recovery(
     cur, bodies: list[dict], *, restored: Optional[TeamState] = None, uploader: Optional[str] = None,
-    before: Optional[TeamState] = None,
+    before: Optional[TeamState] = None, stores: Optional[str] = None,
 ) -> None:
     """Review c78fd19 R13-10 (operator 2026-11-20): an org.recovery record
     naming a key other than the one its admin's stored blob holds is older
@@ -656,6 +659,8 @@ async def _refuse_superseded_recovery(
         return
     if restored is not None and core.recovery_key(restored, user_id) != pk:
         return
+    if pk == stores:
+        return  # the same request stores this key's blob
     blob_pk = bytes(row[1]).hex()
     if user_id == uploader and (
         (before is not None and core.recovery_key(before, user_id) == blob_pk)
@@ -1000,16 +1005,22 @@ def envelope_refusal(
             return "envelope for a key the team log does not know"
         if target_id != user_id:
             return ANOTHER_ACCOUNT_NEEDS_ACCESS_SET
+        if not core.is_admin(state, user_id):
+            return "envelope for a key the team log does not know"
         return None
     key_folder, _ = found
     # Review 8bc70f7 M1: a handover sends the former admin's envelopes for the
     # new admin in the request of its member.role records, so the log already
     # names the sender a former admin of that key (core.envelope_valid).
     handed_over = user_id in state.former_admins.get(key_folder, ()) and core.is_admin(state, target_id)
-    if not core.is_admin(state, user_id) and not handed_over:
-        return "team log: only an admin seals a team key"
-    if not core.may_seal(state, key_folder):
-        return "folder waits for a re-key"
+    # A person with new keys seals to them what he may hold (Q8); so also in
+    # a folder that waits for its next key, which only somebody else's removal
+    # made old: he learns nothing by it, and it lets nobody else in.
+    if user_id != target_id:
+        if not core.is_admin(state, user_id) and not handed_over:
+            return "team log: only an admin seals a team key"
+        if not core.may_seal(state, key_folder):
+            return "folder waits for a re-key"
     if not core.may_hold_key(state, target_id, dek_id):
         return "team log gives this account no access to the key"
     granted = state.access.get(key_folder, {}).get(target_id)
