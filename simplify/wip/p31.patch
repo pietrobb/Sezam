@@ -12705,10 +12705,10 @@ index c65b69b..f159055 100644
      phone.lock()
 diff --git a/tests/test_key_change_cut_everywhere.py b/tests/test_key_change_cut_everywhere.py
 new file mode 100644
-index 0000000..57dd70a
+index 0000000..d6fa8c4
 --- /dev/null
 +++ b/tests/test_key_change_cut_everywhere.py
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,636 @@
 +"""A change of the password, the KDF or the own keys: on the server or nowhere.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The user's greatest
@@ -12734,9 +12734,8 @@ index 0000000..57dd70a
 +
 +from sezam import cli
 +from sezam.crypto.kdf import Argon2Params
-+from sezam.vault import key_change, oplock
++from sezam.vault import oplock
 +from sezam.vault.crud import Vault
-+from sezam.vault.key_change import NotConfirmed
 +from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
 +from sezam.vault.sync_client import KeyEpochStale, SyncClient
 +from sezam.vault.sync_common import STALE_OWN_WRAPS_META
@@ -12913,7 +12912,7 @@ index 0000000..57dd70a
 +@pytest.mark.parametrize("kind", KINDS)
 +@pytest.mark.parametrize("cut", ["offline", "refused", "never arrived"])
 +def test_not_taken_by_the_server_nothing_changed(pair, tmp_path, wire, kind, cut):
-+    from sezam.vault.key_change import NotChanged, Offline
++    from sezam.vault.key_change import NotChanged, NotConfirmed, Offline
 +    from sezam.vault.sync_common import ServerError
 +
 +    url, _db, laptop, desktop = pair
@@ -12969,6 +12968,8 @@ index 0000000..57dd70a
 +def test_another_devices_change_that_came_first_is_not_taken_for_this_one(pair, tmp_path, wire, lost):
 +    """Both change the password at once: the server takes one, and the device
 +    whose change was refused goes on opening with the password before it."""
++    from sezam.vault.key_change import NotConfirmed
++
 +    url, _db, laptop, desktop = pair
 +    theirs = "integration-their-pw!"
 +
@@ -12992,6 +12993,8 @@ index 0000000..57dd70a
 +
 +@pytest.mark.parametrize("kind", KINDS)
 +def test_taken_and_the_network_gone_the_next_sync_shows_it(pair, tmp_path, wire, kind):
++    from sezam.vault.key_change import NotConfirmed
++
 +    url, _db, laptop, desktop = pair
 +    wire.dead_after = True
 +    with pytest.raises(NotConfirmed):
@@ -13246,7 +13249,7 @@ index 0000000..57dd70a
 +    client = _client(member, url)
 +    client.pull()
 +    with monkeypatch.context() as m:
-+        m.setattr(key_change, "_envelopes", lambda *_args: ([], []))
++        m.setattr("sezam.vault.key_change._envelopes", lambda *_args: ([], []))
 +        client.change_password(member, PASSWORD, PASSWORD, rotate_identity=True)
 +    fingerprint = member.keypair.fingerprint
 +    member.lock()
@@ -13318,6 +13321,8 @@ index 0000000..57dd70a
 +
 +def test_an_admin_who_cannot_open_a_team_folder_keeps_his_keys(server, tmp_path):  # noqa: F811
 +    """With new keys of his nobody could seal the folder's key to anybody again."""
++    from sezam.vault.key_change import NotChanged
++
 +    url, db = server
 +    admin = _vault(tmp_path / "admin", "admin")
 +    ops = admin.create_node("Ops")
@@ -13335,7 +13340,7 @@ index 0000000..57dd70a
 +        return real(dek_id)
 +
 +    admin.dek_mgr.unlock_dek = closed
-+    with pytest.raises(key_change.NotChanged, match="cannot open the team folder"):
++    with pytest.raises(NotChanged, match="cannot open the team folder"):
 +        client.change_password(admin, PASSWORD, PASSWORD, rotate_identity=True)
 +    assert admin.keypair.signing_pk == before and server_has_the_keys_of(db, admin)
 +    admin.dek_mgr.unlock_dek = real
