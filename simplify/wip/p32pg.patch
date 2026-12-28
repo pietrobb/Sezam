@@ -4846,10 +4846,10 @@ index a3c2727..4e90e12 100644
 +    assert result["err"] == "NEW: no key here\nOLD: no key here\nIN_NEW: NEW: no key here", result
 diff --git a/tests/test_web_sender.py b/tests/test_web_sender.py
 new file mode 100644
-index 0000000..d64a1ab
+index 0000000..b6c2759
 --- /dev/null
 +++ b/tests/test_web_sender.py
-@@ -0,0 +1,590 @@
+@@ -0,0 +1,642 @@
 +"""Package 3.2, the page: the sender alone gives an unsent change its number, key and signature.
 +
 +A change was sealed again whenever a pull saw a new folder key, a question was
@@ -5095,6 +5095,10 @@ index 0000000..d64a1ab
 +    assert not out and "sync.pending.no_place" in sent["error"], sent["error"]
 +    assert sent["view"]["dirty"] == [item] and _shown(sent["view"], item) == "only mine", sent["view"]
 +    assert it.desk_value(item) == "old"
++    # Nor does typing on: it is refused with a word, and what is queued stays.
++    more = _edit(it.tab, item, "more of it", bodies=True)
++    assert "move it into a folder first" in more["error"] and not _sent(more, item), more["error"]
++    assert more["view"]["dirty"] == [item] and _shown(more["view"], item) == "only mine", more["view"]
 +
 +
 +def test_the_three_keys_an_unsent_change_can_have(team):
@@ -5177,6 +5181,8 @@ index 0000000..d64a1ab
 +    _edit(alone.tab, alone.entry, "typed secret", fail=REQUEST_LOST)
 +    gone = alone.tab.do("delete_entry", id=alone.entry, fail=REQUEST_LOST)
 +    assert gone["view"]["dirty"] == [alone.entry] and gone["view"]["entries"] == [], gone
++    (file,) = alone.tab.do("export_unsent")["downloads"]
++    assert [o["payload_hash"] for o in json.loads(file)["objects"]] == [copy["payload_hash"]], "queued with what was typed"
 +    assert alone.reopen()["entries"] == []
 +    sent = alone.tab.do("retry", bodies=True)
 +    assert sent["error"] is None and sent["view"]["dirty"] == [] and sent["view"]["entries"] == [], sent
@@ -5283,6 +5289,36 @@ index 0000000..d64a1ab
 +    assert _server_entry_dek(it.db, it.entry) == new_dek and it.desk_value(it.entry) == "typed"
 +
 +
++def _left_the_folder(it):
++    """Alice typed while she was in the folder; she left it, and its key with
++    it: only the browser she typed in has it, and the file it saves."""
++    old = it.folder_key()
++    _edit(it.tab, it.entry, "typed", fail=REQUEST_LOST)
++    desk = _client(it.laptop, it.url)
++    desk.pull()
++    revocation.revoke_member(it.laptop, desk, it.alice_id)
++    return old, None
++
++
++def test_x(team):
++    it = team("alice")
++    old, _ = _left_the_folder(it)
++    seen = it.tab.do("refresh")
++    print("REFRESH", seen["error"], seen["view"])
++    (file,) = it.tab.do("export_unsent")["downloads"]
++    print("KEYS", old, json.loads(file)["keys"].keys(), len(json.loads(file)["objects"]))
++    it.tab.close()
++    it.tab = it.open()
++    print("NEW", it.signed_in["view"])
++    taken = it.tab.do("import_unsent", text=file, fail=REQUEST_LOST)
++    print("TAKEN", taken["error"], taken["view"])
++    view = it.reopen()
++    print("REOPEN", view)
++    moved = it.tab.do("save_object", mode="entry", id=it.entry, parent="ROOT", bodies=True)
++    print("MOVED", moved["error"], moved["view"])
++    assert 0
++
++
 +def _new_password(it):
 +    """The desktop changes the account's password; the page signs in with it,
 +    finds its queue sealed under the old one, and gives it back."""
@@ -5321,6 +5357,22 @@ index 0000000..d64a1ab
 +    assert _shown(back["view"], alone.entry) == "mine" and not _sent(back), back
 +    kept = alone.tab.do("keep_mine", confirm=True)
 +    assert kept["error"] is None and kept["view"]["dirty"] == [], kept
++    assert alone.desk_value() == "mine"
++
++
++def test_after_a_password_change_the_question_still_knows_what_mine_was_made_on(alone):
++    """The server says again, whole, what mine was made on: there is nothing
++    left to ask. A question that came back without that copy stays for good."""
++    before = alone.desk_texts()
++    _edit(alone.tab, alone.entry, "mine", fail=REQUEST_LOST)
++    alone.desk_edit("theirs")
++    assert alone.tab.do("refresh")["view"]["conflicts"] == [alone.entry]
++    assert _new_password(alone)["view"]["conflicts"] == [alone.entry]
++    alone.desk_same_text(before)
++    asked = alone.tab.do("refresh")
++    assert asked["error"] is None and asked["view"]["conflicts"] == [], asked
++    sent = alone.tab.do("retry")
++    assert sent["error"] is None and sent["view"]["dirty"] == [], sent
 +    assert alone.desk_value() == "mine"
 +
 +
@@ -5471,10 +5523,10 @@ index 20e6223..fe53ed4 100644
      assert "state.kdf = null;" in _function("resetSession")
 diff --git a/tests/test_web_unsent_until_pulled.py b/tests/test_web_unsent_until_pulled.py
 new file mode 100644
-index 0000000..145bd9c
+index 0000000..4cec7d8
 --- /dev/null
 +++ b/tests/test_web_unsent_until_pulled.py
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,348 @@
 +"""Package 3.2, the page: only a pull ends an unsent change, and what was typed is always readable.
 +
 +The page took a change out of its queue when the server's answer said
@@ -5560,16 +5612,23 @@ index 0000000..145bd9c
 +        self.laptop.update_entry(self.entry, fields=_fields(value))
 +        assert desk.push()["conflicts"] == []
 +
-+    def desk_same_text(self):
-+        """The server's text once more, one number up, as a re-key seals it."""
++    def desk_texts(self):
++        """What the server's copy says, whole."""
++        _client(self.laptop, self.url).pull()
++        row = _row(self.laptop, self.entry)
++        return [(column, kind, open_sealed(
++            row[column], _key(self.laptop, row[column])[1], self.entry, row["version"], kind, deleted=False)[0])
++            for column, kind in (("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA))]
++
++    def desk_same_text(self, texts=None):
++        """The server's text once more (or ``texts``), one number up, as a re-key seals it."""
++        texts = texts or self.desk_texts()
 +        desk = _client(self.laptop, self.url)
-+        desk.pull()
 +        db, row = self.laptop.db, _row(self.laptop, self.entry)
 +        with db.transaction():
 +            outbox.queue_write(db, self.entry)
-+            for column, kind in (("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA)):
++            for column, kind, text in texts:
 +                raw_id, key = _key(self.laptop, row[column])
-+                text = open_sealed(row[column], key, self.entry, row["version"], kind, deleted=False)[0]
 +                db.execute(f"UPDATE entries SET {column} = ?, version = ? WHERE id = ?", (encrypt(
 +                    text, key, raw_id, ulid_to_bytes(self.entry), row["version"] + 1, blob_kind=kind),
 +                    row["version"] + 1, self.entry))

@@ -441,7 +441,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..0137bb5 100644
+index 50008bb..f54c5b2 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -678,7 +678,7 @@ index 50008bb..0137bb5 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,942 @@ MUTANTS += (
+@@ -14094,10 +14094,964 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -862,7 +862,7 @@ index 50008bb..0137bb5 100644
 +    ),
 +    Mutant(
 +        "DP14", "open", "src/sezam/vault/queued_base.py",
-+        '    return held if (held["version"], name) == tuple(base) else None\n',
++        '    return held if base is None or (held["version"], name) == tuple(base) else None\n',
 +        "    return held\n",
 +        (DPT + "test_a_made_from_copy_that_is_not_the_base_says_nothing",),
 +        "the folder of an older copy counts as the base's",
@@ -1086,9 +1086,9 @@ index 50008bb..0137bb5 100644
 +    ),
 +    Mutant(
 +        "PE9", "revert", "src/sezam/vault/sync_send.py",
-+        '                refused_server_copy(self._db, row["id"], refused.get(row["id"]) or {})\n'
-+        "                or _form",
-+        "                _form",
++        'refused_server_copy(self._db, row["id"], refused.get(row["id"]) or {})\n'
++        "                or self",
++        "self",
 +        ("tests/test_r13_r2_launder.py",),
 +        "a change refused over a copy no log takes waits for the next sync",
 +    ),
@@ -1336,7 +1336,9 @@ index 50008bb..0137bb5 100644
 +    ),
 +    Mutant(
 +        "SG6", "revert", "src/sezam/vault/sync_send.py",
++        "                key_id != lies):\n"
 +        "            number = queued_base.next_number(self._db, object_id)\n",
++        "                key_id != lies):\n"
 +        '            number = row["version"] + 1\n',
 +        (OPT + "test_keep_mine_seals_nothing_and_the_push_numbers_it",),
 +        "an edit kept over a colleague's goes out under a number the server has",
@@ -1504,16 +1506,16 @@ index 50008bb..0137bb5 100644
 +    ),
 +    Mutant(
 +        "DC14", "revert", "src/sezam/vault/sync_collect.py",
-+        'carried is None or not typed(self._dek_mgr, row["id"])[0] or not',
-+        "carried is None or not",
++        'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
++        "carried is None or (",
 +        ("tests/test_r13_i22_envelope_of_a_replaced_key.py",
 +         "tests/test_reseed_sends_every_named_key.py"),
 +        "a delete sent again after the server lost it stays on a key nobody else has",
 +    ),
 +    Mutant(
 +        "DC15", "branch", "src/sezam/vault/sync_collect.py",
-+        'carried is None or not typed(self._dek_mgr, row["id"])[0] or not',
-+        'carried is None or carried["is_deleted"] or not',
++        'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
++        'carried is None or carried["is_deleted"] or (',
 +        (DCT + "test_taken_out_of_the_trash_typed_in_and_deleted_again_it_carries_the_delete_the_server_has",),
 +        "a delete carries what was typed after the item came back from the trash",
 +    ),
@@ -1526,12 +1528,32 @@ index 50008bb..0137bb5 100644
 +    ),
 +    Mutant(
 +        "DC3", "revert", "src/sezam/vault/sync_collect.py",
-+        '        if carried is None or not typed(self._dek_mgr, row["id"])[0] or not payload_too_large(\n'
-+        '                len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (\n',
-+        '        if carried is None or not typed(self._dek_mgr, row["id"])[0] or (\n',
-+        ("tests/test_delete_too_large_n5.py",
-+         "tests/test_a_delete_carries_the_servers_text.py"),
-+        "a delete of a too large item a re-key names is refused for its size",
++        " or (\n"
++        '                row["id"] in (pending_states.rekey_batch(self._db).get("object_ids") or [])):\n',
++        ":\n",
++        (DCT + "test_a_waiting_re_key_sends_the_deletes_it_names_as_it_sealed_them",),
++        "a waiting re-key sends another copy of a delete than the one it sealed",
++    ),
++    Mutant(
++        "DC16", "revert", "src/sezam/vault/sync_send.py",
++        "        if self._same_as_a_refused_delete(row):\n",
++        "        if False:\n",
++        (DCT + "test_over_a_copy_the_log_does_not_take_a_delete_carries_the_text_it_was_made_on",),
++        "my delete stays unsent for good over a stranger's with the same text",
++    ),
++    Mutant(
++        "DC17", "revert", "src/sezam/vault/sync_send.py",
++        "                or self._same_as_a_refused_delete(row)\n",
++        "",
++        (DCT + "test_over_a_copy_the_log_does_not_take_a_delete_carries_the_text_it_was_made_on",),
++        "my delete waits for the next sync when only its own pull showed the stranger's",
++    ),
++    Mutant(
++        "DC18", "revert", "src/sezam/vault/queued_base.py",
++        "None if above_refused else base)",
++        "base)",
++        (DCT + "test_over_a_copy_the_log_does_not_take_a_delete_carries_the_text_it_was_made_on",),
++        "above a copy no log takes a delete carries what was typed",
 +    ),
 +    Mutant(
 +        "DC4", "revert", "src/sezam/vault/crud.py",
@@ -2827,7 +2849,7 @@ index 247c1bc..90b3418 100644
                  if put_home(db, dek_mgr, team, "node", child, own_root):
                      resealed.append(child["id"])
 diff --git a/src/sezam/vault/queued_base.py b/src/sezam/vault/queued_base.py
-index 4053703..722fbfb 100644
+index 4053703..27cfd03 100644
 --- a/src/sezam/vault/queued_base.py
 +++ b/src/sezam/vault/queued_base.py
 @@ -33,6 +33,7 @@ import json
@@ -2838,14 +2860,15 @@ index 4053703..722fbfb 100644
  
  PREFIX = "queued_base_copy:"
  
-@@ -79,10 +80,110 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
+@@ -79,10 +80,118 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
      return held
  
  
-+def made_from(db: Any, object_id: str, base: tuple) -> Optional[dict]:
++def made_from(db: Any, object_id: str, base: Optional[tuple]) -> Optional[dict]:
 +    """The copy the queued change was made on as a row (version, parent,
 +    is_deleted, meta, data), or None: a copy of another version or hash than
-+    ``base`` (version, hash) is not the one the change builds on."""
++    ``base`` (version, hash) is not the one the change builds on. ``base``
++    None: whichever is held."""
 +    held = copy_of(db, object_id)
 +    if held is None:
 +        return None
@@ -2858,7 +2881,7 @@ index 4053703..722fbfb 100644
 +        name = row_payload_hash(held["meta"], held["data"])
 +        # A pull hangs below the root what it holds no folder of (_reattach_orphans).
 +        held["hung"] = held["parent"] == db.get_meta("root_node_id")
-+    return held if (held["version"], name) == tuple(base) else None
++    return held if base is None or (held["version"], name) == tuple(base) else None
 +
 +
 +def blobs(object_type: str, payload: bytes) -> tuple[bytes, Optional[bytes]]:
@@ -2879,9 +2902,16 @@ index 4053703..722fbfb 100644
 +
 +def carried_by_delete(db: Any, row) -> Optional[dict]:
 +    """The copy whose text and folder the request for a deleted folder or item
-+    carries: the one it was made on (package 3.2, section 5). None: it is not
-+    deleted, or there is no such copy, and it goes out like an edit."""
-+    return made_from(db, row["id"], (row["base_version"], row["base_hash"])) if row["is_deleted"] else None
++    carries: the one it was made on (package 3.2, section 5), also when it goes
++    above a copy the pulls refused. None: it is not deleted, or there is no
++    such copy, and it goes out like an edit."""
++    from .rekey_trash import refused_server_copy
++
++    if not row["is_deleted"]:
++        return None
++    base = (row["base_version"], row["base_hash"])
++    above_refused = refused_server_copy(db, row["id"], {"server_version": base[0], "server_payload_hash": base[1]})
++    return made_from(db, row["id"], None if above_refused else base)
 +
 +
 +def served_hash(db: Any, object_id: str, row) -> str:
@@ -3389,10 +3419,10 @@ index a621360..1a35a57 100644
          self._served_older: list[dict] = []  # copies older than held, no write queued
          # The server's tombstone GC floor as of the pull being applied.
 diff --git a/src/sezam/vault/sync_collect.py b/src/sezam/vault/sync_collect.py
-index d70445a..5076941 100644
+index d70445a..1100b66 100644
 --- a/src/sezam/vault/sync_collect.py
 +++ b/src/sezam/vault/sync_collect.py
-@@ -6,13 +6,14 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
+@@ -6,104 +6,64 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
  
  from __future__ import annotations
  
@@ -3409,9 +3439,9 @@ index d70445a..5076941 100644
 +from .queued_base import carried_by_delete
 +from .schema import row_payload, row_payload_hash
  from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
- from .sync_limits import payload_too_large
+-from .sync_limits import payload_too_large
  
-@@ -20,90 +21,51 @@ from .sync_limits import payload_too_large
+ 
  class CollectMixin:
      """SyncClient methods: collect the vault objects a push sends."""
  
@@ -3443,8 +3473,7 @@ index d70445a..5076941 100644
 +        for a restore on this device. A re-key's rows go as it sealed them, and so
 +        does a delete only sent again, after the server lost it."""
 +        carried = carried_by_delete(self._db, row)
-+        if carried is None or not typed(self._dek_mgr, row["id"])[0] or not payload_too_large(
-+                len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (
++        if carried is None or not typed(self._dek_mgr, row["id"])[0] or (
 +                row["id"] in (pending_states.rekey_batch(self._db).get("object_ids") or [])):
 +            return {key: row[key] for key in ("encrypted_meta", "encrypted_data", "parent")}
 +        return {"encrypted_meta": carried["meta"], "encrypted_data": carried["data"], "parent": carried["parent"]}
@@ -4005,10 +4034,10 @@ index 4fe4187..0bc9e73 100644
                      ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..2b9a74d
+index 0000000..be602c6
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,332 @@
 +"""What goes out, and when it has arrived (package 3.2; part of SyncClient, sync_client.py).
 +
 +Only a pull ends or moves an unsent edit. The server's "accepted" changes
@@ -4132,6 +4161,7 @@ index 0000000..2b9a74d
 +            not row["asked"] and (
 +                # A copy only this pull showed, and no log takes: the change goes above it (_goes_above).
 +                refused_server_copy(self._db, row["id"], refused.get(row["id"]) or {})
++                or self._same_as_a_refused_delete(row)
 +                or _form(row) not in self._tried
 +                and (row["id"] in refused or row["id"] in self._waits and pulled.get("pulled")))
 +            for row in unsent_rows(self._db).values())
@@ -4233,13 +4263,22 @@ index 0000000..2b9a74d
 +                   or obj["id"] in loose or going.get(obj["id"]) == (obj["version"], obj["payload_hash"])]
 +        return self._without_what_stays(objects, rows)
 +
++    def _same_as_a_refused_delete(self, row: dict) -> bool:
++        """This delete has the number and the text of somebody else's, which the pulls refused: the server
++        says "already there" and means that one. (An edit's bytes are nobody else's.)"""
++        return bool(row["is_deleted"]) and refused_server_copy(self._db, row["id"], {
++            "server_version": row["version"], "server_payload_hash": self._carried_hash(row)})
++
 +    def _made_ready(self, row: dict, mine: Optional[OwnText], key: Optional[tuple]) -> None:
 +        """Number and key of an edit that goes out. As it lies when both hold; else the whole opened content is
 +        sealed again above its base and every number it was ever sent under. In the caller's transaction."""
 +        object_id, sent, deleted = row["id"], row["sent"] or 0, row["is_deleted"]
 +        number, lies = row["version"], header_key(row["encrypted_meta"])
 +        key_id, dek = key or (lies, None)
-+        if not (number > max(row["base_version"] or 0, sent) or number == sent > (row["base_version"] or 0)
++        if self._same_as_a_refused_delete(row):
++            self._set_base(object_id, number, self._carried_hash(row))
++            number = queued_base.next_number(self._db, object_id)
++        elif not (number > max(row["base_version"] or 0, sent) or number == sent > (row["base_version"] or 0)
 +                and self._own_sent_version(object_id, sent, self._carried_hash(row))) or (
 +                key_id != lies):
 +            number = queued_base.next_number(self._db, object_id)
@@ -4914,10 +4953,10 @@ index 0000000..4a2bd46
 +    assert (_value(t.admin, item), _value(t.admin, new)) == ("typed", "typed new")
 diff --git a/tests/test_a_delete_carries_the_servers_text.py b/tests/test_a_delete_carries_the_servers_text.py
 new file mode 100644
-index 0000000..2981b07
+index 0000000..578fddb
 --- /dev/null
 +++ b/tests/test_a_delete_carries_the_servers_text.py
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,280 @@
 +"""The request for a delete carries the text and the folder of the copy it was
 +made on, never what was typed since (package 3.2, part B2;
 +vault/sync_collect.py ``_carries``).
@@ -4932,7 +4971,10 @@ index 0000000..2981b07
 +
 +import pytest
 +
-+from sezam.vault import outbox, trash
++from sezam import key_vouchers
++from sezam.vault import oplock, outbox, pending_states, trash
++from sezam.vault.schema import row_payload
++from sezam.vault.sync_writers import REFUSED_COPIES_META
 +from tests.test_integration_client_server import _client, server  # noqa: F401  (server: fixture)
 +from tests.test_only_the_sender_gives_the_key import (  # noqa: F401  (team, requests: fixtures)
 +    _held,
@@ -4945,6 +4987,8 @@ index 0000000..2981b07
 +    requests,
 +    team,
 +)
++from tests.test_r13_web_rebase_over_a_forged_move import _forge
++from tests.test_rekey_rebase_review8 import _server_object
 +
 +
 +def _payload(obj):
@@ -5040,6 +5084,46 @@ index 0000000..2981b07
 +    assert _value(t.admin, t.own) == "typed, then deleted again"
 +
 +
++def _deleted_by(t, db, item, signer, signer_id):
++    """The server has a delete of ``item`` with the text it had, signed by somebody who may only read there."""
++    row, counter = _server_object(db, item), db._storage["commit_counter"][0]
++    signature = signer.keypair.to_nacl_signing_key().sign(key_vouchers.signed_message(
++        item, "entry", row["parent_ref"], None, 1, row["version"] + 1, row["payload_hash"])).signature
++    row.update(version=row["version"] + 1, is_deleted=1, commit_seq=counter["next_seq"], signature_user_id=signer_id,
++               client_signature=signature if isinstance(row["client_signature"], (bytes, bytearray)) else signature.hex())
++    counter["next_seq"] += 1
++
++
++@pytest.mark.parametrize("pulled_first", [True, False])
++@pytest.mark.parametrize("carols", ["delete", "text"])
++def test_over_a_copy_the_log_does_not_take_a_delete_carries_the_text_it_was_made_on(
++        team, server, requests, carols, pulled_first):  # noqa: F811
++    """A delete of Carol, who only reads there, has the bytes and the number of
++    mine, so the server says "already there" and means hers, which every device
++    refuses. A text of hers it names as a conflict."""
++    t = team
++    before = _held(t.admin, t.url, t.x)
++    if carols == "delete":
++        _deleted_by(t, server[1], t.x, t.carol, t.carol_id)
++    else:
++        key_id, key = t.key(t.admin, t.ops)
++        _forge(server[1], t.carol, t.carol_id, dict(_server_object(server[1], t.x)), key, key, key_id, t.ops)
++    if pulled_first:
++        t.client.pull()
++        assert t.x in t.admin.db.get_meta_json(REFUSED_COPIES_META) and "x" in _live(t.admin, t.ops)
++    t.admin.update_entry(t.x, fields=_typed("typed, then deleted"))
++    t.admin.delete_entry(t.x)
++    requests.clear()
++    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
++    now = _held(t.admin, t.url, t.x)
++    assert (now["version"], bool(now["is_deleted"]), now["signature_user_id"]) == (3, True, t.admin.db.get_meta("user_id"))
++    assert {_payload(delete) for delete in _sent(requests, t.x)} == {_payload(before)}
++    t.bobs.pull()
++    assert "x" not in _live(t.bob, t.ops)
++    trash.restore_entry(t.admin, t.x)
++    assert _value(t.admin, t.x) == "typed, then deleted"
++
++
 +def test_a_delete_waits_for_no_key(team, requests):  # noqa: F811
 +    """Bob typed in x and deleted it; Ops has a new key since, which is not here."""
 +    from sezam.vault import revocation
@@ -5058,6 +5142,18 @@ index 0000000..2981b07
 +    assert _payload(delete) == _payload(before)
 +    t.client.pull()
 +    assert "x" not in _live(t.admin, t.ops)
++
++
++def test_a_waiting_re_key_sends_the_deletes_it_names_as_it_sealed_them(team):  # noqa: F811
++    """As before, until a removal is one request (package 3.3)."""
++    t = team
++    t.admin.update_entry(t.own, fields=_typed("typed, then deleted"))
++    t.admin.delete_entry(t.own)
++    with oplock.exclusive(t.admin.db.path):
++        pending_states.set_rekey_batch(t.admin.db, {"object_ids": [t.own]})
++    row = _row(t.admin, t.own)
++    [delete] = [o for o in t.client._collect_dirty_objects() if o["id"] == t.own]
++    assert _payload(delete) == row_payload(row["encrypted_meta"], row["encrypted_data"])
 +
 +
 +def test_what_never_left_the_device_is_not_sent_when_it_is_deleted(team, requests):  # noqa: F811

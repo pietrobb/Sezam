@@ -542,7 +542,7 @@ index 5e06446..ee33e7e 100644
  <h3>Idempotent retry</h3>
  <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 0d4ff93..afa7374 100644
+index 0d4ff93..5dd8cb5 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -77,6 +77,10 @@ REPLAY = "core/src/teamlog/replay.rs"
@@ -556,7 +556,16 @@ index 0d4ff93..afa7374 100644
  CORE_VECTORS = ("team_log_vectors",)
  # The restore reverts are checked by the INV-2 property test alone: at the
  # per-push setting it has to find each of them (the review: 1 of 4); R6 only
-@@ -14155,6 +14159,97 @@ MUTANTS += (
+@@ -6248,7 +6252,7 @@ MUTANTS = (
+     # refused copies kept apart (the page's buildWebRekeyBatch).
+     Mutant(
+         "IH1", "revert", "web/static/js/app.js",
+-        "            const sealable = [...activeObjects, ...lostRefused.values()];\n",
++        "            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];\n",
+         "            const sealable = activeObjects;\n",
+         ("tests/test_r13_d15_sa_web_lost_rekey.py::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed",
+          f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
+@@ -14155,6 +14159,104 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -651,6 +660,13 @@ index 0d4ff93..afa7374 100644
 +        ("tests/test_a_request_names_an_id_once.py::test_the_page_sends_an_item_two_removals_left_once",),
 +        "an item two removals left in the page's queue makes the server refuse every sync of the page",
 +    ),
++    Mutant(
++        "NU13", "revert", "web/static/js/app.js",
++        "[...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()]",
++        "[...activeObjects, ...lostRefused.values()]",
++        (f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",),
++        "a removal names an item twice and is refused on every try: the member stays",
++    ),
  )
  
  # Review 10 section 7 point 5: these run on every pull request too (the
@@ -724,7 +740,7 @@ index e664367..6b74452 100644
              recovery_ip_max_failures_per_hour=int(
                  os.getenv("SEZAM_RECOVERY_IP_MAX_FAILURES_PER_HOUR", "10")
 diff --git a/server/app/database.py b/server/app/database.py
-index 67de834..3295b0d 100644
+index 67de834..3f86ac8 100644
 --- a/server/app/database.py
 +++ b/server/app/database.py
 @@ -258,7 +258,9 @@ CREATE TABLE IF NOT EXISTS write_acl (
@@ -733,7 +749,7 @@ index 67de834..3295b0d 100644
  -- One row, locked by every push. log_seq, log_hash: the last record of
 --- team_log, moved with it (app/whole.py).
 +-- team_log, moved with it (app/whole.py). gc_floor_seq: up to here a server
-+-- before step 4.1 cleared deleted items away; nothing moves it any more, nor
++-- before step 4.1 cleared deleted items away. Nothing moves it any more, nor
 +-- the clock it went by (gc_clock_*). All of it goes with step 4.7.
  CREATE TABLE IF NOT EXISTS commit_counter (
      id              INTEGER PRIMARY KEY DEFAULT 1,
@@ -1963,6 +1979,31 @@ index ebbecb9..2d02e13 100644
  from sezam.vault import pending_states, sync_reask
  from sezam.vault.sync_client import SyncClient
  from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401
+diff --git a/tests/test_r13_int9_web_lost_rekey_refused_apart.py b/tests/test_r13_int9_web_lost_rekey_refused_apart.py
+index 006b91d..2309a54 100644
+--- a/tests/test_r13_int9_web_lost_rekey_refused_apart.py
++++ b/tests/test_r13_int9_web_lost_rekey_refused_apart.py
+@@ -67,6 +67,10 @@ SCRIPT = """(async () => {
+         state.syncObjects.LOST_OWN = rec('LOST_OWN', 'entry', ids.F1, ids.A, ids.K1);
+         apart(lost('LOST_OWN', ids.A));
+     }
++    if (variant === 'the same as the copy taken') {
++        state.syncObjects.LOST_OWN = lost('LOST_OWN', ids.A);
++        apart(lost('LOST_OWN', ids.A));
++    }
+     if (variant === 'not by the log') apart(lost('LOST_OWN', ids.A), false);
+     if (variant === 'a tombstone') apart(lost('LOST_OWN', ids.A, { is_deleted: 1 }));
+     if (variant === "a member's") apart(lost('LOST_BOB', ids.B));
+@@ -101,6 +105,9 @@ def test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken(
+     assert _sealed("new tab") == sorted([item, ["LOST_OWN", 2, 3, F1]])
+     # A tab that took the copy under K1 before: once, on the server's copy.
+     assert _sealed("over a taken copy") == sorted([item, ["LOST_OWN", 2, 3, F1]])
++    # One that took this very copy before the log was lost: once as well. In
++    # the batch twice, the server refused it on every try.
++    assert _sealed("the same as the copy taken") == sorted([item, ["LOST_OWN", 2, 3, F1]])
+ 
+ 
+ def test_no_other_refused_copy_takes_the_place_of_the_copy_taken():
 diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
 index e10797e..3bd3649 100644
 --- a/tests/test_r13_phone_edit_of_a_collected_item.py
@@ -2497,10 +2538,29 @@ index 0000000..c7bebcd
 + ]
 +}
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index a20ded0..a3ec2ae 100644
+index a20ded0..23b4ad0 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
-@@ -9896,7 +9896,10 @@ function webHeldOfWritersOut(_sodium) {
+@@ -5092,14 +5092,15 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
+             // before, or none, as for a new tab), so the re-key never saw it
+             // and the server's copy stayed on the lost key for good (Bob read
+             // nothing). An own lost copy the log refused is the server's copy
+-            // sealed again here; a copy taken of it is left alone below
+-            // (its server copy is this account's own: not refused for good).
++            // sealed again here, in place of any copy taken of it (the same
++            // one, when the page took it before the log was lost: once in a
++            // batch, the server takes no id twice).
+             const lostRefused = new Map();
+             for (const [id, { copy, byTeamLog }] of Object.entries(view.refusedCopies || {})) {
+                 if (!byTeamLog || copy.is_deleted) continue;
+                 if (isLostCopy(copy)) lostRefused.set(id, copy);
+             }
+-            const sealable = [...activeObjects, ...lostRefused.values()];
++            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];
+             for (const syncObj of sealable) {
+                 const sealedWith = encryptedPayloadDekId(syncObj);
+                 const lostCopy = isLostCopy(syncObj);
+@@ -9896,7 +9897,10 @@ function webHeldOfWritersOut(_sodium) {
   * `kept` (webHeldOfWritersOut).
   */
  async function sendItemsAfterTheirKeys(_sodium, kept = []) {

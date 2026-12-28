@@ -55,7 +55,7 @@ index 50f792b..c4adaf4 100644
      re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
      revokes).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index ecbbd62..ef5f1e8 100644
+index ecbbd62..a420445 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1012,7 +1012,15 @@ signature = Ed25519_sign(signing_sk, signed_data)
@@ -71,7 +71,7 @@ index ecbbd62..ef5f1e8 100644
 +- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
 +- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
 +
-+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US68.
++Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US69.
  
  ### 7.3 Server push processing
  
@@ -253,7 +253,7 @@ index d54218c..d601467 100644
      setState(() {});
      final dropped = _vault.lastDropExport;
 diff --git a/mobile/lib/services/database_service.dart b/mobile/lib/services/database_service.dart
-index 024df68..30228ca 100644
+index 024df68..2a07d53 100644
 --- a/mobile/lib/services/database_service.dart
 +++ b/mobile/lib/services/database_service.dart
 @@ -32,7 +32,7 @@ bool isExportFileName(String name) =>
@@ -915,7 +915,7 @@ index 024df68..30228ca 100644
        await noteKeptThroughResync(txn, kept);
        for (final object in objects) {
          final queued = object['queued'] == 1;
-@@ -1261,46 +1301,69 @@ class DatabaseService {
+@@ -1261,46 +1301,67 @@ class DatabaseService {
  
    // ── Outbox operations ──
  
@@ -973,7 +973,6 @@ index 024df68..30228ca 100644
 -        );
 -      }
 +    return db.transaction((txn) async {
-+      final keyOnly = await isKeyOnly(txn, opened);
 +      final stored = await txn.update(
 +        'vault_objects',
 +        {
@@ -998,7 +997,6 @@ index 024df68..30228ca 100644
 +        ],
 +      );
 +      if (stored == 0) return false;
-+      if (keyOnly) await noteKeyOnly(txn, id, version, hash);
 +      final sent = [
 +        for (final s in await _sentVersions(txn, id))
 +          if (!(s.version == version && s.hash == hash)) s,
@@ -1098,7 +1096,7 @@ index 534062f..b4f7610 100644
  /// queued; else null.
  Future<Map<String, Object?>?> queuedBaseOf(
 diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
-index fb9beb0..e4d99bd 100644
+index fb9beb0..bed4faf 100644
 --- a/mobile/lib/services/sync_service.dart
 +++ b/mobile/lib/services/sync_service.dart
 @@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -1797,7 +1795,40 @@ index fb9beb0..e4d99bd 100644
      if (stillNotServed.isNotEmpty) {
        debugPrint(notServedWarning(stillNotServed.length));
      }
-@@ -3830,7 +3942,7 @@ class SyncService {
+@@ -3711,7 +3823,7 @@ class SyncService {
+   /// one, trusted only once its founder is confirmed again. Returns the
+   /// genesis hashes left.
+   ///
+-  /// Unsent changes cannot reach the lost log: refused with
++  /// The team's unsent changes cannot reach the lost log: refused with
+   /// [UnsentChangesBlockForget] unless [discardUnsent] (review 8bc70f7 M2: the
+   /// phone had no way out). Then they are exported ([latestUnsentExport]),
+   /// dropped, and the next sync asks for a full resync, which puts the
+@@ -3754,12 +3866,21 @@ class SyncService {
+     // the server takes makes the log not lost) only once the forget goes on.
+     final judged = await _teamLogRefusal(judgeOnly: true);
+     if (judged == null || !judged.offersForget) throw TeamLogNotLost(judged);
+-    final unsent = (await _db.getDirtyObjects()).length;
++    // What is this account's alone never waited for that log: it stays, and
++    // the next sync sends it, or ends what went out while no pull came.
++    final private = await _vault.sendableWhileRefused();
++    Future<List<Map<String, dynamic>>> theTeams() async => [
++      for (final row in await _db.getDirtyObjects())
++        if (!private(row)) row,
++    ];
++    final unsent = (await theTeams()).length;
+     if (unsent > 0 && !discardUnsent) throw UnsentChangesBlockForget(unsent);
+     final refusal = await _teamLogRefusal();
+     if (refusal == null || !refusal.offersForget) throw TeamLogNotLost(refusal);
+     // Only what the file holds is dropped: an edit saved meanwhile stays queued.
+-    final exported = unsent > 0 ? await _exportDirtyObjects() : null;
++    final exported = unsent > 0
++        ? await _exportDirtyObjects(rows: await theTeams())
++        : null;
+     final dropped = [
+       for (final o in exported?.objects ?? const <Map<String, dynamic>>[])
+         o['id'] as String,
+@@ -3830,7 +3951,7 @@ class SyncService {
      // tree's back: the push sends them, the pull below fetches again (and throws).
      if (_vault.teamLogRefusal?.cause == 'local_damaged') {
        try {
@@ -1806,7 +1837,7 @@ index fb9beb0..e4d99bd 100644
        } on Exception {
          // Reported by the pull after the push.
        }
-@@ -3843,17 +3955,34 @@ class SyncService {
+@@ -3843,17 +3964,34 @@ class SyncService {
        // With the KEK from the server's current salt the pull takes the
        // server's epoch over first, and the unsent changes go out under it.
        if (!_vault.kekMatchesServer) rethrow;
@@ -1845,7 +1876,7 @@ index fb9beb0..e4d99bd 100644
    }
  
    // ── Helpers ──
-@@ -4080,12 +4209,25 @@ class SyncService {
+@@ -4080,12 +4218,25 @@ class SyncService {
  class PushResult {
    final int accepted;
    final int conflicts;
@@ -4145,7 +4176,7 @@ index 690c2a6..a76ec37 100644
              // The next clean sync sends whatever waited and follows the log again.
              await sync.sync();
 diff --git a/mobile/test/inv7_phone_way_out_test.dart b/mobile/test/inv7_phone_way_out_test.dart
-index ec19dcb..4f493a5 100644
+index ec19dcb..7c2fcce 100644
 --- a/mobile/test/inv7_phone_way_out_test.dart
 +++ b/mobile/test/inv7_phone_way_out_test.dart
 @@ -68,11 +68,13 @@ void main() {
@@ -4190,6 +4221,25 @@ index ec19dcb..4f493a5 100644
          );
          expect(vault.teamLogRefusal?.cause, 'local_damaged');
          // The way out: the next sync fetches the copy again.
+@@ -179,6 +186,10 @@ void main() {
+           ),
+           pins,
+         );
++        // The private change waited for no log: nothing had to be given up. It
++        // is on the server, and no pull could end it so far (package 3.2).
++        expect((await db.getDirtyObjects()).map((o) => o['id']), [kept.id]);
++        expect(vault.entries[kept.id]?.name, 'while-conflict');
+         // R17-R9s T2: left, it waits for the team's log; never the pre-log rules.
+         expect(vault.teamLogRefusal?.cause, 'left_earlier_log');
+         expect(
+@@ -194,6 +205,7 @@ void main() {
+           genesis,
+           reason: 'followed again, as a new log',
+         );
++        expect(await sync.getDirtyObjectCount(), 0);
+         expect(vault.nodes[personal.id]?.name, 'mine');
+ 
+         // Unlocked again later: the left anchor refuses nothing.
 diff --git a/mobile/test/inv7_unlock_never_blocked_test.dart b/mobile/test/inv7_unlock_never_blocked_test.dart
 index eb25258..57e341e 100644
 --- a/mobile/test/inv7_unlock_never_blocked_test.dart
@@ -4884,10 +4934,10 @@ index 0d4853d..3970f0c 100644
          // Review 8595ec1 (R10-F): the team rows stay queued and are reported;
 diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
 new file mode 100644
-index 0000000..18c1f79
+index 0000000..27b76e3
 --- /dev/null
 +++ b/mobile/test/phone_unsent_edit_test.dart
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1092 @@
 +// Package 3.2, the phone: what is typed here and not sent yet. One place
 +// gives it number, key and signature (VaultService.rowsToSend), only a pull
 +// ends it or moves what it builds on, and a question about nothing the user
@@ -5550,6 +5600,26 @@ index 0000000..18c1f79
 +      vault.createEntry(parentRef: fin, name: 'z', fields: const []),
 +      throwsA(anything),
 +    );
++    // A file of unsent changes brings the key: it stays from then on, also for
++    // what is not in the file.
++    await vault.reapplyUnsentChanges(
++      const [],
++      keys: {
++        newest: base64Encode(
++          crypto.wrapDEK(
++            crypto.generateDEK(),
++            newest,
++            vault.currentKek!,
++            (await db.getSetting('kek_dek_id'))!,
++          ),
++        ),
++      },
++    );
++    await vault.reloadData();
++    expect(
++      crypto.entryPayloadDekId((await goesOut(x))['payload'] as Uint8List),
++      newest,
++    );
 +  });
 +
 +  test('text of another folder, or a private one, never goes where others '
@@ -5988,10 +6058,10 @@ index a814f25..d6f0d26 100644
          expect(await DatabaseService().getDirtyObjects(), isEmpty);
          await sync.pull();
 diff --git a/mobile/test/push_edit_during_push_test.dart b/mobile/test/push_edit_during_push_test.dart
-index 8aaaf69..1743104 100644
+index 8aaaf69..c2d18e3 100644
 --- a/mobile/test/push_edit_during_push_test.dart
 +++ b/mobile/test/push_edit_during_push_test.dart
-@@ -1,103 +1,115 @@
+@@ -1,103 +1,149 @@
  // Review 526419e #2: an edit saved while a push was out was marked clean
 -// with the version that was sent, so it never reached the server. Only the
 -// sent version is marked clean now; the newer edit stays dirty.
@@ -5999,15 +6069,16 @@ index 8aaaf69..1743104 100644
 +// server's answer ends nothing (package 3.2): the edit stays unsent and goes
 +// out next, and what was sent goes again until a pull has brought it.
  
--import 'dart:convert';
+ import 'dart:convert';
  import 'dart:io';
  import 'dart:typed_data';
  
  import 'package:flutter_test/flutter_test.dart';
 -import 'package:http/http.dart' as http;
 -import 'package:http/testing.dart';
++import 'package:sezam_mobile/services/below_refused.dart';
  import 'package:sezam_mobile/services/database_service.dart';
--import 'package:sezam_mobile/services/sync_service.dart';
+ import 'package:sezam_mobile/services/sync_service.dart';
 +import 'package:sezam_mobile/services/vault_service.dart';
  
 -import 'support/real_server_phone.dart';
@@ -6087,8 +6158,11 @@ index 8aaaf69..1743104 100644
 +    ]);
 +    expect(await unsent(), [
 +      [id, 2],
-+    ]);
-+
+     ]);
+ 
+-    await sync.push();
+-    dirty = await DatabaseService().getDirtyObjects();
+-    expect(dirty, isEmpty);
 +    await phone.sync.push();
 +    expect(sent(), [
 +      [id, 2],
@@ -6096,18 +6170,22 @@ index 8aaaf69..1743104 100644
 +    // Accepted is not arrived: the same goes again until a pull brings it.
 +    expect(await unsent(), [
 +      [id, 2],
-     ]);
++    ]);
 +    await phone.sync.push();
 +    expect(sent(), [
 +      [id, 2],
 +    ]);
 +    await allArrived();
 +    expect(await unsent(), isEmpty);
-+  });
+   });
  
--    await sync.push();
--    dirty = await DatabaseService().getDirtyObjects();
--    expect(dirty, isEmpty);
+-  test('a failed acknowledgement transaction leaves the whole chunk retryable', () async {
+-    final otherId = '2'.padLeft(26, '0');
+-    await save(4);
+-    await DatabaseService().upsertObject(
+-      id: otherId, objectType: 'entry', payload: Uint8List(100),
+-      version: 1, payloadHash: '0' * 64,
+-      clientSignature: Uint8List(64), queued: true,
 +  test('one that was typed on since it was chosen waits for the next round, '
 +      'and is sent whole then', () async {
 +    final id = await phone.newItem();
@@ -6119,15 +6197,39 @@ index 8aaaf69..1743104 100644
 +      [id, 2],
 +    ]);
 +    await allArrived();
-   });
- 
--  test('a failed acknowledgement transaction leaves the whole chunk retryable', () async {
--    final otherId = '2'.padLeft(26, '0');
--    await save(4);
--    await DatabaseService().upsertObject(
--      id: otherId, objectType: 'entry', payload: Uint8List(100),
--      version: 1, payloadHash: '0' * 64,
--      clientSignature: Uint8List(64), queued: true,
++  });
++
++  test('gone from the server, and its copy was one the pulls refused: the '
++      'user is asked, nothing is put on top by itself', () async {
++    final hash = 'c' * 64;
++    for (final asks in [false, true]) {
++      final id = await phone.newItem();
++      await allArrived();
++      await phone.edit(id, 'two');
++      phone.refuses[id] = {
++        'error': 'conflict',
++        'code': collectedObjectCode,
++        'server_version': 5,
++        'server_payload_hash': hash,
++      };
++      if (asks) {
++        await db.setSetting(
++          refusedCopiesSetting,
++          jsonEncode({
++            id: [5, hash],
++          }),
++        );
++      }
++      await phone.sync.push();
++      final base = (await db.getObject(id))!['base_version'];
++      expect(base, asks ? 1 : 5);
++      expect([
++        for (final c in await db.getSyncConflicts()) c['object_id'],
++      ], asks ? [id] : isEmpty);
++      await db.dropUnsent([id]);
++    }
++  });
++
 +  test('a failed acknowledgement leaves everything retryable', () async {
 +    final id = await phone.newItem();
 +    final other = '2'.padLeft(26, '0');
@@ -6978,10 +7080,10 @@ index fc4375b..7080111 100644
        final update = _body(
 diff --git a/mobile/test/support/push_only_phone.dart b/mobile/test/support/push_only_phone.dart
 new file mode 100644
-index 0000000..e963616
+index 0000000..d8387e3
 --- /dev/null
 +++ b/mobile/test/support/push_only_phone.dart
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,126 @@
 +// A phone without a real server (package 3.2): what is typed on it stays unsent
 +// until a pull brings it back.
 +
@@ -6996,8 +7098,8 @@ index 0000000..e963616
 +
 +import 'real_server_phone.dart';
 +
-+/// An unlocked phone, all of it arrived, whose server takes every push and
-+/// answers nothing else: no pull confirms what was sent.
++/// An unlocked phone, all of it arrived, whose server takes every push (but
++/// [refuses]) and answers nothing else: no pull confirms what was sent.
 +class PushOnlyPhone {
 +  /// The objects of each push.
 +  final requests = <List<Map<String, dynamic>>>[];
@@ -7005,6 +7107,9 @@ index 0000000..e963616
 +  /// Runs once, while the next push is out.
 +  Future<void> Function()? during;
 +  int commitSeq = 1;
++
++  /// What the server answers for these ids instead of taking them.
++  final refuses = <String, Map<String, Object?>>{};
 +  late final SyncService sync;
 +
 +  Future<void> open(String dir) async {
@@ -7029,9 +7134,14 @@ index 0000000..e963616
 +      return http.Response(
 +        jsonEncode({
 +          'accepted': [
-+            for (final o in objects) {'id': o['id'], 'commit_seq': commitSeq},
++            for (final o in objects)
++              if (!refuses.containsKey(o['id']))
++                {'id': o['id'], 'commit_seq': commitSeq},
 +          ],
-+          'conflicts': [],
++          'conflicts': [
++            for (final o in objects)
++              if (refuses[o['id']] case final why?) {'id': o['id'], ...why},
++          ],
 +        }),
 +        200,
 +      );
@@ -7385,7 +7495,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..3dadb6a 100644
+index de6b2e4..7c4acd4 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -7396,7 +7506,7 @@ index de6b2e4..3dadb6a 100644
  KCDS = "mobile/lib/services/sync_service.dart"
  KCDA = "mobile/lib/services/auth_service.dart"
  KCDK = "mobile/lib/services/key_rotation.dart"
-@@ -172,13 +173,16 @@ INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
+@@ -172,13 +173,15 @@ INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
  INT9RM = "tests/test_r13_int9_rekey_leaves_a_real_move.py"
  # R13 phone-check: a member's phone in a folder shared with them.
  PHONE_SHARED = "tests/test_r13_phone_member_shared_folder.py"
@@ -7411,20 +7521,24 @@ index de6b2e4..3dadb6a 100644
 +PHONE_RULES = UE + "test_the_phones_rules[phone_unsent_edit]"
 +PHONE_PUSH_RULES = UE + "test_the_phones_rules[push_edit_during_push]"
 +PHONE_REVIEW13 = UE + "test_the_phones_rules[review13_phone_sync]"
-+PHONE_REKEY = "tests/test_team_log_phone_unsent_rekey.py"
  
  RESTORE_REKEY = "tests/test_r13_restore_requeued_rekey.py"
  ABSENT = "tests/test_r13_rekey_without_absent_members.py"
-@@ -573,7 +577,7 @@ MUTANTS = (
+@@ -573,10 +576,10 @@ MUTANTS = (
      ),
      Mutant(
          "KX3", "revert", "mobile/lib/services/vault_service.dart",
 -        "      await _openKeptKeys(team, contested, load);\n",
 +        "          await _keepKey(await _db.database, dekId, dek, 'import', team);\n",
          "",
-         ("tests/test_r11_phone_export_keys.py",),
-         "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
-@@ -595,28 +599,28 @@ MUTANTS = (
+-        ("tests/test_r11_phone_export_keys.py",),
+-        "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
++        (PHONE_RULES,),
++        "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load, and what is not in the file shuts again",
+     ),
+     # R13 phone-check: a member's phone in a folder shared with them.
+     Mutant(
+@@ -595,28 +598,28 @@ MUTANTS = (
      ),
      Mutant(
          "PC3", "revert", "mobile/lib/services/vault_service.dart",
@@ -7459,7 +7573,7 @@ index de6b2e4..3dadb6a 100644
          '      if (unauthorized',
          (f"{PHONE_SHARED}::test_an_admins_phone_makes_no_second_root[False]",),
          "phone-check: every folder with a key of its own loses its name",
-@@ -791,8 +795,8 @@ MUTANTS = (
+@@ -791,8 +794,8 @@ MUTANTS = (
      ),
      Mutant(
          "PC31", "revert", "mobile/lib/services/sync_service.dart",
@@ -7470,7 +7584,7 @@ index de6b2e4..3dadb6a 100644
          (f"{PHONE_SHARED}::test_the_phone_names_a_conflict_the_pull_before_its_root_met",),
          "phone-check: a conflict met by the pull before the root goes out is never shown",
      ),
-@@ -832,82 +836,12 @@ MUTANTS = (
+@@ -832,82 +835,12 @@ MUTANTS = (
          "phone-check review 2 N1: a laptop keeps the folder 'Personal' as its root and never shows what is in the account's",
      ),
      # R13 I8: the phone's unsent delete after a removal.
@@ -7557,7 +7671,7 @@ index de6b2e4..3dadb6a 100644
      ),
      # R11-P0-4: one unsigned reply is no rollback; taking one needs the password.
      Mutant(
-@@ -1098,8 +1032,8 @@ MUTANTS = (
+@@ -1098,8 +1031,8 @@ MUTANTS = (
      ),
      Mutant(
          "N7c", "revert", "mobile/lib/services/vault_service.dart",
@@ -7568,7 +7682,7 @@ index de6b2e4..3dadb6a 100644
          ("tests/test_r11_phone_export_keys.py",),
          "R12-N7: the phone's import does not try the KEKs before a password change",
      ),
-@@ -1134,8 +1068,8 @@ MUTANTS = (
+@@ -1134,8 +1067,8 @@ MUTANTS = (
      ),
      Mutant(
          "R409b", "revert", "mobile/lib/services/sync_service.dart",
@@ -7579,7 +7693,7 @@ index de6b2e4..3dadb6a 100644
          ("tests/test_r11_phone_rollback_one_reply.py",),
          "R12 (phone): one 409 history_changed marks the server as gone back",
      ),
-@@ -4362,9 +4296,9 @@ MUTANTS = (
+@@ -4362,9 +4295,9 @@ MUTANTS = (
          'web-p7 review 2 B1: a full resync keeps the refused copies of the state it replaced',
      ),
      Mutant(
@@ -7592,7 +7706,7 @@ index de6b2e4..3dadb6a 100644
          (f"{PHONE_KEEP}[False]",),
          "web-p7 review 2 B1: Keep does not build the edit on Carol's refused copy: it conflicts on every push (stuck)",
      ),
-@@ -4390,9 +4324,9 @@ MUTANTS = (
+@@ -4390,9 +4323,9 @@ MUTANTS = (
          'web-p7 review 2 B1: a conflict with a server copy held aside is listed twice',
      ),
      Mutant(
@@ -7605,7 +7719,7 @@ index de6b2e4..3dadb6a 100644
          (f"{PHONE_R3}::test_an_honest_edit_below_a_folder_refused_in_place_is_a_conflict_either_way[mine]",),
          'web-p7 review 2 B1: Keep below a refused folder ignores the server copy held aside: the edit conflicts again',
      ),
-@@ -4404,9 +4338,9 @@ MUTANTS = (
+@@ -4404,9 +4337,9 @@ MUTANTS = (
          "web-p7 review 2 B1: the app's conflict dialog is never shown for a change below a refused folder (stuck)",
      ),
      Mutant(
@@ -7618,7 +7732,7 @@ index de6b2e4..3dadb6a 100644
          (PHONE_USUAL_ORDER, f"{PHONE_STATE_HASH}::test_a_pull_after_an_edit_at_the_same_seq_passes"),
          'web-p7 review 3 B2: a queued edit counts with its new payload: STATE MISMATCH at every pull at the same seq (stuck)',
      ),
-@@ -4425,8 +4359,8 @@ MUTANTS = (
+@@ -4425,8 +4358,8 @@ MUTANTS = (
          'web-p7 review 3 B2: what was counted before a Keep stands after the row was sent and edited again: STATE MISMATCH',
      ),
      Mutant(
@@ -7629,7 +7743,7 @@ index de6b2e4..3dadb6a 100644
          "      final kept = <String, Map<String, dynamic>>{};\n      for (final row in await _db.getAllObjects()) {\n",
          (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
          'web-p7 review 3 B2: a Keep built on refused copies counts as those copies: STATE MISMATCH after a push refused again',
-@@ -4439,11 +4373,11 @@ MUTANTS = (
+@@ -4439,11 +4372,11 @@ MUTANTS = (
          'web-p7 review 3 B1: the second Keep below a folder the first one put back leaves the refused path (stuck)',
      ),
      Mutant(
@@ -7645,7 +7759,7 @@ index de6b2e4..3dadb6a 100644
      ),
      Mutant(
          'PQ23', 'revert', 'mobile/lib/services/below_refused.dart',
-@@ -4513,15 +4447,8 @@ MUTANTS = (
+@@ -4513,15 +4446,8 @@ MUTANTS = (
          "web-p7 review 4 B1: the phone's pull stops re-judging early and applies a forged move it did not judge (x gone, a new item dropped)",
      ),
      Mutant(
@@ -7663,7 +7777,7 @@ index de6b2e4..3dadb6a 100644
          "    'is_deleted': row['is_deleted'],\n",
          (f"{PHONE_DELETE_R4}::test_a_delete_the_server_refuses_at_the_same_seq_then_the_pull_passes",),
          'web-p7 review 4 B3 (AH5): a queued delete of a confirmed row counts as deleted: STATE MISMATCH after a refused push',
-@@ -4542,9 +4469,9 @@ MUTANTS = (
+@@ -4542,9 +4468,9 @@ MUTANTS = (
          "web-p7 review 7 B1: no copy held for an edit: the drop loses the item on this phone (x2 gone)",
      ),
      Mutant(
@@ -7676,7 +7790,7 @@ index de6b2e4..3dadb6a 100644
          (f"{PHONE_DROP}::test_use_server_drops_the_change_and_ends_synced[keep_then_server-x2_forged]",),
          "web-p7 review 7 B1: Keep's requeue forgets the copy the change was made on: the drop loses the item",
      ),
-@@ -4678,13 +4605,13 @@ MUTANTS = (
+@@ -4678,13 +4604,13 @@ MUTANTS = (
      ),
      Mutant(
          "KP13", "open", "mobile/lib/services/vault_service.dart",
@@ -7697,7 +7811,7 @@ index de6b2e4..3dadb6a 100644
          (PHONE_KEY_STORE_GUARDS,),
          "Review C5a: an own-KEK copy of another author's key is kept under that author's record and opens as theirs",
      ),
-@@ -8505,8 +8432,8 @@ MUTANTS += (
+@@ -8505,8 +8431,8 @@ MUTANTS += (
      # R13 b3: what the phone's account sent before the folder's next key.
      Mutant(
          "PW1", "revert", "mobile/lib/services/vault_service.dart",
@@ -7708,7 +7822,7 @@ index de6b2e4..3dadb6a 100644
          (f"{OWN_WRITES}::test_what_the_phone_sent_before_the_next_key_is_not_lost[laptop-sync-dave]",),
          "B3: what the phone sent before the folder's next key is gone from its list after the sync that brings the key",
      ),
-@@ -8519,15 +8446,15 @@ MUTANTS += (
+@@ -8519,15 +8445,15 @@ MUTANTS += (
      ),
      Mutant(
          "PW3", "open", "mobile/lib/services/vault_service.dart",
@@ -7728,7 +7842,7 @@ index de6b2e4..3dadb6a 100644
          (OWN_SEALS,),
          'INV-3: the same for a row with no verified signer: its signature is not checked',
      ),
-@@ -8610,25 +8537,18 @@ MUTANTS += (
+@@ -8610,25 +8536,18 @@ MUTANTS += (
      ),
      Mutant(
          "PW16", "branch", "mobile/lib/services/vault_service.dart",
@@ -7758,7 +7872,7 @@ index de6b2e4..3dadb6a 100644
      Mutant(
          "PW19", "open", "mobile/lib/services/queued_base.dart",
          "  'value': '$version:$hash',\n",
-@@ -11292,51 +11212,51 @@ MUTANTS += (
+@@ -11292,51 +11211,51 @@ MUTANTS += (
          'a sign-in the phone refused leaves it signed in: a sync without an account throws',
      ),
      Mutant(
@@ -7776,10 +7890,11 @@ index de6b2e4..3dadb6a 100644
 -        'SE31', 'branch', 'mobile/lib/services/sync_service.dart',
 -        "              open.contains(c['id']) ||\n",
 -        '',
+-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_conflict_the_phone_shows_stays_the_users_choice',),
 +        "SE31", 'branch', 'mobile/lib/services/sync_service.dart',
 +        "            open.contains(c['id']) ||\n",
 +        "",
-         ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_conflict_the_phone_shows_stays_the_users_choice',),
++        (PHONE_PUSH_RULES,),
          'a conflict the app shows is settled without the user',
      ),
      Mutant(
@@ -7834,7 +7949,7 @@ index de6b2e4..3dadb6a 100644
          ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
          'one lied hash holds back everything the phone sends (422)',
      ),
-@@ -11348,25 +11268,25 @@ MUTANTS += (
+@@ -11348,25 +11267,25 @@ MUTANTS += (
          'a change built on a collected copy and refused closes the next pull (STATE MISMATCH)',
      ),
      Mutant(
@@ -7870,7 +7985,7 @@ index de6b2e4..3dadb6a 100644
      ),
  )
  
-@@ -14156,6 +14076,541 @@ MUTANTS += (
+@@ -14156,6 +14075,541 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -7932,13 +8047,6 @@ index de6b2e4..3dadb6a 100644
 +        "      final theirs = questionCopy(rows.firstOrNull);\n      await _buildOn(txn, theirs!);\n",
 +        (PHONE_RULES,),
 +        "web-p7 review 4 B3 (AH2): Keep builds on a server version whose hash is not here: HTTP 426 on every later push",
-+    ),
-+    Mutant(
-+        "PW18", "branch", "mobile/lib/services/database_service.dart",
-+        "      if (keyOnly) await noteKeyOnly(txn, id, version, hash);\n",
-+        "",
-+        (OWN_SEALS,),
-+        "the same for a seal that waits while the folder's key changes again",
 +    ),
 +    Mutant(
 +        "US1", "revert", "mobile/lib/services/database_service.dart",
@@ -8105,7 +8213,7 @@ index de6b2e4..3dadb6a 100644
 +        "US24", "branch", "mobile/lib/services/sync_service.dart",
 +        "    if (conflictRows.isNotEmpty && _vault.isUnlocked) {\n",
 +        "    if (false) {\n",
-+        (PHONE_REKEY,),
++        (UE + "test_one_push_after_a_removal",),
 +        "the user is asked to choose between two copies of the same words",
 +    ),
 +    Mutant(
@@ -8373,6 +8481,13 @@ index de6b2e4..3dadb6a 100644
 +        "    _nodes.clear();\n    _entries.clear();\n",
 +        (PHONE_RULES,),
 +        "each push reads the vault again some times, and the lists are empty meanwhile: what was typed seems gone",
++    ),
++    Mutant(
++        "US69", "revert", "mobile/lib/services/sync_service.dart",
++        "        if (!private(row)) row,\n",
++        "        row,\n",
++        ("tests/test_inv7_phone_way_out.py",),
++        "to leave a lost team log the user has to give up his private changes, also those the server has",
 +    ),
 +    Mutant(
 +        "US68", "open", "mobile/lib/services/vault_service.dart",
@@ -11226,10 +11341,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..1ff70f1
+index 0000000..d5fe496
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,411 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -11538,13 +11653,15 @@ index 0000000..1ff70f1
 +        [own] = {n["id"] for n in p.view["nodes"]} - before
 +        in_own = p.creates("my own", parent=own)
 +        p.edits(y, "mine")
++        new = p.creates("mine too")
 +        current = p.removes("carol")
 +        answer = p.do("push", fault=CUTS["accepted, and the pull fails"])
 +        first, second = ({o["id"] for o in request} for request in answer["pushed"])
-+        assert {own, in_own} <= first and second == {y}
++        assert {own, in_own} <= first and second == {y, new}
 +        assert reads(p.carols, p.pushed) == []
 +        p.settled()
-+        assert p.key(y) == current and p.says(y) == "mine"
++        assert {p.key(y), p.key(new)} == {current}
++        assert [p.says(y), p.says(new)] == ["mine", "mine too"]
 +
 +
 +def test_private_text_under_a_folder_shared_meanwhile(server, tmp_path):  # noqa: F811
@@ -11668,7 +11785,7 @@ index 39cb42e..0dc955a 100644
          phone.close()
      row = _server_object(c.db, c.y)
 diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
-index e10797e..a7bb766 100644
+index e10797e..09e05e1 100644
 --- a/tests/test_r13_phone_edit_of_a_collected_item.py
 +++ b/tests/test_r13_phone_edit_of_a_collected_item.py
 @@ -102,8 +102,10 @@ def test_a_conflict_the_phone_shows_stays_the_users_choice(world):
@@ -11684,6 +11801,20 @@ index e10797e..a7bb766 100644
      answer = phone.do("sync", keep="server")
      assert sorted(answer["resolved"]) == sorted([a, b]) and _names(answer) == {"b", "c"}, answer
      assert phone.do("sync")["error"] is None
+@@ -163,9 +165,12 @@ def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
+     assert his.push()["conflicts"] == []
+     client.pull()
+     revoke_member(laptop, client, bob_id)
++    # The phone learns of the removal: what it typed into his items is still shown.
++    answer = phone.do("pull")
++    assert {"kept", "dropped"} <= _names(answer) and set(answer["view"]["dirty"]) == {kept, dropped}, answer
+     _collect(db, kept, dropped)
+ 
+-    answer = phone.do("sync")  # sealed with the key the removal replaced; the pull brings the new one
++    answer = phone.do("sync")  # typed under the key the removal replaced; goes out under the new one
+     assert {"kept", "dropped"} <= _names(answer), answer
+     assert phone.do("delete_entry", id=dropped)["error"] is None
+     laptop.create_entry(folder, "later", _pw("v1"))
 diff --git a/tests/test_r13_phone_unsent_delete_rekey.py b/tests/test_r13_phone_unsent_delete_rekey.py
 index 4e57eb2..d9a4d9d 100644
 --- a/tests/test_r13_phone_unsent_delete_rekey.py
