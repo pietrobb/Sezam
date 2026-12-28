@@ -29,6 +29,7 @@ from sezam.vault.revocation import grant_member, push_with_queued_revocations, r
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
 from sezam.vault.sync_common import STALE_OWN_WRAPS_META
 from tests.key_changes import server_has_the_keys_of
+from tests.node_support import node_cmd
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -656,6 +657,42 @@ def test_an_account_the_server_lets_hold_nothing_stops_no_change(server, tmp_pat
     _client(admin, url).change_password(admin, PASSWORD, NEW, rotate_identity=True)
     assert server_has_the_keys_of(db, admin)
     assert admin.get_field_value(vpn, "password") == "ops-pw"
+    for vault in (admin, bob):
+        vault.lock()
+
+
+@pytest.mark.parametrize("program", ["desktop", "page"])
+def test_who_gave_the_admin_role_away_changes_his_password(server, tmp_path, program):  # noqa: F811
+    """The key he made for a team folder is still his own object. The server
+    took it from an admin only, so he could never change his password again."""
+    from sezam.vault.team_migration import hand_over_admin
+    from tests.web_tab import WebTab
+
+    new = "Given-Away-2026!"
+    url, db = server
+    admin = _vault(tmp_path / "admin", "admin")
+    ops = admin.create_node("Ops")
+    vpn = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
+    cli._server_connect_flow(url, admin, PASSWORD)
+    bob_id, bob = _logged_member(url, tmp_path, admin, keep=True)
+    client = _client(admin, url)
+    hand_over_admin(admin, client, bob_id, lambda _fp: True)
+    admin_id = admin.db.get_meta("user_id")
+    assert next(u for u in db._storage["users"] if u["id"] == admin_id)["is_admin"] == 0
+    if program == "desktop":
+        assert client.change_password(admin, PASSWORD, new).unopened == []
+    else:
+        node_cmd()
+        tab = WebTab(url, tmp_path / "tab.log")
+        try:
+            assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+            result = tab.do("change_password", password=PASSWORD, new_password=new)
+            assert result["error"] is None, result
+        finally:
+            tab.kill()
+    assert _server_opens_with(url, new) and not _server_opens_with(url, PASSWORD)
+    if program == "desktop":
+        assert admin.get_field_value(vpn, "password") == "ops-pw"
     for vault in (admin, bob):
         vault.lock()
 

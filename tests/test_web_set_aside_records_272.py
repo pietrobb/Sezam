@@ -221,7 +221,6 @@ def test_changes_set_aside_without_kdf_data_are_reported_not_guessed():
 def test_login_offers_set_aside_work_back_and_lock_clears_the_password_field():
     login = _function("handleLogin")
     finish = login.index("await finishSetAsideWebRevocations(_sodium)")
-    assert login.index("await settleUnfinishedKekRotation(") < finish
     assert finish < login.index("await renderSetAsideWebChanges()") < login.index("showScreen('vault-screen')")
     assert "document.getElementById('set-aside-banner')?.remove();" in _function("clearSensitiveDom")
     assert "kdf: state.kdf || null" in _function("sealWebDirtyState")

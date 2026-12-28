@@ -155,6 +155,7 @@
                 <div class="header-right">
                     <span id="user-info" title="Kliknutím zobrazíte podrobnosti odtlačku kľúča" data-i18n-title="vault.fingerprint_title"></span>
                     <button id="audit-btn" class="header-btn hidden" title="Auditný záznam" data-i18n="vault.audit" data-i18n-title="vault.audit_title">Audit</button>
+                    <button id="password-btn" class="header-btn" title="Zmeniť heslo účtu" data-i18n="key_change.button" data-i18n-title="key_change.title">Heslo</button>
                     <button id="team-trust-btn" class="header-btn" data-i18n="team.title">Dôvera tímu</button>
                     <button id="lock-btn" title="Zamknúť" data-i18n="vault.lock" data-i18n-title="vault.lock">Zamknúť</button>
                 </div>
@@ -279,6 +280,35 @@
                         <button type="button" id="audit-prev-btn" class="audit-toolbar-btn" disabled data-i18n="audit.previous">&lsaquo; Predchádzajúce</button>
                         <button type="button" id="audit-next-btn" class="audit-toolbar-btn" data-i18n="audit.next">Ďalšie &rsaquo;</button>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="password-change-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="password-change-title">
+            <div class="modal-panel modal-panel-small">
+                <div class="modal-inner">
+                    <h2 id="password-change-title" class="modal-title" data-i18n="key_change.title">Zmeniť heslo účtu</h2>
+                    <p class="modal-message" data-i18n="key_change.help">Nové heslo platí na všetkých zariadeniach. Kým ho server neprevezme, nič sa nemení a platí súčasné.</p>
+                    <form id="password-change-form" action="about:blank" method="post" autocomplete="on">
+                        <div class="modal-input-group">
+                            <label for="password-change-current" data-i18n="recovery.setup_password">Aktuálne heslo účtu</label>
+                            <input id="password-change-current" type="password" autocomplete="current-password" required>
+                        </div>
+                        <div class="modal-input-group">
+                            <label for="password-change-new" data-i18n="recovery.new_password">Nové hlavné heslo</label>
+                            <input id="password-change-new" type="password" autocomplete="new-password" minlength="14" required>
+                            <p class="password-requirements" data-i18n="password.requirements">Minimálne 14 znakov, malé aj veľké písmeno a aspoň jeden špeciálny znak.</p>
+                        </div>
+                        <div class="modal-input-group">
+                            <label for="password-change-confirm" data-i18n="password.confirm_label">Potvrďte heslo</label>
+                            <input id="password-change-confirm" type="password" autocomplete="new-password" minlength="14" required>
+                        </div>
+                        <div class="modal-buttons">
+                            <button id="password-change-cancel" type="button" class="modal-btn cancel" data-i18n="common.cancel">Zrušiť</button>
+                            <button id="password-change-submit" type="submit" class="modal-btn save" data-i18n="key_change.title">Zmeniť heslo účtu</button>
+                        </div>
+                        <div id="password-change-error" class="error hidden" role="alert"></div>
+                    </form>
                 </div>
             </div>
         </div>
@@ -442,8 +472,8 @@
     <!-- The shared sync core (core/, built by core/build_web.py). -->
     <script src="/static/js/vendor/sezam-sync-core.js"
             integrity="sha384-+mUyC6wRwd9bpwwwhDClhM1dazO+UXpdQEpG93+4F43q9/O+4MsCO06seUzO/ZcP"></script>
-    <script src="/static/js/i18n.js?v=20261120-1"></script>
+    <script src="/static/js/i18n.js?v=20261228-1"></script>
     <script src="/static/js/teamlog.js?v=20261113-1"></script>
-    <script src="/static/js/app.js?v=20261120-1"></script>
+    <script src="/static/js/app.js?v=20261228-1"></script>
 </body>
 </html>

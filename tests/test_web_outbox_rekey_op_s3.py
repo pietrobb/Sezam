@@ -97,6 +97,6 @@ def test_a_re_key_record_of_the_version_before_moves_into_the_queue():
 
 
 def test_no_password_change_while_a_re_key_waits():
-    publish = _function("publishWebTeamAnchorLocked")
+    publish = _function("changeWebPasswordLocked")
     assert "(state.outboxOps || []).length" in publish
     assert publish.index("(state.outboxOps || []).length") < publish.index("throw new Error(t('team.publish_unsent'))")

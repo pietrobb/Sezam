@@ -86,8 +86,7 @@ HELPERS = [
     "webKeyRecord", "keepWebKeys", "webKeysFromStore", "rewrapWebKeysOfOldKek", "forgetWebKeysOfOldKek",
     "adoptWebKeysFromStore",
     # Review 1 of WP8: D2 on the page's own password changes (B2), the old password asked once (B3).
-    "webKeysSealedAgain", "webKeyStoreOtherKekIds", "offerWebKeysOfOldKek", "takeKeptWebKeys", "journalWebKeyStore",
-    # Review 2 of WP8: only the records a journal sealed again count as covered (B1).
+    "webKeysSealedAgain", "webKeyStoreOtherKekIds", "offerWebKeysOfOldKek", "takeKeptWebKeys",
     "webKeyStoreOtherRecords",
     # R13 d13-tle1: a write refused for a stale key epoch ends the session.
     "endSessionIfKeyEpochStale",

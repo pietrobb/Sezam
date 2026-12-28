@@ -515,8 +515,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
         "PullResponse.key_epoch": Field(
             HINT, "a lower one is refused; a higher one (or another key_material_hash) ends the session, and "
-            "the next login's key material opens only under the password; a journal from before epochs "
-            "takes it +1, which the server refuses if wrong", ("applyKekRotationJournal",)),
+            "the next login's key material opens only under the password; a new password goes out with it "
+            "+1, which the server refuses if wrong", ("replaceWebPasswordLocked",)),
         "PushResponse.commit_token": Field(UNREAD, "the name is the browser's own checkpoint field; the "
                                            "token comes from the pull's max_token"),
         "RecoverResponse.key_epoch": Field(UNREAD, "the recover reply gives only encrypted_keypair and user_id"),
@@ -547,7 +547,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushResponse.conflicts": Field(
             HINT, "a refused write stays queued and is shown; a re-key or envelope batch with one is "
             "refused and tried again", ("pushEncryptedVaultObjectLocked", "pushWebRekeyBatch")),
-        "PushResponse.token": Field(HINT, _TOKEN, ("applyKekRotationJournal",)),
+        "PushResponse.token": Field(HINT, _TOKEN, ("deliverWebKeyRequest",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.server_version": Field(
             HINT, "shown in the conflict, and blocks the automatic rebase while above the newest signed copy "
@@ -560,13 +560,11 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "only clears a conflict whose write has landed",
             ("pushEncryptedVaultObjectLocked", "webNewestSeen", "rebasedOnWebServerCopy")),
         "PushObjectResult.server_payload_hash": Field(
-            HINT, "equal to the sent hash counts a password change's DEK as landed by an earlier attempt; a "
-            "lie leaves a wrap the server did not keep, as dropping it would (withholding), and the old "
-            "wrap opens only under the old password. In a conflict it is the base hash 'Keep my changes' "
+            HINT, "in a conflict it is the base hash 'Keep my changes' "
             "builds on: a lie is a base the server's version check refuses (a conflict again); one that is "
             "no SHA-256 hex is none, and Keep builds on no base without a hash (the server refuses a base "
             "by version only, 426): the conflict stays (N4 review 6 B1)",
-            ("applyKekRotationJournal", "pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
+            ("pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (
             "PushObjectResult.commit_seq", "PushObjectResult.error", "PushObjectResult.code")},
@@ -576,8 +574,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "state this browser saw it open (webKdfStateOf, bound to the recovered KEK), never these",
             ("accountKdfParams", "webKdfStateOf")),
         "MetaResponse.argon2_salt": Field(
-            HINT, "the salt the keypair wrap opens under (AEAD); none is no such user, another one than a "
-            "password-change journal's stops its resume", ("deriveLoginKey",)),
+            HINT, "the salt the keypair wrap opens under (AEAD); none is no such user. After a new password "
+            "whose answer was lost it says whether the server took it: a lie keeps or drops a password the "
+            "server could keep or drop anyway", ("deriveLoginKey", "webServerHasSalt")),
         "MetaResponse.version": Field(UNREAD, "the name is an object's version; the server's is not read"),
         **_auth_fields("signedInUserId", "signAuthChallenge", "decryptLoginKeypair"),
         "VerifyResponse.user_id": Field(
@@ -658,7 +657,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "OrgRecoveryStatusResponse.threshold", "OrgRecoveryStatusResponse.total_shares")},
         "OrgRecoveryStatusResponse.recovery_signing_pk": Field(
             UNREAD, "the one read is this browser's own journal's (resumed.recovery_signing_pk)"),
-        "OrgRecoveryBlobResponse.wrapped_kek": _signed("handleOrgRecovery"),
+        "OrgRecoveryBlobResponse.wrapped_kek": _signed("handleOrgRecovery", "registerWebRecoveryLocked"),
         "OrgRecoveryBlobResponse.stale": Field(HINT, "only ends the recovery (withholding)", ("handleOrgRecovery",)),
         "OrgRecoveryKeypairResponse.encrypted_keypair": _signed("decryptLoginKeypair"),
         "OrgRecoveryKeypairResponse.user_id": _signed("decryptLoginKeypair"),

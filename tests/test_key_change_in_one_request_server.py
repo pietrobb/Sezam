@@ -25,6 +25,7 @@ from tests.test_review2_rotation_server import (
     _server_dek,
 )
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
+    _create_jwt,
     _sign_sync_object,
     app_client,
     mock_db,
@@ -112,6 +113,35 @@ async def test_a_named_key_that_does_not_open_stops_no_change(app_client, mock_d
     assert (await change([OTHER_DEK])).status_code == 200
     held = {o["id"]: o["version"] for o in mock_db._storage["vault_objects"]}
     assert held == {DEK_ID: 2, OTHER_DEK: 1}
+
+
+# ── Who gave the admin role away ──
+
+
+@pytest.mark.asyncio
+async def test_a_former_admin_seals_the_folder_keys_he_made_again(app_client, mock_db):  # noqa: F811
+    """With his new password, each for the folder it is for already: refused,
+    he could never change his password again, nor set one with the printed shares."""
+    sk, _admin_token = await _seeded(app_client, mock_db)
+    (row,) = mock_db._storage["users"]
+    row["is_admin"] = 0
+    headers = _auth(_create_jwt(row["id"], row["username"], False))
+
+    async def push(dek: dict, change: bool):
+        body = {"objects": [dek], "atomic_batch": True}
+        if change:
+            body |= {"key_epoch": 1, "key_rotation": await _rotation(app_client, sk, _keypair(), os.urandom(32))}
+        return await app_client.post("/api/sync", json=body, headers=headers)
+
+    again = _dek(sk, 2, b"dek under new KEK")
+    other = {**again, "parent_ref": FOLDER}
+    other["signature"] = _sign_sync_object(sk, DEK_ID, "dek", FOLDER, None, 0, 2, other["payload_hash"])
+    for dek, change in ((other, True), (again, False)):
+        assert _errors(await push(dek, change)) == ["invalid personal DEK metadata"]
+        assert _server_dek(mock_db)["version"] == 1
+    taken = await push(again, True)
+    assert taken.status_code == 200, taken.text
+    assert (_server_dek(mock_db)["version"], _server_dek(mock_db)["parent_ref"]) == (2, again["parent_ref"])
 
 
 # ── The printed shares ──

@@ -887,7 +887,13 @@ async def _sync_push(
                     ))
                     continue
                 if not is_admin and stored_type == "dek":
-                    if _not_a_personal_dek(obj):
+                    # Who gave the admin role away still owns the keys he made for
+                    # the team's folders: with a new password he seals them again.
+                    # Without a log nobody did (S6.3): the reason stays that one.
+                    kept = existing[5] if (
+                        rotation is not None and admin_code is None and existing and existing[2] == user_id
+                    ) else None
+                    if _not_a_personal_dek(obj, kept):
                         conflicts.append(PushObjectResult(
                             id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                         ))
@@ -2012,10 +2018,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
     return refused
 
 
-def _not_a_personal_dek(obj) -> bool:
-    """A member pushes only personal DEKs: none names a folder, a user, a level or a share."""
+def _not_a_personal_dek(obj, kept_folder: Optional[str] = None) -> bool:
+    """A member pushes only personal DEKs: none names a folder (but the one an
+    own key names here already), a user, a level or a share."""
     return (
-        obj.parent_ref is not None or obj.target_user_id is not None
+        obj.parent_ref not in (None, kept_folder) or obj.target_user_id is not None
         or obj.access_level is not None or obj.write_policy == "shared"
     )
 

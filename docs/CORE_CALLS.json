@@ -163,7 +163,6 @@
     "web next_cursor": 1,
     "web normalize_username": 1,
     "web order_pulled": 1,
-    "web org_recovery_rewrap_message": 1,
     "web padded_size": 1,
     "web password_forms": 2,
     "web pre_anchor_add": 1,

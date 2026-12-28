@@ -87,7 +87,7 @@ def test_lone_admin_recovers_after_the_server_lost_the_recovery_key(team, server
 def _web_setup(admin, admin_client) -> tuple[str, list]:
     """What the web's Shamir setup does (app.js handleShamirGenerate): a fresh
     32-byte secret wraps the KEK in the web format, the server registers its
-    Ed25519 key on proof of the password, and anchorWebOrgRecovery appends
+    Ed25519 key on proof of the password, and the log gets
     the org.recovery record. The blob exists only on the server."""
     secret = os.urandom(32)
     signing_pk = bytes(org_recovery_signing_key(secret).verify_key).hex()

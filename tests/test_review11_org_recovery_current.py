@@ -29,7 +29,7 @@ from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401  (fi
 
 
 def _store(vault, client, *, anchor: bool, replace: bool = False) -> bytes:
-    """A web setup (app.js handleShamirGenerate): store, then anchorWebOrgRecovery."""
+    """A web setup (app.js handleShamirGenerate): the blob, then its log records."""
     secret = os.urandom(32)
     pk = bytes(org_recovery_signing_key(secret).verify_key).hex()
     body = {

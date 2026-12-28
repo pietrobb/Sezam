@@ -2954,20 +2954,17 @@ class TestPasswordChangeRecovery:
         body = src.split("async function handleOrgRecovery", 1)[1].split(
             "// ── Shamir Secret Sharing", 1
         )[0]
-        assert body.count("deriveKEK(newPassword") == 1
-        assert "const newSalt = _sodium.randombytes_buf(16)" in body
-        assert "const authProof = newDerivedKey.subarray(32, 64)" in body
-        assert "argon2_salt: bytesToHex(newSalt)" in body
-        # Server writes happen only from the persisted journal (crash-safe).
-        assert "await saveKekRotationJournal(" in body
-        assert body.index("await saveKekRotationJournal(") < body.index(
-            "applyKekRotationJournal("
-        )
+        assert "deriveKEK(newPassword" not in body and "replaceWebPasswordLocked(\n" in body
         assert "authDerivedKey" not in body
-        apply_fn = src.split("async function applyKekRotationJournal", 1)[1].split(
-            "async function resumeKekRotation", 1
-        )[0]
-        assert "auth_salt: journal.argon2_salt" in apply_fn
+        # The settings' change and the recovery's share one builder.
+        build = src.split("async function replaceWebPasswordLocked", 1)[1].split("\n}\n", 1)[0]
+        assert build.count("deriveKEK(newPassword") == 1
+        assert "const salt = _sodium.randombytes_buf(16);" in build
+        assert "auth_proof: bytesToHex(derived.subarray(32, 64))" in build
+        assert "const kdf = { argon2_salt: bytesToHex(salt), argon2_params: params };" in build
+        assert "...kdf, auth_salt: kdf.argon2_salt" in build
+        # This browser stores the new password only once the server has it.
+        assert build.index("await sendWebKeyRequest(") < build.index("await takeOverWebPassword(")
 
     def test_web_uses_current_and_historical_signing_key_rings(self):
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
@@ -3052,22 +3049,17 @@ console.log(JSON.stringify(shares.map(([index, bytes]) =>
         assert "'/api/org-recovery/challenge'" in body
         assert "signature: bytesToHex(proofSignature)" in body
         assert "blob_hash" not in body
-        # Every own active DEK must be re-wrapped (tests/test_web_org_recovery_multiuser.py).
-        assert "const rewrappedDeks = await rewrapOwnDeks(newKek, _sodium);" in body
-        rewrap = src.split("async function rewrapOwnDeks", 1)[1].split("\n}\n", 1)[0]
-        assert "ownKekDekIdsToRewrap(state.syncObjects, state.kekDekIds, state.userId)" in rewrap
-        assert "for (const dekId of ownDekIds)" in rewrap
-        assert "wrapDEK(dekBytes, dekId, version, kek" in rewrap
-        assert "deks: rewrappedDeks," in body
-        assert "wrapped_kek: bytesToHex(newWrappedRecovery)" in body
-        assert "key_epoch: state.keyEpoch + 1," in body
-        # One push: DEKs + epoch + key material (tests/test_review2_web_rotation.py).
-        apply_fn = src.split("async function applyKekRotationJournal", 1)[1].split(
-            "async function resumeKekRotation", 1
-        )[0]
-        assert "key_rotation: keyRotation" in apply_fn and "/api/me/keypair" not in apply_fn
+        # Every own active DEK is re-wrapped, or named as one that does not open
+        # (tests/test_web_org_recovery_multiuser.py), in one push with the epoch,
+        # the key material and the shares' new blob (tests/test_page_printed_shares.py).
+        build = src.split("async function replaceWebPasswordLocked", 1)[1].split("\n}\n", 1)[0]
+        assert "await ownDeksUnder(kek, _sodium)" in build
+        assert "for (const obj of Object.values(state.syncObjects || {}))" in src.split(
+            "async function ownDeksUnder", 1)[1].split("\n}\n", 1)[0]
+        assert "key_epoch: epoch" in build and "/api/me/keypair" not in body + build
+        assert "wrapped_kek: " in body
         # Review 688edcb K1: the recovery key proves the reset to the server.
-        assert "keyRotation.recovery_signature" in apply_fn
+        assert "recovery_signature: " in body
         assert "recoverySigningKeypair.privateKey" in body
 
     def test_web_dek_wrap_matches_canonical_cross_client_contract(self):
@@ -3150,18 +3142,14 @@ console.log(JSON.stringify({{
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
             encoding="utf-8"
         )
-        recovery = src.split("async function handleOrgRecovery", 1)[1].split(
-            "// ── Start ──", 1
-        )[0]
+        change = src.split("async function replaceWebPasswordLocked", 1)[1].split("\n}\n", 1)[0]
 
         assert "function encryptKeypairWrap(" in src
         assert "buildAAD(BLOB_KIND.KEYPAIR_WRAP, kekDekId, userId, 1)" in src
-        assert "encryptKeypairWrap(kpData, newKek, generateULID(), state.userId, _sodium)" in recovery
-        assert ("encryptAccountKeypair(kpData, publishedGenesis, newKek, generateULID(), state.userId, _sodium,\n"
-                "                publishedPreAnchor)") in recovery
+        assert "encryptKeypairWrap(keys, kek, generateULID(), state.userId, _sodium)" in change
+        assert "encryptAccountKeypair(keys, genesis, kek, generateULID(), state.userId, _sodium, preAnchor)" in change
         bundle_writer = src.split("function encryptAccountKeypair(", 1)[1].split("function decryptAccountKeypair(", 1)[0]
         assert "encryptKeypairWrap(payload, kek, kekDekId, userId, _sodium)" in bundle_writer
-        assert "kpData, null, null, kpNonce, newKek" not in recovery
         assert "freshData.slice(nn), null, freshData.slice(0, nn), kek" not in src
 
     def test_web_indexeddb_and_tofu_errors_fail_closed(self):

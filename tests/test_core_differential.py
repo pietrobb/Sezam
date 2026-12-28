@@ -335,9 +335,7 @@ CORE_UNIFICATION = [
         [_without(c) for c in SIGNED["org_recovery_rewrap"]]
         + _overridden(SIGNED["org_recovery_rewrap"][1], SIGNED["org_recovery_rewrap_refused"]),
         desktop=_rewrap(key_rotation.org_recovery_rewrap_message),
-        server=_rewrap(server_recovery.org_recovery_rewrap_message),
-        web=Page("bytesToHex(orgRecoveryRewrapMessage(c.user_id, c.key_epoch, c.threshold, c.total_shares,"
-                 " hexToBytes(c.wrapped_kek)))", ("orgRecoveryRewrapMessage",))),
+        server=_rewrap(server_recovery.org_recovery_rewrap_message)),
     Row("ai_policy_message",
         [_without(c) for c in SIGNED["ai_policy"]] + _overridden(SIGNED["ai_policy"][0], SIGNED["ai_policy_refused"]),
         desktop=lambda a: remote_policy.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex(),

@@ -215,7 +215,9 @@ Ak máte firemný vault: Existuje núdzový mechanizmus, ale vyžaduje, aby sa s
 
 ### Môžem zmeniť heslo?
 
-Áno. V nastaveniach zvoľte „Zmena hesla". Budete potrebovať staré heslo a zadáte nové. Všetky dáta zostanú dostupné — len sa prešifrujú novým heslom.
+Áno: v počítači v nastaveniach „Zmena hesla", na webe tlačidlom **Heslo** hore vedľa odhlásenia. Zadáte staré heslo a nové. Treba byť pripojený k serveru. Všetky dáta zostanú dostupné.
+
+Nové heslo platí všade, až keď ho má server. Ak sa zmena nepodarí, nič sa nestalo a platí staré. Na ostatných zariadeniach sa potom prihlásite novým heslom. Ak máte vytlačené diely obnovy, Sezam vám povie, že ich treba vytlačiť znova.
 
 ### Čo ak stratím telefón/notebook?
 

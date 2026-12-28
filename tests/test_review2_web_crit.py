@@ -26,9 +26,7 @@ def _run(source: str, script: str, state: dict | None = None):
 # ── 7: a rejected TOFU key change keeps its "accept new key" dialog ──
 
 def _tofu() -> str:
-    return _class("TofuKeyChangeError") + "\n" + _class("KeyEpochChangedError") + "\n" + _class(
-        "KekRotationRefusedError"
-    ) + "\n" + "\n".join(
+    return _class("TofuKeyChangeError") + "\n" + _class("KeyEpochChangedError") + "\n" + "\n".join(
         _function(name)
         for name in ("tofuKeyChange", "hexToBytes", "getUserSigningPks", "handleLogin", "normalizeUsername")
     )
@@ -70,7 +68,7 @@ def test_failed_login_shows_the_key_change_dialog_after_wiping_the_session():
       t = key => key;
       showMITMWarning = (name, id, sig, enc) => events.push(`dialog:${id}:${sig}:${enc}`);
       ensureSodium = async () => ({ memzero() {} });
-      resumeKekRotation = async () => {
+      apiFetch = async () => {
         throw new TofuKeyChangeError('bob', 'BOB', 'aa', 'bb');
       };
       await handleLogin({ preventDefault() {} });

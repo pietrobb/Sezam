@@ -64,28 +64,17 @@ def test_web_setup_sends_the_epoch_of_the_kek_it_wrapped():
       confirm = () => true;
       apiFetch = async (path, options = {}) => {
         if (path === '/api/org-recovery/status') return { configured: false };
-        if (path === '/api/org-recovery/store') calls.stored.push(options.body);
         return {};
       };
       await handleShamirGenerate();
       return calls;
     """
-    calls = _run(["handleShamirGenerate", "bytesToHex"], f"(async () => {{ {script} }})()")
+    calls = _run(["handleShamirGenerate", "bytesToHex", "sealUnderKey"], f"(async () => {{ {script} }})()")
     assert calls["stored"][0]["key_epoch"] == 4
 
 
-def test_web_org_recovery_journals_the_new_epoch_with_the_blob():
-    body = _function("handleOrgRecovery")
-    store = body.index("recovery_store: {")
-    assert "key_epoch: state.keyEpoch + 1," in body[store:body.index("},", store)]
-
-
-def test_web_journal_from_before_the_fix_stores_its_own_epoch():
-    script = """
-      const journal = { key_epoch: 7, recovery_store: { wrapped_kek: 'aa', threshold: 2 } };
-      const fresh = { key_epoch: 7, recovery_store: { wrapped_kek: 'aa', key_epoch: 7 } };
-      return [journalRecoveryStore(journal, 7), journalRecoveryStore(fresh, 9)];
-    """
-    old, new = _run(["journalRecoveryStore"], f"(() => {{ {script} }})()")
-    assert old == {"wrapped_kek": "aa", "threshold": 2, "key_epoch": 7}
-    assert new["key_epoch"] == 7
+def test_web_org_recovery_sends_the_new_epoch_with_the_blob():
+    recovery, change = _function("handleOrgRecovery"), _function("replaceWebPasswordLocked")
+    blob = recovery.index("const blob = {")
+    assert "key_epoch: epoch," in recovery[blob:recovery.index("};", blob)]
+    assert "const epoch = state.keyEpoch + 1;" in change and "also(kek, epoch)" in change

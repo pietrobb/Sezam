@@ -217,6 +217,21 @@ const tabActions = {
     stepData = { readable: true, records };
     return null;
   },
+  // Settings → change the account password.
+  async change_password(step) {
+    page('openPasswordChangeModal')();
+    for (const [id, value] of [['current', step.password], ['new', step.new_password],
+        ['confirm', step.confirm_password ?? step.new_password]]) {
+      document.getElementById(`password-change-${id}`).value = value;
+    }
+    const original = page('idbKeysRequest');
+    // store_full: this browser can write nothing any more.
+    if (step.store_full) context.idbKeysRequest = (mode, operation) => mode === 'readonly'
+      ? original(mode, operation) : Promise.reject(new Error('injected: disk full'));
+    try { await page('handlePasswordChange')({ preventDefault() {} }); }
+    finally { context.idbKeysRequest = original; }
+    return document.getElementById('password-change-error');
+  },
   async founder(step) {
     if (step.open) await page('openTeamTrustModal')();
     if (step.cancel) page('closeTeamTrustModal')();
@@ -409,6 +424,8 @@ async function runCommand(step) {
   const failure = step.fail ? { ...step.fail } : null;
   stepData = null;
   failNext = failure;
+  dieAt = step.die_at ?? null;
+  onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
   confirmAnswer = !!step.confirm;
   // The password dialog (R11-P0-4): a confirming user types the account's
   // password, the one this step signs in with or the last sign-in's.
@@ -432,11 +449,13 @@ async function runCommand(step) {
     clearTimeout(timer);
   }
   failNext = null;
+  dieAt = null;
   confirmAnswer = false;
   passwordAnswer = null;
   oldPasswordAnswer = null;
   const view = pageView();
   view.set_aside = await setAside();
+  view.loginError = document.getElementById('login-error').textContent;
   reply({
     error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
     confirms: confirms.slice(confirmsAt), shares,

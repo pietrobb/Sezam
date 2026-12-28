@@ -11,16 +11,12 @@ from __future__ import annotations
 
 import json
 
-from tests.test_review_web import _run, pytestmark  # noqa: F401
+from tests.test_review_web import pytestmark  # noqa: F401
+from tests.test_web_org_recovery_multiuser import own_deks
 
 
-def _own(pulled: list[dict], opened: list[str]):
-    script = f"""(() => {{
-      const syncObjects = {{}};
-      for (const obj of {json.dumps(pulled)}) syncObjects[obj.id] = syncObjectRecord(obj);
-      return ownKekDekIdsToRewrap(syncObjects, {json.dumps(opened)}, 'ME');
-    }})()"""
-    return _run(["syncObjectRecord", "ownKekDekIdsToRewrap"], script)
+def _own(pulled: list[dict], opened: list[str]) -> dict:
+    return own_deks(f"Object.fromEntries({json.dumps(pulled)}.map(o => [o.id, syncObjectRecord(o)]))", opened)
 
 
 def _dek(dek_id: str, signer: str, owner: str) -> dict:
@@ -30,15 +26,15 @@ def _dek(dek_id: str, signer: str, owner: str) -> dict:
 
 def test_our_dek_the_server_says_is_a_colleagues_is_still_rewrapped():
     pulled = [_dek("MINE", "ME", "ME"), _dek("ALSO_MINE", "ME", "BOB"), _dek("THEIRS", "BOB", "BOB")]
-    assert sorted(_own(pulled, ["MINE", "ALSO_MINE"])) == ["ALSO_MINE", "MINE"]
+    assert _own(pulled, ["MINE", "ALSO_MINE"]) == {"sealed": ["MINE", "ALSO_MINE"], "unopened": []}
 
 
-def test_our_signed_dek_the_server_hides_as_a_colleagues_stops_recovery_if_unopened():
-    """Signed by us but not opened: rewrapping the rest would strand it."""
+def test_our_signed_dek_the_server_hides_as_a_colleagues_is_named_if_unopened():
+    """Signed by us but not opened: the person is told of it (SPEC G4)."""
     pulled = [_dek("MINE", "ME", "ME"), _dek("BROKEN", "ME", "BOB")]
-    assert _own(pulled, ["MINE"]) is None
+    assert _own(pulled, ["MINE"]) == {"sealed": ["MINE"], "unopened": ["BROKEN"]}
 
 
 def test_a_colleagues_dek_the_server_says_is_ours_does_not_stop_recovery():
     pulled = [_dek("MINE", "ME", "ME"), _dek("THEIRS", "BOB", "ME")]
-    assert _own(pulled, ["MINE"]) == ["MINE"]
+    assert _own(pulled, ["MINE"]) == {"sealed": ["MINE"], "unopened": []}

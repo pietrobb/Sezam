@@ -5,7 +5,7 @@ recovery on the web, a colleague joins and pushes a vault of their own, and
 the admin recovers the account with the shares and a new password. The
 browser's pulled records had no owner_id, so the colleague's DEK, which the
 admin's KEK never opens, counted as the admin's and the recovery stopped with
-recovery.unlock_all_deks_failed.
+"recovery.unlock_all_deks_failed".
 """
 
 from __future__ import annotations

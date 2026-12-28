@@ -203,18 +203,18 @@ def test_web_login_assets_and_guidance_are_complete():
     assert "Nové heslo si na tejto obrazovke nevytvárate" not in index
     assert "Pri bežnom prihlásení túto možnosť nepotrebujete" in index
     assert '/static/css/app.css?v=20261109-1' in index
-    assert '/static/js/i18n.js?v=20261120-1' in index
+    assert '/static/js/i18n.js?v=20261228-1' in index
     assert index.index('/static/js/teamlog.js?v=20261113-1') < index.index('/static/js/app.js')
-    assert '/static/js/app.js?v=20261120-1' in index
+    assert '/static/js/app.js?v=20261228-1' in index
     assert '<details class="backup-import">' in index
-    assert index.count('action="about:blank" method="post" autocomplete="on"') == 3
+    assert index.count('action="about:blank" method="post" autocomplete="on"') == 4
     assert 'id="username" name="username"' in index
     assert 'id="password" name="password"' in index
     assert 'autocomplete="current-password"' in index
     assert index.count('name="username"') == 3
     assert index.count('name="password"') == 3
     assert index.count('name="password-confirmation"') == 2
-    assert index.count('autocomplete="new-password"') == 6
+    assert index.count('autocomplete="new-password"') == 8
     assert 'data-lpignore' not in index
     assert 'data-1p-ignore' not in index
     assert "url('/static/img/bg.jpg')" in css

@@ -1238,6 +1238,9 @@ function setupEventListeners() {
     });
     document.getElementById('bootstrap-confirm')?.addEventListener('input', validateBootstrapConfirmPassword);
     document.getElementById('lock-btn')?.addEventListener('click', handleLock);
+    document.getElementById('password-btn')?.addEventListener('click', openPasswordChangeModal);
+    document.getElementById('password-change-form')?.addEventListener('submit', handlePasswordChange);
+    document.getElementById('password-change-cancel')?.addEventListener('click', closePasswordChangeModal);
     document.getElementById('team-trust-btn')?.addEventListener('click', openTeamTrustModal);
     document.getElementById('team-trust-form')?.addEventListener('submit', handleConfirmTeamFounder);
     document.getElementById('team-trust-cancel')?.addEventListener('click', closeTeamTrustModal);
@@ -1293,6 +1296,8 @@ function setupEventListeners() {
             if (orgRecovery) { closeOrgRecoveryModal(); return; }
             if (!document.getElementById('team-trust-modal')?.classList.contains('hidden')) {
                 closeTeamTrustModal();
+            } else if (!document.getElementById('password-change-modal')?.classList.contains('hidden')) {
+                closePasswordChangeModal();
             } else if (!document.getElementById('audit-panel')?.classList.contains('hidden')) {
                 closeAuditPanel();
             } else if (!document.getElementById('delete-modal')?.classList.contains('hidden')) {
@@ -1705,28 +1710,13 @@ async function handleLogin(e) {
     resetSession();  // never merge a new login into leftovers of a previous one
     const loginSession = state.sessionSerial;
     let loginDerivedKey = null;
+    let meta = null;
 
     try {
         const _sodium = await ensureSodium();
 
-        // 0. Finish an interrupted org-recovery KEK rotation, if any. One that
-        // cannot finish must not lock the account out of this browser (review
-        // 2052248): the normal login below decides whether the password works.
-        let unfinishedRotation = null;
-        let resumedRecoveryStore = null;
-        try {
-            const resumed = await resumeKekRotation(username, password, _sodium);
-            if (resumed && resumed.recovery_signing_pk) resumedRecoveryStore = resumed;
-        } catch (resumeErr) {
-            if (resumeErr instanceof KeyEpochChangedError ||
-                    resumeErr instanceof KekRotationRefusedError ||
-                    resumeErr instanceof TofuKeyChangeError) throw resumeErr;
-            console.warn('Interrupted password change could not be finished:', resumeErr.message || resumeErr);
-            unfinishedRotation = await loadKekRotationJournal(username);
-        }
-
         // 1. Get meta (argon2 params + salts)
-        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(username)}`);
+        meta = await apiFetch(`/api/meta?username=${encodeURIComponent(username)}`);
 
         if (!meta.argon2_salt) {
             throw new Error(t('error.user_not_found'));
@@ -1815,24 +1805,13 @@ async function handleLogin(e) {
         // replaced: the previous password seals them again, before the pull
         // that reads them; declined, they go. Never fails the sign-in.
         try {
-            await dropDeadKekRotationJournal(username, meta, _sodium);
-        } catch (journalErr) {
-            console.warn('A password change no sign-in can finish was not dropped:', journalErr.message || journalErr);
-        }
-        try {
+            await idbKeysRequest('readwrite', store => store.delete(`pending_kek_rotation:${username}`));
             await offerWebKeysOfOldKek(_sodium);
         } catch (keyStoreErr) {
             console.warn('Keys kept under the previous password not offered:', keyStoreErr.message || keyStoreErr);
         }
         // 8. Pull vault and build tree
         await pullAndBuildTree();
-        await settleUnfinishedKekRotation(unfinishedRotation, meta);
-        if (resumedRecoveryStore) {
-            // A recovery finished only now: its wrap goes to the log too (R11, low).
-            const unanchored = await anchorWebOrgRecovery(
-                resumedRecoveryStore.recovery_signing_pk, resumedRecoveryStore, _sodium);
-            if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
-        }
 
         // What a password change set aside, in this login or an earlier one:
         // revocations are finished, unsent changes offered back (review
@@ -1870,6 +1849,9 @@ async function handleLogin(e) {
             error.textContent = t('error.tofu_key_changed');
         } else {
             error.textContent = err.message || t('error.login_failed');
+            if (err.wrongPassword && await unfinishedOldPasswordChange(username, meta)) {
+                error.textContent = t('key_change.old_unfinished');
+            }
         }
         error.classList.remove('hidden');
         // Without this the browser stayed at TEAM LOG MISMATCH for good: the
@@ -2433,12 +2415,14 @@ function clearSensitiveDom() {
     _totpTimers = [];
 
     state.teamTrustReview = null;
+    document.getElementById('password-change-form')?.reset();
     document.getElementById('team-trust-form')?.reset();
     document.getElementById('team-trust-details')?.replaceChildren();
     document.getElementById('team-trust-error')?.replaceChildren();
     // The password dialog is in the page once: removed, the next takeover
     // or import could not ask.
-    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-confirm-modal']);
+    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-change-modal',
+        'password-confirm-modal']);
     document.querySelectorAll('.modal-overlay').forEach(el => {
         if (staticModals.has(el.id)) el.classList.add('hidden');
         else el.remove();
@@ -2466,14 +2450,6 @@ class KeyEpochChangedError extends Error {
     constructor() {
         super(t('error.key_epoch_changed'));
         this.name = 'KeyEpochChangedError';
-    }
-}
-
-/** The server refused an interrupted org-recovery password change for good. */
-class KekRotationRefusedError extends Error {
-    constructor() {
-        super(t('recovery.rotation_refused'));
-        this.name = 'KekRotationRefusedError';
     }
 }
 
@@ -6504,13 +6480,16 @@ async function saveToIndexedDB(data) {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
     });
-    // Review 8595ec1 #5: a tab of this account with the old KEK locks now,
-    // before it seals anything under it (onWebKeypairChanged).
-    if (typeof BroadcastChannel === 'function' && data.encrypted_keypair) {
-        const channel = new BroadcastChannel('sezam-keypair');
-        channel.postMessage({ userId: data.user_id });
-        channel.close();
-    }
+    if (data.encrypted_keypair) announceWebKeypair(data.user_id);
+}
+
+/** Review 8595ec1 #5: a tab of this account with the old KEK locks now,
+ * before it seals anything under it (onWebKeypairChanged). */
+function announceWebKeypair(userId) {
+    if (typeof BroadcastChannel !== 'function') return;
+    const channel = new BroadcastChannel('sezam-keypair');
+    channel.postMessage({ userId });
+    channel.close();
 }
 
 async function loadFromIndexedDB() {
@@ -7741,14 +7720,6 @@ async function renderSetAsideWebChanges() {
     banner.append(message, list, password, restore);
 }
 
-// ── KEK rotation journal (org recovery) ──
-// Holds only ciphertext under the NEW KEK plus public data, so a crash
-// between server writes can be resumed by logging in with the new password.
-
-function kekRotationRecordId(username) {
-    return `pending_kek_rotation:${username}`;
-}
-
 async function idbKeysRequest(mode, op) {
     const db = await openDB();
     const tx = db.transaction('keys', mode);
@@ -7988,45 +7959,10 @@ async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
     return from.length;
 }
 
-/**
- * This account's kept keys under another KEK: not the current KEK's, not
- * those of a password change of this browser still in flight (its journal's
- * new KEK), and, while the session is under that new KEK, not the originals
- * that journal sealed again (its clear takes them once the server took the
- * change, or keeps them if it refused it). Review B3-1 of WP8 (B1): under any
- * other KEK they are another KEK's like the rest, for the old-password
- * question (a journal no sign-in can finish hid them for good).
- */
+/** This account's kept keys under another KEK than the current one, for the old-password question. */
 async function webKeyStoreOtherRecords(_sodium) {
     const current = webKeyStoreKekId(state.kek, _sodium);
-    const keep = new Set([current]);
-    const journal = state.username ? await loadKekRotationJournal(state.username) : null;
-    if (journal?.key_store_to) keep.add(journal.key_store_to);
-    const copied = new Set(journal?.key_store_to === current && Array.isArray(journal.key_store_copied)
-        ? journal.key_store_copied : []);
-    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id) && !copied.has(r.id));
-}
-
-/**
- * Review B3-1 of WP8 (B1, x1 and D2): a journal of this page's password
- * change that no sign-in can finish any more. The sign-in's KEK is neither
- * its old nor its new one (the password changed elsewhere since) and the
- * server's salt is not its own (the server never took it), so neither
- * resumeKekRotation (its new password) nor settleUnfinishedKekRotation (its
- * key material served) ever clears it. It goes, and only it: the records it
- * sealed again and its copies are then another KEK's, which the old-password
- * question seals again or drops (offerWebKeysOfOldKek). A journal written
- * before the key store (no key_store_* ids) stays as it was.
- */
-async function dropDeadKekRotationJournal(username, meta, _sodium) {
-    const journal = await loadKekRotationJournal(username);
-    if (typeof journal?.key_store_from !== 'string' || typeof journal.key_store_to !== 'string') return false;
-    const current = webKeyStoreKekId(state.kek, _sodium);
-    if (current === journal.key_store_from || current === journal.key_store_to) return false;
-    if (!meta?.argon2_salt ||
-            String(journal.argon2_salt).toLowerCase() === String(meta.argon2_salt).toLowerCase()) return false;
-    await clearKekRotationJournal(username);
-    return true;
+    return Object.values(await webKeyStoreRecords()).filter(r => r.kek_id !== current);
 }
 
 /** The KEK ids of webKeyStoreOtherRecords. */
@@ -8139,150 +8075,372 @@ async function adoptWebKeysFromStore(_sodium) {
         state.deks, state.supersededDeks, _sodium);
 }
 
-// D2 (review 1 of WP8, B2): a password change made on this page seals the
-// keys this browser kept again under the new KEK in the transaction that
-// saves its journal (`keyRecords`, webKeysSealedAgain), and the records under
-// the old KEK it sealed again go in the one that clears it once the server
-// took the change (journal.key_store_copied); a change the server refused
-// takes the new copies with it (journal.key_store_put). Review 2 of WP8 (B1):
-// only those: a key kept under the old KEK after the journal was written
-// (its POST failed and the session went on) stays for the old-password
-// question (offerWebKeysOfOldKek). The old password opens nothing kept here.
-async function saveKekRotationJournal(journal, keyRecords = []) {
-    await idbKeysRequest('readwrite', store => {
-        keyRecords.forEach(record => store.put(record));
-        return store.put({ id: kekRotationRecordId(journal.username), journal });
-    });
-}
+// ── A new password: on the server, or it did not happen ──
+//
+// SPEC 2 and 3 (docs/ROOT_CAUSE_PLAN.md step 3.1; desktop: vault/key_change.py).
+// The new login record is built in memory and goes out as ONE request; this
+// browser writes nothing before the server has it. So one of the two
+// passwords always opens the account, and there is no journal to finish:
+// - refused, or offline: nothing was changed, the current one opens it;
+// - taken: this browser takes it over in one IndexedDB transaction;
+// - cut in between (no answer, the tab closed): the next sign-in here is one
+//   after a change made on another device, with the new password.
 
-/** Seal this browser's kept keys under `newKek` into `journal` (its key_store_* ids); the records to save with it. */
-async function journalWebKeyStore(journal, oldKek, newKek, _sodium) {
-    journal.key_store_from = webKeyStoreKekId(oldKek, _sodium);
-    journal.key_store_to = webKeyStoreKekId(newKek, _sodium);
-    const { put, from } = await webKeysSealedAgain(oldKek, newKek, _sodium);
-    journal.key_store_copied = from;
-    journal.key_store_put = put.map(record => record.id);
-    return put;
-}
+const KEY_CHANGE_TRIES = 3;
+// Something moved on since the pull the request was built on: pull, build again.
+const KEY_CHANGE_MOVED_ON = ['atomic_batch_conflict', 'key_change_misses_deks', 'team_log_head_moved'];
 
-async function loadKekRotationJournal(username) {
-    const record = await idbKeysRequest('readonly', store => store.get(kekRotationRecordId(username)));
-    return record && record.journal ? record.journal : null;
-}
-
-// `drop`: the journal's key_store_from (the server took the change: the
-// originals it sealed again go) or key_store_to (it refused it: its copies
-// go), with the journal. Only the ids the journal lists (review 2 of WP8, B1).
-async function clearKekRotationJournal(username, journal = null, drop = null) {
-    const listed = !journal ? null
-        : drop === 'key_store_from' ? journal.key_store_copied
-        : drop === 'key_store_to' ? journal.key_store_put : null;
-    // Only the journal's own KEK's records, whatever its lists say (a
-    // defence against a journal edited in IndexedDB; review B3-1 note 2).
-    const prefix = journal && drop ? `key_store:${journal.user_id}:${journal[drop]}:` : null;
-    const ids = Array.isArray(listed) ? listed.filter(id => typeof id === 'string' && id.startsWith(prefix)) : [];
-    await idbKeysRequest('readwrite', store => {
-        ids.forEach(id => store.delete(id));
-        return store.delete(kekRotationRecordId(username));
-    });
-}
-
-// Idempotent replay (review 2052248 #1): ONE push carries the re-wrapped DEKs,
-// the key_epoch advance and the new key material, which the server applies in
-// a single transaction — never new DEK wraps under an old password or the
-// reverse. Then the recovery blob.
-async function applyKekRotationJournal(
-    journal, authProof, signingSk, _sodium, recoverySigningSk = null, currentProof = null
-) {
-    if (!journal.deks.length && !journal.publishes_anchor) throw new Error(t('recovery.no_active_dek'));
-    let keyEpoch = Number(journal.key_epoch);
-    if (journal.key_epoch === undefined) {
-        // Journal written before epochs were journaled: advance the current one.
-        const head = await apiFetch('/api/sync?since_commit_seq=0');
-        keyEpoch = Number(head && head.key_epoch) + 1;
-    }
-    if (!Number.isSafeInteger(keyEpoch) || keyEpoch < 1) {
-        throw new Error('Invalid key rotation journal');
-    }
-    // Replacing key material needs a fresh challenge signed by the signing key.
-    const challenge = await apiFetch('/api/auth/challenge', {
-        method: 'POST', body: { username: journal.username }, noAuth: true,
-    });
-    const challengeSig = signAuthChallenge(challenge.challenge, signingSk, _sodium);
-    const keyRotation = {
-        encrypted_keypair: journal.encrypted_keypair,
-        argon2_salt: journal.argon2_salt,
-        auth_salt: journal.argon2_salt, // legacy field; Option B derives proof from argon2_salt
-        auth_proof: bytesToHex(authProof),
-        argon2_params: journal.argon2_params,
-        challenge: challenge.challenge,
-        signature: bytesToHex(challengeSig),
-    };
-    if (currentProof) keyRotation.current_auth_proof = bytesToHex(currentProof);
-    if (recoverySigningSk) {
-        // Review 688edcb K1: without the old password the server takes the
-        // new one only on proof of the reconstructed recovery key.
-        const recoveryChallenge = await apiFetch('/api/org-recovery/challenge', {
-            method: 'POST', body: {}, noAuth: true,
-        });
-        keyRotation.recovery_challenge = recoveryChallenge.challenge;
-        keyRotation.recovery_signature = bytesToHex(
-            signAuthChallenge(recoveryChallenge.challenge, recoverySigningSk, _sodium)
-        );
-    }
-    let resp;
+/** What the server is asked before a change: no answer means nothing was changed. */
+async function pullForKeyChange(session) {
     try {
-        resp = await postAtomicSyncBatch(journal.deks, {
-            key_epoch: keyEpoch,
-            key_rotation: keyRotation,
+        await pullAndBuildTreeLocked(session);
+    } catch (err) {
+        throw err.noAnswer || err.status >= 500 ? new Error(t('key_change.offline')) : err;
+    }
+}
+
+/**
+ * Sends `objects` with `fields()` (built for each try: a challenge serves
+ * once) and returns once the server has them. After a try without an answer
+ * `taken()` asks the server (true, false, null: no answer either): the server
+ * takes one of the tries, and refuses the next as stale or its token as dead.
+ */
+async function deliverWebKeyRequest(objects, fields, taken) {
+    let unsure = false;
+    let failed = null;
+    let refused = false;
+    for (let tries = 0; tries < KEY_CHANGE_TRIES; tries++) {
+        let sending = false;
+        try {
+            const body = await fields();
+            sending = true;
+            const reply = await postAtomicSyncBatch(objects, body, { once: true });
+            if (reply?.token) state.token = reply.token;  // a new password ends every older token
+            return;
+        } catch (err) {
+            failed = err;
+        }
+        refused = failed.status >= 400 && failed.status < 500;
+        unsure ||= sending && !refused;
+        const has = unsure ? await taken() : false;
+        if (has) return;
+        if (!refused || has === null) continue;
+        if (failed.status !== 401) throw failed;
+        // The token ran out: with a new one it goes again.
+        if (await refreshJWT() === false) {
+            endSessionWithMessage('error.session_ended');
+            throw new Error(t('error.session_ended'));
+        }
+    }
+    if (refused && !unsure) throw failed;
+    throw Object.assign(new Error(t(unsure ? 'key_change.not_confirmed' : 'key_change.offline')), { notConfirmed: unsure });
+}
+
+/**
+ * One request for a new password or new printed shares, until the server has
+ * it. `build()` makes it from what the last pull brought: {objects, fields,
+ * records (of the team log), ...}. Returns what was built. Lock held.
+ */
+async function sendWebKeyRequest(build, taken, session, _sodium) {
+    for (let tries = 1; ; tries++) {
+        if (session !== state.sessionSerial) throw new Error(t('team.stale'));
+        const built = await build();
+        assertSyncUnitFits(built.objects);
+        try {
+            await sendWebTeamRecords(built.records, () => deliverWebKeyRequest(built.objects, built.fields, taken), _sodium);
+            return built;
+        } catch (err) {
+            endSessionIfKeyEpochStale(err);
+            if (tries === KEY_CHANGE_TRIES || !KEY_CHANGE_MOVED_ON.includes(err.code)) {
+                throw err.status ? new Error(t('key_change.not_done', { reason: err.message })) : err;
+            }
+        }
+        await pullForKeyChange(session);
+    }
+}
+
+/** Does the server have the login record made with `salt` (only this change can have made it)? */
+async function webServerHasSalt(salt) {
+    try {
+        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(state.username)}`);
+        return String(meta.argon2_salt || '').toLowerCase() === salt;
+    } catch (err) {
+        console.warn('The server does not say which password it has:', err.message || err);
+        return null;
+    }
+}
+
+/**
+ * Every own key the server has, sealed again under `kek` at its next version,
+ * and the ids of those that do not open here: they stay as they are (SPEC G4)
+ * and do not stop the change. Ours is what our KEK opens, whomever the server
+ * calls its owner (review 7c10379); a colleague's is under his KEK (review d615826).
+ */
+async function ownDeksUnder(kek, _sodium) {
+    const objects = [];
+    const unopened = [];
+    for (const obj of Object.values(state.syncObjects || {})) {
+        if (obj.object_type !== 'dek' || obj.is_deleted) continue;
+        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium);
+        if (again) objects.push(again);
+        else if ((obj.signer || obj.owner_id || state.userId) === state.userId) unopened.push(obj.id);
+    }
+    return { objects, unopened };
+}
+
+/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when `oldKek` does not open it. */
+async function rewrappedDek(obj, version, oldKek, newKek, _sodium) {
+    if (!kekOpensKey(obj, oldKek, _sodium)) return null;
+    const raw = unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium);
+    try {
+        return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
+    } finally {
+        _sodium.memzero(raw);
+    }
+}
+
+/**
+ * Review 1141a20 H2: what the new bundle says of the team: the genesis this
+ * browser trusts without the server's word, so the account's next device
+ * trusts the same log. Capability runs 264, 269, 273: only under a password
+ * that never opened a bundle without it (`preAnchor` lists them): under one
+ * that did, the server could hand a new device the older bundle.
+ */
+async function webAnchorForNewPassword(newPassword, _sodium) {
+    let genesis = state.keypair.confirmedGenesis || state.confirmedTeamGenesis || null;
+    let preAnchor = mergePreAnchor(state.keypair.preAnchor, await loadPreAnchorHistory(state.userId));
+    if (!state.keypair.confirmedGenesis) {
+        // The password left now opened bundles without the anchor. INV-3
+        // (review e443cbc): of a forgotten one only the salt and params this
+        // browser saw it open with count, never the server's word for them;
+        // unknown here, no anchor is published.
+        const left = state.kdf
+            ? addPreAnchor(null, hexToBytes(state.kdf.argon2_salt), state.kdf.argon2_params, state.kek, _sodium)
+            : await webKdfStateOf(state.userId, state.kek, _sodium);
+        if (left) preAnchor = mergePreAnchor(preAnchor, left);
+        else genesis = null;
+    }
+    if (genesis && await passwordReopensPreAnchor(newPassword, preAnchor, _sodium)) {
+        throw new Error(t('team.publish_pre_anchor_password'));
+    }
+    return { genesis, preAnchor };
+}
+
+/**
+ * Replace the password of the signed-in account; the server has it when this
+ * returns the number of own keys that do not open here. `proof()` gives what
+ * the server takes the new one on: the current password's proof, or the
+ * printed shares' signature. `also(kek, epoch)`: the shares' blob for the
+ * same request. Call with the sync lock held, after a pull.
+ */
+async function replaceWebPasswordLocked(newPassword, params, proof, also, session, _sodium) {
+    const { genesis, preAnchor } = await webAnchorForNewPassword(newPassword, _sodium);
+    const salt = _sodium.randombytes_buf(16);
+    const kdf = { argon2_salt: bytesToHex(salt), argon2_params: params };
+    const derived = await deriveKEK(newPassword, salt, params);
+    const kek = derived.slice(0, 32);
+    try {
+        if (session !== state.sessionSerial) throw new Error(t('team.stale'));
+        const { signingSk, encryptionSk } = state.keypair;
+        const keys = new Uint8Array([...signingSk, ...encryptionSk]);
+        let bundle;
+        try {
+            bundle = bytesToHex(genesis
+                ? encryptAccountKeypair(keys, genesis, kek, generateULID(), state.userId, _sodium, preAnchor)
+                : encryptKeypairWrap(keys, kek, generateULID(), state.userId, _sodium));
+        } finally {
+            _sodium.memzero(keys);
+        }
+        const built = await sendWebKeyRequest(async () => {
+            const { objects, unopened } = await ownDeksUnder(kek, _sodium);
+            const epoch = state.keyEpoch + 1;
+            const { records = [], ...more } = also ? also(kek, epoch) : {};
+            return {
+                objects, unopened, epoch, records,
+                fields: async () => {
+                    const { challenge } = await apiFetch('/api/auth/challenge', {
+                        method: 'POST', body: { username: state.username },
+                    });
+                    return {
+                        key_epoch: epoch, ...more, ...(records.length ? { team_log: records } : {}),
+                        key_rotation: {
+                            encrypted_keypair: bundle, ...kdf, auth_salt: kdf.argon2_salt,
+                            auth_proof: bytesToHex(derived.subarray(32, 64)), unopened_deks: unopened, challenge,
+                            signature: bytesToHex(signAuthChallenge(challenge, signingSk, _sodium)),
+                            ...await proof(),
+                        },
+                    };
+                },
+            };
+        }, () => webServerHasSalt(kdf.argon2_salt), session, _sodium);
+        await takeOverWebPassword({ kek, kdf, bundle, genesis, preAnchor, ...built }, session, _sodium);
+        return built.unopened.length;
+    } finally {
+        _sodium.memzero(kek);
+        _sodium.memzero(derived);
+    }
+}
+
+/** The server has the new password: this browser takes it over, in one transaction. */
+async function takeOverWebPassword(taken, session, _sodium) {
+    const { kek, kdf, bundle, genesis, preAnchor, epoch, objects } = taken;
+    const signInAgain = () => Object.assign(new Error(t('key_change.sign_in_again')), { passwordChanged: true });
+    if (session !== state.sessionSerial) throw signInAgain();  // locked meanwhile
+    try {
+        await withWebDirtyStateLock(webDirtyStateRecordId(), async () => {
+            const { put, from } = await webRecordsSealedAgain(kek, kdf, _sodium);
+            if (!genesis && preAnchor?.length) {
+                put.push({ id: `pre_anchor_history:${state.userId}`, states: bytesToHex(preAnchor) });
+            }
+            put.push({ id: 'keypair', encrypted_keypair: bundle, user_id: state.userId });
+            await idbKeysRequest('readwrite', store => {
+                put.forEach(record => store.put(record));
+                from.forEach(id => store.delete(id));
+                return null;
+            });
+            if (session !== state.sessionSerial) throw signInAgain();
+            // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
+            const oldKek = state.kek;
+            state.kek = kek.slice();
+            _sodium.memzero(oldKek);
+            state.kdf = kdf;
+            state.keyEpoch = epoch;
+            state.keyMaterialHash = bytesToHex(_sodium.crypto_hash_sha256(hexToBytes(bundle)));
+            Object.assign(state.keypair, { confirmedGenesis: genesis, preAnchor });
+            for (const { id, version, payload } of objects) Object.assign(state.syncObjects[id], { version, payload });
+            state.outboxLoaded = false;  // read again, as sealed above
         });
     } catch (err) {
-        // Another device changed the password first (same or newer epoch):
-        // this rotation lost for good. Resending it would fail forever, so
-        // drop it; the account password is now the other device's.
-        if (String(err && err.message).startsWith('Stale key epoch')) {
-            await clearKekRotationJournal(journal.username, journal, 'key_store_to');
-            throw new KeyEpochChangedError();
-        }
-        // Review e4cd15a (low): every other 409 refuses this exact journal for
-        // good (a data key added or changed elsewhere since it was written).
-        // It used to be resent at every login, forever; drop it and say so.
-        if (err && err.status === 409) {
-            await clearKekRotationJournal(journal.username, journal, 'key_store_to');
-            throw new KekRotationRefusedError();
-        }
-        throw err;
+        console.warn('The new password was not stored in this browser:', err.message || err);
+        if (session === state.sessionSerial) endSessionWithMessage('key_change.sign_in_again');
+        throw signInAgain();
     }
-    // The rotation bumps token_epoch: every older token, ours included, is dead.
-    if (resp && resp.token) state.token = resp.token;
-    const accepted = new Set(((resp && resp.accepted) || []).map(obj => obj.id));
-    const conflicts = new Map(((resp && resp.conflicts) || []).map(obj => [obj.id, obj]));
-    for (const obj of journal.deks) {
-        if (accepted.has(obj.id)) continue;
-        const conflict = conflicts.get(obj.id);
-        // Already applied by an interrupted earlier attempt.
-        if (!conflict || conflict.server_payload_hash !== obj.payload_hash) {
-            throw new Error(t('recovery.rewrap_rejected'));
+    announceWebKeypair(state.userId);
+    await rememberWebKdfState(_sodium);
+}
+
+/**
+ * What the current KEK seals in this browser, sealed again under `kek`: {put:
+ * records, from: ids to delete}. The kept keys (R1), the queue (a new key in
+ * it is wrapped under the KEK too) and what this browser vouches for.
+ */
+async function webRecordsSealedAgain(kek, kdf, _sodium) {
+    const { put, from } = await webKeysSealedAgain(state.kek, kek, _sodium);
+    const again = async (id, field, aad, more = {}, change = plain => plain) => {
+        const stored = await idbKeysRequest('readonly', store => store.get(id));
+        const plain = openUnderKey(stored?.[field], aad, state.kek, _sodium);
+        if (plain) put.push({ ...stored, ...more, [field]: sealUnderKey(await change(plain), aad, kek, _sodium) });
+    };
+    const underKek = async value => {
+        if (!value || typeof value !== 'object') return value;
+        if (value.object_type === 'dek') {
+            return await rewrappedDek(value, Number(value.version), state.kek, kek, _sodium) || value;
         }
+        for (const key of Object.keys(value)) value[key] = await underKek(value[key]);
+        return value;
+    };
+    for (const kind of ['write_grants', 'strays']) {
+        await again(`${kind}:${state.userId}`, 'encrypted_grants', webWriteGrantsAAD(kind));
     }
-    state.keyEpoch = Math.max(state.keyEpoch || 0, keyEpoch);
-    state.keyMaterialHash = bytesToHex(_sodium.crypto_hash_sha256(hexToBytes(journal.encrypted_keypair)));
-    let stored = null;
-    if (journal.recovery_store) {
-        try {
-            const body = journalRecoveryStore(journal, keyEpoch);
-            await apiFetch('/api/org-recovery/store', { method: 'POST', body });
-            stored = body;
-        } catch (err) {
-            // A journal from before review d615826 has no recovery signature;
-            // the password change itself landed. Org recovery then reports
-            // stale and is set up again.
-            if (!(err && err.status === 403)) throw err;
-            console.warn('The server did not re-store the org recovery blob:', err.message || err);
+    await again(webDirtyStateRecordId(), 'encrypted_dirty_state', webDirtyStateAAD(), { kdf }, async plain =>
+        new TextEncoder().encode(JSON.stringify(await underKek(JSON.parse(new TextDecoder().decode(plain))))));
+    return { put, from };
+}
+
+function sealUnderKey(plain, aad, key, _sodium) {
+    const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+    return bytesToHex(nonce) + bytesToHex(_sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plain, aad, null, nonce, key));
+}
+
+/** The plaintext of a sealUnderKey record, or null: none, or another key's. */
+function openUnderKey(sealedHex, aad, key, _sodium) {
+    if (!sealedHex) return null;
+    const sealed = hexToBytes(sealedHex);
+    try {
+        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealed.slice(24), aad, sealed.slice(0, 24), key);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The person changes the password, knowing the current one: Settings, and
+ * with a founder just confirmed (publishWebTeamAnchorLocked). Afterwards the
+ * page says what the new one does not open. Lock held, after a pull.
+ */
+async function changeWebPasswordLocked(password, newPassword, session, _sodium) {
+    if (session !== state.sessionSerial || !state.kek) throw new Error(t('team.stale'));
+    // Unsent edits and conflicts go along; a waiting re-key is sealed for the
+    // members under the keys it was built from.
+    if ((state.outboxOps || []).length) throw new Error(t('team.publish_unsent'));
+    const proof = await currentPasswordProof(password);
+    if (!proof) throw new Error(t('team.publish_wrong_password'));
+    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
+    if (!meetsNewPasswordPolicy(newPassword)) throw new Error(t('error.password_policy'));
+    const unopened = await replaceWebPasswordLocked(newPassword, state.kdf.argon2_params,
+        async () => ({ current_auth_proof: proof }), null, session, _sodium);
+    const notes = unopened ? [t('key_change.unopened', { count: unopened })] : [];
+    try {
+        await pullAndBuildTreeLocked(session);
+        const recovery = await apiFetch('/api/org-recovery/status');
+        // The printed shares open the KEK before this one.
+        if (recovery?.configured && recovery.stale && recovery.created_by === state.userId) {
+            notes.push(t('key_change.print_shares'));
         }
+    } catch (err) {
+        console.warn('The password is changed; the pull after it failed:', err.message || err);
     }
-    await clearKekRotationJournal(journal.username, journal, 'key_store_from');
-    return stored; // the org recovery blob now stored, for the team log
+    if (notes.length) alert(notes.join('\n\n'));
+}
+
+function openPasswordChangeModal() {
+    closePasswordChangeModal();
+    document.getElementById('password-change-error').classList.add('hidden');
+    document.getElementById('password-change-modal').classList.remove('hidden');
+}
+
+function closePasswordChangeModal() {
+    document.getElementById('password-change-form').reset();
+    document.getElementById('password-change-modal').classList.add('hidden');
+}
+
+async function handlePasswordChange(event) {
+    event.preventDefault();
+    const [current, chosen, again] = ['current', 'new', 'confirm']
+        .map(name => document.getElementById(`password-change-${name}`).value);
+    const error = document.getElementById('password-change-error');
+    const button = document.getElementById('password-change-submit');
+    const session = state.sessionSerial;
+    error.classList.add('hidden');
+    button.disabled = true;
+    try {
+        if (chosen !== again) throw new Error(t('error.password_mismatch'));
+        const _sodium = await ensureSodium();
+        await withWebSyncLock(async () => {
+            await pullForKeyChange(session);
+            await changeWebPasswordLocked(current, chosen, session, _sodium);
+        });
+        closePasswordChangeModal();
+        alert(t('key_change.done'));
+    } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove('hidden');
+    } finally {
+        button.disabled = false;
+    }
+}
+
+/**
+ * A change an older version of this page left half done (its journal): it is
+ * on the server when the server has its salt, or it did not happen. The page
+ * is the server's, so no old one can finish it; nothing waits for that. A
+ * sign-in ends the record; one refused while the server never took the
+ * change says that the password from before it is the one.
+ */
+async function unfinishedOldPasswordChange(username, meta) {
+    const record = await idbKeysRequest('readonly', store => store.get(`pending_kek_rotation:${username}`));
+    return !!record?.journal && !!meta?.argon2_salt &&
+        String(record.journal.argon2_salt).toLowerCase() !== String(meta.argon2_salt).toLowerCase();
 }
 
 // Hex auth proof of `password` when it is the password of this session's KEK
@@ -8346,144 +8504,6 @@ async function fetchOrgRecoveryBlob(secret, _sodium) {
         _sodium.memzero(recoveryKeys.signing.privateKey);
     }
     return { recoveryKeys, blobResp };
-}
-
-// Bytes the recovery key signs to re-store its server blob without the
-// password (review d615826); the core's (docs/CORE_UNIFICATION.md U6c).
-function orgRecoveryRewrapMessage(userId, keyEpoch, threshold, totalShares, wrappedKek) {
-    return hexToBytes(globalThis.SezamSyncCore.call('org_recovery_rewrap_message', {
-        user_id: userId, key_epoch: Number(keyEpoch), threshold, total_shares: totalShares,
-        wrapped_kek: bytesToHex(wrappedKek),
-    }));
-}
-
-// The blob carries the epoch of the KEK it wraps (review 688edcb #3b).
-// Journals saved before that have it only as the journal's own key_epoch.
-function journalRecoveryStore(journal, keyEpoch) {
-    const store = journal.recovery_store;
-    return { ...store, key_epoch: store.key_epoch ?? keyEpoch };
-}
-
-// After a login whose resume of the journal failed: if the server already
-// serves the journal's key material, its push went through and only the
-// recovery blob may be missing. Store that and drop the journal; if even that
-// fails, the journal stays and the next login tries again (without blocking).
-async function settleUnfinishedKekRotation(journal, meta) {
-    if (!journal || !meta || !meta.argon2_salt ||
-            String(journal.argon2_salt).toLowerCase() !== String(meta.argon2_salt).toLowerCase()) {
-        return false;
-    }
-    try {
-        if (journal.recovery_store) {
-            let keyEpoch = Number(journal.key_epoch);
-            if (journal.key_epoch === undefined) {
-                // The server serves this journal's key material: its epoch is the KEK's.
-                const head = await apiFetch('/api/sync?since_commit_seq=0');
-                keyEpoch = Number(head && head.key_epoch);
-            }
-            await apiFetch('/api/org-recovery/store', {
-                method: 'POST', body: journalRecoveryStore(journal, keyEpoch),
-            });
-        }
-        // The server serves this journal's key material: the change landed.
-        await clearKekRotationJournal(journal.username, journal, 'key_store_from');
-        return true;
-    } catch (err) {
-        console.warn('Could not finish the recovery part of a password change:', err.message || err);
-        return false;
-    }
-}
-
-// Called at login: if an org-recovery rotation was interrupted and the typed
-// password is the NEW one, finish the server writes before normal login.
-async function resumeKekRotation(username, password, _sodium) {
-    const journal = await loadKekRotationJournal(username);
-    if (!journal) return false;
-    const derived = await deriveKEK(password, hexToBytes(journal.argon2_salt), journal.argon2_params);
-    let keypairBytes = null;
-    let recoverySk = null;
-    let currentProof = null;
-    const previousToken = state.token;
-    try {
-        try {
-            ({ keypairBytes } = decryptLoginKeypair(
-                hexToBytes(journal.encrypted_keypair), derived.subarray(0, 32), journal.user_id, _sodium
-            ));
-        } catch {
-            return false; // not the new password — continue with the normal login
-        }
-        const signingSk = keypairBytes.subarray(0, 64);
-        const challenge = await apiFetch('/api/auth/challenge', {
-            method: 'POST', body: { username }, noAuth: true,
-        });
-        const signature = signAuthChallenge(challenge.challenge, signingSk, _sodium);
-        const auth = await apiFetch('/api/auth/verify', {
-            method: 'POST',
-            body: { username, challenge: challenge.challenge, signature: bytesToHex(signature) },
-            noAuth: true,
-        });
-        state.token = auth.token;
-        // Review 688edcb K1 (capability run 79): the server takes the new
-        // password only on proof of the recovery key, and the first attempt's
-        // challenge is spent. The journal holds that key under the new KEK,
-        // so the resume signs a fresh challenge itself.
-        recoverySk = journalRecoverySigningSk(journal, derived.subarray(0, 32), _sodium);
-        currentProof = openJournalSecret(
-            journal.current_proof, journalCurrentProofAad(journal.user_id), derived.subarray(0, 32), _sodium
-        );
-        const stored = await applyKekRotationJournal(
-            journal, derived.subarray(32, 64), signingSk, _sodium, recoverySk, currentProof
-        );
-        return stored || true;
-    } finally {
-        state.token = previousToken;
-        if (keypairBytes) _sodium.memzero(keypairBytes);
-        if (recoverySk) _sodium.memzero(recoverySk);
-        if (currentProof) _sodium.memzero(currentProof);
-        _sodium.memzero(derived);
-    }
-}
-
-// The org recovery signing key travels in the journal sealed under the NEW
-// KEK, so only the new password can resume the rotation with it.
-function journalRecoverySkAad(userId) {
-    return new TextEncoder().encode(`sezam-kek-journal-recovery-sk-v1:${userId}`);
-}
-
-function sealJournalSecret(secret, aad, newKek, _sodium) {
-    const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-    const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(secret, aad, null, nonce, newKek);
-    const sealed = new Uint8Array(nonce.length + ciphertext.length);
-    sealed.set(nonce, 0);
-    sealed.set(ciphertext, nonce.length);
-    return bytesToHex(sealed);
-}
-
-function openJournalSecret(sealedHex, aad, newKek, _sodium) {
-    if (!sealedHex) return null;
-    const sealed = hexToBytes(sealedHex);
-    if (sealed.length < 25) return null;
-    try {
-        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-            null, sealed.slice(24), aad, sealed.slice(0, 24), newKek
-        );
-    } catch {
-        return null;
-    }
-}
-
-function sealJournalRecoverySigningSk(recoverySk, newKek, userId, _sodium) {
-    return sealJournalSecret(recoverySk, journalRecoverySkAad(userId), newKek, _sodium);
-}
-
-function journalRecoverySigningSk(journal, newKek, _sodium) {
-    return openJournalSecret(journal.recovery_signing_sk, journalRecoverySkAad(journal.user_id), newKek, _sodium);
-}
-
-// An anchor publication changes the password: the server takes it on the
-// proof of the OLD one, kept in the journal under the new KEK for the resume.
-function journalCurrentProofAad(userId) {
-    return new TextEncoder().encode(`sezam-kek-journal-current-proof-v1:${userId}`);
 }
 
 // ── TOFU Key Cache (spec 2.4) ──
@@ -8778,8 +8798,8 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
     try {
         return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
-        if (err?.name !== 'TimeoutError') throw err;
-        throw new Error(`No answer from the server in ${timeoutMs / 1000} s`);
+        const lost = err?.name === 'TimeoutError' ? new Error(`No answer from the server in ${timeoutMs / 1000} s`) : err;
+        throw Object.assign(lost, { noAnswer: true });
     }
 }
 
@@ -8799,8 +8819,9 @@ async function apiFetch(path, options = {}) {
         body: options.body ? JSON.stringify(options.body) : undefined,
     });
 
-    // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops)
-    if (resp.status === 401 && state.token && !path.startsWith('/api/auth/')) {
+    // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops).
+    // `once`: a 401 may say that this very request was taken already (deliverWebKeyRequest).
+    if (resp.status === 401 && state.token && !options.once && !path.startsWith('/api/auth/')) {
         const refreshed = await refreshJWT();
         if (refreshed === 'unavailable') {
             // Keep the session: the next request tries the refresh again.
@@ -9051,7 +9072,7 @@ function splitForPush(objects) {
 
 // One all-or-nothing push (review d150605 #3): the parts over one request go
 // to /api/sync/stage first and the last request applies all of it at once.
-async function postAtomicSyncBatch(objects, fields) {
+async function postAtomicSyncBatch(objects, fields, options) {
     assertSyncUnitFits(objects);
     const chunks = splitForPush(objects);
     const body = { ...fields, objects: chunks[chunks.length - 1] || [], atomic_batch: true };
@@ -9060,14 +9081,14 @@ async function postAtomicSyncBatch(objects, fields) {
         let staged = 0;
         for (const chunk of chunks.slice(0, -1)) {
             await apiFetch('/api/sync/stage', {
-                method: 'POST', body: { batch_id: batchId, start: staged, objects: chunk },
+                ...options, method: 'POST', body: { batch_id: batchId, start: staged, objects: chunk },
             });
             staged += chunk.length;
         }
         body.staged_batch_id = batchId;
         body.staged_count = staged;
     }
-    return apiFetch('/api/sync', { method: 'POST', body });
+    return apiFetch('/api/sync', { ...options, method: 'POST', body });
 }
 
 function pushEncryptedVaultObject(vaultObj) {
@@ -10554,7 +10575,7 @@ function syncPositionAfter(lastSeq, pulled) {
 
 // The raw sync object this browser keeps of a verified pulled object.
 // owner_id (the server's ACL owner) tells our KEK-wrapped DEKs from
-// colleagues' ones for org recovery (ownKekDekIdsToRewrap).
+// colleagues' ones for a new password (ownDeksUnder).
 function syncObjectRecord(obj) {
     return {
         id: obj.id,
@@ -10875,87 +10896,12 @@ async function handleForgetTeamPin(event) {
 // Review 1141a20 H2: the pin this browser holds independently (invitation
 // #g=, founder confirmation) goes into the encrypted account bundle, so the
 // account's next browser, phone or desktop trusts the same log without the
-// server. Capability run 264: only together with a NEW password. The wrap
-// binds no epoch, so under the same password the server could hand a new
-// device the account's older salt + keys without the genesis and they would
-// open; the new password cannot open them. Journaled first (the old proof
-// sealed under the new KEK): a lost response is finished by the next login
-// with the new password (resumeKekRotation). Call with the sync lock held.
+// server. Capability run 264: only together with a NEW password
+// (webAnchorForNewPassword). Call with the sync lock held, after a pull.
 async function publishWebTeamAnchorLocked(password, newPassword, session, _sodium) {
-    const userId = state.userId;
-    const ended = () => session !== state.sessionSerial || userId !== state.userId || !state.kek;
-    if (ended()) throw new Error(t('team.stale'));
     const genesis = await loadConfirmedTeamGenesis(_sodium);
     if (!genesis || state.teamLog?.team.genesisHash !== genesis) throw new Error(t('team.publish_untrusted'));
-    if (Object.keys(state.outbox || {}).length || Object.keys(state.syncConflicts || {}).length ||
-            (state.outboxOps || []).length) {
-        throw new Error(t('team.publish_unsent'));
-    }
-    const proofHex = await currentPasswordProof(password);
-    if (!proofHex) throw new Error(t('team.publish_wrong_password'));
-    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
-    if (!meetsNewPasswordPolicy(newPassword)) throw new Error(t('error.password_policy'));
-    const knownPreAnchor = mergePreAnchor(state.keypair.preAnchor, await loadPreAnchorHistory(userId));
-    if (await passwordReopensPreAnchor(newPassword, knownPreAnchor, _sodium)) {
-        throw new Error(t('team.publish_pre_anchor_password'));
-    }
-    const status = await apiFetch('/api/org-recovery/status');
-    if (status && status.configured && status.created_by === userId && !status.stale) {
-        throw new Error(t('team.publish_recovery'));
-    }
-    if (ended()) throw new Error(t('team.stale'));
-    const keyEpoch = state.keyEpoch + 1;
-    const argon2Params = state.kdf.argon2_params;
-    const newSalt = _sodium.randombytes_buf(16);
-    const derived = await deriveKEK(newPassword, newSalt, argon2Params);
-    const newKek = derived.slice(0, 32);
-    const authProof = derived.slice(32, 64);
-    const currentProof = hexToBytes(proofHex);
-    _sodium.memzero(derived);
-    try {
-        if (ended()) throw new Error(t('team.stale'));
-        const deks = await rewrapOwnDeks(newKek, _sodium, true);
-        const kpData = new Uint8Array(96);
-        kpData.set(state.keypair.signingSk, 0);
-        kpData.set(state.keypair.encryptionSk, 64);
-        // Capability run 269: the password state left now opened bundles without the anchor.
-        const preAnchor = state.keypair.confirmedGenesis ? knownPreAnchor
-            : addPreAnchor(knownPreAnchor, hexToBytes(state.kdf.argon2_salt), argon2Params, state.kek, _sodium);
-        let encryptedKeypair;
-        try {
-            encryptedKeypair = encryptAccountKeypair(kpData, genesis, newKek, generateULID(), userId, _sodium, preAnchor);
-        } finally {
-            _sodium.memzero(kpData);
-        }
-        const journal = {
-            username: state.username, user_id: userId,
-            argon2_salt: bytesToHex(newSalt), argon2_params: argon2Params,
-            encrypted_keypair: bytesToHex(encryptedKeypair), deks, key_epoch: keyEpoch,
-            publishes_anchor: true,
-            current_proof: sealJournalSecret(currentProof, journalCurrentProofAad(userId), newKek, _sodium),
-        };
-        assertSyncUnitFits(deks);
-        await saveKekRotationJournal(journal, await journalWebKeyStore(journal, state.kek, newKek, _sodium));
-        await applyKekRotationJournal(journal, authProof, state.keypair.signingSk, _sodium, null, currentProof);
-        if (ended()) return;
-        for (const obj of deks) {
-            state.syncObjects[obj.id] = { ...state.syncObjects[obj.id], version: obj.version, payload: obj.payload };
-        }
-        // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
-        const oldKek = state.kek;
-        state.kek = newKek.slice();
-        _sodium.memzero(oldKek);
-        state.kdf = { argon2_salt: journal.argon2_salt, argon2_params: argon2Params };
-        state.keypair.confirmedGenesis = genesis;
-        state.keypair.preAnchor = preAnchor;
-        await rememberWebKdfState(_sodium);
-        await saveToIndexedDB({ encrypted_keypair: journal.encrypted_keypair, user_id: userId });
-    } finally {
-        _sodium.memzero(newKek);
-        _sodium.memzero(authProof);
-        _sodium.memzero(currentProof);
-    }
-    await pullAndBuildTreeLocked(session);
+    await changeWebPasswordLocked(password, newPassword, session, _sodium);
 }
 
 async function openTeamTrustModal() {
@@ -12108,43 +12054,43 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium, unnamed = false) {
  * Review 8595ec1 #4: the team log names this admin's org recovery key, so a
  * server restored from before the registration still takes its reset proof,
  * and (capability run 316) carries the KEK wrap the shares open, so it still
- * serves that too without any desktop keeping a copy.
- * The setup stands without it: the server takes the newest of its blob and
- * the keys the log names (review 4acfdde R11 #2), so the older shares are
- * void either way. Returns why the log refused, or '' (said to the admin, not
- * only to the console: a restored server would lack the new key).
+ * serves that too without any desktop keeping a copy. The records for the
+ * request that stores `blob`; none where this browser signs no log.
  */
-async function anchorWebOrgRecovery(recoveryPkHex, store, _sodium) {
+function webOrgRecoveryRecords(blob, _sodium) {
     const TL = globalThis.SezamTeamLog;
-    const team = state.teamLog?.team || null;
-    if (!team || !TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium)) return '';
-    const wrap = {
-        wrapped_kek: store.wrapped_kek, key_epoch: store.key_epoch,
-        threshold: store.threshold, total_shares: store.total_shares,
+    let team = state.teamLog?.team || null;
+    if (!team || !TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium)) return [];
+    const records = [];
+    const append = (kind, data) => {
+        const record = TL.signRecord(TL.nextBody(team, kind, state.userId, data), state.keypair.signingSk, _sodium);
+        team = TL.applyRecord(team, record, _sodium);
+        records.push(record);
     };
-    try {
-        const records = [];
-        let after = team;
-        const append = (kind, data) => {
-            const record = TL.signRecord(TL.nextBody(after, kind, state.userId, data), state.keypair.signingSk, _sodium);
-            after = TL.applyRecord(after, record, _sodium);
-            records.push(record);
-        };
-        if ((team.orgRecovery || {})[state.userId] !== recoveryPkHex) {
-            append('org.recovery', { recovery_pk: recoveryPkHex });
-        }
-        const logged = (after.orgRecoveryWrap || {})[state.userId] || null;
-        const changed = !logged || Object.keys(wrap).some(k => logged[k] !== wrap[k]);
-        if (changed && Number.isInteger(wrap.key_epoch)) append('org.recovery.wrap', wrap);
-        if (records.length) {
-            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', { method: 'POST', body: { records } }),
-                                     _sodium);
-        }
-        return '';
-    } catch (err) {
-        console.warn('The team log did not take the org recovery key:', err.message || err);
-        return String(err.message || err);
+    if ((team.orgRecovery || {})[state.userId] !== blob.recovery_signing_pk) {
+        append('org.recovery', { recovery_pk: blob.recovery_signing_pk });
     }
+    const { wrapped_kek, key_epoch, threshold, total_shares } = blob;
+    append('org.recovery.wrap', { wrapped_kek, key_epoch, threshold, total_shares });
+    return records;
+}
+
+/** New printed shares: their blob and the log's word for it in one request. Sync lock held. */
+async function registerWebRecoveryLocked(blob, session, _sodium) {
+    await pullForKeyChange(session);
+    const path = `/api/org-recovery/blob?recovery_signing_pk=${blob.recovery_signing_pk}`;
+    await sendWebKeyRequest(async () => {
+        const records = webOrgRecoveryRecords(blob, _sodium);
+        return { objects: [], records, fields: async () => ({
+            key_epoch: blob.key_epoch, org_recovery: blob, ...(records.length ? { team_log: records } : {}),
+        }) };
+    }, async () => {
+        try {
+            return (await apiFetch(path)).wrapped_kek === blob.wrapped_kek;
+        } catch (err) {
+            return err.status === 404 ? false : null;
+        }
+    }, session, _sodium);
 }
 
 function teamLogRefusedError(reason) {
@@ -14132,6 +14078,7 @@ async function handleShamirGenerate() {
         }
         // A new setup voids every share of the current one: say so first.
         let replaceOtherAdmin = false;
+        const session = state.sessionSerial;
         // Review c02cc47 R17-R9s: who set it up is told to a session only.
         const current = await apiFetch('/api/org-recovery/status');
         if (current && current.configured) {
@@ -14147,17 +14094,9 @@ async function handleShamirGenerate() {
         const recoveryKey = _sodium.randombytes_buf(32);
         const recoveryKeys = await orgRecoveryKeys(recoveryKey, 2, _sodium);
 
-        // 2. Wrap current KEK with the recovery wrap key using XChaCha20-Poly1305
-        const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-        const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-            state.kek, recoveryKeys.aad, null, nonce, recoveryKeys.wrapKey
-        );
+        // 2. The current KEK sealed under the recovery's wrap key.
+        const wrappedKek = sealUnderKey(state.kek, recoveryKeys.aad, recoveryKeys.wrapKey, _sodium);
         _sodium.memzero(recoveryKeys.wrapKey);
-
-        // Build wrapped blob: nonce(24) || ciphertext(32+16)
-        const wrappedBlob = new Uint8Array(nonce.length + ciphertext.length);
-        wrappedBlob.set(nonce, 0);
-        wrappedBlob.set(ciphertext, nonce.length);
 
         // 3. Derive a proof keypair and split the recovery key into shares.
         const recoverySigningKeypair = recoveryKeys.signing;
@@ -14168,28 +14107,31 @@ async function handleShamirGenerate() {
         _sodium.memzero(recoverySigningKeypair.privateKey);
         _sodium.memzero(recoveryKey);
 
-        // 5. Store wrapped blob on server
-        const store = {
-            wrapped_kek: bytesToHex(wrappedBlob),
+        // 5. The blob and its log records go in one request. The shares are
+        // shown once the server has it: refused, the ones before still work.
+        const blob = {
+            wrapped_kek: wrappedKek,
             recovery_signing_pk: bytesToHex(recoverySigningPk),
             threshold: threshold,
             total_shares: total,
             replace_other_admin: replaceOtherAdmin,
+            expected_signing_pk: (current?.configured && current.recovery_signing_pk) || null,
             // The epoch of the KEK wrapped above, not the server's
             // (review 688edcb #3b): a stale KEK must not look current.
             key_epoch: state.keyEpoch,
             current_auth_proof: currentAuthProof,
         };
-        await apiFetch('/api/org-recovery/store', { method: 'POST', body: store });
-        const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
+        await withWebSyncLock(() => registerWebRecoveryLocked(blob, session, _sodium));
 
         // 6. Show shares in a modal
         closeShamirSetupModal();
         showShamirSharesModal(shares, threshold, total);
-        if (unanchored) alert(t('recovery.anchor_failed', { error: unanchored }));
-
+        pullAndBuildTree().catch(err => {  // the log with the new recovery key
+            console.warn('The shares are set up; the pull after it failed:', err.message || err);
+        });
     } catch (err) {
-        errorEl.textContent = t('recovery.setup_failed', { error: err.message || t('common.unknown_error') });
+        errorEl.textContent = err.notConfirmed ? t('recovery.setup_not_confirmed')
+            : t('recovery.setup_failed', { error: err.message || t('common.unknown_error') });
         errorEl.classList.remove('hidden');
     }
 }
@@ -14330,74 +14272,6 @@ function closeOrgRecoveryModal() {
     if (modal) modal.remove();
 }
 
-/**
- * Ids of this account's active DEK objects, all of which our KEK opened, or
- * null when one of them did not unwrap (re-keying the rest would strand it
- * under the old KEK). An object without signer or owner_id counts as ours.
- */
-function ownKekDekIdsToRewrap(syncObjects, kekDekIds, userId) {
-    // Review d615826: state.syncObjects did not keep owner_id, so every
-    // colleague's DEK counted as ours and recovery failed in every
-    // organization with more than one user (see syncObjectRecord).
-    // Review 7c10379: owner_id is the server's word. A server naming a
-    // colleague owner of one of our DEKs left it out of the rewrap, and it
-    // stayed under the KEK the recovery replaced. Ours is what our KEK opens
-    // or what we signed (the verified signer).
-    const opened = new Set(kekDekIds || []);
-    const own = Object.values(syncObjects || {}).filter(obj =>
-        obj.object_type === 'dek' && !obj.is_deleted &&
-        (opened.has(obj.id) || (obj.signer || obj.owner_id || userId) === userId)
-    ).map(obj => obj.id);
-    if (own.length === 0 || own.some(id => !opened.has(id))) return null;
-    return own;
-}
-
-// Every active DEK of this account wrapped under `kek` at the next version:
-// the atomic batch of a key epoch advance.
-// `allowNone`: an account that holds no DEK of its own (a member reading only
-// shared folders) rewraps nothing.
-async function rewrapOwnDeks(kek, _sodium, allowNone = false) {
-    const ownDekIds = ownKekDekIdsToRewrap(state.syncObjects, state.kekDekIds, state.userId);
-    if (ownDekIds === null) {
-        const opened = new Set(state.kekDekIds || []);
-        const hasOwn = Object.values(state.syncObjects || {}).some(obj =>
-            obj.object_type === 'dek' && !obj.is_deleted &&
-            (opened.has(obj.id) || (obj.signer || obj.owner_id || state.userId) === state.userId));
-        if (allowNone && !hasOwn) return [];
-        throw new Error(t('recovery.unlock_all_deks_failed'));
-    }
-    const rewrappedDeks = [];
-    for (const dekId of ownDekIds) {
-        const current = state.syncObjects[dekId];
-        const dekBytes = state.deks[dekId];
-        if (!dekBytes) {
-            throw new Error(t('recovery.missing_dek', { id: dekId }));
-        }
-        const version = Number(current.version) + 1;
-        const wrappedDek = wrapDEK(dekBytes, dekId, version, kek, _sodium);
-        const payloadHash = await sha256hexBytes(wrappedDek);
-        const signature = signSyncObject(
-            _sodium, dekId, 'dek', current.parent_ref || null,
-            current.target_user_id || null, 0, version, hexToBytes(payloadHash)
-        );
-        rewrappedDeks.push({
-            id: dekId,
-            object_type: 'dek',
-            payload: bytesToBase64(wrappedDek),
-            parent_ref: current.parent_ref || null,
-            target_user_id: current.target_user_id || null,
-            version,
-            is_deleted: 0,
-            payload_hash: payloadHash,
-            signature: bytesToHex(signature),
-        });
-    }
-    if (rewrappedDeks.length === 0) {
-        throw new Error(t('recovery.no_active_dek'));
-    }
-    return rewrappedDeks;
-}
-
 async function handleOrgRecovery(threshold, totalShares) {
     const errorEl = document.getElementById('org-recovery-error');
     const spinnerEl = document.getElementById('org-recovery-spinner');
@@ -14460,7 +14334,7 @@ async function handleOrgRecovery(threshold, totalShares) {
     spinnerEl.classList.remove('hidden');
     document.getElementById('org-recovery-submit-btn').disabled = true;
 
-    let opened = false;
+    let changed = false;
     try {
         const _sodium = await ensureSodium();
 
@@ -14521,13 +14395,6 @@ async function handleOrgRecovery(threshold, totalShares) {
         const { keypairBytes, confirmedGenesis, preAnchor } = decryptLoginKeypair(
             encryptedData, recoveredKek, keypairResp.user_id, _sodium
         );
-        // Capability runs 269, 273: never back to a password that opened a bundle without the anchor.
-        const knownPreAnchor = mergePreAnchor(preAnchor, await loadPreAnchorHistory(keypairResp.user_id));
-        // Without an anchor in the new bundle a return loses no pin (checked below).
-        if (confirmedGenesis && await passwordReopensPreAnchor(newPassword, knownPreAnchor, _sodium)) {
-            _sodium.memzero(keypairBytes);
-            throw new Error(t('team.publish_pre_anchor_password'));
-        }
 
         // Parse keypair: signing_sk(64) + encryption_sk(32)
         const signingSk = keypairBytes.slice(0, 64);
@@ -14557,142 +14424,45 @@ async function handleOrgRecovery(threshold, totalShares) {
         state.isAdmin = authResp.is_admin;
         state.keypair = { signingSk, signingPk, encryptionSk, confirmedGenesis, preAnchor };
         state.kek = recoveredKek;
+        state.kdf = null;  // the forgotten password's: only webKdfStateOf knows it
         _sodium.memzero(keypairBytes);
         if (confirmedGenesis) await importAccountTeamAnchor(_sodium);
 
         // Recovery must first unlock every active DEK with the old KEK (§9.4).
         await pullAndBuildTree();
 
-        // 7. Derive new KEK from new password and re-wrap all key material
+        // 7. The new password goes to the server, proved by the recovery key
+        // (review 688edcb K1), with the shares' own wrap of its KEK in the
+        // same request: the same shares work after it. Refused or offline
+        // nothing changed: they still work with the KEK of before.
         const metaResp = await fetch(API_BASE + '/api/meta');
         const meta = await metaResp.json();
-        const argon2Params = normalizeKdfParams(meta.argon2_web_params);
-
-        const newSalt = _sodium.randombytes_buf(16);
-        const newDerivedKey = await deriveKEK(newPassword, newSalt, argon2Params);
-        const newKek = newDerivedKey.subarray(0, 32);
-        const authProof = newDerivedKey.subarray(32, 64);
-
-        // Re-wrap every active DEK of this account with the new KEK and push one
-        // atomic batch. Colleagues' DEK objects and DEKs shared with us via
-        // envelopes are not under our KEK (lockout review #3: counting them made
-        // recovery fail in every multi-user organization).
-        const rewrappedDeks = await rewrapOwnDeks(newKek, _sodium);
-
-        // Keep org recovery usable after the KEK rotation.
-        const newRecoveryNonce = _sodium.randombytes_buf(
-            _sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
-        );
-        const newRecoveryCiphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-            newKek, aad, null, newRecoveryNonce, recoveryKeys.wrapKey
-        );
-        const newWrappedRecovery = new Uint8Array(
-            newRecoveryNonce.length + newRecoveryCiphertext.length
-        );
-        newWrappedRecovery.set(newRecoveryNonce, 0);
-        newWrappedRecovery.set(newRecoveryCiphertext, newRecoveryNonce.length);
-
-        // Re-encrypt keypair with canonical KEYPAIR_WRAP AAD.
-        const kpData = new Uint8Array(96);
-        kpData.set(signingSk, 0);
-        kpData.set(encryptionSk, 64);
-        // Review 1141a20 H2: also publish this browser's independent pin for new devices.
-        let publishedGenesis = confirmedGenesis || await loadConfirmedTeamGenesis(_sodium) || null;
-        let publishedPreAnchor = knownPreAnchor;
-        if (!confirmedGenesis) {
-            // The recovered KEK's password state opened the bundle without the
-            // anchor: recorded, published now or by this browser's later
-            // publication. INV-3 (review e443cbc): with the salt + params this
-            // browser saw that password open (bound to the recovered KEK by
-            // its check), never the server's unsigned argon2_salt / params: a
-            // wrong pair hides the forgotten password from passwordReopensPreAnchor.
-            const left = await webKdfStateOf(keypairResp.user_id, recoveredKek, _sodium);
-            if (left) {
-                publishedPreAnchor = mergePreAnchor(knownPreAnchor, left);
-                await savePreAnchorHistory(keypairResp.user_id, publishedPreAnchor);
-            } else {
-                // Unknown here: an anchor published now could not refuse that
-                // password again. The bundle stays without it, as it came; a
-                // device that knew the password publishes it with its state.
-                publishedGenesis = null;
-            }
-            if (publishedGenesis && await passwordReopensPreAnchor(newPassword, publishedPreAnchor, _sodium)) {
-                _sodium.memzero(kpData);
-                throw new Error(t('team.publish_pre_anchor_password'));
-            }
-        }
-        const newEncryptedKeypair = publishedGenesis
-            ? encryptAccountKeypair(kpData, publishedGenesis, newKek, generateULID(), state.userId, _sodium,
-                publishedPreAnchor)
-            : encryptKeypairWrap(kpData, newKek, generateULID(), state.userId, _sodium);
-        _sodium.memzero(kpData);
-
-        // 8. Journal every server write first (ciphertext under the new KEK +
-        // public data only), then apply. An interruption is finished by the
-        // next login with the new password (resumeKekRotation).
-        assertSyncUnitFits(rewrappedDeks);
-        const rotationJournal = {
-            username: keypairResp.username,
-            user_id: state.userId,
-            argon2_salt: bytesToHex(newSalt),
-            argon2_params: argon2Params,
-            encrypted_keypair: bytesToHex(newEncryptedKeypair),
-            deks: rewrappedDeks,
-            key_epoch: state.keyEpoch + 1,
-            recovery_signing_sk: sealJournalRecoverySigningSk(
-                recoverySigningKeypair.privateKey, newKek, state.userId, _sodium
-            ),
-            recovery_store: {
-                wrapped_kek: bytesToHex(newWrappedRecovery),
-                recovery_signing_pk: bytesToHex(recoverySigningKeypair.publicKey),
-                threshold,
-                total_shares: totalShares,
-                key_epoch: state.keyEpoch + 1,
-                // Review d615826: the server re-stores this recovery key's
-                // blob without the password only signed by the key itself.
-                recovery_signature: bytesToHex(_sodium.crypto_sign_detached(
-                    orgRecoveryRewrapMessage(
-                        state.userId, state.keyEpoch + 1, threshold, totalShares,
-                        newWrappedRecovery
-                    ),
-                    recoverySigningKeypair.privateKey
-                )),
+        const session = state.sessionSerial;
+        const unopened = await withWebSyncLock(() => replaceWebPasswordLocked(
+            newPassword, normalizeKdfParams(meta.argon2_web_params),
+            async () => {
+                const { challenge } = await apiFetch('/api/org-recovery/challenge', { method: 'POST', body: {} });
+                return {
+                    recovery_challenge: challenge,
+                    recovery_signature: bytesToHex(
+                        signAuthChallenge(challenge, recoverySigningKeypair.privateKey, _sodium)),
+                };
             },
-        };
-        await saveKekRotationJournal(rotationJournal,
-            await journalWebKeyStore(rotationJournal, recoveredKek, newKek, _sodium));
-        try {
-            await applyKekRotationJournal(
-                rotationJournal, authProof, signingSk, _sodium, recoverySigningKeypair.privateKey
-            );
-        } finally {
-            _sodium.memzero(authProof);
-        }
-        for (const obj of rewrappedDeks) {
-            state.syncObjects[obj.id] = {
-                ...state.syncObjects[obj.id],
-                version: obj.version,
-                payload: obj.payload,
-            };
-        }
-        state.kek = newKek;
-        state.kdf = { argon2_salt: bytesToHex(newSalt), argon2_params: argon2Params };
-        if (publishedGenesis) {
-            state.keypair.confirmedGenesis = publishedGenesis;
-            state.keypair.preAnchor = publishedPreAnchor;
-        }
-        await rememberWebKdfState(_sodium);
-
+            // An account that is no admin now keeps no organisation recovery.
+            !state.isAdmin ? null : (newKek, epoch) => {
+                const blob = {
+                    wrapped_kek: sealUnderKey(newKek, aad, recoveryKeys.wrapKey, _sodium),
+                    recovery_signing_pk: bytesToHex(recoverySigningKeypair.publicKey),
+                    threshold, total_shares: totalShares, key_epoch: epoch,
+                };
+                return { org_recovery: blob, records: webOrgRecoveryRecords(blob, _sodium) };
+            },
+            session, _sodium,
+        ));
+        changed = true;
         _sodium.memzero(recoverySigningKeypair.privateKey);
         _sodium.memzero(recoveryKeys.wrapKey);
         _sodium.memzero(recoveryKey);
-        _sodium.memzero(recoveredKek);
-
-        // Save to IndexedDB for future logins
-        await saveToIndexedDB({
-            encrypted_keypair: bytesToHex(newEncryptedKeypair),
-            user_id: state.userId,
-        });
 
         spinnerEl.classList.add('hidden');
         closeOrgRecoveryModal();
@@ -14700,17 +14470,9 @@ async function handleOrgRecovery(threshold, totalShares) {
         // Start normal session
         startJwtRefreshTimer();
         await pullAndBuildTree();
-        // Review 4acfdde R11 (low): the log's org.recovery.wrap still wrapped
-        // the old KEK, so a server restored from a backup served the shares a
-        // wrap of the forgotten password. The desktop logs the new one too.
-        const store = rotationJournal.recovery_store;
-        const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
         await renderUserInfoWithFingerprint(keypairResp.username);
         showScreen('vault-screen');
-        opened = true;
-
-        alert(t('recovery.success'));
-        if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
+        alert(t('recovery.success') + (unopened ? `\n\n${t('key_change.unopened', { count: unopened })}` : ''));
 
     } catch (err) {
         spinnerEl.classList.add('hidden');
@@ -14720,10 +14482,16 @@ async function handleOrgRecovery(threshold, totalShares) {
             endSessionForKeyEpochChange();
             return;
         }
+        if (changed || err.passwordChanged) {
+            closeOrgRecoveryModal();
+            endSessionWithMessage('key_change.sign_in_again');
+            return;
+        }
         // Review 11 part 5.6 (W6): signed in with the recovered keypair and
         // KEK, the page stays on the login screen; wipe them and the token.
-        if (!opened) resetSession();
-        errorEl.textContent = t('recovery.failed', { error: err.message || t('common.unknown_error') });
+        resetSession();
+        errorEl.textContent = err.notConfirmed ? t('recovery.not_confirmed')
+            : t('recovery.failed', { error: err.message || t('common.unknown_error') });
         errorEl.classList.remove('hidden');
     }
 }

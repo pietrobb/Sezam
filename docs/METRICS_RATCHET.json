@@ -6,7 +6,7 @@
   },
   "swallowing_catch_js": {
     "what": "JS catches that swallow the error (empty, comment only, or return a constant)",
-    "baseline": 31,
+    "baseline": 30,
     "exceptions": [
       {
         "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
@@ -36,7 +36,7 @@
   },
   "team_log_replays_outside_core": {
     "what": "team log replay functions outside core/ (INV-9: one implementation)",
-    "baseline": 20,
+    "baseline": 19,
     "exceptions": []
   },
   "stored_side_notes": {

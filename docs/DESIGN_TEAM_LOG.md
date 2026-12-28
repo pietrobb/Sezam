@@ -746,8 +746,8 @@ spravovať všetci klienti (desktop GUI, web pečatí len z denníka, ktorý sá
 ukáže `lone_admin_without_recovery`, kým denník nemenuje kľúč obnovy jediného admina, a radu
 `allow-key-reset` (nemožnú — iný admin nie je) v organizácii s denníkom nedá. Kľúč Shamir obnovy admina
 menuje záznam `org.recovery`: desktop ho pridá pri `org-recovery-setup` (aj nahradí starší) a pri pushi,
-ak denník pre admina nemenuje žiadny; web pri nastavení obnovy (`anchorWebOrgRecovery`; keď ho denník
-neprijme, povie to adminovi, nie len konzole). Server po obnove
+ak denník pre admina nemenuje žiadny; web pri nastavení obnovy, v tej istej požiadavke
+ako zabalený kľúč (`registerWebRecoveryLocked`): neprijatý záznam odmietne aj nastavenie. Server po obnove
 zo zálohy staršej ako registrácia berie dôkaz obnovy (`/org-recovery/challenge`, `key_change_needs_proof`)
 aj pre kľúč, ktorý menuje denník, a blob podpísaný týmto kľúčom uloží aj bez hesla. Platí však vždy len
 jedna obnova, najnovšia (review 4acfdde R11 #2, `_current_recovery`): uložený blob má poradie hlavy

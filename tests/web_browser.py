@@ -27,6 +27,9 @@ for (const [name, rows] of Object.entries(input.idb || {})) {
   for (const row of rows) stores[name].set(row[keyPaths[name]], unpack(row.__json));
 }
 const later = fn => setTimeout(fn, 0);
+// A step's die_at: the browser is killed before its write transaction number die_at.
+let dieAt = null;
+let onDeath = () => {};
 const indexedDB = {
   open() {
     const req = {};
@@ -35,6 +38,11 @@ const indexedDB = {
       createObjectStore() {},
       transaction(names, mode) {
         const tx = { error: null };
+        // A transaction lands whole or not at all: the browser dies between two.
+        if (mode === 'readwrite' && dieAt !== null && dieAt-- === 0) {
+          onDeath();
+          return { objectStore: () => new Proxy({}, { get: () => () => ({}) }) };
+        }
         tx.objectStore = name => {
           const store = stores[name];
           const op = run => {
@@ -176,6 +184,7 @@ const context = {
   confirm: message => { confirms.push(String(message)); return confirmAnswer; },
   addEventListener() {}, removeEventListener() {},
   fetch: async (url, options = {}) => {
+    if (failNext?.dead) throw new Error('network down (injected)');
     // A step with drop_key_rotation loses the connection on the rotation push.
     if (dropKeyRotation && options.method === 'POST' && url.endsWith('/api/sync') &&
         String(options.body).includes('"key_rotation"')) {
@@ -199,7 +208,9 @@ const context = {
       (failNext.paths || [failNext.path]).includes(call.path) &&
       (!failNext.rekey || call.rekeyed?.length) ? failNext : null;
     if (failure) {
-      if (!failure.always) failNext = null;
+      // 'then': the failure after this one ({dead: true}: nothing answers for
+      // the rest of the step).
+      if (!failure.always) failNext = failure.then || null;
       failure.fired = true;
       call.status = `injected ${failure.mode}`;
       calls.push(call);
@@ -212,6 +223,8 @@ const context = {
       // 'patch': the server's reply with failure.patch over it (an unsigned field lies).
       if (failure.mode === 'patch') {
         const real = await (await fetch(url, options)).json();
+        // 'lock': the person locks the vault while the answer is on its way.
+        if (failure.lock) vm.runInContext('handleLock', context)();
         return new Response(JSON.stringify({ ...real, ...failure.patch }),
           { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
@@ -286,7 +299,7 @@ const actions = {
     document.getElementById('shamir-total').value = String(step.total_shares);
     document.getElementById('shamir-password').value = step.password;
     await vm.runInContext('handleShamirGenerate', context)();
-    const modal = created.find(el => el.id === 'shamir-shares-modal');
+    const modal = created.filter(el => el.id === 'shamir-shares-modal').pop();
     shares = modal ? [...modal.innerHTML.matchAll(/<code>(\d+:[0-9a-f]+)<\/code>/g)].map(m => m[1]) : [];
     return document.getElementById('shamir-setup-error');
   },

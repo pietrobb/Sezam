@@ -58,6 +58,9 @@ KCKEEP = "tests/test_key_change_keeps_the_last_copy.py::"
 KCL = "tests/test_lost_key_change_goes_out_again.py::"
 KCR = "tests/test_org_recovery_in_one_request.py::"
 KCV = "tests/test_key_change_in_one_request_server.py::"
+KCP = "tests/test_page_password_change.py::"
+KCPS = "tests/test_page_printed_shares.py::"
+KCJ = "web/static/js/app.js"
 DATABASE = "server/app/database.py"
 WHOLE = "server/app/whole.py"
 S1W = "tests/test_s1_whole_database.py"
@@ -3153,30 +3156,6 @@ MUTANTS = (
         "refused ciphertext; once a device puts the same log back, Retry never sends it again",
     ),
     Mutant(
-        "WB8", "open", "web/static/js/app.js",
-        "            await journalWebKeyStore(rotationJournal, recoveredKek, newKek, _sodium));\n",
-        "            []);\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 1 of WP8 (B2), D2: an org recovery with a new password seals the kept keys under the new "
-        "KEK nowhere; they stay under the old password, or are lost with it",
-    ),
-    Mutant(
-        "WB8b", "open", "web/static/js/app.js",
-        "        await saveKekRotationJournal(journal, await journalWebKeyStore(journal, state.kek, newKek, _sodium));\n",
-        "        await saveKekRotationJournal(journal);\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 1 of WP8 (B2), D2: the anchor's publication with a new password seals the kept keys under "
-        "the new KEK nowhere",
-    ),
-    Mutant(
-        "WB8c", "open", "web/static/js/app.js",
-        "    await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n    return stored;",
-        "    await clearKekRotationJournal(journal.username);\n    return stored;",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 1 of WP8 (B2), D2: a password change the server took leaves the kept keys under the old "
-        "KEK too (the old password opens them)",
-    ),
-    Mutant(
         "WB9", "open", "web/static/js/app.js",
         "    const password = await askWebPassword(t('key_store.old_password'));\n",
         "    const password = null;\n",
@@ -3214,54 +3193,7 @@ MUTANTS = (
         ("tests/test_r13_web_key_store_rules.py",),
         "Review 1 of WP8 (B4 B): of two kept records that would both open, the first opens (not fail closed)",
     ),
-    # Review 2 of WP8: the journal's clear takes only what it sealed again,
-    # and every branch of the journal and of the old-password question.
-    Mutant(
-        "WB14", "revert", "web/static/js/app.js",
-        "    const ids = Array.isArray(listed) ? listed.filter(id => typeof id === 'string' && id.startsWith(prefix)) : [];\n",
-        "    const ids = journal && drop ? Object.keys(await webKeyStoreRecords(journal[drop], journal.user_id)) : [];\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B1, x1): the journal's clear drops every record under the old KEK, a key kept after "
-        "the journal was written (its POST failed, the session went on) too; the server lost it",
-    ),
-    Mutant(
-        "WB15", "branch", "web/static/js/app.js",
-        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username, journal, 'key_store_to');\n",
-        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B2 R2, x1): a password change the server refused (409) drops the records under the "
-        "account's KEK, which is still the old one; only copies under a KEK that never took effect remain",
-    ),
-    Mutant(
-        "WB16", "branch", "web/static/js/app.js",
-        "            await clearKekRotationJournal(journal.username, journal, 'key_store_to');\n            throw new KeyEpochChangedError();\n",
-        "            await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n            throw new KeyEpochChangedError();\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B2 E, x1): the same on a stale key epoch (another device changed the password first)",
-    ),
-    Mutant(
-        "WB17", "open", "web/static/js/app.js",
-        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username, journal, 'key_store_to');\n",
-        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username);\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B2 R): a refused password change leaves its copies under a KEK that never took effect",
-    ),
-    Mutant(
-        "WB18", "open", "web/static/js/app.js",
-        "    if (journal?.key_store_to) keep.add(journal.key_store_to);\n",
-        "",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B2 P, x1): a sign-in with the old password while a change is in flight counts its "
-        "copies as another KEK's and drops them; the resume then drops the originals",
-    ),
-    Mutant(
-        "WB19", "open", "web/static/js/app.js",
-        "        await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n        return true;",
-        "        await clearKekRotationJournal(journal.username);\n        return true;",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B2 S, D2): a change settled after its resume failed keeps the records under the old "
-        "KEK (the old password opens them)",
-    ),
+    # Review 2 of WP8: every branch of the old-password question.
     Mutant(
         "WB20", "open", "web/static/js/app.js",
         "    // The user gave the password once: what an even older one sealed goes.\n    await forgetWebKeysOfOldKek(_sodium);\n",
@@ -3293,14 +3225,6 @@ MUTANTS = (
         ("tests/test_r13_web_key_store_rules.py",),
         "Review 2 of WP8 (B2 C2): the pull's kept keys skip its refused team keys (a log that is not the "
         "confirmed one, or one that lets this account not hold the key)",
-    ),
-    Mutant(
-        "WB24", "open", "web/static/js/app.js",
-        "    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id) && !copied.has(r.id));\n",
-        "    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id));\n",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review 2 of WP8 (B1): the originals a pending journal sealed again count as another KEK's: the sign-in "
-        "asks for the old password for nothing",
     ),
     # R13 d13-tle1 (product part): a /api/sync POST refused for a stale key
     # epoch ends the session, named, as the pull's newer epoch does.
@@ -3336,39 +3260,6 @@ MUTANTS = (
         ("tests/test_r13_web_refused_write_named.py", "tests/test_r13_web_item_in_queued_folder.py"),
         "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is never sent again "
         "against the same log, even once the folder went out (Retry stuck for good)",
-    ),
-    # Review B3-1 of WP8 (B1): a journal no sign-in can finish hides nothing.
-    Mutant(
-        "WB26", "open", "web/static/js/app.js",
-        "    const copied = new Set(journal?.key_store_to === current && Array.isArray(journal.key_store_copied)\n",
-        "    const copied = new Set(Array.isArray(journal?.key_store_copied)\n",
-        ("tests/test_r13_web_key_store_rules.py",),
-        "Review B3-1 of WP8 (B1, x1/D2): a pending journal hides the originals it sealed again under any KEK: "
-        "after a password change elsewhere they are never offered, dropped or used",
-    ),
-    Mutant(
-        "WB27", "open", "web/static/js/app.js",
-        "            await dropDeadKekRotationJournal(username, meta, _sodium);\n",
-        "",
-        ("tests/test_r13_web_key_store_own_password_change.py",),
-        "Review B3-1 of WP8 (B1, D2): a journal no sign-in can finish stays for good, with its copies under a "
-        "password the server never took",
-    ),
-    Mutant(
-        "WB28", "open", "web/static/js/app.js",
-        "    if (current === journal.key_store_from || current === journal.key_store_to) return false;\n",
-        "    if (current === journal.key_store_to) return false;\n",
-        ("tests/test_r13_web_key_store_rules.py", "tests/test_r13_web_key_store_own_password_change.py"),
-        "Review B3-1 of WP8 (B1): a sign-in with the old password drops the journal of a change still in flight "
-        "(its new password can no longer finish it)",
-    ),
-    Mutant(
-        "WB29", "open", "web/static/js/app.js",
-        "    if (!meta?.argon2_salt ||\n"
-        "            String(journal.argon2_salt).toLowerCase() === String(meta.argon2_salt).toLowerCase()) return false;\n",
-        "    if (!meta?.argon2_salt) return false;\n",
-        ("tests/test_r13_web_key_store_rules.py",),
-        "Review B3-1 of WP8 (B1): a journal whose key material the server serves is dropped as dead",
     ),
     # Review B3-1 of WP8 (B2): R3 for an item whose folder is on the server.
     Mutant(
@@ -13949,6 +13840,173 @@ MUTANTS += (
         ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
          "[SecondAdminMachine-r13-d26-sa-reseed-behind-the-log]",),
         "a server that sends an old copy of a key after a password change takes the wrap that opens",
+    ),
+    Mutant(
+        "KC44", "revert", KCJ,
+        '        const has = unsure ? await taken() : false;\n',
+        '        const has = false;\n',
+        (KCP + "test_a_lost_reply_is_found_out_by_the_salt",),
+        "the page does not ask what became of a try without an answer: the server has the new password, the "
+        "page the old one",
+    ),
+    Mutant(
+        "KC45", "branch", KCJ,
+        '        if (!refused || has === null) continue;\n',
+        '        if (!refused) continue;\n',
+        (KCP + "test_a_refusal_after_an_unanswered_try_is_no_answer",),
+        "after a try nobody answered, the next one's refusal says that nothing was changed, though it was",
+    ),
+    Mutant(
+        "KC46", "revert", KCJ,
+        '        if (failed.status !== 401) throw failed;\n',
+        '        throw failed;\n',
+        (KCP + "test_what_moved_on_meanwhile_is_taken_into_the_change[token]",),
+        "a token that ran out while the person typed refuses the password change",
+    ),
+    Mutant(
+        "KC47", "revert", KCJ,
+        "const KEY_CHANGE_MOVED_ON = ['atomic_batch_conflict', 'key_change_misses_deks', 'team_log_head_moved'];\n",
+        "const KEY_CHANGE_MOVED_ON = ['atomic_batch_conflict'];\n",
+        (KCP + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
+        "a key made on another device meanwhile, or a moved log, refuses the page's change instead of a new "
+        "pull",
+    ),
+    Mutant(
+        "KC48", "open", KCJ,
+        "    throw Object.assign(new Error(t(unsure ? 'key_change.not_confirmed' : 'key_change.offline')), { notConfirmed: unsure });\n",
+        "    throw new Error(t('key_change.offline'));\n",
+        (KCP + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
+        "the page says that nothing was changed when it does not know",
+    ),
+    Mutant(
+        "KC49", "open", KCJ,
+        '        else if ((obj.signer || obj.owner_id || state.userId) === state.userId) unopened.push(obj.id);\n',
+        "",
+        (KCP + "test_a_key_that_does_not_open_does_not_stop_the_change",),
+        "one own key that opens under no known password refuses every password change and every recovery, for "
+        "good",
+    ),
+    Mutant(
+        "KC50", "open", KCJ,
+        '            const { put, from } = await webRecordsSealedAgain(kek, kdf, _sodium);\n',
+        '            const { put, from } = { put: [], from: [] };\n',
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "the kept keys stay under the old password (it opens them; a key the server lost is lost with it)",
+    ),
+    Mutant(
+        "KC51", "open", KCJ,
+        "    await again(webDirtyStateRecordId(), 'encrypted_dirty_state', webDirtyStateAAD(), { kdf }, async plain =>\n"
+        '        new TextEncoder().encode(JSON.stringify(await underKek(JSON.parse(new TextDecoder().decode(plain))))));\n',
+        "",
+        (KCPS + "test_unsent_work_of_this_browser_survives_a_forgotten_password",),
+        "what this browser had not sent stays under the forgotten password: lost",
+    ),
+    Mutant(
+        "KC52", "open", KCJ,
+        "        if (value.object_type === 'dek') {\n"
+        '            return await rewrappedDek(',
+        "        if (value.object_type === '') {\n"
+        '            return await rewrappedDek(',
+        (KCPS + "test_unsent_work_of_this_browser_survives_a_forgotten_password",),
+        "a folder made offline goes out after the recovery with its key under the forgotten password: nobody "
+        "opens it",
+    ),
+    Mutant(
+        "KC53", "open", KCJ,
+        '    if (session !== state.sessionSerial) throw signInAgain();  // locked meanwhile\n',
+        "",
+        (KCP + "test_a_change_never_touches_the_next_session_of_the_page",),
+        "a change whose answer comes after a lock seals the next session's records under its own KEK",
+    ),
+    Mutant(
+        "KC54", "open", KCJ,
+        "        if (session === state.sessionSerial) endSessionWithMessage('key_change.sign_in_again');\n"
+        '        throw signInAgain();\n'
+        '    }\n'
+        '    announce',
+        '        throw signInAgain();\n'
+        '    }\n'
+        '    announce',
+        (KCP + "test_the_session_ends_during_the_change[nothing can be stored]",),
+        "a page that could not store the new password goes on under the old KEK and queues writes with it",
+    ),
+    Mutant(
+        "KC55", "open", KCJ,
+        '                return { org_recovery: blob, records: webOrgRecoveryRecords(blob, _sodium) };\n',
+        '                return {};\n',
+        (KCPS + "test_the_same_shares_work_after_every_recovery",),
+        "the shares that set the new password open the KEK before it: a second recovery is locked out",
+    ),
+    Mutant(
+        "KC56", "branch", KCJ,
+        '                return { org_recovery: blob, records: webOrgRecoveryRecords(blob, _sodium) };\n',
+        '                return { org_recovery: blob };\n',
+        ("tests/test_review11_web_recovery_wrap_epoch.py",),
+        "the log keeps the shares' wrap of the forgotten KEK: a server restored from a backup serves them "
+        "that one",
+    ),
+    Mutant(
+        "KC57", "revert", KCJ,
+        '            !state.isAdmin ? null : (newKek, epoch) => {\n',
+        '            (newKek, epoch) => {\n',
+        (KCPS + "test_who_is_no_admin_any_more_still_gets_in_with_the_shares",),
+        "who gave the admin role away cannot get in with the shares he holds: his new password is refused "
+        "with them",
+    ),
+    Mutant(
+        "KC58", "open", KCJ,
+        '            return (await apiFetch(path)).wrapped_kek === blob.wrapped_kek;\n',
+        '            await apiFetch(path);\n'
+        '            return false;\n',
+        (KCPS + "test_a_lost_reply_of_the_setup_is_found_out",),
+        "after a lost reply the page throws away the shares the server took: the ones before are void too",
+    ),
+    Mutant(
+        "KC59", "revert", KCJ,
+        "            await idbKeysRequest('readwrite', store => store.delete(`pending_kek_rotation:${username}`));\n",
+        "",
+        (KCPS + "test_a_change_an_older_page_left_half_done",),
+        "the journal of an older page stays in the browser for good, with its copy of the new KEK",
+    ),
+    Mutant(
+        "KC60", "open", "server/app/routers/sync.py",
+        '                    if _not_a_personal_dek(obj, kept):\n',
+        '                    if _not_a_personal_dek(obj):\n',
+        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
+        "who gave the admin role away can never change his password again, nor set one with the printed "
+        "shares",
+    ),
+    Mutant(
+        "KC61", "open", "server/app/routers/sync.py",
+        "kept = existing[5] if (\n"
+        "                        rotation is not None and admin_code is None and existing and existing[2] == user_id\n"
+        "                    ) else None\n",
+        'kept = obj.parent_ref\n',
+        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
+        "a member's own key names any folder, in any push",
+    ),
+    Mutant(
+        "KC86", "revert", "server/app/routers/sync.py",
+        'rotation is not None and admin_code is None and existing and',
+        'rotation is not None and existing and',
+        ("tests/test_review11_lone_admin_without_log.py",),
+        "the admin of an organisation without a log is told that only the password works, not that the log is missing",
+    ),
+    Mutant(
+        "KC79", "open", KCJ,
+        "    if ((state.outboxOps || []).length) throw new Error(t('team.publish_unsent'));\n",
+        "    if ((state.outboxOps || []).length || Object.keys(state.outbox || {}).length) {\n"
+        "        throw new Error(t('team.publish_unsent'));\n"
+        "    }\n",
+        (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
+        "an edit that waits, or a conflict nobody decided yet, refuses every password change on the page",
+    ),
+    Mutant(
+        "KC80", "revert", KCJ,
+        "            state.outboxLoaded = false;  // read again, as sealed above\n",
+        "",
+        (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
+        "a folder made offline goes out after the change with its key under the password before: nobody opens it",
     ),
 )
 

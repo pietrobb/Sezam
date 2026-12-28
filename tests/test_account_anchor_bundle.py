@@ -320,11 +320,9 @@ def test_web_recovery_preserves_account_anchor_and_retry(team, server, tmp_path,
     try:
         kwargs = {"fail": {"method": "POST", "path": "/api/sync", "mode": failure}} if failure else {}
         result = tab.do("org_recovery", shares=shares[:2], total_shares=3, password=new_password, **kwargs)
-        if failure:
-            assert result["failure"]["fired"] and result["error"], result
-        else:
-            assert result["error"] is None, result
-            assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
+        # One lost request or reply is made good in the same step (step 3.1).
+        assert result["error"] is None and bool(failure) == bool((result.get("failure") or {}).get("fired")), result
+        assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
         profile = tab.close()
     finally:
         tab.kill()
@@ -1071,8 +1069,8 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
     user = next(u for u in db._storage["users"] if u["id"] == user_id)
     before = bytes(user["encrypted_keypair"])
     pre_anchor_row = copy.deepcopy(user)
-    refused = {"wrong-password": "team.publish_wrong_password", "same-password": "team.publish_same_password",
-               "recovery-admin": "team.publish_recovery"}.get(case)
+    refused = {"wrong-password": "team.publish_wrong_password",
+               "same-password": "team.publish_same_password"}.get(case)
     new_password = PASSWORD if case == "same-password" else "Web-Published-Anchor-2026!"
     password = "Wrong-Password-2026!" if case == "wrong-password" else PASSWORD
     tab = WebTab(url, tmp_path / f"{case}.log")
@@ -1087,10 +1085,9 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
         if refused:
             assert refused in (result["error"] or ""), result
             assert not any(c["method"] == "POST" and c["path"] == "/api/sync" for c in result["calls"]), result
-        elif case == "response-lost":
-            assert "reply lost" in (result["error"] or ""), result
-        else:
+        else:  # 'response-lost' too: the server's salt says that it took it
             assert result["error"] is None, result
+            assert ("key_change.print_shares" in result["alerts"]) == (case == "recovery-admin"), result
         # The confirmation itself holds in this browser either way.
         assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
         profile = tab.close()
@@ -1117,11 +1114,11 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
         proof[:] = bytes(len(proof))
     if refused:
         assert bytes(user["encrypted_keypair"]) == before and anchor is None
-        if case == "recovery-admin":
-            with urllib.request.urlopen(url + "/api/org-recovery/status") as resp:
-                assert json.loads(resp.read())["stale"] is False
         return
     assert anchor == genesis
+    if case == "recovery-admin":  # the printed shares open the KEK the account left
+        with urllib.request.urlopen(url + "/api/org-recovery/status") as resp:
+            assert json.loads(resp.read())["stale"] is True
 
     if case == "rollback":
         user.clear()

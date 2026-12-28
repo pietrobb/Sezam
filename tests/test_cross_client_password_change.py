@@ -264,14 +264,10 @@ def test_password_changed_on_web_then_desktop_takes_it_over(server, tmp_path):  
     assert _passwords(web) == {"db01": "s3cret", "desk": "after"}
 
 
-def test_interrupted_web_org_recovery_finishes_at_the_next_login(server, tmp_path):  # noqa: F811
-    """Review 688edcb K1, capability run 79.
-
-    The org recovery's rotation push is lost after the journal was saved. The
-    next login with the new password replays the journal; the server takes the
-    new password only on proof of the recovery key (the first challenge is
-    spent and the old password is forgotten). Before, the replay carried no
-    proof: 403, the server kept the old password and the login failed.
+def test_an_interrupted_web_org_recovery_changed_nothing_and_is_done_again(server, tmp_path):  # noqa: F811
+    """Review 688edcb K1, capability run 79; step 3.1: the browser keeps nothing
+    of a recovery that never reached the server, so nothing waits for the next
+    sign-in. The new password is not one, and the same shares set it again.
     """
     url, db = server
     laptop = _vault(tmp_path / "laptop", "admin")
@@ -297,13 +293,14 @@ def test_interrupted_web_org_recovery_finishes_at_the_next_login(server, tmp_pat
     })
     assert interrupted["error"] is not None
     assert epoch() == 0
-    assert any(row["id"] == "pending_kek_rotation:admin" for row in browser["idb"]["keys"])
+    assert not any(row["id"].startswith("pending_") for row in browser["idb"]["keys"])
+    assert _web_login(url, "admin", WEB_PASSWORD, browser)["error"] == "error.wrong_password"
 
-    web = _web_login(url, "admin", WEB_PASSWORD, browser)
+    web = _web(url, browser, {
+        "action": "org_recovery", "shares": setup["shares"][:2], "total_shares": 3, "password": WEB_PASSWORD})
     assert web["error"] is None, web
     assert epoch() == 1
     assert _passwords(web) == {"db01": "s3cret"}
-    assert not any(row["id"] == "pending_kek_rotation:admin" for row in browser["idb"]["keys"])
 
     # The server took the new password: a new device gets in with it, not the old one.
     with pytest.raises(Exception):

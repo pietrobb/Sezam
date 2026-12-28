@@ -100,8 +100,10 @@ def test_a_tab_with_the_old_kek_locks_when_another_caches_a_new_keypair():
     """
     result = _run(FUNCTIONS, f"(async () => {{ {script} }})()")
     assert result == {"current": None, "otherAccount": None, "stale": "sync.stale_tab"}
-    save = _function("saveToIndexedDB")
-    assert "new BroadcastChannel('sezam-keypair')" in save and "postMessage({ userId: data.user_id })" in save
+    tell = _function("announceWebKeypair")
+    assert "new BroadcastChannel('sezam-keypair')" in tell and "postMessage({ userId })" in tell
+    assert "announceWebKeypair(data.user_id)" in _function("saveToIndexedDB")
+    assert "announceWebKeypair(state.userId)" in _function("takeOverWebPassword")  # a new password here
     assert "onWebKeypairChanged(event.data, _sodium)" in APP
 
 

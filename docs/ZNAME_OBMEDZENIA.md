@@ -54,6 +54,16 @@ nestane nič; ako to beží, je v TECHNICKA_DOKUMENTACIA.md 10.2. Z toho ostáva
   číta. S heslom to vyrieši `sezam team-log init`.
 - Zmena, ktorú začala a nedokončila staršia verzia, stojí sync, kým ju tá istá
   staršia verzia nedokončí (`sezam push`). Trezor sa otvorí a číta.
+  Stránka je vždy tá zo servera, starú verziu nemá: nedokončenú zmenu zo
+  staršej stránky zahodí prvé prihlásenie heslom, ktoré má server, a prihlásenie
+  heslom, ktoré sa naň nedostalo, povie, že platí to spred zmeny. Ak bola tá
+  zmena obnovou dielmi a server ju prijal, diely treba nastaviť znova.
+- Kým odobratie člena čaká na odoslanie, desktop aj stránka zmenu hesla odmietnu
+  (do kroku 3.3).
+- Keď na zmenu hesla nepríde vôbec žiadna odpoveď, zariadenie to povie
+  („Nepotvrdené, overuje sa“) a ostane pri doterajšom hesle; ďalšia
+  synchronizácia si vypýta nové, ak ho server prijal. Dovtedy otvára toto
+  zariadenie staré heslo a nové zariadenia nové.
 - Server obnovený zo zálohy spred zmeny vlastných kľúčov člena (nie admina),
   ktorú ešte nevidelo žiadne zariadenie admina: denník tímu o nej vie len to
   jedno zariadenie a vrátiť ho nesmie. Trezor na ňom otvorí a číta heslom ako
@@ -1684,8 +1694,8 @@ Teraz:
 
 Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
 `tests/test_r13_web_refused_write_named.py`,
-`tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB13
-(WB8b, WB8c), WB14 až WB30; program `SecondAdminMachine-r13-d11-saq3-…`
+`tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB7,
+WB9 až WB13, WB20 až WB23, WB25 a WB30; program `SecondAdminMachine-r13-d11-saq3-…`
 a `SecondAdminMachine-r13-sadk2-…` v `tests/property_programs.json`.
 Program sadk2 bol od základu ebed27d v `tests/known_open_programs.json`
 (strict xfail, review B3-1 WP8, B3) pre falošný poplach orákula, nie pre chybu
@@ -1743,33 +1753,10 @@ Ostáva:
   odpoveď je „nesprávne heslo“ a otázka sa vracia pri každom prihlásení, kým
   ju používateľ nezruší (vtedy sa zmažú). Odvodenie skúša každý zapamätaný
   stav po jednom (Argon2), na pomalom zariadení to môže trvať sekundy.
-- Vlastná zmena hesla stránky (review 2 WP8, B1): čistenie žurnálu maže len
-  záznamy, ktoré žurnál prebalil (originály) alebo zapísal (kópie). Kľúč,
-  ktorý stránka uložila pod starým KEK až potom (POST zmeny zlyhal a relácia
-  pokračovala), ostane a ďalšie prihlásenie s novým heslom sa naň opýta
-  (`offerWebKeysOfOldKek`). Ak opakovanie žurnálu dostane 409, hoci zmenu už
-  prijal skorší pokus so stratenou odpoveďou (kľúč sa medzitým zmenil inde),
-  zmažú sa kópie; originály ostanú pod starým KEK a otázka na staré heslo ich
-  zachráni, len kým si prehliadač pamätá jeho stav. Prebalenie číta cieľový
-  záznam mimo transakcie, ktorá zapisuje: záznam, ktorý iná karta medzi nimi
-  zapíše pod to isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke
-  riziko; obe karty držia kľúč, ktorý otvorili).
-- Žurnál, ktorý už žiadne prihlásenie nedokončí (review B3-1 WP8, B1): POST
-  zmeny hesla stránky zlyhal pred serverom a heslo sa potom zmenilo inde.
-  Prihlásenie, ktorého KEK nie je ani starý, ani nový KEK žurnálu, a soľ
-  servera nie je soľ žurnálu, žurnál zahodí (`dropDeadKekRotationJournal`)
-  a nič iné: originály, ktoré prebalil, aj jeho kópie sú potom záznamy pod
-  iným KEK a otázka na staré heslo ich prebalí, alebo pri odmietnutí zmaže.
-  Originály, ktoré čakajúci žurnál prebalil, sa skrývajú pred otázkou aj pred
-  mazaním len v relácii pod jeho novým KEK (prípad `settleUnfinishedKekRotation`).
-  Predtým ich čakajúci žurnál skrýval pod každým KEK: nikdy sa neponúkli,
-  nezmazali ani nepoužili, staré heslo ich otváralo a kľúč, ktorý server
-  stratil, ostal pri každom prihlásení nepoužiteľný (x1). Test
-  `test_a_change_the_server_never_saw_hides_nothing_after_a_change_elsewhere`,
-  mutanty WB26 až WB29. Ak bola zmena stránky prijatá (stratená odpoveď) a heslo
-  sa potom zmenilo inde, otázka prijme staré heslo zmeny stránky aj heslo pred
-  ňou (prebalí sa to, ktoré si prehliadač pamätá a ktoré používateľ zadá; zvyšok
-  sa potom zmaže).
+- Vlastná zmena hesla stránky prebalí záznamy v transakcii, v ktorej ju prevezme.
+  Cieľový záznam číta mimo nej: záznam, ktorý iná karta medzi tým zapíše pod to
+  isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke riziko; obe karty
+  držia kľúč, ktorý otvorili).
 - Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
   do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
   zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je

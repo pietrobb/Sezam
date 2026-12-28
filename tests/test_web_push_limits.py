@@ -115,9 +115,8 @@ def test_an_atomic_batch_over_one_request_is_staged_and_applied_at_once():
 def test_journals_are_checked_before_they_are_written():
     prepare = _function("prepareWebRekeyJournal")
     assert prepare.index("assertSyncUnitFits(batch.objects)") < prepare.index("saveWebRekeyJournal")
-    assert APP.index("assertSyncUnitFits(rewrappedDeks)") < APP.index(
-        "await saveKekRotationJournal(rotationJournal,"
-    )
+    send = _function("sendWebKeyRequest")
+    assert send.index("assertSyncUnitFits(built.objects)") < send.index("deliverWebKeyRequest(")
     i18n = (VENDOR.parent / "i18n.js").read_text(encoding="utf-8")
     assert i18n.count("'sync.object_too_large':") == 2
     assert i18n.count("'sync.unit_too_large':") == 2

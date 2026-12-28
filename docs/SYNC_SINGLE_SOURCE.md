@@ -75,7 +75,7 @@ Each row: where, what is duplicated, which point removes it.
 | 3.5 | `src/sezam/vault/crud.py` re-seal on identity rotation (patched in `ab815d0`) | Re-seals from the current `deks`/`access_envelopes`, not from the state after the queued revocation. | 3 |
 | 3.6 | `mobile/lib/services/database_service.dart:216` `vault_objects.is_dirty`; `sync_service.dart:248,274,2136,2146`; `vault_service.dart` (14 uses); `key_rotation.dart`; `unsent_changes.dart` | Same flag model; key rotations are dirty rows too. | 3 |
 | 3.7 | `web/static/js/app.js` `state.dirtyObjects` + `state.syncConflicts` (`saveWebDirtyState` 4909), `state.sentWrites` (`loadWebSentWrites` 5010) | Dirty map in IndexedDB, sent writes in another. | 3 |
-| 3.8 | Web and phone equivalents of 3.4 (added after capability run 359): `web/static/js/app.js` `pending_rekey:<uid>:<revoked>` re-key journals (`listPendingWebRekeyIds`, `retryAllWebDirtyObjects` sent them before `state.outbox` and removed re-key objects queued in both), `pending_kek_rotation:<username>` (`saveKekRotationJournal`); phone `settings.pending_server_rejoin` (`auth_service.dart` `rejoinServer`), secure-storage `sezam_pending_keypair_migration` | Operations waiting for the server outside the outbox, their order against it written into code. | 3 |
+| 3.8 | Web and phone equivalents of 3.4 (added after capability run 359): `web/static/js/app.js` `pending_rekey:<uid>:<revoked>` re-key journals (`listPendingWebRekeyIds`, `retryAllWebDirtyObjects` sent them before `state.outbox` and removed re-key objects queued in both), `pending_kek_rotation:<username>` (gone since step 3.1); phone `settings.pending_server_rejoin` (`auth_service.dart` `rejoinServer`), secure-storage `sezam_pending_keypair_migration` | Operations waiting for the server outside the outbox, their order against it written into code. | 3 |
 
 ### Point 4 — three implementations
 
@@ -252,17 +252,14 @@ even older version queued as single writes). A queue set aside by a password
 change elsewhere names its waiting removals in public (`revocations`, the ids
 the old record ids held) so they are finished from the server's state without
 the old password; `has_changes` says whether there is more for it. A password
-change is refused while a re-key waits, as while writes wait. The phone's
+change is refused while a re-key waits; waiting writes go along (step 3.1). The phone's
 rejoin stage is an outbox row (`kind = 'rejoin'`, body = stage; DB v10 moves
-`settings.pending_server_rejoin` over). Two records stay outside on purpose,
-neither a second copy of anything: the web's `pending_kek_rotation:` is the
-account's key change itself — the outbox is sealed under the KEK that change
-replaces, so the journal (ciphertext under the new KEK) is resumed at login
-before the outbox can be opened (a password change in a session starts only
-with an empty outbox; an outbox org recovery leaves under the old KEK is set
-aside as above); the phone's `sezam_pending_keypair_migration` sends nothing (it
-finishes a local secure-storage move). Measure: pending operations outside the
-outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
+`settings.pending_server_rejoin` over). The web's `pending_kek_rotation:` is
+gone: a key change is one request, stored only after the server took it
+(docs/ROOT_CAUSE_PLAN.md step 3.1). One record stays outside on purpose, no
+second copy of anything: the phone's `sezam_pending_keypair_migration` sends
+nothing (it finishes a local secure-storage move). Measure: pending operations
+outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
 
 ### 4. One core
 
