@@ -1174,6 +1174,7 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
 def test_desktop_failed_anchor_publication_changes_nothing_here(team, server, monkeypatch):  # noqa: F811
     """The disk is full when the change the server took is stored here: this
     device stays as it was, and the next sync takes the change over."""
+    from sezam.vault.key_change import NotConfirmed
     from sezam.vault.sync_client import KeyEpochStale, SyncClient
     from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
     from tests.test_integration_client_server import PASSWORD, _client
@@ -1191,7 +1192,7 @@ def test_desktop_failed_anchor_publication_changes_nothing_here(team, server, mo
         return write(key, value)
     with monkeypatch.context() as m:
         m.setattr(admin.db, "set_meta", fail)
-        with pytest.raises(OSError, match="disk full"):
+        with pytest.raises(NotConfirmed, match="The server has the change.*disk full"):
             change_keys(admin, PASSWORD, PASSWORD)
     assert admin.keypair.confirmed_genesis is None
     assert admin.db.get_meta(CONFIRMED_GENESIS_META) is None

@@ -239,7 +239,7 @@ def test_a_failed_rotation_changes_nothing(team, server, monkeypatch, fault):  #
                 [dict(r) for r in admin.db.fetchall("SELECT * FROM access_envelopes ORDER BY id")],
                 admin.db.get_meta("encrypted_keypair"), admin.db.get_meta("key_epoch"))
     before = snapshot()
-    with pytest.raises({"another log": RuntimeError, "removed": RuntimeError, "storage": OSError}[fault]):
+    with pytest.raises(RuntimeError, match="The server has the change.*storage fault" if fault == "storage" else None):
         change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
     assert snapshot() == before
     assert not pending_states.rekey_batch(admin.db)
