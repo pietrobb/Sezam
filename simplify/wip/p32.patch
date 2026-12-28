@@ -27478,7 +27478,7 @@ index 0000000..963c389
 +    vault.lock()
 diff --git a/tests/test_only_a_pull_ends_an_unsent_edit.py b/tests/test_only_a_pull_ends_an_unsent_edit.py
 new file mode 100644
-index 0000000..dc3083d
+index 0000000..19293ab
 --- /dev/null
 +++ b/tests/test_only_a_pull_ends_an_unsent_edit.py
 @@ -0,0 +1,77 @@
@@ -27494,7 +27494,7 @@ index 0000000..dc3083d
 +
 +import pytest
 +
-+from sezam.vault import outbox, sync_send
++from sezam.vault import outbox
 +from sezam.vault.sync_client import SyncClient
 +from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
 +from tests.test_lost_update_base_version_sm1 import _set, _two_devices
