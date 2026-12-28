@@ -442,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..13d05e5 100644
+index 50008bb..5a1d558 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -1445,7 +1445,7 @@ index 50008bb..13d05e5 100644
 +    ),
 +    Mutant(
 +        "SG18", "open", "src/sezam/vault/sync_rekey.py",
-+        "                left_to_the_sender |= for_the_sender(self._dek_mgr)\n",
++        "                left_to_the_sender |= for_the_sender(self._db, self._dek_mgr)\n",
 +        "",
 +        (SGT + "test_the_new_key_of_the_folder_is_given_by_the_sender_in_one_push",
 +         "tests/test_reseal_ownership_rules.py"),
@@ -1454,7 +1454,7 @@ index 50008bb..13d05e5 100644
 +    Mutant(
 +        "SG19", "open", "src/sezam/vault/team_log_local.py",
 +        "folder, changes, trash=False,\n"
-+        "                                         left=for_the_sender(self._dek_mgr))\n",
++        "                                         left=for_the_sender(self._db, self._dek_mgr))\n",
 +        "folder, changes, trash=False)\n",
 +        (SGT + "test_private_text_does_not_go_to_the_readers_the_folder_above_got_meanwhile",),
 +        "leak: private text in a subfolder is sealed for the readers of the folder above",
@@ -1484,7 +1484,7 @@ index 50008bb..13d05e5 100644
 +    Mutant(
 +        "SG22", "open", "src/sezam/vault/misplaced.py",
 +        'moved_subtree_keys(db, row["id"], key_id, False, logged),\n'
-+        "                         left=for_the_sender(dek_mgr))\n",
++        "                         left=for_the_sender(db, dek_mgr))\n",
 +        'moved_subtree_keys(db, row["id"], key_id, False, logged))\n',
 +        ("tests/test_r13_r2_launder.py",
 +         "tests/test_r13_r2_launder_review1.py",
@@ -2545,7 +2545,7 @@ index be44c43..ab4b1ac 100644
      """open_held would open ``dek_id`` (exactly one usable row), without the
      KEK: plan WP6's 'the key is here' (key_wait), review 1 N2: a quarantined
 diff --git a/src/sezam/vault/misplaced.py b/src/sezam/vault/misplaced.py
-index 7c498bd..ce2b35a 100644
+index 7c498bd..1008acf 100644
 --- a/src/sezam/vault/misplaced.py
 +++ b/src/sezam/vault/misplaced.py
 @@ -220,6 +220,7 @@ def put_home(db, dek_mgr, team, kind: str, row, own_root: Optional[str]) -> bool
@@ -2562,7 +2562,7 @@ index 7c498bd..ce2b35a 100644
      logged = team.dek_index if team is not None and team_folder_at_or_above(db, team, folder) else None
 -    reseal_moved_subtree(db, dek_mgr, row["id"], moved_subtree_keys(db, row["id"], key_id, False, logged))
 +    reseal_moved_subtree(db, dek_mgr, row["id"], moved_subtree_keys(db, row["id"], key_id, False, logged),
-+                         left=for_the_sender(dek_mgr))
++                         left=for_the_sender(db, dek_mgr))
      return True
  
  
@@ -2606,10 +2606,10 @@ index 6979236..73a046c 100644
          "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
 diff --git a/src/sezam/vault/own_text.py b/src/sezam/vault/own_text.py
 new file mode 100644
-index 0000000..e4f15f6
+index 0000000..85cf43e
 --- /dev/null
 +++ b/src/sezam/vault/own_text.py
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,108 @@
 +"""My own unsent text opens with the key its header names (package 3.2, the reading rule).
 +
 +A folder can get a new key, or the team log can take a right away, while
@@ -2680,12 +2680,11 @@ index 0000000..e4f15f6
 +    return True, mine
 +
 +
-+def for_the_sender(dek_mgr) -> set[str]:
++def for_the_sender(db, dek_mgr) -> set[str]:
 +    """The unsent folders and items no place but the sender gives another key
 +    or folder (sync_send.py): what carries something typed, and every delete,
 +    which goes with the copy it was made on. Without what a waiting re-key
 +    names, which goes out with it."""
-+    db = dek_mgr._db
 +    batch = pending_states.rekey_batch(db).get("object_ids") or []
 +    return {row["id"] for table in ("nodes", "entries") for row in db.fetchall(
 +        f"SELECT id, is_deleted FROM {table} t WHERE {outbox.queued('t')}")
@@ -2720,7 +2719,7 @@ index 0000000..e4f15f6
 +    return {kind: open_sealed(blob, dek, object_id, row["version"], kind, deleted=bool(row["is_deleted"]))[0]
 +            for kind, blob in blobs.items()}
 diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
-index 247c1bc..b256915 100644
+index 247c1bc..90b3418 100644
 --- a/src/sezam/vault/personal_root.py
 +++ b/src/sezam/vault/personal_root.py
 @@ -8,7 +8,7 @@ the server cannot make the org root personal or a personal root the org root.
@@ -2797,7 +2796,7 @@ index 247c1bc..b256915 100644
      own_root = db.get_meta("root_node_id") if team is None or teamlog.is_admin(team, me) else next(
          iter(personal_root_ids(db, dek_mgr)), None)
      gone_home: set[str] = set()
-+    the_senders = for_the_sender(dek_mgr)
++    the_senders = for_the_sender(db, dek_mgr)
  
      for folder, (old_id, new_id) in changes.items():
          above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
@@ -3904,7 +3903,7 @@ index 3155d23..aa946f3 100644
                      # Refused: this version is not a write the server has.
                      self._db.execute(
 diff --git a/src/sezam/vault/sync_rekey.py b/src/sezam/vault/sync_rekey.py
-index 6322d49..83c59f2 100644
+index 6322d49..d5fc81c 100644
 --- a/src/sezam/vault/sync_rekey.py
 +++ b/src/sezam/vault/sync_rekey.py
 @@ -15,6 +15,7 @@ from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
@@ -3948,7 +3947,7 @@ index 6322d49..83c59f2 100644
              with log_read_once(self._db):
                  cand = Candidates(self._db, confirmed_team(self._db))
                  take_newer_contents(self, confirmed_team(self._db))
-+                left_to_the_sender |= for_the_sender(self._dek_mgr)
++                left_to_the_sender |= for_the_sender(self._db, self._dek_mgr)
                  nodes = [] if cand.idle() else self._db.fetchall(
                      f"SELECT id, parent_id, encrypted_meta, version, base_version, is_deleted, "
                      f"{outbox.queued('nodes')} AS queued, "
@@ -4436,7 +4435,7 @@ index a94b15f..04195e3 100644
      def _without_copies_refused_here(self, objects: list[dict]) -> tuple[list[dict], dict]:
          """web-p7 review 4 B2: the server's state the audit judges, without
 diff --git a/src/sezam/vault/team_log_local.py b/src/sezam/vault/team_log_local.py
-index 6574342..df1edfe 100644
+index 6574342..30a5e93 100644
 --- a/src/sezam/vault/team_log_local.py
 +++ b/src/sezam/vault/team_log_local.py
 @@ -747,6 +747,7 @@ class TeamLogMixin:
@@ -4455,7 +4454,7 @@ index 6574342..df1edfe 100644
 +                    # Nor what was typed and is unsent: whoever reads the team
 +                    # folder is not who it was typed for (sync_send.SendKeys).
 +                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes, trash=False,
-+                                         left=for_the_sender(self._dek_mgr))
++                                         left=for_the_sender(self._db, self._dek_mgr))
              except CryptoError:
                  # #513 (stateful-deep 46519984300): the key is a former
                  # admin's, made before it handed the role over; only its KEK
@@ -4483,6 +4482,29 @@ index 2107ef0..103b334 100644
          db.executemany(
              "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = 0 "
              "WHERE id = ?",
+diff --git a/tests/model/telling.py b/tests/model/telling.py
+index 3239fd8..9f630d2 100644
+--- a/tests/model/telling.py
++++ b/tests/model/telling.py
+@@ -241,11 +241,13 @@ class Telling:
+         return new
+ 
+     def _send_all(self, s, d: int):
+-        """What waits on this device goes out, and it pulls."""
+-        waited = s
+-        for i in range(len(self.world.items)):
+-            s = M.push(s, d, i) or s
+-        return s if s is waited else self._contact(s, d)
++        """What waits on this device goes out, and it pulls; what can go only then goes out too (package 3.2)."""
++        for _round in range(2):
++            if any(s.devs[d].unsent):
++                for i in range(len(self.world.items)):
++                    s = M.push(s, d, i) or s
++                s = self._contact(s, d)
++        return s
+ 
+     def _contact(self, s, d: int):
+         """The device asks until it has everything: the model takes the login record and the rows in two steps."""
 diff --git a/tests/test_a_cut_at_every_step.py b/tests/test_a_cut_at_every_step.py
 new file mode 100644
 index 0000000..4a2bd46
@@ -5254,10 +5276,26 @@ index 0000000..876cb2e
 +    assert t.x in t.admin.db.get_meta_json(REFUSED_COPIES_META)
 +    assert not question.asked and question.unsent and question.row == before
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
-index 5923089..2ca4a76 100644
+index 5923089..f289993 100644
 --- a/tests/test_crypto.py
 +++ b/tests/test_crypto.py
-@@ -3465,8 +3465,8 @@ class TestWebPersonalDekInheritance:
+@@ -1640,6 +1640,7 @@ class TestDesktopPullConflicts:
+         ]
+         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
+         client.set_dek_manager(self._FakeDEKManager(dek_id))
++        client._dek_mgr._db = db  # as the real one: what is typed in an unsent row is looked at
+         client.token = "token"
+         client._request = lambda *args, **kwargs: {
+             "objects": objects,
+@@ -1844,6 +1845,7 @@ class TestExplicitFullResync:
+         db.set_meta("root_node_id", node_id)
+         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
+         client.set_dek_manager(self._FakeDEKManager(dek_id))
++        client._dek_mgr._db = db  # as the real one: what is typed in an unsent row is looked at
+         client._token = "token"
+         return client, db, node_id
+ 
+@@ -3465,8 +3467,8 @@ class TestWebPersonalDekInheritance:
          )[1].split("// ── Auto-lock", 1)[0]
          bases = "\n".join(
              name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
@@ -5492,6 +5530,19 @@ index b0f0bc5..983dd6b 100644
          return {
              "accepted": [
                  {"id": o["id"], "commit_seq": 1} for o in body["objects"] if accept(o)
+diff --git a/tests/test_inv6_every_writer_locked.py b/tests/test_inv6_every_writer_locked.py
+index 9bc106b..e62fd9d 100644
+--- a/tests/test_inv6_every_writer_locked.py
++++ b/tests/test_inv6_every_writer_locked.py
+@@ -373,7 +373,7 @@ LOCK_SITES = {
+     ("sezam/vault/sync_client.py", "SyncClient._request", "oplock.network"),
+     ("sezam/vault/sync_client.py", "SyncClient.take_over", "@oplock.held"),
+     ("sezam/vault/sync_pull.py", "PullMixin.pull", "@oplock.held"),
+-    ("sezam/vault/sync_push.py", "PushMixin.push", "@oplock.held"),
++    ("sezam/vault/sync_send.py", "SendMixin.push", "@oplock.held"),
+     ("sezam/vault/sync_rekey.py", "RekeyMixin.close_rekey_if_landed", "@oplock.held"),
+     ("sezam/vault/sync_resync.py", "ResyncMixin.full_resync", "@oplock.held"),
+     # caed6b9 (R14-M1): the push before it, the envelopes and the role records
 diff --git a/tests/test_inv7_admin_while_refused.py b/tests/test_inv7_admin_while_refused.py
 index 830e5aa..3a3710e 100644
 --- a/tests/test_inv7_admin_while_refused.py

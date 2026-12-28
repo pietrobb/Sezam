@@ -55,7 +55,7 @@ index 50f792b..c4adaf4 100644
      re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
      revokes).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index ecbbd62..4ff1004 100644
+index ecbbd62..ef5f1e8 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1012,7 +1012,15 @@ signature = Ed25519_sign(signing_sk, signed_data)
@@ -71,7 +71,7 @@ index ecbbd62..4ff1004 100644
 +- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
 +- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
 +
-+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US65.
++Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US68.
  
  ### 7.3 Server push processing
  
@@ -1872,7 +1872,7 @@ index fb9beb0..e4d99bd 100644
  }
  
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..220aad6 100644
+index f283550..0083ae1 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -14,8 +14,9 @@ import 'dart:convert';
@@ -2213,7 +2213,20 @@ index f283550..220aad6 100644
    /// Review f474fc4 R18-M2: an organisation an older server made has members
    /// and no team log. The phone keeps the folders other accounts shared with
    /// this one out of view (S6.4: their writes count only through the log),
-@@ -1019,49 +1103,30 @@ class VaultService {
+@@ -999,8 +1083,10 @@ class VaultService {
+ 
+   /// Load and decrypt all nodes and entries from local DB into memory.
+   Future<void> _loadDecryptedData() async {
+-    _nodes.clear();
+-    _entries.clear();
++    // The screens show what was there until all of it is read again.
++    final generation = _lockGeneration;
++    final nodes = <String, VaultNode>{};
++    final entries = <String, VaultEntry>{};
+ 
+     final allObjects = await _db.getAllObjects();
+     final folderAccessLevels = deriveFolderAccessLevels(
+@@ -1019,53 +1105,34 @@ class VaultService {
      );
      noTeamLogNotice = _noTeamLogNotice(allObjects, unauthorized);
  
@@ -2271,7 +2284,7 @@ index f283550..220aad6 100644
 +        // holding a team key could seal one that says it), as the web's.
 +        json['personal'] =
 +            dekId != null && json['personal'] == true && isOwnRow(row, _userId);
-+        _nodes[id] = VaultNode.fromJson(
++        nodes[id] = VaultNode.fromJson(
 +          id,
 +          json,
 +          parentRef: parentRef,
@@ -2282,7 +2295,21 @@ index f283550..220aad6 100644
  
          // Find root node (no parent). TL7: a personal root is top-level
          // too but never the root.
-@@ -1083,72 +1148,22 @@ class VaultService {
+-        if ((parentRef == null || parentRef.isEmpty) && !_nodes[id]!.personal) {
++        if ((parentRef == null || parentRef.isEmpty) && !nodes[id]!.personal) {
+           _rootNodeId = id;
+         }
+       } catch (e) {
+@@ -1075,7 +1142,7 @@ class VaultService {
+ 
+     // The root DEK is the one the root folder is encrypted with — not merely
+     // the first DEK that unwraps (that could be a personal DEK).
+-    final rootNodeDekId = _nodes[_rootNodeId]?.dekId;
++    final rootNodeDekId = nodes[_rootNodeId]?.dekId;
+     if (rootNodeDekId != null && _deks.containsKey(rootNodeDekId)) {
+       _rootDekId = rootNodeDekId;
+     }
+@@ -1083,72 +1150,22 @@ class VaultService {
      // Decrypt entries
      final entryRows = await _db.getObjectsByType('entry');
      for (final row in entryRows) {
@@ -2353,7 +2380,7 @@ index f283550..220aad6 100644
 -          );
 -        }
 +        final (meta, data) = await _openedHere(row);
-+        _entries[id] = VaultEntry.fromJson(
++        entries[id] = VaultEntry.fromJson(
 +          id,
 +          {...meta, ...data},
 +          parentRef: parentRef,
@@ -2367,24 +2394,101 @@ index f283550..220aad6 100644
        } catch (e) {
          // Skip entries that fail to decrypt
        }
-@@ -1175,8 +1190,14 @@ class VaultService {
+@@ -1162,38 +1179,40 @@ class VaultService {
+         allObjects,
+         _userId,
+         personalNodes: {
+-          for (final n in _nodes.values)
++          for (final n in nodes.values)
+             if (n.personal) n.id,
+         },
+         dekIds: {
+-          for (final n in _nodes.values) n.id: n.dekId,
+-          for (final e in _entries.values) e.id: e.dekId,
++          for (final n in nodes.values) n.id: n.dekId,
++          for (final e in entries.values) e.id: e.dekId,
+         },
+         heldDekIds: _deks.keys.toSet(),
+         tier2Entries: {
+-          for (final e in _entries.values)
++          for (final e in entries.values)
              if (e.tier == 2) e.id,
          },
        );
 -      _nodes.removeWhere((id, _) => !shown.contains(id));
 -      _entries.removeWhere((id, _) => !shown.contains(id));
+-      if (!_nodes.containsKey(_rootNodeId)) _rootNodeId = null;
 +      // What was typed here and is not sent stays in sight whatever the log.
 +      final unsent = {
 +        for (final row in allObjects)
 +          if (row['queued'] == 1) row['id'],
 +      };
 +      bool hidden(String id) => !shown.contains(id) && !unsent.contains(id);
-+      _nodes.removeWhere((id, _) => hidden(id));
-+      _entries.removeWhere((id, _) => hidden(id));
-       if (!_nodes.containsKey(_rootNodeId)) _rootNodeId = null;
++      nodes.removeWhere((id, _) => hidden(id));
++      entries.removeWhere((id, _) => hidden(id));
++      if (!nodes.containsKey(_rootNodeId)) _rootNodeId = null;
      }
  
-@@ -1755,7 +1776,7 @@ class VaultService {
+-    _folderDekIds
+-      ..clear()
+-      ..addAll(
+-        folderDekIdsFrom(
+-          dekRows: await _db.getObjectsByType('dek'),
+-          heldDekIds: _deks.keys.toSet(),
+-          team: teamLog?.team,
+-          userId: _userId,
+-          tier2DekIds: {
+-            for (final entry in _entries.values)
+-              if (entry.tier == 2 && entry.dekId != null) entry.dekId!,
+-          },
+-        ),
+-      );
++    final folderKeys = folderDekIdsFrom(
++      dekRows: await _db.getObjectsByType('dek'),
++      heldDekIds: _deks.keys.toSet(),
++      team: teamLog?.team,
++      userId: _userId,
++      tier2DekIds: {
++        for (final entry in entries.values)
++          if (entry.tier == 2 && entry.dekId != null) entry.dekId!,
++      },
++    );
+ 
+     // R13 phone-check: a folder shared from another account's tree, its name
+     // sealed under a parent's key this account lacks, is shown under the
+@@ -1201,18 +1220,28 @@ class VaultService {
+     // member could neither see the folder nor write in it.
+     for (final row in nodeRows) {
+       final id = row['id'] as String;
+-      if (_nodes.containsKey(id) ||
++      if (nodes.containsKey(id) ||
+           unauthorized.contains(id) ||
+-          !_folderDekIds.containsKey(id)) {
++          !folderKeys.containsKey(id)) {
+         continue;
+       }
+-      _nodes[id] = VaultNode(
++      nodes[id] = VaultNode(
+         id: id,
+         name: '(shared folder ${id.substring(id.length - 8)})',
+         parentRef: row['parent_ref'] as String?,
+         version: row['version'] as int,
+       );
+     }
++    if (generation != _lockGeneration) return; // locked meanwhile
++    _nodes
++      ..clear()
++      ..addAll(nodes);
++    _entries
++      ..clear()
++      ..addAll(entries);
++    _folderDekIds
++      ..clear()
++      ..addAll(folderKeys);
+   }
+ 
+   // ── CRUD Operations ──
+@@ -1755,7 +1784,7 @@ class VaultService {
        ),
        queued: true,
      );
@@ -2393,7 +2497,7 @@ index f283550..220aad6 100644
      _folderDekIds[folderId] = dekId;
    }
  
-@@ -1802,7 +1823,7 @@ class VaultService {
+@@ -1802,7 +1831,7 @@ class VaultService {
        queued: true,
      );
  
@@ -2402,7 +2506,7 @@ index f283550..220aad6 100644
  
      // 2. Create the personal folder node, encrypted with the personal DEK
      final id = _generateId();
-@@ -1947,7 +1968,9 @@ class VaultService {
+@@ -1947,7 +1976,9 @@ class VaultService {
      return _entries[entryId];
    }
  
@@ -2413,7 +2517,7 @@ index f283550..220aad6 100644
    Future<VaultEntry> updateEntry({
      required String entryId,
      String? name,
-@@ -1956,6 +1979,7 @@ class VaultService {
+@@ -1956,6 +1987,7 @@ class VaultService {
      String? notes,
      String? writePolicy,
      int? expectedVersion,
@@ -2421,7 +2525,7 @@ index f283550..220aad6 100644
      ({int version, String? hash})? rebaseOn,
    }) => whileKekFixed(() async {
      _ensureUnlocked();
-@@ -1965,33 +1989,45 @@ class VaultService {
+@@ -1965,33 +1997,45 @@ class VaultService {
      if (!existing.canEdit(_userId, isAdmin)) {
        throw StateError('Entry is read-only');
      }
@@ -2485,7 +2589,7 @@ index f283550..220aad6 100644
  
      final payload = _crypto.encryptEntryPayload(
        metaJson,
-@@ -2002,12 +2038,14 @@ class VaultService {
+@@ -2002,12 +2046,14 @@ class VaultService {
        newVersion,
      );
      requireSyncablePayload(payload);
@@ -2506,7 +2610,7 @@ index f283550..220aad6 100644
      final payloadHash = _crypto.sha256Hex(payload);
  
      final signature = _crypto.signSyncObject(
-@@ -2021,7 +2059,6 @@ class VaultService {
+@@ -2021,7 +2067,6 @@ class VaultService {
        signingSecretKey: _signingSecretKey!,
      );
  
@@ -2514,7 +2618,7 @@ index f283550..220aad6 100644
      try {
        await _db.upsertObject(
          id: entryId,
-@@ -2032,15 +2069,20 @@ class VaultService {
+@@ -2032,15 +2077,20 @@ class VaultService {
          version: newVersion,
          // Keep the last server-confirmed sequence: a local edit is not a new
          // never-synced object (see SyncService._computeStateHash).
@@ -2539,7 +2643,7 @@ index f283550..220aad6 100644
        );
      } on StaleRowException catch (e) {
        throw StaleEntryEditException(
-@@ -2068,6 +2110,142 @@ class VaultService {
+@@ -2068,6 +2118,142 @@ class VaultService {
      return updated;
    });
  
@@ -2682,7 +2786,7 @@ index f283550..220aad6 100644
    /// R13 small-ends 2: this phone's change of [objectId], deleted on another
    /// device, goes on the tombstone the server collected ([over]), whose copy
    /// no pull brings. An edit brings the item back.
-@@ -2081,10 +2259,10 @@ class VaultService {
+@@ -2081,10 +2267,10 @@ class VaultService {
      )),
    );
  
@@ -2697,7 +2801,7 @@ index f283550..220aad6 100644
    Future<bool> keepLocalChange(String objectId, int serverVersion) =>
        whileKekFixed(() async {
          _ensureUnlocked();
-@@ -2095,80 +2273,14 @@ class VaultService {
+@@ -2095,80 +2281,14 @@ class VaultService {
          // (review 3 B1: also once another conflict's Keep put the folder
          // back, which only skips that folder).
          final plan = await keepBelowRefusedPlan(await _db.database, objectId);
@@ -2783,7 +2887,7 @@ index f283550..220aad6 100644
  
    /// web-p7 review 7 B1: set by SyncService: writes the rows 'Use the
    /// server's version' drops below a refused copy to an export file first
-@@ -2256,7 +2368,7 @@ class VaultService {
+@@ -2256,7 +2376,7 @@ class VaultService {
    /// made on: only a folder above was forged).
    /// Review 3 B5: every folder it puts back is judged first; one the log
    /// refuses refuses the Keep (TeamLogRefused, named) and nothing is queued.
@@ -2792,7 +2896,7 @@ index f283550..220aad6 100644
    Future<bool> _keepBelowRefused(
      String objectId,
      int serverVersion,
-@@ -2278,19 +2390,14 @@ class VaultService {
+@@ -2278,19 +2398,14 @@ class VaultService {
        await write();
      }
      final own = plan.own;
@@ -2815,7 +2919,7 @@ index f283550..220aad6 100644
      }
      await _db.requeueBehind(objectId);
      await dropBelowRefusedConflict(db, objectId);
-@@ -2336,8 +2443,9 @@ class VaultService {
+@@ -2336,8 +2451,9 @@ class VaultService {
    /// What the state hash counts for [row] now (review 3 B2), to keep before
    /// it is built on a copy the pulls refused.
    Future<Map<String, Object?>> _counted(Map<String, dynamic> row) async {
@@ -2827,7 +2931,7 @@ index f283550..220aad6 100644
      return {
        for (final MapEntry(:key, :value) in state.entries)
          if (key != 'id' && key != 'payload') key: value,
-@@ -2369,7 +2477,7 @@ class VaultService {
+@@ -2369,7 +2485,7 @@ class VaultService {
          expectedBlobKind: BlobKind.nodeMeta,
        );
        // The key it is sealed with here (one a re-key replaced goes out
@@ -2836,7 +2940,7 @@ index f283550..220aad6 100644
        final dekId = _crypto.envelopeDekId(payload);
        final dek = _deks[dekId];
        if (dek == null) throw StateError('Cannot keep $id here');
-@@ -2474,37 +2582,28 @@ class VaultService {
+@@ -2474,37 +2590,28 @@ class VaultService {
      // A team key the verified log lets this account hold is held again (the
      // restored server lost its envelope, a full resync put the log's record
      // back): the item is written under the folder's current key, which the
@@ -2879,7 +2983,7 @@ index f283550..220aad6 100644
        for (final object in objects) {
          if (object['object_type'] != 'dek' ||
              readDeks.containsKey(object['id'])) {
-@@ -2531,7 +2630,7 @@ class VaultService {
+@@ -2531,7 +2638,7 @@ class VaultService {
        }
      }
      // A key the resync no longer holds (a retired one the server lost),
@@ -2888,7 +2992,7 @@ index f283550..220aad6 100644
      for (final object in objects) {
        final type = object['object_type'];
        if ((type != 'node' && type != 'entry') || object['is_deleted'] == 1) {
-@@ -2547,7 +2646,7 @@ class VaultService {
+@@ -2547,7 +2654,7 @@ class VaultService {
          continue;
        }
        if (readDeks.containsKey(dekId)) continue;
@@ -2897,7 +3001,7 @@ index f283550..220aad6 100644
        if (kept != null) readDeks[dekId] = kept;
      }
  
-@@ -3021,7 +3120,7 @@ class VaultService {
+@@ -3021,7 +3128,7 @@ class VaultService {
            ),
            queued: true,
          );
@@ -2906,7 +3010,7 @@ index f283550..220aad6 100644
        };
      } else {
        dekId = _writeDekId(parentRef);
-@@ -3128,7 +3227,6 @@ class VaultService {
+@@ -3128,7 +3235,6 @@ class VaultService {
          final id = row['id'] as String;
          final payload = row['payload'] as Uint8List;
          final parentRef = row['parent_ref'] as String?;
@@ -2914,7 +3018,7 @@ index f283550..220aad6 100644
          // Review c78fd19 (medium): runs after the pull's checkpoint is
          // stored, so a folder this phone could not open threw on every later
          // pull too. It stays deleted now; the push reports the item.
-@@ -3138,20 +3236,18 @@ class VaultService {
+@@ -3138,20 +3244,18 @@ class VaultService {
            continue;
          }
          final sealedWith = _crypto.envelopeDekId(payload);
@@ -2945,7 +3049,7 @@ index f283550..220aad6 100644
            final to =
                (syncCore('reseal_targets', {
                              'team': syncCoreTeam(
-@@ -3168,15 +3264,6 @@ class VaultService {
+@@ -3168,15 +3272,6 @@ class VaultService {
            if (to['send'] == 'reseal') dekId = to['key'] as String;
          }
          final dek = _deks[dekId];
@@ -2961,7 +3065,7 @@ index f283550..220aad6 100644
          if (meta == null || dek == null) {
            refused.add(id);
            unopened.add(id);
-@@ -3246,45 +3333,94 @@ class VaultService {
+@@ -3246,37 +3341,86 @@ class VaultService {
      final row = await _db.getObject(id);
      if (row == null || (row['is_deleted'] as int? ?? 0) == 1) return;
  
@@ -2996,6 +3100,7 @@ index f283550..220aad6 100644
 -      signingSecretKey: _signingSecretKey!,
 -    );
 -
+-    await _db.softDelete(
 +    final gone = _signed({
 +      ...row,
 +      'payload': payload,
@@ -3003,7 +3108,7 @@ index f283550..220aad6 100644
 +      'is_deleted': 1,
 +      'version': (row['version'] as int) + 1,
 +    });
-     await _db.softDelete(
++    await _db.softDelete(
        id,
 -      version: version,
 -      payloadHash: payloadHash,
@@ -3016,14 +3121,6 @@ index f283550..220aad6 100644
      );
    });
  
--  /// Soft-delete an entry (tombstone).
--  Future<void> deleteEntry(String entryId) async {
--    _ensureUnlocked();
--
--    final existing = _entries[entryId];
--    if (existing == null) return;
--    if (!existing.canEdit(_userId, isAdmin)) {
--      throw StateError('Entry is read-only');
 +  /// The deleted [row] goes from here if it never left this phone: nothing to
 +  /// tell the server. Not while something lies in it.
 +  Future<bool> _dropNeverSent(Map<String, dynamic> row) async {
@@ -3071,18 +3168,10 @@ index f283550..220aad6 100644
 +    };
 +  }
 +
-+  /// Soft-delete an entry (tombstone).
-+  Future<void> deleteEntry(String entryId) async {
-+    _ensureUnlocked();
-+
-+    final existing = _entries[entryId];
-+    if (existing == null) return;
-+    if (!existing.canEdit(_userId, isAdmin)) {
-+      throw StateError('Entry is read-only');
-     }
- 
-     await _softDeleteObject(entryId);
-@@ -3406,7 +3542,7 @@ class VaultService {
+   /// Soft-delete an entry (tombstone).
+   Future<void> deleteEntry(String entryId) async {
+     _ensureUnlocked();
+@@ -3406,7 +3550,7 @@ class VaultService {
        queued: true,
      );
  
@@ -3091,7 +3180,7 @@ index f283550..220aad6 100644
      _rootDekId = dekId;
    }
  
-@@ -3442,7 +3578,7 @@ class VaultService {
+@@ -3442,7 +3586,7 @@ class VaultService {
      try {
        await _loadTeamLogOrRefusal();
        await _loadDEKs();
@@ -3100,7 +3189,7 @@ index f283550..220aad6 100644
        await _resealOwnSent();
        await _loadDecryptedData();
      } catch (_) {
-@@ -3451,19 +3587,398 @@ class VaultService {
+@@ -3451,19 +3595,398 @@ class VaultService {
      }
    });
  
@@ -3507,7 +3596,7 @@ index f283550..220aad6 100644
    /// [dekId] unwrapped from its key row under this account's KEK, or null.
    Future<Uint8List?> _ownWrappedDek(String dekId) async {
      final row = await _db.getObject(dekId);
-@@ -3482,9 +3997,10 @@ class VaultService {
+@@ -3482,9 +4005,10 @@ class VaultService {
      }
    }
  
@@ -3520,7 +3609,7 @@ index f283550..220aad6 100644
  
    /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
    /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
-@@ -3542,7 +4058,9 @@ class VaultService {
+@@ -3542,7 +4066,9 @@ class VaultService {
        final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
        final dekId = _sealedUnder(row['object_type'] as String, payload);
        if (dekId == null || keys.containsKey(dekId)) continue;
@@ -3531,7 +3620,7 @@ index f283550..220aad6 100644
        final key = _deks[dekId] ?? kept;
        if (key == null) continue;
        keys[dekId] = base64Encode(
-@@ -3553,256 +4071,6 @@ class VaultService {
+@@ -3553,256 +4079,6 @@ class VaultService {
      return keys;
    });
  
@@ -3788,7 +3877,7 @@ index f283550..220aad6 100644
    /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
    /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
    /// team folder and the server took, live, on a key of that folder a re-key
-@@ -3830,7 +4098,8 @@ class VaultService {
+@@ -3830,7 +4106,8 @@ class VaultService {
      final serverHolds = await serverHoldsIt(db);
      var changed = false;
      final due = <String, String>{}; // id -> the team key it is under
@@ -3798,7 +3887,7 @@ index f283550..220aad6 100644
        if (row['is_deleted'] == 1) continue;
        if (row['queued'] == 1) {
          if (!await isKeyOnly(db, row)) continue;
-@@ -3838,9 +4107,10 @@ class VaultService {
+@@ -3838,9 +4115,10 @@ class VaultService {
              teamLogWriteRefusal(team, _userId!, row, rows) == null) {
            continue;
          }
@@ -3810,7 +3899,7 @@ index f283550..220aad6 100644
        }
        final sealed = _sealedUnder(
          row['object_type'] as String,
-@@ -3877,7 +4147,7 @@ class VaultService {
+@@ -3877,7 +4155,7 @@ class VaultService {
        )).any((f) => !serverHolds(rows[f.id]!))) {
          continue;
        }
@@ -3819,7 +3908,7 @@ index f283550..220aad6 100644
        if (version > maxObjectVersion) continue;
        final old = await _replacedDek(sealed, team);
        if (old == null) continue;
-@@ -3928,7 +4198,10 @@ class VaultService {
+@@ -3928,7 +4206,10 @@ class VaultService {
            queued: true,
            writePolicy: row['write_policy'] as String?,
            accessLevel: row['access_level'] as String?,
@@ -3831,7 +3920,7 @@ index f283550..220aad6 100644
            keyOnly: true,
          );
          changed = true;
-@@ -3944,22 +4217,7 @@ class VaultService {
+@@ -3944,22 +4225,7 @@ class VaultService {
    /// (the server's word).
    bool _accountSigned(Map<String, dynamic> row) {
      final signer = row['signer_id'] as String?;
@@ -3855,7 +3944,7 @@ index f283550..220aad6 100644
    }
  
    /// [dekId], a replaced key of a team folder, from the key store: kept under
-@@ -3988,9 +4246,8 @@ class VaultService {
+@@ -3988,9 +4254,8 @@ class VaultService {
    }
  
    /// The folder or item [row], sealed with a key in [keys], as it is under
@@ -3867,7 +3956,7 @@ index f283550..220aad6 100644
    Uint8List? _sealAgain(
      Map<String, dynamic> row,
      Map<String, Uint8List> keys,
-@@ -3998,45 +4255,36 @@ class VaultService {
+@@ -3998,45 +4263,36 @@ class VaultService {
      Uint8List dek,
      int version,
    ) {
@@ -3937,7 +4026,7 @@ index f283550..220aad6 100644
    void _ensureUnlocked() {
      if (!isUnlocked) {
        throw StateError('Vault is locked. Call unlock() first.');
-@@ -4181,7 +4429,7 @@ class VaultService {
+@@ -4181,7 +4437,7 @@ class VaultService {
        queued: true,
      );
  
@@ -4731,10 +4820,10 @@ index 0d4853d..3970f0c 100644
          // Review 8595ec1 (R10-F): the team rows stay queued and are reported;
 diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
 new file mode 100644
-index 0000000..334bb71
+index 0000000..7db1b1a
 --- /dev/null
 +++ b/mobile/test/phone_unsent_edit_test.dart
-@@ -0,0 +1,1043 @@
+@@ -0,0 +1,1062 @@
 +// Package 3.2, the phone: what is typed here and not sent yet. One place
 +// gives it number, key and signature (VaultService.rowsToSend), only a pull
 +// ends it or moves what it builds on, and a question about nothing the user
@@ -5459,6 +5548,25 @@ index 0000000..334bb71
 +    final form = await goesOut(x);
 +    expect([form['is_deleted'], form['version']], [1, 4]);
 +    expect(await says(form, second), text);
++  });
++
++  test('while everything is read again the screens show what was there; a '
++      'lock meanwhile leaves nothing', () async {
++    await vault.updateEntry(entryId: x, fields: password('mine'));
++    var busy = true;
++    final again = vault.reloadData().whenComplete(() => busy = false);
++    while (busy) {
++      expect(vault.entries[x]?.fields.single.value, 'mine');
++      expect(vault.nodes, contains(fin));
++      await Future<void>.delayed(Duration.zero);
++    }
++    await again;
++    final cut = vault.reloadData().catchError((_) {});
++    await Future<void>.delayed(Duration.zero);
++    vault.lock();
++    await cut;
++    expect(vault.entries, isEmpty);
++    expect(vault.nodes, isEmpty);
 +  });
 +
 +  test('a row that does not open is named, and stays', () async {
@@ -7180,7 +7288,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..28f67a1 100644
+index de6b2e4..7d562c1 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -7219,6 +7327,41 @@ index de6b2e4..28f67a1 100644
          "",
          ("tests/test_r11_phone_export_keys.py",),
          "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
+@@ -595,28 +599,28 @@ MUTANTS = (
+     ),
+     Mutant(
+         "PC3", "revert", "mobile/lib/services/vault_service.dart",
+-        "    for (final row in nodeRows) {\n      final id = row['id'] as String;\n      if (_nodes.containsKey(id) ||",
+-        "    for (final row in nodeRows.take(0)) {\n      final id = row['id'] as String;\n      if (_nodes.containsKey(id) ||",
++        "    for (final row in nodeRows) {\n      final id = row['id'] as String;\n      if (nodes.containsKey(id) ||",
++        "    for (final row in nodeRows.take(0)) {\n      final id = row['id'] as String;\n      if (nodes.containsKey(id) ||",
+         (f"{PHONE_SHARED}::test_a_members_phone_writes_in_a_folder_shared_with_them[desktop]",),
+         "phone-check: a shared folder does not show, only its items",
+     ),
+     Mutant(
+         "PC4", "open", "mobile/lib/services/vault_service.dart",
+-        '          unauthorized.contains(id) ||\n          !_folderDekIds',
+-        '          !_folderDekIds',
++        '          unauthorized.contains(id) ||\n          !folderKeys',
++        '          !folderKeys',
+         (f"{PHONE_SHARED}::test_a_folder_copy_the_log_refuses_is_not_shown",),
+         "phone-check: a folder copy the log refuses shows and takes writes this phone then hides",
+     ),
+     Mutant(
+         "PC5", "open", "mobile/lib/services/vault_service.dart",
+-        '          !_folderDekIds.containsKey(id)) {\n        continue;',
++        '          !folderKeys.containsKey(id)) {\n        continue;',
+         '          false) {\n        continue;',
+         (f"{PHONE_SHARED}::test_a_members_phone_writes_in_a_folder_shared_with_them[desktop]",),
+         "phone-check: a folder whose key the account does not hold shows",
+     ),
+     Mutant(
+         "PC6", "open", "mobile/lib/services/vault_service.dart",
+-        '      if (_nodes.containsKey(id) ||\n          unauthorized',
++        '      if (nodes.containsKey(id) ||\n          unauthorized',
+         '      if (unauthorized',
+         (f"{PHONE_SHARED}::test_an_admins_phone_makes_no_second_root[False]",),
+         "phone-check: every folder with a key of its own loses its name",
 @@ -791,8 +795,8 @@ MUTANTS = (
      ),
      Mutant(
@@ -7630,7 +7773,7 @@ index de6b2e4..28f67a1 100644
      ),
  )
  
-@@ -14156,6 +14076,534 @@ MUTANTS += (
+@@ -14156,6 +14076,548 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -8133,6 +8276,20 @@ index de6b2e4..28f67a1 100644
 +        "",
 +        (PHONE_RULES,),
 +        "leak: an older version queued the delete of what was never sent, and its text goes out with it",
++    ),
++    Mutant(
++        "US67", "revert", "mobile/lib/services/vault_service.dart",
++        "    // The screens show what was there until all of it is read again.\n",
++        "    _nodes.clear();\n    _entries.clear();\n",
++        (PHONE_RULES,),
++        "each push reads the vault again some times, and the lists are empty meanwhile: what was typed seems gone",
++    ),
++    Mutant(
++        "US68", "open", "mobile/lib/services/vault_service.dart",
++        "    if (generation != _lockGeneration) return; // locked meanwhile\n",
++        "",
++        (PHONE_RULES,),
++        "a phone locked while it reads the vault again keeps the names in memory",
 +    ),
 +    Mutant(
 +        "US62", "branch", "mobile/lib/services/vault_service.dart",
@@ -10979,10 +11136,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..62c8728
+index 0000000..303a360
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,402 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -11269,7 +11426,8 @@ index 0000000..62c8728
 +        p.colleague(p.items[1], "hers")
 +        assert p.row(p.items[1])["version"] == 2
 +        answer = p.tries("push")
-+        assert p.items[1] in answer["error"] and answer["pulled_conflicts"] == [p.items[1]]
++        assert f"{p.items[1]}: changed on another device too; choose" in answer["error"], answer
++        assert answer["pulled_conflicts"] == [p.items[1]]
 +        assert p.view["dirty"] == p.view["conflicts"] == [p.items[1]]
 +        assert [p.shows(i) for i in p.items] == ["mine", "mine"]
 +        assert [p.says(i) for i in p.items] == ["mine", "hers"]
