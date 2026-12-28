@@ -1,14 +1,523 @@
+diff --git a/mobile/lib/screens/vault_screen.dart b/mobile/lib/screens/vault_screen.dart
+index d54218c..6c51af0 100644
+--- a/mobile/lib/screens/vault_screen.dart
++++ b/mobile/lib/screens/vault_screen.dart
+@@ -608,7 +608,13 @@ class _VaultScreenState extends State<VaultScreen>
+     }
+ 
+     final nameCtrl = TextEditingController();
+-    String? parentId = _selectedFolderId ?? _vault.allNodes.first.id;
++    final folders = [
++      for (final n in _vault.allNodes)
++        if (!_vault.doesNotOpen(n.id)) n,
++    ];
++    String? parentId = folders.any((n) => n.id == _selectedFolderId)
++        ? _selectedFolderId
++        : folders.firstOrNull?.id;
+     bool shared = false;
+     final fields = <Map<String, TextEditingController>>[
+       {
+@@ -639,7 +645,7 @@ class _VaultScreenState extends State<VaultScreen>
+                 DropdownButtonFormField<String>(
+                   value: parentId,
+                   decoration: const InputDecoration(labelText: 'Folder'),
+-                  items: _vault.allNodes
++                  items: folders
+                       .map(
+                         (n) =>
+                             DropdownMenuItem(value: n.id, child: Text(n.name)),
+@@ -1002,7 +1008,9 @@ class _VaultScreenState extends State<VaultScreen>
+           return Padding(
+             padding: const EdgeInsets.only(right: 8),
+             child: FolderChip(
+-              label: folder.name,
++              label: _vault.doesNotOpen(folder.id)
++                  ? '${folder.name} (does not open)'
++                  : folder.name,
+               icon: _iconForFolder(folder.icon),
+               count: _entryCountForFolder(folder.id),
+               selected: _selectedFolderId == folder.id,
+@@ -1022,6 +1030,7 @@ class _VaultScreenState extends State<VaultScreen>
+     final entries = _filteredEntries;
+ 
+     if (entries.isEmpty) {
++      final closed = _vault.doesNotOpen(_selectedFolderId);
+       return Center(
+         child: Column(
+           mainAxisSize: MainAxisSize.min,
+@@ -1034,11 +1043,19 @@ class _VaultScreenState extends State<VaultScreen>
+               color: SezamColors.textMuted,
+             ),
+             const SizedBox(height: 12),
+-            Text(
+-              _searchQuery.isNotEmpty ? 'No entries found' : 'Vault is empty',
+-              style: Theme.of(context).textTheme.bodyMedium,
++            Padding(
++              padding: const EdgeInsets.symmetric(horizontal: 24),
++              child: Text(
++                _searchQuery.isNotEmpty
++                    ? 'No entries found'
++                    : closed
++                    ? VaultService.folderDoesNotOpen
++                    : 'Vault is empty',
++                textAlign: TextAlign.center,
++                style: Theme.of(context).textTheme.bodyMedium,
++              ),
+             ),
+-            if (_searchQuery.isEmpty) ...[
++            if (_searchQuery.isEmpty && !closed) ...[
+               const SizedBox(height: 8),
+               Text(
+                 'Tap + to create your first entry',
+diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
+index fb9beb0..974e239 100644
+--- a/mobile/lib/services/sync_service.dart
++++ b/mobile/lib/services/sync_service.dart
+@@ -2189,6 +2189,8 @@ class SyncService {
+     );
+   });
+ 
++  bool _ownKeysAsked = false;
++
+   /// What the pull before a root went out ([_push]) has to tell the user; the
+   /// pull after it reports it.
+   PullResult? _pulledForRoot;
+@@ -2211,7 +2213,16 @@ class SyncService {
+     final lastSeq = fullResync
+         ? 0
+         : (checkpoint?['last_sync_seq'] as int? ?? storedSeq);
+-    var query = fullResync
++    // SPEC G4: an own key nothing on this phone opens. The server's copy of
++    // it lies below the checkpoint, no delta brings it: asked for once.
++    final ownKeysToo =
++        !fullResync &&
++        lastSeq > 0 &&
++        !_ownKeysAsked &&
++        _vault.isUnlocked &&
++        _vault.hasDeadOwnKeys;
++    if (ownKeysToo) _ownKeysAsked = true;
++    var query = fullResync || ownKeysToo
+         ? 'since_commit_seq=0&full_resync=true'
+         : 'since_commit_seq=$lastSeq';
+     // Review 7c10379 (as desktop SM7 and web SM71): a server restored from a
+@@ -2251,7 +2262,7 @@ class SyncService {
+     // are kept), not that it went back. The pull asks from 0, gated as any
+     // other; the queue stays and is sent, and what the list from 0 leaves
+     // out of what it held stays and is named (R12-N1, notServedRows below).
+-    final fromZero =
++    final gone =
+         !fullResync &&
+         response.statusCode == 410 &&
+         pullGate(
+@@ -2263,7 +2274,8 @@ class SyncService {
+               gone: true,
+             ) ==
+             'from_zero';
+-    if (fromZero) {
++    final fromZero = gone || ownKeysToo;
++    if (gone) {
+       query = 'since_commit_seq=0&full_resync=true';
+       response = await _http.get(
+         Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
+diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
+index f283550..dd6f65d 100644
+--- a/mobile/lib/services/vault_service.dart
++++ b/mobile/lib/services/vault_service.dart
+@@ -311,6 +311,8 @@ class VaultService {
+   Uint8List? _kek;
+   final Map<String, Uint8List> _deks = {};
+   final Map<String, String> _folderDekIds = {};
++  final Set<String> _closedFolders = {};
++  final Set<String> _deadOwnKeys = {};
+   String? _rootDekId;
+   String? _kekDekId;
+   Uint8List? _signingSecretKey;
+@@ -332,6 +334,20 @@ class VaultService {
+   Map<String, VaultNode> get nodes => Map.unmodifiable(_nodes);
+   Map<String, VaultEntry> get entries => Map.unmodifiable(_entries);
+   String? get rootNodeId => _rootNodeId;
++
++  /// SPEC G4: a folder whose key is this account's own and opens with nothing
++  /// this phone has, or one below it without a key of its own. It is named
++  /// and stops nothing.
++  bool doesNotOpen(String? folderId) => _closedFolders.contains(folderId);
++  static const folderDoesNotOpen =
++      'This folder does not open on this phone: its key does not open with '
++      'your password. Nothing was deleted and everything else works. It opens '
++      'again as soon as a sync brings a copy of the key that opens: from '
++      'another device of yours (change the password on it), or from the admin '
++      '(who shares the folder with you again).';
++
++  /// An own key is dead here: the next pull asks for the server's copy of it.
++  bool get hasDeadOwnKeys => _deadOwnKeys.isNotEmpty;
+   String? get kekDekId => _kekDekId;
+   String? get userId => _userId;
+ 
+@@ -485,6 +501,8 @@ class VaultService {
+     unopenedDeletedFolders = const [];
+     _deks.clear();
+     _folderDekIds.clear();
++    _closedFolders.clear();
++    _deadOwnKeys.clear();
+     _nodes.clear();
+     _entries.clear();
+   }
+@@ -1180,11 +1198,12 @@ class VaultService {
+       if (!_nodes.containsKey(_rootNodeId)) _rootNodeId = null;
+     }
+ 
++    final dekRows = await _db.getObjectsByType('dek');
+     _folderDekIds
+       ..clear()
+       ..addAll(
+         folderDekIdsFrom(
+-          dekRows: await _db.getObjectsByType('dek'),
++          dekRows: dekRows,
+           heldDekIds: _deks.keys.toSet(),
+           team: teamLog?.team,
+           userId: _userId,
+@@ -1199,19 +1218,79 @@ class VaultService {
+     // sealed under a parent's key this account lacks, is shown under the
+     // desktop's placeholder (crud.py _sealed_folder_name): without it a
+     // member could neither see the folder nor write in it.
+-    for (final row in nodeRows) {
++    // SPEC G4: so is an own one whose name is sealed under a dead key. The
++    // oldest such at the top is the root when none opened.
++    final team = teamLog?.team;
++    _closedFolders.clear();
++    _deadOwnKeys
++      ..clear()
++      ..addAll([
++        // A refused log names itself and its own way out.
++        if (teamLogRefusal == null)
++          for (final row in dekRows)
++            if (!_deks.containsKey(row['id']) &&
++                isOwnRow(row, _userId) &&
++                (team == null ||
++                    !team.dekIndex.containsKey(row['id']) ||
++                    TeamLog.mayHoldKey(team, _userId!, row['id'] as String)))
++              row['id'] as String,
++      ]);
++    for (final row in [
++      ...nodeRows,
++    ]..sort((a, b) => (a['id'] as String).compareTo(b['id'] as String))) {
+       final id = row['id'] as String;
++      final payload = row['payload'] as Uint8List;
++      final own =
++          isOwnRow(row, _userId) &&
++          _crypto.isEncryptedEnvelope(payload) &&
++          _deadOwnKeys.contains(_crypto.envelopeDekId(payload));
+       if (_nodes.containsKey(id) ||
+           unauthorized.contains(id) ||
+-          !_folderDekIds.containsKey(id)) {
++          !own && !_folderDekIds.containsKey(id)) {
+         continue;
+       }
++      final parentRef = row['parent_ref'] as String?;
++      final top = parentRef == null || parentRef.isEmpty;
+       _nodes[id] = VaultNode(
+         id: id,
+-        name: '(shared folder ${id.substring(id.length - 8)})',
+-        parentRef: row['parent_ref'] as String?,
++        name: '(${own ? '' : 'shared '}folder ${id.substring(id.length - 8)})',
++        parentRef: parentRef,
+         version: row['version'] as int,
++        personal: own && top && _rootNodeId != null,
+       );
++      if (!own || !top) continue;
++      _rootNodeId ??= id;
++      _closedFolders.add(id); // what is in it is sealed with the same key
++    }
++    _findClosedFolders(dekRows);
++  }
++
++  void _findClosedFolders(List<Map<String, dynamic>> dekRows) {
++    if (_deadOwnKeys.isEmpty) return;
++    final dead = {
++      for (final row in dekRows)
++        if (_deadOwnKeys.contains(row['id'])) row['parent_ref'] as String?,
++    };
++    // A key that names a folder may be a tier-2 item's in it: then what else
++    // is in the folder opens.
++    final open = {
++      ..._folderDekIds.keys,
++      for (final e in _entries.values)
++        if (e.tier != 2) e.parentRef,
++      for (final n in _nodes.values)
++        if (n.dekId != null) n.parentRef,
++    };
++    for (final node in _nodes.values) {
++      final seen = <String>{};
++      for (VaultNode? at = node; at != null && seen.add(at.id);) {
++        final closed = _closedFolders.contains(at.id);
++        if (!closed && open.contains(at.id)) break;
++        if (closed || dead.contains(at.id)) {
++          _closedFolders.add(node.id);
++          break;
++        }
++        at = _nodes[at.parentRef];
++      }
+     }
+   }
+ 
+@@ -1267,16 +1346,18 @@ class VaultService {
+     String? parentRef, {
+     String? existingDekId,
+     String? existingParentRef,
+-  }) => resolveWriteDekId(
+-    parentRef: parentRef,
+-    nodes: _nodes,
+-    heldDekIds: _deks.keys.toSet(),
+-    rootDekId: _rootDekId!,
+-    folderDekIds: _folderDekIds,
+-    existingDekId: existingDekId,
+-    existingParentRef: existingParentRef,
+-    team: teamLog?.team,
+-  );
++  }) => doesNotOpen(parentRef)
++      ? throw StateError(folderDoesNotOpen)
++      : resolveWriteDekId(
++          parentRef: parentRef,
++          nodes: _nodes,
++          heldDekIds: _deks.keys.toSet(),
++          rootDekId: _rootDekId!,
++          folderDekIds: _folderDekIds,
++          existingDekId: existingDekId,
++          existingParentRef: existingParentRef,
++          team: teamLog?.team,
++        );
+ 
+   /// Verify cached signatures and continuity before any local key is used.
+   /// Corruption must not downgrade the vault to the rules of a vault without one.
+@@ -3294,6 +3375,8 @@ class VaultService {
+   /// Soft-delete a node (folder) and all its children.
+   Future<void> deleteNode(String nodeId) async {
+     _ensureUnlocked();
++    // What is in it does not show: the user would delete it unseen.
++    if (doesNotOpen(nodeId)) throw StateError(folderDoesNotOpen);
+ 
+     // Delete all entries in this folder
+     final childEntries = _entries.values
+diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
+index 7d642cb..73e368c 100644
+--- a/mobile/test/phone_device_test.dart
++++ b/mobile/test/phone_device_test.dart
+@@ -65,6 +65,11 @@ void main() {
+             ],
+             // The folder bar (vault_screen.dart).
+             'top': [for (final n in vault.listNodes(root)) n.id],
++            // SPEC G4: those shown as "does not open", the root as ROOT.
++            'closed': [
++              for (final n in vault.allNodes)
++                if (vault.doesNotOpen(n.id)) n.id == root ? 'ROOT' : n.id,
++            ],
+             'entries': [
+               for (final e in vault.allEntries)
+                 {
+diff --git a/src/sezam/authority.py b/src/sezam/authority.py
+index 365d74c..01587db 100644
+--- a/src/sezam/authority.py
++++ b/src/sezam/authority.py
+@@ -77,6 +77,7 @@ VAULT: dict[str, Op] = {
+     "delete_node": pushed("deletes a folder (trash)", "tests/test_trash_history_review_m2.py"),
+     "find_entry_by_path": read("tests/test_trash_history_review_m2.py"),
+     "get_field_value": read("tests/test_review9_team_identity.py"),
++    "does_not_open": read("tests/test_dead_own_key_shuts_nothing.py"),
+     "get_tree": read("tests/test_vault.py"),
+     "holds_unopenable_key": read("tests/test_r13_d15_sa_web_lost_rekey.py",
+                                  note="a row of a key this vault does not open (a re-key from it is not made here)"),
+@@ -86,6 +87,7 @@ VAULT: dict[str, Op] = {
+     ),
+     "list_entries": read("tests/test_gui_e2e_flow.py"),
+     "list_nodes": read("tests/test_gui_e2e_flow.py"),
++    "locked_by": read("tests/test_dead_own_key_shuts_nothing.py", note="what an own key that opens nowhere here locks"),
+     "lock": local("forgets the unlocked keys", "tests/test_e2e_scenarios.py"),
+     "move_entry": pushed("moves an entry (re-sealed to the target folder's key)", "tests/test_sync_state_machine.py"),
+     "move_node": pushed("moves a folder (re-sealed to the target's key)", "tests/test_review9_move_node_reseal.py"),
+diff --git a/src/sezam/cli.py b/src/sezam/cli.py
+index eb318fa..c25027c 100644
+--- a/src/sezam/cli.py
++++ b/src/sezam/cli.py
+@@ -28,8 +28,9 @@ from .password import estimate_strength, generate_passphrase, generate_password
+ from .securefile import csv_escape, private_output
+ from .usernames import normalize_username
+ from .vault import ai_access, oplock
+-from .vault.crud import Vault, require_usable_password
++from .vault.crud import DOES_NOT_OPEN, Vault, require_usable_password
+ from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
++from .vault.dek import KeyDoesNotOpen, NoKeyOpens
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -350,7 +351,7 @@ class _SezamGroup(click.Group):
+         except oplock.VaultBusy as exc:
+             # R16-M3: a message, not a traceback; nothing was written.
+             raise click.ClickException(str(exc)) from exc
+-        except VaultSchemaRefused as exc:
++        except (VaultSchemaRefused, KeyDoesNotOpen, NoKeyOpens) as exc:
+             raise click.ClickException(str(exc)) from exc
+         except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
+             # Review 18c300f R16-L7: an unreachable server was a traceback
+@@ -1064,7 +1065,8 @@ def get_entry(path: str, field: Optional[str], clip: bool):
+ 
+     entry = vault.find_entry_by_path(path)
+     if entry is None:
+-        click.echo(f"Entry not found: {path}", err=True)
++        folder, _ = vault.resolve_path(path.strip("/").rpartition("/")[0])
++        click.echo((folder and vault.why_closed(folder)) or f"Entry not found: {path}", err=True)
+         vault.lock()
+         sys.exit(1)
+ 
+@@ -1210,11 +1212,15 @@ def list_tree(path: str):
+         node_id = None
+ 
+     lines = vault.get_tree(node_id)
+-    if lines:
+-        for line in lines:
+-            click.echo(line)
+-    else:
++    for line in lines:
++        click.echo(line)
++    closed = vault.why_closed(node_id or vault.db.get_meta("root_node_id"))
++    if closed:
++        click.echo(closed, err=True)
++    elif not lines:
+         click.echo("(empty)")
++    elif any(line.endswith(DOES_NOT_OPEN) for line in lines):
++        click.echo("'sezam status' says why a folder does not open and what brings it back.", err=True)
+ 
+     vault.lock()
+ 
+diff --git a/src/sezam/gui/entry_detail.py b/src/sezam/gui/entry_detail.py
+index a3ad6ec..9b8643d 100644
+--- a/src/sezam/gui/entry_detail.py
++++ b/src/sezam/gui/entry_detail.py
+@@ -411,8 +411,10 @@ class EntryDetailWidget(QWidget):
+             row.setStyleSheet(f"color: {COLORS['text']}; font-size: 13px; padding: 8px 16px; background: {COLORS['bg_card']}; border-radius: 6px;")
+             self._fields_layout.addWidget(row)
+ 
+-        if not entries and not children:
+-            empty = QLabel("Empty folder. Right-click to add entries.")
++        closed = vault.why_closed(node_id)
++        if closed or not entries and not children:
++            empty = QLabel(closed or "Empty folder. Right-click to add entries.")
++            empty.setWordWrap(True)
+             empty.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; padding: 16px;")
+             self._fields_layout.addWidget(empty)
+ 
+diff --git a/src/sezam/gui/main_window.py b/src/sezam/gui/main_window.py
+index 7ef525c..b3ca27e 100644
+--- a/src/sezam/gui/main_window.py
++++ b/src/sezam/gui/main_window.py
+@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
+     QWidget,
+ )
+ 
+-from ..vault.crud import Vault
++from ..vault.crud import DOES_NOT_OPEN, Vault
+ from .ai_switch import AIAccessSwitch
+ from .unlock_dialog import UnlockDialog
+ from ..vault.db import unfinished_vault
+@@ -451,7 +451,7 @@ class MainWindow(QMainWindow):
+ 
+         for node in nodes:
+             item = QTreeWidgetItem()
+-            item.setText(0, f"  {node['name']}")
++            item.setText(0, f"  {node['name']}" + (DOES_NOT_OPEN if self._vault.why_closed(node["id"]) else ""))
+             item.setData(0, Qt.UserRole, {"type": "node", "id": node["id"]})
+             item.setFont(0, QFont("Segoe UI", 12, QFont.DemiBold))
+             if parent_item:
+diff --git a/src/sezam/mcp/broker.py b/src/sezam/mcp/broker.py
+index d44791a..2c3ae71 100644
+--- a/src/sezam/mcp/broker.py
++++ b/src/sezam/mcp/broker.py
+@@ -27,6 +27,8 @@ import uuid
+ from contextlib import contextmanager
+ from typing import Any, Iterator, Optional
+ 
++from nacl.exceptions import CryptoError
++
+ from ..vault import ai_access, oplock
+ from ..vault.crud import Vault
+ from .approval import ApprovalManager
+@@ -397,7 +399,7 @@ class MCPBroker:
+         from the decrypted policies only (no secret fields)."""
+ 
+         def walk(node_id: str, prefix: str) -> Iterator[tuple[str, dict, int]]:
+-            if self._get_effective_node_tier(self._vault.read_node(node_id)) >= 2:
++            if self._get_effective_node_tier(self._node_policy(node_id)) >= 2:
+                 return  # a tier 2 folder hides everything below it
+             for listed in self._vault.list_entries(node_id):
+                 policy = self._vault.read_entry_policy(listed["id"])
+@@ -426,10 +428,18 @@ class MCPBroker:
+             self._close_connections()
+             raise MCPError("ai_disabled", "AI access is turned off ('sezam ai on').")
+ 
++    def _node_policy(self, node_id: str) -> dict:
++        """A folder's policy; one that does not open here may hide what is
++        below it, so it does (tier 2)."""
++        try:
++            return self._vault.read_node(node_id)
++        except (CryptoError, KeyError, ValueError):
++            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}
++
+     def _iter_node_policy(self, node_id: Optional[str]):
+         """Yield decrypted folder policies from nearest folder to root."""
+         while node_id is not None:
+-            node = self._vault.read_node(node_id)
++            node = self._node_policy(node_id)
+             yield node
+             node_id = node["parent_id"]
+ 
+@@ -639,7 +649,7 @@ class MCPBroker:
+         else:
+             node_id = self._vault.db.get_meta("root_node_id")
+ 
+-        current_node = self._vault.read_node(node_id)
++        current_node = self._node_policy(node_id)
+         if self._get_effective_node_tier(current_node) >= 2:
+             return {"nodes": [], "entries": []}
+ 
+@@ -649,7 +659,7 @@ class MCPBroker:
+         visible_nodes = [
+             {"name": node["name"]}
+             for node in nodes
+-            if self._get_effective_node_tier(node) < 2
++            if self._get_effective_node_tier(self._node_policy(node["id"])) < 2
+         ]
+         visible_entries = [
+             {"name": entry["name"], "path": f"{path}/{entry['name']}".strip("/")}
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..26257c7 100644
+index b0b7171..d0212ce 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
-@@ -314,9 +314,10 @@ class RekeyBlockedByConflicts(RuntimeError):
+@@ -40,7 +40,7 @@ from .db import (
+     set_aside_unfinished,
+     unfinished_vault,
+ )
+-from .dek import DEKManager
++from .dek import DEKManager, KeyDoesNotOpen
+ from .key_rotation import (
+     ORG_RECOVERY_VERSIONS,
+     org_recovery_box_key,
+@@ -69,7 +69,6 @@ from .snapshots import (
+     take_snapshot,
+ )
+ from .sync_common import (
+-    STALE_OWN_WRAPS_META,
+     queued_for_removal,
+     reseal_key_row,
+     server_error,
+@@ -314,9 +313,13 @@ class RekeyBlockedByConflicts(RuntimeError):
          self.object_ids = object_ids
  
  
 -def _sealed_folder_name(node_id: str) -> str:
 -    """A shared folder whose name is sealed under a key this account lacks (R18-L7)."""
 -    return f"(shared folder {node_id[-8:]})"
++DOES_NOT_OPEN = " (does not open)"  # after the name of such a folder, wherever folders are listed
++
++
 +def _sealed_folder_name(node_id: str, shared: bool = True) -> str:
 +    """A shared folder whose name is sealed under a key this account lacks
 +    (R18-L7), or an own one below a folder that does not open (SPEC G4)."""
@@ -16,7 +525,7 @@ index b0b7171..26257c7 100644
  
  
  class Vault:
-@@ -754,7 +755,11 @@ class Vault:
+@@ -754,7 +757,11 @@ class Vault:
          self._user_id = user_id
          self._dek_mgr = DEKManager(self._db, kek, lambda: (self._user_id, self._keypair))
          self._dek_mgr.classify_legacy_foreign_deks(store=settle)
@@ -29,7 +538,7 @@ index b0b7171..26257c7 100644
          self._audit = AuditLog(self._db)
          self._unlocked = True
          if not settle:
-@@ -863,12 +868,7 @@ class Vault:
+@@ -863,12 +870,7 @@ class Vault:
          audit_dek_id = None
          if detail_plaintext and self._dek_mgr:
              try:
@@ -43,7 +552,7 @@ index b0b7171..26257c7 100644
              except Exception:
                  if strict:
                      raise
-@@ -1079,6 +1079,8 @@ class Vault:
+@@ -1079,6 +1081,8 @@ class Vault:
  
          The root's folders include this account's personal roots (TL7): they
          are top-level, but shown, found by path and tree-listed as the root's.
@@ -52,42 +561,45 @@ index b0b7171..26257c7 100644
          """
          self._require_unlocked()
  
-@@ -1103,7 +1105,7 @@ class Vault:
-                     tuple(extra),
-                 )
- 
--        results = []
-+        results, unopened = [], self.dek_mgr.unopened()
-         for row in rows:
-             try:
-                 meta_dek_id, meta_dek = self._node_meta_dek(row)
-@@ -1118,9 +1120,9 @@ class Vault:
+@@ -1093,9 +1097,11 @@ class Vault:
+         )
+         shared_tops: set[str] = set()
+         if parent_id == root_id:
+-            personal = [i for i in personal_root_ids(self._db, self.dek_mgr) if i != root_id]
++            own_tops = set(personal_root_ids(self._db, self.dek_mgr))
++            own_tops |= {r["id"] for r in self._db.fetchall(
++                "SELECT id FROM nodes WHERE parent_id IS NULL AND is_deleted = 0") if self.does_not_open(r["id"])}
+             shared_tops = set(self._shared_top_ids(root_id))
+-            extra = personal + sorted(shared_tops)
++            extra = sorted(own_tops - {root_id}) + sorted(shared_tops)
+             if extra:
+                 rows = list(rows) + self._db.fetchall(
+                     "SELECT id, parent_id, encrypted_meta, dek_id, version FROM nodes "
+@@ -1118,9 +1124,9 @@ class Vault:
                      "parent_id": row["parent_id"],
                  })
              except Exception:
 -                if row["id"] in shared_tops:
-+                if row["id"] in shared_tops or self._key_of(row["parent_id"]) in unopened:
++                if row["id"] in shared_tops or self.does_not_open(row["parent_id"] or row["id"]):
                      results.append({
 -                        "id": row["id"], "name": _sealed_folder_name(row["id"]), "tier": None,
 +                        "id": row["id"], "name": _sealed_folder_name(row["id"], row["id"] in shared_tops), "tier": None,
                          "ai_read_secret": None, "parent_id": row["parent_id"],
                      })
                  continue  # Skip nodes we can't decrypt
-@@ -1933,11 +1935,11 @@ class Vault:
+@@ -1933,7 +1939,10 @@ class Vault:
              (node_id,),
          )
  
 -        dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
++        try:
++            _, dek = self.dek_mgr.get_dek_for_node(node_id)
++        except (CryptoError, KeyError):
++            dek = None  # SPEC G4: what has a key of its own in there still opens (why_closed says the rest)
          results = []
          for row in rows:
              try:
--                entry_dek = dek if row["dek_id"] is None else self.dek_mgr.unlock_dek(row["dek_id"])
-+                # Each by its own key: in a folder that does not open, one with a key of its own still does.
-+                _, entry_dek = self.dek_mgr.get_dek_for_entry(row["id"])
-                 meta = EntryMeta.from_json(
-                     decrypt(
-                         row["encrypted_meta"],
-@@ -3069,9 +3071,7 @@ class Vault:
+@@ -3069,9 +3078,7 @@ class Vault:
          # A key sealed here, or an own key whose copy is stale (a server kept
          # it from before a password change), stays in: it must not pass as
          # re-keyed.
@@ -98,47 +610,85 @@ index b0b7171..26257c7 100644
          rows = [r for r in rows if r["sealed_here"] or r["dek_id"] not in foreign]
          # Stateful test SM24a: a key the member knew through a grant of this
          # account withdrawn without a re-key, that a folder here still uses.
-@@ -3568,9 +3568,10 @@ class Vault:
+@@ -3568,9 +3575,8 @@ class Vault:
          lines = []
          children = self.list_nodes(node_id)
          entries = self.list_entries(node_id)
-+        closed = self.unopened_folders()
- 
+-
          all_items = (
 -            [(c["name"], c["id"], True) for c in children]
-+            [(c["name"] + " (does not open)" * (c["id"] in closed), c["id"], True) for c in children]
++            [(c["name"] + (DOES_NOT_OPEN if self.why_closed(c["id"]) else ""), c["id"], True) for c in children]
              + [(e["name"], e["id"], False) for e in entries]
          )
  
-@@ -3668,7 +3669,21 @@ class Vault:
+@@ -3651,14 +3657,20 @@ class Vault:
+ 
+     def _opens_node(self, node_id: Optional[str]) -> bool:
+         """Whether this account holds the key of the folder ``node_id``."""
+-        from nacl.exceptions import CryptoError
++        return self.why_closed(node_id) is None
++
++    def why_closed(self, node_id: Optional[str]) -> Optional[str]:
++        """What to tell a person about a folder that does not open; None: it opens."""
+         from .team_log_state import TeamLogMismatch
+ 
++        self._require_unlocked()
+         try:
+             self.dek_mgr.get_dek_for_node(node_id)
++        except KeyDoesNotOpen as exc:
++            return str(exc)
+         except (KeyError, CryptoError, ValueError, TeamLogMismatch, teamlog.TeamLogError):
+-            return False
+-        return True
++            return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
++        return None
+ 
+     def _shared_top_ids(self, root_id: str) -> list[str]:
+         """Review f474fc4 R18-L7: folders this account opens below a folder
+@@ -3668,7 +3680,27 @@ class Vault:
              "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
              (root_id,),
          )
 -        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])]
-+        own = self.dek_mgr.unopened()  # below an own folder that does not open: listed there
 +        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])
-+                and self._key_of(r["parent_id"]) not in own]
++                and not self.does_not_open(r["parent_id"])]  # below an own one: listed there
 +
-+    def _key_of(self, node_id: Optional[str]) -> Optional[str]:
++    def locked_by(self, dek_id: str) -> Optional[str]:
++        """What a key locks, as a person knows it; None when nothing (a folder's earlier key)."""
++        for what, found in (
++            ("", "SELECT id FROM nodes WHERE dek_id = ? AND is_deleted = 0 ORDER BY id"),
++            ("an item in ", "SELECT node_id FROM entries WHERE dek_id = ? AND is_deleted = 0"),
++            ("earlier versions in ", "SELECT e.node_id FROM entry_history h JOIN entries e ON e.id = h.entry_id "
++                                     "WHERE h.dek_id = ? AND e.is_deleted = 0"),
++        ):
++            row = self._db.fetchone(found, (dek_id,))
++            if row is not None:
++                return what + (self._build_node_path(row[0]) or "the top folder")
++        return "the details of earlier log records" if self._db.fetchone(
++            "SELECT 1 FROM audit_log WHERE substr(encrypted_details, 4, 26) = ?", (ulid_to_bytes(dek_id),)) else None
++
++    def does_not_open(self, node_id: Optional[str]) -> bool:
++        """A folder of this account's own whose key opens nowhere here (SPEC G4)."""
 +        row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
-+        return row["dek_id"] if row is not None else None
-+
-+    def unopened_folders(self) -> set[str]:
-+        """The folders of this account whose key opens nowhere on this device
-+        (SPEC G4): shown as such, and what lies under another key goes on working."""
-+        self._require_unlocked()
-+        unopened = self.dek_mgr.unopened()
-+        return {row["id"] for row in self._db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")
-+                if row["dek_id"] in unopened}
++        return row is not None and self.dek_mgr.does_not_open(row["dek_id"])
  
      def _build_node_path(self, node_id: str) -> str:
          """Build full path for a node (e.g. 'servers/hetzner')."""
-@@ -3700,10 +3715,13 @@ class Vault:
+@@ -3690,7 +3722,7 @@ class Vault:
+ 
+             parent_id = row["parent_id"]
+             # A personal root (top-level, TL7) is named like a folder of the root.
+-            if parent_id or is_personal_root(self._db, self.dek_mgr, current):
++            if parent_id or is_personal_root(self._db, self.dek_mgr, current) or self.does_not_open(current):
+                 try:
+                     meta_dek_id, meta_dek = self._node_meta_dek(
+                         {**dict(row), "id": current}
+@@ -3700,10 +3732,13 @@ class Vault:
                      )
                      parts.append(meta.name)
                  except Exception:
 -                    if self._opens_node(current) and not self._opens_node(parent_id):
-+                    if self._key_of(parent_id) in self.dek_mgr.unopened():
++                    if self.does_not_open(parent_id or current):
 +                        parts.append(_sealed_folder_name(current, shared=False))
 +                    elif self._opens_node(current) and not self._opens_node(parent_id):
                          parts.append(_sealed_folder_name(current))  # R18-L7: a shared top
@@ -150,7 +700,7 @@ index b0b7171..26257c7 100644
              current = parent_id
  
 diff --git a/src/sezam/vault/dek.py b/src/sezam/vault/dek.py
-index e047cc2..b98fb72 100644
+index e047cc2..e523579 100644
 --- a/src/sezam/vault/dek.py
 +++ b/src/sezam/vault/dek.py
 @@ -85,6 +85,31 @@ class TeamKeyRefused(CryptoError, RuntimeError):
@@ -185,22 +735,22 @@ index e047cc2..b98fb72 100644
  class KeyUnavailable(KeyError):
      """Plan WP6 (d11-saq1): nothing on this device opens ``key`` - no row of
      it, no envelope or archive that opens it, nothing kept in key_store - and
-@@ -347,11 +372,13 @@ class DEKManager:
+@@ -347,20 +372,23 @@ class DEKManager:
                  dek_archive_id=ulid_to_bytes(dek_id),
                  version=version,
              )
 -        except CryptoError as exc:
-+        except (CryptoError, ValueError) as exc:  # ValueError: the row is no wrapped key at all
++        except (CryptoError, ValueError) as failed:  # ValueError: the row is no wrapped key at all
              # Stateful test SM79: a DEK made by the process that changed the
              # password is under the new KEK; this one failed with a bare
              # "Decryption failed" instead of saying to unlock again.
              self._wrapping_kek_id()
-+            if dek_id not in self._foreign():
-+                exc = KeyDoesNotOpen()
++            own = dek_id not in self._foreign()
              if team is None or self._identity is None:
-                 return self._kept(dek_id, team, exc)
+-                return self._kept(dek_id, team, exc)
++                return self._kept(dek_id, team, KeyDoesNotOpen() if own else failed)
              try:
-@@ -359,8 +386,10 @@ class DEKManager:
+                 raw_dek = self._open_team_envelope(dek_id, team)
              except CryptoError:
                  try:
                      raw_dek = self._open_through_archive(dek_id, team)
@@ -208,11 +758,11 @@ index e047cc2..b98fb72 100644
 +                except KeyError as missing:
                      return self._kept(dek_id, team, missing)
 +                except CryptoError as missing:
-+                    return self._kept(dek_id, team, exc if isinstance(exc, KeyDoesNotOpen) else missing)
++                    return self._kept(dek_id, team, KeyDoesNotOpen() if own else missing)
                  self._opened[dek_id] = "archive"
                  return raw_dek
              self._box_keys.add(dek_id)
-@@ -576,9 +605,29 @@ class DEKManager:
+@@ -576,9 +604,29 @@ class DEKManager:
              raw[i] = 0
          return True
  
@@ -242,41 +792,35 @@ index e047cc2..b98fb72 100644
          if self._db.get_meta("foreign_dek_ids") is not None:
              return
  
-@@ -594,21 +643,37 @@ class DEKManager:
+@@ -594,21 +642,41 @@ class DEKManager:
          else:
              self._unstored_foreign_dek_ids = foreign_dek_ids
  
--    def unlock_all_deks(self) -> None:
--        """Unlock every locally owned DEK; foreign personal wraps stay opaque."""
--        from .team_log_local import team_key_ids
--
 +    def _foreign(self) -> set[str]:
 +        """The rows that are other accounts' keys: this KEK never opens them."""
-         stored = self._db.get_meta_json("foreign_dek_ids")
--        foreign_dek_ids = set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
--        team_keys = team_key_ids(self._db)
--        rows = self._db.fetchall("SELECT id FROM deks")
--        for row in rows:
--            if row["id"] not in foreign_dek_ids:
++        stored = self._db.get_meta_json("foreign_dek_ids")
 +        return set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
 +
-+    def unopened(self) -> set[str]:
-+        """This account's own keys that nothing on this device opens (SPEC G4)."""
-+        found, foreign = set(), self._foreign()
-+        for row in self._db.fetchall("SELECT id FROM deks"):
-+            if row["id"] not in foreign:
-                 try:
-                     self.unlock_dek(row["id"])
--                except CryptoError:
--                    if row["id"] not in team_keys:
--                        raise  # A refused team key must not lock personal data.
-+                except KeyDoesNotOpen:
-+                    found.add(row["id"])
-+                except (CryptoError, KeyError):
-+                    pass  # the team log does not let it open here (now)
-+        return found
++    def does_not_open(self, dek_id: Optional[str]) -> bool:
++        """An own key that nothing on this device opens (SPEC G4). Not one the
++        team log does not let this account open, nor one that is not here."""
++        try:
++            self.unlock_dek(dek_id)
++        except KeyDoesNotOpen:
++            return True
++        except (CryptoError, KeyError):
++            pass
++        return False
 +
-+    def unlock_all_deks(self) -> None:
++    def unopened(self) -> set[str]:
++        """Every one of them."""
++        foreign = self._foreign()
++        return {row["id"] for row in self._db.fetchall("SELECT id FROM deks")
++                if row["id"] not in foreign and self.does_not_open(row["id"])}
++
+     def unlock_all_deks(self) -> None:
+-        """Unlock every locally owned DEK; foreign personal wraps stay opaque."""
+-        from .team_log_local import team_key_ids
 +        """Open what opens. One key that does not is no reason to keep the
 +        rest shut; NoKeyOpens when nothing at all can be read with any."""
 +        def opens(dek_id: str) -> bool:
@@ -285,14 +829,25 @@ index e047cc2..b98fb72 100644
 +            except (CryptoError, KeyError, ValueError):
 +                return False
 +            return True
-+
+ 
+-        stored = self._db.get_meta_json("foreign_dek_ids")
+-        foreign_dek_ids = set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
+-        team_keys = team_key_ids(self._db)
+-        rows = self._db.fetchall("SELECT id FROM deks")
+-        for row in rows:
+-            if row["id"] not in foreign_dek_ids:
+-                try:
+-                    self.unlock_dek(row["id"])
+-                except CryptoError:
+-                    if row["id"] not in team_keys:
+-                        raise  # A refused team key must not lock personal data.
 +        rows = self._db.fetchall("SELECT id FROM deks WHERE scope != 'audit'")
 +        if self.unopened() and not any(opens(row["id"]) for row in rows):
 +            raise NoKeyOpens()
  
      def get_dek_for_node(self, node_id: str) -> tuple[str, bytearray]:
          """Get the DEK for a given node. Returns (dek_id, raw_dek)."""
-@@ -643,13 +708,18 @@ class DEKManager:
+@@ -643,13 +711,17 @@ class DEKManager:
          return row["id"], self.unlock_dek(row["id"])
  
      def get_audit_dek(self) -> tuple[str, bytearray]:
@@ -304,11 +859,10 @@ index e047cc2..b98fb72 100644
 +        """An audit DEK (scope='audit') that opens; a new one when none does:
 +        nothing could be synced or written down with it any more, and what it
 +        sealed stays as it is (SPEC G4)."""
-+        rows = self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'")
-+        if not rows:
++        if self._db.fetchone("SELECT id FROM deks WHERE scope = 'audit'") is None:
              raise KeyError("Audit DEK not found")
 -        return row["id"], self.unlock_dek(row["id"])
-+        for row in rows:
++        for row in self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'"):
 +            try:
 +                return row["id"], self.unlock_dek(row["id"])
 +            except KeyDoesNotOpen:
@@ -317,7 +871,7 @@ index e047cc2..b98fb72 100644
  
      def rekey_folder(
          self, old_dek_id: str, node_id: str, removed_user_id: Optional[str] = None
-@@ -773,8 +843,9 @@ class DEKManager:
+@@ -773,8 +845,9 @@ class DEKManager:
          self._wrapping_kek_id()  # a stale process would keep only its cached DEKs
          new_kek_dek_id = new_ulid()
          # Ownership is what the current KEK opens, not the foreign list: a
@@ -329,7 +883,7 @@ index e047cc2..b98fb72 100644
          rows = self._db.fetchall("SELECT id, version, encrypted_dek FROM deks")
          for row in rows:
              dek_id = row["id"]
-@@ -783,7 +854,7 @@ class DEKManager:
+@@ -783,7 +856,7 @@ class DEKManager:
                  raw_dek = decrypt_dek_wrap(row["encrypted_dek"], self._kek,
                                             ulid_to_bytes(dek_id), row["version"] or 1)
              except (CryptoError, ValueError):
@@ -338,12 +892,489 @@ index e047cc2..b98fb72 100644
                  continue
              try:
                  new_encrypted = encrypt_dek_wrap(
+diff --git a/src/sezam/vault/key_change.py b/src/sezam/vault/key_change.py
+index 9e634c2..c193278 100644
+--- a/src/sezam/vault/key_change.py
++++ b/src/sezam/vault/key_change.py
+@@ -55,7 +55,6 @@ from .sync_common import (
+     KEY_VOUCHERS_INCOMPLETE,
+     REVOKED_ENVELOPE,
+     STALE_KEY_EPOCH,
+-    STALE_OWN_WRAPS_META,
+     TEAM_LOG_HEAD_MOVED,
+     TEAM_LOG_REQUIRED,
+     WRONG_CURRENT_PASSWORD,
+@@ -491,17 +490,16 @@ def _request_body(
+         sealed, closed = _envelopes(client, vault, new.keypair, absent)
+         objects.extend(sealed)
+         body["team_log"] = client.identity_record(new.keypair)
+-    return body, sorted({*unopened.values(), *closed})
++    return body, sorted({*filter(None, unopened.values()), *closed})
+ 
+ 
+-def _own_keys(client: "SyncClient", vault: "Vault", new: _New) -> tuple[list[dict], dict[str, str]]:
++def _own_keys(client: "SyncClient", vault: "Vault", new: _New) -> tuple[list[dict], dict[str, Optional[str]]]:
+     """Every own key the server holds, sealed again under the new KEK; the ones
+     that do not open, with the name of what they lock. A key it does not hold
+     yet goes with the next push, under the KEK the device has by then."""
+     db, kek = vault.db, vault.dek_mgr._kek
+     pushed = db.get_meta_json("pushed_dek_versions") or {}
+     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+-    own_unopened = set(db.get_meta_json(STALE_OWN_WRAPS_META) or [])
+     detached = db.get_meta_json(DETACHED_DEKS_META) or {}
+     roots = set(personal_root_ids(db, vault.dek_mgr))
+     signer = new.keypair.to_nacl_signing_key()
+@@ -513,12 +511,12 @@ def _own_keys(client: "SyncClient", vault: "Vault", new: _New) -> tuple[list[dic
+         try:
+             raw = decrypt_dek_wrap(row["encrypted_dek"], kek, ulid_to_bytes(dek_id), row["version"] or 1)
+         except (CryptoError, ValueError):
+-            if dek_id in foreign and dek_id not in own_unopened:
++            if dek_id in foreign:
+                 continue
+             try:
+                 raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)
+             except (CryptoError, ValueError, KeyUnavailable):
+-                unopened[dek_id] = _folder_name(vault, row["node_id"]) if row["node_id"] else dek_id
++                unopened[dek_id] = vault.locked_by(dek_id)
+                 continue
+         version = max(int(row["version"] or 1), int(pushed[dek_id] or 0)) + 1
+         try:
+diff --git a/src/sezam/vault/pending_states.py b/src/sezam/vault/pending_states.py
+index 2c03858..bafe701 100644
+--- a/src/sezam/vault/pending_states.py
++++ b/src/sezam/vault/pending_states.py
+@@ -551,16 +551,18 @@ def pending_states(vault: "Vault") -> list[PendingState]:
+     read = read_team(db)
+ 
+     from .sync_common import (
+-        FULL_RESYNC_HINT, NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META,
++        FULL_RESYNC_HINT, NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META,
+     )
+ 
+-    if connected and db.get_meta_json(STALE_OWN_WRAPS_META):
++    closed = {vault.locked_by(key) for key in vault.dek_mgr.unopened()} - {None} if vault.is_unlocked else ()
++    if closed:
+         states.append(PendingState(
+             "stale_own_wraps",
+-            f"{len(db.get_meta_json(STALE_OWN_WRAPS_META))} key(s) of this account do not open on this "
+-            "device; the folders they lock stay closed here, everything else works.",
+-            "Another device that opens them sends them again; 'sezam pull --full-resync' asks the "
+-            "server for its current copies.",
++            f"Does not open on this device: {', '.join(sorted(closed))}. Its key does not open with your "
++            "password; nothing was deleted and everything else works.",
++            "It opens again as soon as 'sezam pull' brings a copy of the key that opens: change the password on a "
++            "device that still opens it, or, for a team folder, ask the admin to share it with you again."
++            if connected else "Take it from a saved copy of this vault that still opens it ('sezam snapshot list').",
+             None,
+         ))
+ 
+diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
+index 247c1bc..8e8e825 100644
+--- a/src/sezam/vault/personal_root.py
++++ b/src/sezam/vault/personal_root.py
+@@ -15,6 +15,7 @@ from nacl.exceptions import CryptoError
+ from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
+ from ..models import NodeMeta, bytes_to_ulid, ulid_to_bytes
+ from . import key_store, outbox, sync_core
++from .dek import KeyDoesNotOpen
+ from .sync_common import REFUSED_DEKS_META
+ 
+ 
+@@ -66,6 +67,8 @@ def is_personal_root(db, dek_mgr, node_id: str) -> bool:
+         plain = decrypt(blob, dek, ulid_to_bytes(node_id), row["version"],
+                         expected_blob_kind=BlobKind.NODE_META)
+         personal = NodeMeta.from_json(plain).personal
++    except KeyDoesNotOpen:  # SPEC G4: what this device called it while it opened
++        personal = db.fetchone("SELECT 1 FROM deks WHERE id = ? AND scope = 'personal'", (dek_id,)) is not None
+     except (CryptoError, KeyError, ValueError, TypeError):
+         return False
+     team_keys = team_key_ids(db) | ({dek_id} if dek_mgr.opened_by_envelope(dek_id) else set())
+@@ -151,8 +154,8 @@ def fold_personal_tree_keys(db, dek_mgr, team=None) -> int:
+     for row in sorted(rows, key=lambda r: depth(r["node_id"])):  # parents first
+         try:
+             _fold_key(db, dek_mgr, row["id"], row["node_id"])
+-        except (CryptoError, KeyError):
+-            if team is None:
++        except (CryptoError, KeyError) as exc:
++            if team is None and not isinstance(exc, KeyDoesNotOpen):
+                 raise  # a rejoin goes on; the folder waits for a key that opens
+     return len(rows)
+ 
+@@ -210,7 +213,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
+ 
+ def served_root_to_adopt(db, dek_mgr, rows):
+     """The top-level node a device takes as its root among those the server
+-    serves: one its keys open, never a personal root (TL7).
++    serves: one its keys open (else the account's own), never a personal root (TL7).
+ 
+     With several admins the server holds several roots, and an admin envelope
+     opens the others' too. The account's own root is the one under its KEK; a
+@@ -219,19 +222,30 @@ def served_root_to_adopt(db, dek_mgr, rows):
+     is served too and opens for nobody else: it is never a candidate.
+ 
+     ``rows`` are local rows (``id``, ``dek_id``) of served top-level nodes.
+-    Returns the row, or None when none of them opens here. One rule for a
++    Returns the row, or None when none of them is it. One rule for a
+     pull's adoption and for a full resync (INV-2).
+     """
++    from .. import teamlog
++    from .reseal_plan import confirmed_team
++
+     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
++    closed = None
+     for row in sorted(rows, key=lambda row: (row["dek_id"] in foreign, row["id"])):
+         if is_personal_root(db, dek_mgr, row["id"]):
+             continue  # TL7: the account's personal root is never its root.
+         try:
+             dek_mgr.unlock_dek(row["dek_id"])
++        except KeyDoesNotOpen:
++            closed = closed or row
++            continue
+         except (CryptoError, KeyError, ValueError):
+             continue  # Not our tree (e.g. a member without an envelope yet).
+         return row
+-    return None
++    # SPEC G4: this account's own root, though its key does not open here yet.
++    # The root this device made for itself instead went up beside it, and once
++    # the key opened, everything below the account's root stayed out of sight.
++    team = confirmed_team(db) if closed else None
++    return closed if team is None or teamlog.is_admin(team, db.get_meta("user_id")) else None
+ 
+ 
+ def take_root_made_meanwhile(client) -> None:
+diff --git a/src/sezam/vault/sync_apply.py b/src/sezam/vault/sync_apply.py
+index 251f0cd..f38a45a 100644
+--- a/src/sezam/vault/sync_apply.py
++++ b/src/sezam/vault/sync_apply.py
+@@ -21,7 +21,6 @@ from .schema import row_payload_hash
+ 
+ from .sync_common import (
+     DETACHED_DEKS_META,
+-    STALE_OWN_WRAPS_META,
+     logger,
+ )
+ from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
+@@ -437,6 +436,8 @@ class ApplyMixin:
+         existing = self._db.fetchone(
+             "SELECT version, encrypted_dek FROM deks WHERE id = ?", (obj_id,)
+         )
++        opens = self._dek_mgr is not None and self._dek_mgr.can_unwrap(obj_id, payload, version)
++        mine = self._signer_id(obj) == self._user_id
+         # A rotation that lost the race (another device pushed its own from
+         # the same epoch first) left this DEK unpushed at the version the
+         # winner's wrap holds on the server. Once the device adopted the
+@@ -446,8 +447,7 @@ class ApplyMixin:
+         # may be the last one that does (SPEC section 2, "takes the keys along").
+         superseded_local_wrap = (
+             existing is not None
+-            and self._dek_mgr is not None
+-            and self._dek_mgr.can_unwrap(obj_id, payload, version)
++            and opens
+             and (
+                 (existing["version"] == version
+                  and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version)
+@@ -466,10 +466,23 @@ class ApplyMixin:
+             return
+ 
+         foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
++        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
++        pushed_dek_versions[obj_id] = version
++        self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
++        if existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (
++                obj_id not in foreign_dek_ids):
++            # SPEC G4: a copy no key of this account opens replaces no row of
++            # its own key (version 0: a full resync takes the server's). Does
++            # the key open here, it goes back sealed again; else the row stays
++            # until a copy that opens comes.
++            self._dek_mgr.reseal_own(obj_id, version)
++            return
+         # owner_id is unsigned server metadata; a server could use it to hide
+-        # our own DEKs. Ours is exactly what our KEK can unwrap.
++        # our own DEKs. Ours is what our KEK can unwrap, or what this account
++        # signed (checked): a copy of it no KEK opens stays this account's
++        # own key, named and asked for again (DEKManager.unopened).
+         if self._dek_mgr is not None:
+-            foreign = not self._dek_mgr.can_unwrap(obj_id, payload, version)
++            foreign = not opens and not mine
+         else:
+             signer = obj.get("signature_user_id") or obj.get("owner_id")
+             foreign = bool(signer) and signer != self._user_id
+@@ -478,22 +491,6 @@ class ApplyMixin:
+         else:
+             foreign_dek_ids.discard(obj_id)
+         self._db.set_meta_json("foreign_dek_ids", sorted(foreign_dek_ids))
+-        # Stateful test (review 7c10379 R7-G): signed by this account (the
+-        # signature was checked) at the key epoch this device holds, yet its
+-        # KEK does not open it - the copy from before a password change that a
+-        # server kept and sent into a full resync. The current copy sits at a
+-        # commit_seq the checkpoint has passed, so no delta pull brings it and
+-        # the folder stayed unreadable here for good.
+-        stale_own = set(self._db.get_meta_json(STALE_OWN_WRAPS_META) or [])
+-        if foreign and self._dek_mgr is not None and self._signer_id(obj) == self._user_id:
+-            stale_own.add(obj_id)
+-        else:
+-            stale_own.discard(obj_id)
+-        if stale_own:
+-            self._db.set_meta_json(STALE_OWN_WRAPS_META, sorted(stale_own))
+-        else:
+-            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (STALE_OWN_WRAPS_META,))
+-
+         # The scope label is unsigned. A DEK's role never changes after it is
+         # made, and this device derives the changes it knows of from its own
+         # facts (tier 2 from a second key under a folder, see
+@@ -506,11 +503,14 @@ class ApplyMixin:
+         # folder can open (run 149). root / audit / personal need a key that
+         # names no folder and that this user's KEK opens.
+         scope = obj.get("scope")
+-        if node_id is not None or foreign or scope not in ("root", "audit", "personal"):
++        if node_id is not None or not opens or scope not in ("root", "audit", "personal"):
+             scope = None
+         if existing:
+             if self._dek_mgr is not None:
+                 key_store.keep_opened(self._dek_mgr, obj_id)  # R1: before its wrap is replaced
++            if node_id is None and superseded_local_wrap and self._db.fetchone(
++                    "SELECT 1 FROM deks WHERE id = ? AND scope = 'folder'", (obj_id,)):
++                self._new_unbound_dek_ids.add(obj_id)  # it came in a copy that did not open: what it is, now
+             self._db.execute(
+                 "UPDATE deks SET node_id = ?, encrypted_dek = ?, version = ? WHERE id = ?",
+                 (node_id, payload, version, obj_id),
+@@ -524,9 +524,6 @@ class ApplyMixin:
+             if node_id is None:
+                 self._new_unbound_dek_ids.add(obj_id)
+ 
+-        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
+-        pushed_dek_versions[obj_id] = version
+-        self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
+         # Node binding is resolved after the whole batch is applied, see
+         # _bind_pulled_deks: a second DEK under a folder is tier-2 unless an
+         # archive marks it as the folder's re-key replacement.
+diff --git a/src/sezam/vault/sync_collect.py b/src/sezam/vault/sync_collect.py
+index d70445a..a5c192f 100644
+--- a/src/sezam/vault/sync_collect.py
++++ b/src/sezam/vault/sync_collect.py
+@@ -125,6 +125,8 @@ class CollectMixin:
+                 continue
+             if row["node_dirty"] != 1 and pushed_dek_versions.get(obj_id) == row["version"]:
+                 continue
++            if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, row["encrypted_dek"], row["version"]):
++                continue  # SPEC G4: a copy that opens nothing goes nowhere
+             cached = self._push_cache.get(obj_id)
+             if cached is not None and cached["version"] == row["version"]:
+                 objects.append(cached)
+diff --git a/src/sezam/vault/sync_common.py b/src/sezam/vault/sync_common.py
+index 5d3e251..e457f7d 100644
+--- a/src/sezam/vault/sync_common.py
++++ b/src/sezam/vault/sync_common.py
+@@ -38,9 +38,6 @@ COMMIT_ANCHOR_META = "commit_anchor"
+ # Base of a change built on no server copy (stateful test SM42): version 0
+ # names no server copy, so the server takes it only as a new object.
+ NO_SERVER_COPY_HASH = "0" * 64
+-# DEKs this account signed that arrived wrapped under a KEK it no longer has
+-# (an older copy the server kept); a delta pull never sends the current one.
+-STALE_OWN_WRAPS_META = "stale_own_dek_wraps"
+ # RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
+ # manual, nothing is merged back automatically.
+ FULL_RESYNC_HINT = (
+diff --git a/src/sezam/vault/sync_pull.py b/src/sezam/vault/sync_pull.py
+index 1ccc6f1..bc3c859 100644
+--- a/src/sezam/vault/sync_pull.py
++++ b/src/sezam/vault/sync_pull.py
+@@ -31,7 +31,6 @@ from .sync_common import (
+     logger,
+     SERVER_ROLLBACK_META,
+     RESEND_LOST_META,
+-    STALE_OWN_WRAPS_META,
+     SyncRollbackWarning,
+     TofuKeyChangeError,
+     withdraw_from_removed_members,
+@@ -223,9 +222,10 @@ class PullMixin:
+         # this delta does not bring: the list from 0 instead (sync_reask).
+         asked_for = sync_reask.ask_from_zero(
+             self._db, {o.get("id") for o in resp["objects"]}, _seq(resp.get("gc_floor_seq")) or 0) if since else None
+-        if since and asked_for is None and not self._own_wraps_asked and self._stale_own_wraps():
+-            # SPEC G4: an own key the server sent in a copy this password does
+-            # not open (from before a change). The current copy lies below the
++        if since and asked_for is None and not self._own_wraps_asked and self._dek_mgr is not None and (
++                self._dek_mgr.unopened()):
++            # SPEC G4: an own key nothing here opens (its row damaged, or a
++            # copy from before a change). The server's copy lies below the
+             # checkpoint, no delta brings it. Asked once; what still does not
+             # open is named (pending_states, a key change) and stops nothing.
+             self._own_wraps_asked = True
+@@ -580,22 +580,6 @@ class PullMixin:
+                 logger.warning("Checking folders applied before H4 failed (next pull retries): %s", exc)
+         return result
+ 
+-    def _stale_own_wraps(self) -> list[str]:
+-        """Own DEKs still held only in a copy this device's KEK does not open."""
+-        if self._dek_mgr is None or self._db.get_meta(STALE_OWN_WRAPS_META) is None:
+-            return []
+-        marked = self._db.get_meta_json(STALE_OWN_WRAPS_META) or []
+-        stale = []
+-        for dek_id in marked:
+-            row = self._db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,))
+-            if row is not None and not self._dek_mgr.can_unwrap(
+-                dek_id, bytes(row["encrypted_dek"]), row["version"]
+-            ):
+-                stale.append(dek_id)
+-        if stale != marked:
+-            self._db.set_meta_json(STALE_OWN_WRAPS_META, stale)
+-        return stale
+-
+     def get_pull_conflicts(self) -> list[dict]:
+         """Return all unresolved pull conflicts, including persisted shadows."""
+         rows = self._db.fetchall(
+@@ -861,7 +845,7 @@ class PullMixin:
+                 continue
+             if not dek_row["node_id"]:
+                 named = team is not None and dek_id in team.dek_index
+-                if dek_id not in foreign and (
++                if dek_id not in foreign and not self._dek_mgr.does_not_open(dek_id) and (
+                     dek_id in self._new_unbound_dek_ids or named and dek_row["scope"] == "audit"
+                 ):
+                     self._derive_unbound_scope(dek_id, named)
+diff --git a/src/sezam/vault/sync_resync.py b/src/sezam/vault/sync_resync.py
+index 4fe4187..e9a72b7 100644
+--- a/src/sezam/vault/sync_resync.py
++++ b/src/sezam/vault/sync_resync.py
+@@ -265,10 +265,10 @@ class ResyncMixin:
+         }
+ 
+     def _own_deks_still_in_use(
+-        self, own_wraps: dict[str, tuple[bytes, int]], kept_dek_ids: list[str]
++        self, own_deks: list[str], kept_dek_ids: list[str]
+     ) -> list[str]:
+         """Own DEKs the snapshot left out while what it kept is sealed with them."""
+-        missing = [dek_id for dek_id in own_wraps if dek_id not in set(kept_dek_ids)]
++        missing = [dek_id for dek_id in own_deks if dek_id not in set(kept_dek_ids)]
+         in_use = []
+         for dek_id in missing:
+             if self._db.fetchone(
+@@ -506,6 +506,7 @@ class ResyncMixin:
+             for obj in objects
+             if obj["object_type"] == "dek" and not obj.get("is_deleted")
+         }
++        signed_here = {obj["id"] for obj in objects if self._signer_id(obj) == self._user_id}
+         pushed = self._db.get_meta_json("pushed_dek_versions") or {}
+         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
+         # I15: a replaced key this account made as the admin for a while, which
+@@ -550,6 +551,8 @@ class ResyncMixin:
+                     "open with this account's key; the local wrap stays",
+                     dek_id, server_versions[dek_id],
+                 )
++                if dek_id in signed_here:  # SPEC G4: and goes back above it, for every other device
++                    self._dek_mgr.reseal_own(dek_id, server_versions[dek_id])
+         self._db.set_meta_json("pushed_dek_versions", pushed)
+         self._db.set_meta_json("foreign_dek_ids", sorted(foreign))
+ 
+@@ -717,6 +720,8 @@ class ResyncMixin:
+         # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
+         # account's KEK opens is never swapped for a server copy it does not.
+         own_wraps = self._own_dek_wraps()
++        # SPEC G4: the row of an own key that opens nowhere here stays, unless the server's copy opens.
++        dead = sorted(self._dek_mgr.unopened()) if self._dek_mgr is not None else []
+         audit_versions = {
+             row["id"]: row["version"] or 1
+             for row in self._db.fetchall("SELECT id, version FROM deks WHERE scope = 'audit'")
+@@ -802,7 +807,7 @@ class ResyncMixin:
+                 pushed.pop(own_root["dek_id"], None)
+                 self._db.set_meta_json("pushed_dek_versions", pushed)
+             held_ids = sorted(retired_held)
+-            as_they_are = held_ids + (
++            as_they_are = held_ids + dead + (
+                 [i for i in (own_root["id"], own_root["dek_id"]) if i] if own_root else [])
+             not_held = f" WHERE id NOT IN ({','.join('?' for _ in as_they_are)})" if as_they_are else ""
+             for table in ("nodes", "entries", "deks"):
+@@ -926,7 +931,7 @@ class ResyncMixin:
+             sync_reask.forget(self._db)
+             self._detach_orphan_deks()
+             kept_dek_ids = list(ids_by_type["dek"]) + ([own_root["dek_id"]] if own_root and own_root["dek_id"] else [])
+-            kept_dek_ids += self._own_deks_still_in_use(own_wraps, kept_dek_ids)
++            kept_dek_ids += self._own_deks_still_in_use([*own_wraps, *dead], kept_dek_ids)
+             kept_dek_ids += [dek_id for dek_id in [*log_named, *earlier_keys] if dek_id not in kept_dek_ids]
+             local_audit_ids = [
+                 row["id"] for row in self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'")
+diff --git a/src/sezam/vault/sync_state.py b/src/sezam/vault/sync_state.py
+index 44038ea..4144276 100644
+--- a/src/sezam/vault/sync_state.py
++++ b/src/sezam/vault/sync_state.py
+@@ -84,9 +84,12 @@ class SyncStateMixin:
+                 (row["version"], row["payload_hash"], row["digest"])
+             )
+         bases = self._all_bases() if unsent else {}
++        dead = self._dek_mgr.unopened() if self._dek_mgr is not None else ()
+         out = set()
+         local = set()
+         for obj_id, version, payload, *_signed in self._local_objects():
++            if obj_id in dead:
++                continue  # SPEC G4: its row stayed as it was; what the server has is the copy that verified
+             local.add(obj_id)
+             if obj_id not in signed:
+                 continue
+@@ -100,7 +103,7 @@ class SyncStateMixin:
+                 (obj_id, version, digest) for held_version, held_hash, digest in signed[obj_id]
+                 if held_version == version and held_hash == payload_hash
+             )
+-        # A copy with no row left here is held as the message it verified or
++        # A copy with no such row here is held as the message it verified or
+         # the server took: an envelope withdrawn here (that digest names the
+         # deleted flag, no live version matches it; it keeps the live version
+         # it withdrew, _hold_signed), or one the cache lost. Review 10
+diff --git a/tests/test_crypto.py b/tests/test_crypto.py
+index 5923089..4b8c4ea 100644
+--- a/tests/test_crypto.py
++++ b/tests/test_crypto.py
+@@ -1408,6 +1408,9 @@ class TestRollbackCheckpointFailClosed:
+         def _wrapping_kek_id(self):
+             return self.dek_id  # the fake KEK is always the vault's current one
+ 
++        def unopened(self):
++            return set()
++
+     def _client(self):
+         from sezam.vault.sync_client import SyncClient
+ 
+@@ -1583,6 +1586,9 @@ class TestDesktopPullConflicts:
+         def _wrapping_kek_id(self):
+             return self.dek_id  # the fake KEK is always the vault's current one
+ 
++        def unopened(self):
++            return set()
++
+     def test_pull_preserves_dirty_objects_and_stores_server_shadows(self, tmp_path):
+         import base64
+ 
+@@ -1817,6 +1823,9 @@ class TestExplicitFullResync:
+         def _wrapping_kek_id(self):
+             return self.dek_id  # the fake KEK is always the vault's current one
+ 
++        def unopened(self):
++            return set()
++
+         def can_unwrap(self, dek_id, wrapped, version):
+             return False  # the fake wraps open with no KEK
+ 
+@@ -3616,7 +3625,12 @@ class TestDesktopForeignPersonalDeks:
+                 "VALUES (?, NULL, 'folder', ?, 1)",
+                 (broken_owned_id, b"corrupt owned wrap"),
+             )
+-            with pytest.raises((CryptoError, ValueError)):
+-                manager.unlock_all_deks()
++            # SPEC G4 (step 3.1b): it is named, keeps nothing shut and goes nowhere.
++            manager.unlock_all_deks()
++            assert manager.unopened() == {broken_owned_id}
++            with pytest.raises(CryptoError, match="does not open"):
++                manager.unlock_dek(broken_owned_id)
++            client.set_dek_manager(manager)
++            assert broken_owned_id not in {obj["id"] for obj in client._collect_dirty_objects()}
+         finally:
+             db.close()
 diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
 new file mode 100644
-index 0000000..a840a2e
+index 0000000..53ff548
 --- /dev/null
 +++ b/tests/test_dead_own_key_shuts_nothing.py
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,490 @@
 +"""One own key that opens nowhere on this device keeps nothing else shut.
 +
 +SPEC G4: such a key is named and stops nothing. The right password is the one
@@ -375,6 +1406,7 @@ index 0000000..a840a2e
 +from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
 +
 +SECRETS = {"gone": "treasure", "shelf": "r4ck", "db01": "s3cret", "bank": "pin", "only-me": "deep", "top": "floor"}
++LATER = {"meanwhile": "kept"}
 +# Which key does not open, and what goes with it: what lies under it.
 +LOCKED = {
 +    "folder": {"gone"},
@@ -456,7 +1488,7 @@ index 0000000..a840a2e
 +    def walk(folder):
 +        for entry in vault.list_entries(folder):
 +            seen.append(entry["name"])
-+            assert vault.get_field_value(entry["id"], "password") == SECRETS[entry["name"]]
++            assert vault.get_field_value(entry["id"], "password") == {**SECRETS, **LATER}[entry["name"]]
 +            found.add(entry["name"])
 +        for child in vault.list_nodes(folder):
 +            walk(child["id"])
@@ -621,7 +1653,7 @@ index 0000000..a840a2e
 +    assert {n["name"] for n in listed["nodes"]} == ({"Old lab", "Servers", "Mine"} if which == "folder" else set())
 +    assert broker.vault_list("Old lab")["entries"] == []
 +    assert broker.vault_search("db01")["results"] == (
-+        [{"name": "db01", "path": "Servers/db01"}] if which == "folder" else [])
++        [{"name": "db01", "path": "Servers"}] if which == "folder" else [])
 +    assert len(entry_paths(vault)) == len(SECRETS) - 1
 +    vault.lock()
 +
@@ -687,6 +1719,17 @@ index 0000000..a840a2e
 +    return laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
 +
 +
++def _send_dead(db, vault, url: str, key: str) -> None:
++    """A program of this account's sends a copy of ``key`` that no password opens."""
++    row = next(o for o in db._storage["vault_objects"] if o["id"] == key)
++    client = _client(vault, url)
++    sent = client._make_sync_object(
++        id=key, object_type="dek", parent_ref=row["parent_ref"], version=row["version"] + 1,
++        payload=_dead_wrap(b"", key, row["version"] + 1, "another password"))
++    answer = client._request("POST", "/api/sync", {"objects": [sent]}, auth=True)
++    assert not answer.get("conflicts"), answer
++
++
 +@pytest.mark.parametrize("way", WAYS)
 +def test_the_next_sync_takes_the_servers_copy(pair, way):  # noqa: F811
 +    url, _db, laptop, _desktop = pair
@@ -738,19 +1781,45 @@ index 0000000..a840a2e
 +    assert _new_device_reads(url, tmp_path / "after", "admin", NEW, "gone") == "treasure"
 +
 +
++@pytest.mark.parametrize("change", [None, "password and own keys"])
++@pytest.mark.parametrize("which", LOCKED)
++def test_a_new_device_gets_a_dead_key_and_then_one_that_opens(server, tmp_path, which, change):  # noqa: F811
++    """The account's root whose key does not open yet is the root of a new
++    device all the same: a second root sent beside it hid every folder for good."""
++    url, db = server
++    old = _filled(tmp_path / "old")
++    cli._server_connect_flow(url, old, PASSWORD)
++    _syncs(old, url)
++    key = _key(old, which)
++    _send_dead(db, old, url, key)
++    new = _vault(tmp_path / "new", "admin")
++    cli._server_connect_flow(url, new, PASSWORD)
++    _syncs(new, url)
++    assert new.dek_mgr.unopened() == {key}
++
++    new.create_entry(next(n["id"] for n in new.list_nodes() if not new.does_not_open(n["id"])), "meanwhile", _field("kept"))
++    _syncs(new, url)
++    if change:
++        assert len(_change(new, url, change).unopened) == 1  # named; the rest has the new keys
++        _syncs(new, url)
++        _learns(old, url, NEW)
++    _syncs(old, url)
++    _syncs(new, url)
++
++    for device in (old, new):
++        assert device.dek_mgr.unopened() == set()
++        assert _all_read(device) == {*SECRETS, *LATER}
++    assert new.get_tree() == old.get_tree()
++    assert new.db.get_meta("root_node_id") == old.db.get_meta("root_node_id")
++
++
 +def test_a_copy_that_does_not_open_replaces_no_key_that_does(pair, tmp_path):  # noqa: F811
 +    """The server serves a newer own copy no password opens: the device that
 +    still has the key keeps it, and sends it again, so that every other opens it."""
 +    url, db, laptop, desktop = pair
 +    key = _lab(laptop, url)
 +    _syncs(desktop, url)
-+    row = next(o for o in db._storage["vault_objects"] if o["id"] == key)
-+    dead = _dead_wrap(b"", key, row["version"] + 1, "another password")
-+    client = _client(laptop, url)
-+    sent = client._make_sync_object(
-+        id=key, object_type="dek", payload=dead, parent_ref=row["parent_ref"], version=row["version"] + 1)
-+    answer = client._request("POST", "/api/sync", {"objects": [sent]}, auth=True)
-+    assert not answer.get("conflicts"), answer
++    _send_dead(db, laptop, url, key)
 +    held = _row(desktop, key)
 +    _never_kept(desktop, key)
 +    desktop.lock()
@@ -766,8 +1835,8 @@ index 0000000..a840a2e
 +
 +
 +def test_the_admin_brings_the_key_of_a_team_folder(server, tmp_path):  # noqa: F811
-+    """A member made the key while he was the admin: his own row, dead now.
-+    The admin shares the folder with him and it opens."""
++    """No key of the folder opens at her device any more, neither the one she
++    made nor the next one; the admin shares the folder with her and it opens."""
 +    from sezam.vault.team_migration import hand_over_admin
 +
 +    url, _db = server
@@ -776,6 +1845,7 @@ index 0000000..a840a2e
 +    alice.create_entry(ops, "vpn", _field("ops-pw"))
 +    cli._server_connect_flow(url, alice, PASSWORD)
 +    bob_id, bob = _logged_member(url, tmp_path, alice, "bob", keep=True)
++    grant_member(alice, _client(alice, url), bob_id, ops, "write", confirm_fingerprint=lambda _fp: True)
 +    hand_over_admin(alice, _client(alice, url), bob_id, lambda _fp: True)
 +    _in_step(bob, url)
 +    push_with_queued_revocations(bob, _client(bob, url))
@@ -785,11 +1855,576 @@ index 0000000..a840a2e
 +    alice.db.execute("DELETE FROM access_envelopes")
 +    _kill(alice, *keys)
 +    alice.unlock(PASSWORD)
++    assert _reads(alice, "vpn") is None
 +
 +    grant_member(bob, _client(bob, url), alice.db.get_meta("user_id"), ops, "read",
 +                 confirm_fingerprint=lambda _fp: True)
 +    _in_step(bob, url)
 +    _in_step(alice, url)
 +    assert _reads(alice, "vpn") == "ops-pw"
++    assert not any(s.key == "stale_own_wraps" for s in pending_states(alice))  # hers locks nothing any more
 +    for vault in (alice, bob):
 +        vault.lock()
+diff --git a/tests/test_dek_push_retry.py b/tests/test_dek_push_retry.py
+index b0f0bc5..3ca3e23 100644
+--- a/tests/test_dek_push_retry.py
++++ b/tests/test_dek_push_retry.py
+@@ -105,5 +105,6 @@ def test_a_new_version_of_a_pushed_dek_is_pushed_again(vault, client):
+     client._request = _server()
+     client.push()
+     root = next(d for d, s in _scopes(vault).items() if s == "root")
+-    vault.db.execute("UPDATE deks SET version = version + 1 WHERE id = ?", (root,))
++    held = vault.db.fetchone("SELECT version FROM deks WHERE id = ?", (root,))["version"]
++    vault.dek_mgr.reseal_own(root, held)  # one version up, as a change of the password seals it
+     assert _dek_ids(client) == {root}
+diff --git a/tests/test_key_change_cut_everywhere.py b/tests/test_key_change_cut_everywhere.py
+index d977c28..fe9f1c7 100644
+--- a/tests/test_key_change_cut_everywhere.py
++++ b/tests/test_key_change_cut_everywhere.py
+@@ -27,7 +27,6 @@ from sezam.vault import oplock
+ from sezam.vault.crud import Vault
+ from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
+ from tests.key_changes import server_has_the_keys_of
+ from tests.node_support import node_cmd
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+@@ -619,7 +618,7 @@ def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path
+     _syncs(laptop, url)
+     key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (lost,))["dek_id"]
+     _wrap_instead(db, laptop, url, key, b"\1" * 72)
+-    for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):  # as the pull of such a wrap leaves it
++    for meta in ("foreign_dek_ids", "stale_own_dek_wraps"):  # as the pull of such a wrap left it before 3.1b
+         laptop.db.set_meta_json(meta, [key])
+     laptop.lock()
+     laptop.unlock(PASSWORD)
+diff --git a/tests/test_key_change_keeps_the_last_copy.py b/tests/test_key_change_keeps_the_last_copy.py
+index 7c0a940..e4e16f2 100644
+--- a/tests/test_key_change_keeps_the_last_copy.py
++++ b/tests/test_key_change_keeps_the_last_copy.py
+@@ -19,7 +19,6 @@ from sezam.models import new_ulid, ulid_to_bytes
+ from sezam.vault import oplock
+ from sezam.vault.revocation import grant_member, push_with_queued_revocations
+ from sezam.vault.sync_client import SyncClient
+-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
+ from tests.test_integration_client_server import (  # noqa: F401
+     PASSWORD, _client, _logged_member, _vault, server,
+ )
+@@ -52,9 +51,8 @@ def _new_device_reads(url, path, name, password, title) -> str | None:
+     ("stale", False), ("stale", True), ("damaged", False), ("damaged", True), ("no key at all", True),
+     ("ahead", True)])
+ def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, flagged, kind):  # noqa: F811
+-    """``flagged``: a pull marked the row here as one that does not open;
+-    ``no key at all``: the key this device kept (key_store.py) is not used
+-    then, so only the server's copy opens; ``ahead``: the row that does not
++    """``flagged``: a pull of an earlier Sezam marked the row here as one that
++    does not open; ``no key at all``: the row is no wrapped key; ``ahead``: the row that does not
+     open has a later version than the server's."""
+     url, _db, laptop, _desktop = pair
+     folder = laptop.create_node("Old lab")
+@@ -69,7 +67,7 @@ def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad,
+     with oplock.exclusive(laptop.db.path):
+         laptop.db.execute("UPDATE deks SET encrypted_dek = ?, version = ? WHERE id = ?", (wrap, version, row["id"]))
+         if flagged:
+-            for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++            for meta in ("foreign_dek_ids", "stale_own_dek_wraps"):
+                 laptop.db.set_meta_json(meta, [row["id"]])
+     laptop.lock()
+     laptop.unlock(PASSWORD)
+diff --git a/tests/test_lost_rotation_sent_again_sm23b.py b/tests/test_lost_rotation_sent_again_sm23b.py
+index ef6e026..3e6dd46 100644
+--- a/tests/test_lost_rotation_sent_again_sm23b.py
++++ b/tests/test_lost_rotation_sent_again_sm23b.py
+@@ -19,7 +19,6 @@ import pytest
+ 
+ from sezam import cli
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_review9_team_log_restore import _pull_confirming
+@@ -74,6 +73,6 @@ def test_a_lost_rotation_goes_out_again_under_the_kek_the_other_device_holds(
+     assert any(o["id"] == folder for o in db._storage["vault_objects"])
+     laptop_client = _client(laptop, url)
+     _pull_confirming(laptop_client)
+-    assert not laptop.db.get_meta_json(STALE_OWN_WRAPS_META)
++    assert not laptop.dek_mgr.unopened()
+     assert "Written on the desktop" in {n["name"] for n in laptop.list_nodes()}
+     desktop.lock()
+diff --git a/tests/test_page_dead_own_key.py b/tests/test_page_dead_own_key.py
+new file mode 100644
+index 0000000..7f02019
+--- /dev/null
++++ b/tests/test_page_dead_own_key.py
+@@ -0,0 +1,118 @@
++"""SPEC G4 on the web page: an own key the server holds in a copy no password
++of this account opens. The folder is named with a sentence a person
++understands, everything else is read and typed (below a root whose own key is
++the dead one too), nothing is written in the closed folder, and it opens as
++soon as another device of the account sends a copy that opens.
++"""
++
++from __future__ import annotations
++
++import pytest
++
++from sezam import cli
++from tests import web_tab
++from tests.test_dead_own_key_shuts_nothing import LOCKED, SECRETS, _all_read, _field, _filled, _folder, _key, _send_dead
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import NEW, _learns, _syncs
++
++# The rows of the tree as they are drawn, in order.
++SHOWN = """
++  async shown() {
++    const from = created.length;
++    page('renderTree')(page('state').tree);
++    stepData = created.slice(from).map(e => e.innerHTML || e.textContent || '').filter(Boolean);
++    return null;
++  },
++  // Selected in the tree: is the button that opens its window there?
++  async edit_offered(step) {
++    page('renderEntry')(page('state').entries[step.id]);
++    stepData = { edit: !document.getElementById('edit-entry-btn').classList.contains('hidden') };
++    return null;
++  },
++"""
++
++
++@pytest.fixture
++def account(server, tmp_path, monkeypatch):  # noqa: F811
++    monkeypatch.setattr(web_tab, "TAB", web_tab.TAB.replace("const tabActions = {", "const tabActions = {" + SHOWN, 1))
++    url, db = server
++    laptop = _filled(tmp_path / "laptop")
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    _syncs(laptop, url)
++    tabs = []
++
++    def dead(which: str, password: str = PASSWORD):
++        _send_dead(db, laptop, url, _key(laptop, which))
++        tabs.append(web_tab.WebTab(url, tmp_path / f"tab{len(tabs)}.log"))
++        assert tabs[-1].do("login", username="admin", password=password)["error"] is None
++        return tabs[-1]
++
++    yield url, db, laptop, dead
++    for tab in tabs:
++        tab.kill()
++
++
++def _read(tab) -> dict:
++    return {e["name"]: e["fields"][0]["value"] for e in tab.do("refresh")["view"]["entries"] if e.get("fields")}
++
++
++def _shown(tab) -> list[str]:
++    return tab.do("shown")["data"]
++
++
++@pytest.mark.parametrize("which", [w for w in LOCKED if w != "audit"])
++def test_everything_else_is_read_and_typed_and_the_folder_opens_again(account, which):
++    url, db, laptop, dead = account
++    old_lab, servers, mine = (_folder(laptop, name) for name in ("Old lab", "Servers", "Mine"))
++    closed = {"folder": old_lab, "root": laptop.db.get_meta("root_node_id"), "personal": mine}.get(which)
++    tab = dead(which)
++
++    assert _read(tab) == {t: v for t, v in SECRETS.items() if t not in LOCKED[which]}
++    rows = _shown(tab)
++    named = [row for row in rows if "tree.does_not_open" in row]
++    assert len(named) == len([row for row in rows if row == "tree.why_closed"]) == (1 if closed else 0), rows
++    assert not any("tree.other_personal" in row for row in rows), rows  # it is nobody else's
++
++    # Typed: in a folder whose own key opens. Not in the closed one: under
++    # another key the folder's own devices would not look for it there.
++    open_folder = old_lab if which != "folder" else servers
++    assert tab.do("save_object", mode="entry", name="meanwhile", parent=open_folder, fields=_field("kept"))["error"] is None
++    if closed:
++        before = len(db._storage["vault_objects"])
++        refused = tab.do("save_object", mode="entry", name="in the dark", parent=closed, fields=_field("x"))
++        assert "tree.why_closed" in str(refused["error"]), refused
++        assert len(db._storage["vault_objects"]) == before
++
++    # The laptop still has the key: its next sync sends a copy that opens.
++    _syncs(laptop, url)
++    assert _read(tab) == {**SECRETS, "meanwhile": "kept"}
++    assert not any("does_not_open" in row or "why_closed" in row for row in _shown(tab))
++    _client(laptop, url).pull()
++    assert _all_read(laptop) == {*SECRETS, "meanwhile"}
++
++
++def test_an_item_that_does_not_open_is_not_typed_over(account):
++    """The admin's page offered an empty form for it; saved, the item was gone."""
++    _url, _db, laptop, dead = account
++    item = next(e["id"] for e in laptop.list_entries(_folder(laptop, "Servers")) if e["name"] == "only-me")
++    tab = dead("tier2")
++    before = tab.do("view")["view"]["entries"]
++    assert not next(e for e in before if e["id"] == item).get("fields")
++    assert tab.do("edit_offered", id=item)["data"] == {"edit": False}
++
++
++def test_a_key_the_page_still_has_goes_with_the_new_password(account):
++    """The dead copy came while the page was open: it kept the key, and the
++    change of the password on it sends the key sealed under the new one."""
++    url, db, laptop, dead = account
++    tab = dead("tier2")  # a tab of its own, only to have one open
++    _syncs(laptop, url)
++    assert _read(tab) == SECRETS
++    key = _key(laptop, "folder")
++    _send_dead(db, laptop, url, key)
++    assert _read(tab) == SECRETS
++
++    changed = tab.do("change_password", password=PASSWORD, new_password=NEW)
++    assert changed["error"] is None and not any("unopened" in a for a in changed["alerts"]), changed
++    _learns(laptop, url, NEW)
++    assert _all_read(laptop) == set(SECRETS)
+diff --git a/tests/test_phone_dead_own_key.py b/tests/test_phone_dead_own_key.py
+new file mode 100644
+index 0000000..b721959
+--- /dev/null
++++ b/tests/test_phone_dead_own_key.py
+@@ -0,0 +1,103 @@
++"""SPEC G4 on the phone (the unmodified app services, tests/phone_device.py):
++an own key that opens nowhere on it. The folder is named "does not open",
++everything else is read and typed (below a root whose own key is the dead one
++too), nothing is written into the closed folder, and it opens as soon as a
++pull brings a copy of the key that opens.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import os
++import sqlite3
++
++import pytest
++
++from sezam import cli
++from tests.phone_device import PhoneDevice, flutter
++from tests.test_dead_own_key_shuts_nothing import LOCKED, SECRETS, _all_read, _filled, _folder, _key, _send_dead
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import _syncs
++
++pytestmark = pytest.mark.skipif(
++    flutter() is None and os.environ.get("SEZAM_REQUIRE_FLUTTER") != "1", reason="flutter is not installed")
++
++
++@pytest.fixture
++def account(server, tmp_path):  # noqa: F811
++    url, db = server
++    laptop = _filled(tmp_path / "laptop")
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    _syncs(laptop, url)
++    phones = []
++
++    def phone():
++        phones.append(PhoneDevice(url, tmp_path / "phone"))
++        assert phones[-1].do("connect", username="admin", password=PASSWORD)["error"] is None
++        return phones[-1], phones[-1].do("sync")["view"]
++
++    yield url, db, laptop, phone
++    for device in phones:
++        device.close()
++
++
++def _read(view) -> dict:
++    return {e["name"]: e["value"] for e in view["entries"]}
++
++
++@pytest.mark.parametrize("which", [w for w in LOCKED if w != "audit"])
++def test_everything_else_is_read_and_typed_and_the_folder_opens_again(account, which):
++    url, db, laptop, connect = account
++    old_lab, servers, mine = (_folder(laptop, name) for name in ("Old lab", "Servers", "Mine"))
++    closed = {"folder": old_lab, "root": "ROOT", "personal": mine}.get(which)
++    _send_dead(db, laptop, url, _key(laptop, which))
++    phone, view = connect()
++
++    assert _read(view) == {t: v for t, v in SECRETS.items() if t not in LOCKED[which]}
++    assert view["closed"] == ([closed] if closed else [])
++    assert set(view["top"]) == {old_lab, servers, mine}  # in the folder bar, all of them
++
++    open_folder = old_lab if which != "folder" else servers
++    assert phone.do("create_entry", parent=open_folder, name="meanwhile", value="kept")["error"] is None
++    if closed:
++        refused = phone.do("create_entry", parent=closed, name="in the dark", value="x")
++        assert "does not open on this phone" in refused["error"] and len(refused["view"]["dirty"]) == 1, refused
++        refused = phone.do("delete_folder", id=laptop.db.get_meta("root_node_id") if which == "root" else closed)
++        assert "does not open on this phone" in refused["error"] and len(refused["view"]["dirty"]) == 1, refused
++    sent = phone.do("sync")
++    assert sent["error"] is None and sent["view"]["dirty"] == []
++
++    # The laptop still has the key: its next sync sends a copy that opens.
++    _syncs(laptop, url)
++    view = phone.do("sync")["view"]
++    assert _read(view) == {**SECRETS, "meanwhile": "kept"} and view["closed"] == []
++    assert {n["name"] for n in view["nodes"]} == {"Old lab", "Servers", "Mine", "Rack"}
++    _client(laptop, url).pull()
++    assert _all_read(laptop) == {*SECRETS, "meanwhile"}
++
++
++@pytest.mark.parametrize("which", ["folder", "root"])
++def test_a_key_damaged_on_the_phone_comes_from_the_server(account, tmp_path, which):
++    """No delta brings it: the server's copy lies below the checkpoint."""
++    _url, _db, laptop, connect = account
++    key = _key(laptop, which)
++    phone, view = connect()
++    assert _read(view) == SECRETS
++    phone.do("lock")
++    [path] = (tmp_path / "phone").rglob("sezam_vault.db")
++    with contextlib.closing(sqlite3.connect(path)) as held, held:
++        blob = bytearray(held.execute("SELECT payload FROM vault_objects WHERE id = ?", (key,)).fetchone()[0])
++        blob[-1] ^= 1
++        assert held.execute("UPDATE vault_objects SET payload = ? WHERE id = ?", (bytes(blob), key)).rowcount == 1
++        for (name,) in held.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'key_store'").fetchall():
++            held.execute(f"DROP TRIGGER {name}")
++        held.execute("DELETE FROM key_store WHERE id = ?", (key,))
++    view = phone.do("unlock_offline", password=PASSWORD)["view"]
++    assert _read(view) == {t: v for t, v in SECRETS.items() if t not in LOCKED[which]}
++    assert len(view["closed"]) == 1
++    phone.do("lock")
++    assert phone.do("unlock", username="admin", password=PASSWORD)["error"] is None
++
++    synced = phone.do("sync")
++    assert synced["error"] is None and synced["view"]["dirty"] == [], synced
++    assert _read(synced["view"]) == SECRETS and synced["view"]["closed"] == [], synced
+diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
+index 80d98ce..112897e 100644
+--- a/tests/test_sync_state_machine.py
++++ b/tests/test_sync_state_machine.py
+@@ -84,7 +84,7 @@ from sezam.vault.pending_states import pending_states, rekey_batch
+ from sezam.vault.rekey_abandon import abandon_pending_rekey
+ from sezam.vault.sealed import open_sealed
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient, TofuKeyChangeError
+-from sezam.vault.sync_common import SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META, ServerError
++from sezam.vault.sync_common import SERVER_ROLLBACK_META, ServerError
+ from tests.test_integration_client_server import PARAMS, PASSWORD
+ from tests.test_server_spec import MockDatabase
+ from tests import property_seeds
+@@ -708,7 +708,7 @@ class SyncMachine(RuleBasedStateMachine):
+         dev = self.devices.get(device)
+         for obj, state in snap.items():
+             if state[1].startswith("<unreadable") and dev is not None and \
+-                    dev.vault.db.get_meta_json(STALE_OWN_WRAPS_META):
++                    dev.vault.dek_mgr.unopened():
+                 # Holds a key of its own in an older copy (a lying full
+                 # resync): it says so and pulls stop until a full resync.
+                 self.resync_due.add(device)
+diff --git a/web/static/css/app.css b/web/static/css/app.css
+index 4dcf3d1..bd3320b 100644
+--- a/web/static/css/app.css
++++ b/web/static/css/app.css
+@@ -1049,6 +1049,8 @@ body.resizing-tree-panel {
+     border-left: 2px solid var(--brass);
+ }
+ 
++.tree-note { padding: 0 0.5rem 0.5rem 2.2rem; font-size: 0.8rem; font-style: italic; color: var(--text-muted); }
++
+ .tree-node .icon { margin-right: 0.5rem; width: 1.2em; color: var(--gold-muted); }
+ .tree-children { padding-left: 1.2rem; }
+ 
+diff --git a/web/static/js/app.js b/web/static/js/app.js
+index a20ded0..ec5d47d 100644
+--- a/web/static/js/app.js
++++ b/web/static/js/app.js
+@@ -1264,7 +1264,7 @@ function setupEventListeners() {
+ 
+     // Entry detail action buttons
+     document.getElementById('edit-entry-btn')?.addEventListener('click', () => {
+-        if (state.selectedEntry && canEditObject(state.selectedEntry)) openEntryModal(state.selectedEntry);
++        if (canEditObject(state.selectedEntry) && !state.selectedEntry._undecryptable) openEntryModal(state.selectedEntry);
+     });
+     document.getElementById('delete-entry-btn')?.addEventListener('click', () => {
+         if (state.selectedEntry && canEditObject(state.selectedEntry)) openDeleteModal(state.selectedEntry);
+@@ -5729,12 +5729,13 @@ function renderTree(tree) {
+         return;
+     }
+     container.innerHTML = '';
++    const closed = webClosedFolders();
+     for (const node of tree) {
+-        container.appendChild(renderTreeNode(node, 0));
++        container.appendChild(renderTreeNode(node, 0, closed));
+     }
+ }
+ 
+-function renderTreeNode(node, depth) {
++function renderTreeNode(node, depth, closed = webClosedFolders()) {
+     const fragment = document.createDocumentFragment();
+ 
+     // Render folder
+@@ -5763,6 +5764,7 @@ function renderTreeNode(node, depth) {
+             : (node.name || t('tree.folder'));
+         displayName = escapeHtml(nodeName);
+     }
++    if (closed.has(node.id)) displayName += ` ${escapeHtml(t('tree.does_not_open'))}`;
+ 
+     folderEl.innerHTML = `<span class="icon">${folderIcon}</span>${displayName}`;
+     folderEl.addEventListener('click', () => {
+@@ -5773,6 +5775,12 @@ function renderTreeNode(node, depth) {
+         folderEl.classList.add('folder-selected');
+     });
+     fragment.appendChild(folderEl);
++    if (closed.has(node.id) && !closed.has(node.parent_ref)) {
++        const why = document.createElement('p');
++        why.className = 'tree-note';
++        why.textContent = t('tree.why_closed');
++        fragment.appendChild(why);
++    }
+ 
+     // Render entries under this node
+     if (node.entries) {
+@@ -5795,7 +5803,7 @@ function renderTreeNode(node, depth) {
+     // Render child folders
+     if (node.children) {
+         for (const child of node.children) {
+-            fragment.appendChild(renderTreeNode(child, depth + 1));
++            fragment.appendChild(renderTreeNode(child, depth + 1, closed));
+         }
+     }
+ 
+@@ -5945,7 +5953,7 @@ function renderEntry(entry) {
+ 
+     // Ownership ACL: hide edit/delete for non-editable entries, show badge.
+     const canEdit = canEditObject(entry);
+-    document.getElementById('edit-entry-btn')?.classList.toggle('hidden', !canEdit);
++    document.getElementById('edit-entry-btn')?.classList.toggle('hidden', !canEdit || !!entry._undecryptable);
+     document.getElementById('delete-entry-btn')?.classList.toggle('hidden', !canEdit);
+     document.getElementById('entry-readonly-badge')?.classList.toggle('hidden', canEdit);
+ 
+@@ -8181,17 +8189,20 @@ async function ownDeksUnder(kek, _sodium) {
+     const unopened = [];
+     for (const obj of Object.values(state.syncObjects || {})) {
+         if (obj.object_type !== 'dek' || obj.is_deleted) continue;
+-        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium);
++        const own = (obj.signer || obj.owner_id || state.userId) === state.userId;
++        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium, own && state.deks?.[obj.id]);
+         if (again) objects.push(again);
+-        else if ((obj.signer || obj.owner_id || state.userId) === state.userId) unopened.push(obj.id);
++        else if (own) unopened.push(obj.id);
+     }
+     return { objects, unopened };
+ }
+ 
+-/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when `oldKek` does not open it. */
+-async function rewrappedDek(obj, version, oldKek, newKek, _sodium) {
+-    if (!kekOpensKey(obj, oldKek, _sodium)) return null;
+-    const raw = unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium);
++/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when neither `oldKek` nor what is `held` of it here opens it. */
++async function rewrappedDek(obj, version, oldKek, newKek, _sodium, held = null) {
++    const opens = kekOpensKey(obj, oldKek, _sodium);
++    if (!opens && !held) return null;
++    const raw = opens ? unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium)
++        : Uint8Array.from(held);
+     try {
+         return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
+     } finally {
+@@ -9818,6 +9829,8 @@ async function bringWebFoldersOfRemovedHome(_sodium, left) {
+     const root = state.allNodes.find(node => !node.parent_ref && !node.personal && !node._undecryptable &&
+         node.signer === state.userId && state.kekDekIds.includes(node.dekId));
+     if (!root) {
++        // SPEC G4: a root of its own whose key does not open here is its root.
++        if (state.allNodes.some(node => !node.parent_ref && node._undecryptable && node.signer === state.userId)) return 0;
+         if (state.ownRootMade) return 0;  // once, whatever the server shows after it
+         state.ownRootMade = true;
+         await createRootFolderLocked();
+@@ -12742,14 +12755,50 @@ function closeEntryModal() {
+ function webFolderTakesItems(node) {
+     const team = state.teamLog?.team || null;
+     const shared = team ? webTeamFolderAbove(state.syncObjects, team, node.id) : null;
+-    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId) : !node._undecryptable;
++    if (webClosedFolders().has(node.id)) return false;
++    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId)
++        : !node._undecryptable || node.signer === state.userId;
+ }
+ 
+-/** What the page calls a folder whose name it cannot read; one shared with this account by its id, as the desktop does. */
++/** What the page calls a folder whose name it cannot read; its own and one shared with this account by its id, as the desktop does. */
+ function webUnreadableFolderName(node) {
+     const team = state.teamLog?.team || null;
+     const shared = team && globalThis.SezamTeamLog.keyRecipients(team, node.id).some(([user]) => user === state.userId);
+-    return shared ? t('tree.shared_folder', { id: node.id.slice(-8) }) : t('tree.other_personal');
++    const id = node.id.slice(-8);
++    if (shared) return t('tree.shared_folder', { id });
++    return node.signer === state.userId ? t('tree.unnamed_folder', { id }) : t('tree.other_personal');
++}
++
++/**
++ * SPEC G4: the folders whose key is this account's own and opens with nothing
++ * this browser has, and those below them without a key of their own. Each is
++ * named and stops nothing; it opens again as soon as a pull brings a copy of
++ * the key that opens. A top folder's key names no folder: its name is sealed
++ * with it. A tier-2 item's key says nothing of its folder (the label is the
++ * server's word: at worst the folder is shown open and empty, as before).
++ */
++function webClosedFolders() {
++    const closed = new Set();
++    if (state.teamLogRefusal) return closed;  // that names itself, and its own way out
++    const keys = {};
++    for (const obj of Object.values(state.syncObjects || {})) {
++        if (obj.object_type !== 'dek' || obj.is_deleted || !obj.parent_ref || obj.scope === 'tier2') continue;
++        (keys[obj.parent_ref] ??= []).push(obj);
++    }
++    const own = obj => (obj.signer || obj.owner_id || state.userId) === state.userId;
++    for (const node of Object.values(state.nodes || {})) {
++        const seen = new Set();
++        for (let at = node; at && !seen.has(at.id); at = state.nodes[at.parent_ref]) {
++            seen.add(at.id);
++            const its = keys[at.id];
++            if (its?.some(obj => state.deks?.[obj.id])) break;
++            if (its ? its.some(own) : !at.parent_ref && at._undecryptable && own(at)) {
++                closed.add(node.id);
++                break;
++            }
++        }
++    }
++    return closed;
+ }
+ 
+ /** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
+@@ -12860,6 +12909,9 @@ function resolveInheritedPersonalDekId(parentRef) {
+     if (state.teamLogRefusal && parentRef && !webPersonalTree(state.nodes || {}, state.syncObjects || {}).tree.includes(parentRef)) {
+         throw state.teamLogRefusal;
+     }
++    if (webClosedFolders().has(parentRef)) {
++        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });
++    }
+     const visited = new Set();
+     let nodeId = parentRef;
+ 
+@@ -12875,12 +12927,12 @@ function resolveInheritedPersonalDekId(parentRef) {
+         if (node._undecryptable) {
+             // Review 2052248 #8: a team member cannot read the admin's folders
+             // above a shared one. Another user's folder is never OUR personal
+-            // folder, so keep walking; our own unreadable folder fails closed.
++            // folder, so keep walking.
+             // INV-3: "another user's" is who signed it (a personal folder is
+             // signed by its author only, TL7), never the server's owner_id.
+-            if (!node.signer || node.signer === state.userId) {
+-                throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });
+-            }
++            // SPEC G4: a folder of ours has only its name under the key above
++            // it: with a key of its own that opens, what is in it is ours to
++            // write (webClosedFolders asked above).
+             nodeId = node.parent_ref;
+             continue;
+         }
+diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
+index bd3e89b..7af97fa 100644
+--- a/web/static/js/i18n.js
++++ b/web/static/js/i18n.js
+@@ -165,6 +165,9 @@
+             'tree.personal': 'Osobné',
+             'tree.other_personal': '(osobné — iného používateľa)',
+             'tree.shared_folder': '(zdieľaný priečinok {id})',
++            'tree.unnamed_folder': '(priečinok {id})',
++            'tree.does_not_open': '(neotvára sa)',
++            'tree.why_closed': 'Kľúč tohto priečinka sa vaším heslom neotvára. Nič sa nezmazalo a všetko ostatné funguje. Priečinok sa otvorí, hneď ako príde kópia kľúča, ktorá sa otvára: z iného vášho zariadenia (zmeňte na ňom heslo), alebo od správcu (sprístupní vám ho znova).',
+             'tree.entry': 'Záznam',
+             'tree.encrypted_entry': '(zašifrovaný záznam)',
+             'search.no_results': 'Nenašli sa žiadne výsledky',
+@@ -578,6 +581,9 @@
+             'tree.personal': 'Personal',
+             'tree.other_personal': "(personal — another user's)",
+             'tree.shared_folder': '(shared folder {id})',
++            'tree.unnamed_folder': '(folder {id})',
++            'tree.does_not_open': '(does not open)',
++            'tree.why_closed': "This folder's key does not open with your password. Nothing was deleted and everything else works. The folder opens as soon as a copy of the key that opens arrives: from another device of yours (change the password on it), or from the admin (who shares it with you again).",
+             'tree.entry': 'Entry',
+             'tree.encrypted_entry': '(encrypted entry)',
+             'search.no_results': 'No results found',

@@ -265,10 +265,20 @@ index 0000000..c2c26fe
 +    }
 +}
 diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
-index b14fb21..50f792b 100644
+index b14fb21..a069bc2 100644
 --- a/docs/SYNC_SINGLE_SOURCE.md
 +++ b/docs/SYNC_SINGLE_SOURCE.md
-@@ -384,8 +384,13 @@ outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
+@@ -113,7 +113,8 @@ Each row: where, what is duplicated, which point removes it.
+   `state.syncObjects` copy it was made on.
+ - An accepted push sets base = (pushed version, pushed hash); a pull of a
+   copy the device took sets base = (server version, server hash). Nothing
+-  else writes the base.
++  else writes the base. (Desktop since package 3.2: for a change that carries
++  something typed only the pull does; web and phone follow with theirs.)
+ - Identity checks ("is this my write?", "is this the copy I built on?") always
+   compare the pair.
+ 
+@@ -384,8 +385,13 @@ outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
    whose reply was lost; the web dropped a change the server held exactly;
    the phone kept only one on its exact base. The core takes the union
    (`Sent`, `KeepUnsent`, `AdoptAsBase`, else `Conflict`); the switch of each
@@ -285,7 +295,7 @@ index b14fb21..50f792b 100644
    **S4(b) part 2a (desktop binding):** `core/py` is the PyO3 wheel
    `sezam-sync-core` (module `sezam_sync_core`, one function `call`), a
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 3f744f5..ecbbd62 100644
+index 3f744f5..64a0a8f 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -559,6 +559,15 @@ preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_S
@@ -304,6 +314,99 @@ index 3f744f5..ecbbd62 100644
  - zmena hesla, org recovery a prevzatie KEK účtu prebalia tabuľku v tej istej transakcii (D2);
    obnova staršej kópie do nej prenesie riadky živého trezoru pod tým istým KEK, aj s karanténou;
  - povýšenie schémy 3 → 4 (`VaultDB._upgrade_3_to_4`) je jediné povýšenie: len DDL, pod výhradným
+@@ -998,12 +1007,20 @@ signature = Ed25519_sign(signing_sk, signed_data)
+ 
+ **Limity jednej požiadavky** (`server/app/models/schemas.py`): najviac 1000 objektov, 1 MiB dekódovaného payloadu na objekt a 16 MiB na celú požiadavku. Nad limitom server odmietne celú požiadavku (422/413). Review 526419e #1: klienti preto push delia:
+ - **Bežný push** (desktop `SyncClient._push_once`, mobil `SyncService.push`) ide v po sebe idúcich dávkach (≤1000 objektov, ≤15 MiB, poradie zachované); každá prijatá dávka sa hneď označí ako odoslaná. Web posiela po jednom objekte.
+-- **Objekt nad 1 MiB** sa nepošle, ostane lokálne a vráti sa ako konflikt s chybou „exceeds the server's 1 MiB limit per object“; zvyšok trezoru sa synchronizuje ďalej. Nový taký záznam sa už neuloží (`require_syncable_entry` na desktope, `requireSyncablePayload` na mobile, `assertSyncObjectFits` na webe). Review d150605 S2 (web): takú zmenu zaradenú staršou verziou Retry preskočí (`oversizedQueuedObjects`), ostatné odošle a potom ju pomenuje (`sync.queued_too_large`); lišta konfliktov ju ukáže a ponúkne „Zahodiť príliš veľké zmeny“ (najprv šifrovaný export). Tombstone záznamu nad limit nesie len názov a štítky, takže sa záznam dá zmazať. Review d150605 N5 (desktop): rovnako push pošle tombstone záznamu nad limit (uloženého pred `require_syncable_entry`) s prázdnymi poľami zapečatenými vo verzii jeho meta (`_emptied_tombstone_data`); lokálny riadok si obsah ponechá, takže obnova z koša na tomto zariadení ho má celý. Predtým sa zmazanie odmietalo ako záznam sám a iné zariadenia si staršiu kópiu nechali navždy. Review d150605 S3 (web): re-key journal, ktorý server nikdy neprijme (chyby veľkosti nesú `syncUnitTooLarge`), `finishWebRevocation` raz postaví nanovo zo stavu servera; ak ani ten nevojde, journal zahodí (nič z neho na server neprišlo), člena NEodoberie a povie to (`admin.rekey_too_large`). Retry pritom odošle ostatné zmeny a journal už neblokuje ďalšie odobratia.
++- **Objekt nad 1 MiB** sa nepošle, ostane lokálne a vráti sa ako konflikt s chybou „exceeds the server's 1 MiB limit per object“; zvyšok trezoru sa synchronizuje ďalej. Nový taký záznam sa už neuloží (`require_syncable_entry` na desktope, `requireSyncablePayload` na mobile, `assertSyncObjectFits` na webe). Review d150605 S2 (web): takú zmenu zaradenú staršou verziou Retry preskočí (`oversizedQueuedObjects`), ostatné odošle a potom ju pomenuje (`sync.queued_too_large`); lišta konfliktov ju ukáže a ponúkne „Zahodiť príliš veľké zmeny“ (najprv šifrovaný export). Tombstone záznamu nad limit nesie len názov a štítky, takže sa záznam dá zmazať. Desktop: zmazanie nesie text a priečinok kópie, z ktorej vzniklo (balík 3.2, nižšie), takže limit neprekročí; lokálny riadok si obsah ponechá a obnova z koša na tomto zariadení ho má celý. Review d150605 S3 (web): re-key journal, ktorý server nikdy neprijme (chyby veľkosti nesú `syncUnitTooLarge`), `finishWebRevocation` raz postaví nanovo zo stavu servera; ak ani ten nevojde, journal zahodí (nič z neho na server neprišlo), člena NEodoberie a povie to (`admin.rekey_too_large`). Retry pritom odošle ostatné zmeny a journal už neblokuje ďalšie odobratia.
+ - **Atomická dávka** (re-key člena, zmena hesla, rotácia identity, Shamir obnova) sa server-side aplikuje celá alebo vôbec. Review d150605 #3: posun epochy nesie všetky vlastné DEK-y (každý tier-2 záznam má vlastný a nemažú sa), takže nad 1000 DEK sa zmena hesla nedala urobiť a Shamir obnova prešla lokálne, no každý ďalší push padal. Dávka nad limit jednej požiadavky sa preto pošle po častiach: najprv `POST /api/sync/stage {batch_id, start, objects}` (tabuľka `sync_staged_objects`, nič sa neaplikuje; nový batch zahodí starší, neukončené časti GC zmaže po dni), potom `POST /api/sync` so zvyškom a `staged_batch_id` + `staged_count`; server v jednej transakcii načíta a zmaže časti a aplikuje celú dávku (pri odmietnutí sa rollbackne aj zmazanie). Desktop `SyncClient._push_once`, web `postAtomicSyncBatch`. Odmietnutá vopred (`SyncUnitTooLarge`, aj v `org_recovery` pred snapshotom; web pred zápisom journalu) je len zmena nad 100 000 objektov / 255 MiB.
+ - **Re-key s objektom, ktorý server nevezme** (review d150605 S1, R13 rekey-net): položka, ktorá by po novom zapečatení prekročila 1 MiB alebo poslednú verziu, prípadne sa neotvorí, ostane na starom kľúči a je pomenovaná (`rekey_net.stays_because`, `stay_lines`); re-key ide bez nej. Priečinok s názvom, ktorý sa neotvorí, dostane za názov svoje id (`named_by_id`). Staršia dávka s takým objektom odíde bez položiek a tie idú po nej po jednej (`items_go_alone`).
+ - Connect (CLI aj GUI) hlási „Data boli synchronizovane“ len vtedy, keď push prešiel bez konfliktov.
+ 
+-**Označenie ako odoslané** (review 526419e #2): prijatý objekt sa označí ako odoslaný len vo verzii, ktorá sa naozaj poslala (`is_dirty = 0 … WHERE id = ? AND version = ? AND is_deleted = ?` na desktope aj mobile; web vyradí z fronty len rovnakú verziu). Úprava uložená počas pushu ostane neodoslaná a odíde pri ďalšom. Review d150605 S4: web (`isSameSyncVersion`) porovná aj payload — úprava uložená počas pushu dostane rovnakú verziu, lebo strom sa ešte neposunul; prijatý push ju nevyradí z fronty ani nezmaže jej konflikt.
++**Neodoslaná úprava na desktope (balík 3.2, `src/sezam/vault/sync_send.py`).** Štyri pravidlá:
++- *Značku „neodoslané“ zruší a základ úpravy posunie len pull.* Odpoveď servera „prijaté“ na napísanom nič nemení: „prijaté, ešte bez pullu“, „stratená odpoveď“ a „stratená požiadavka“ sú jeden stav a položka ide znova (tie isté bajty dostanú „už tam je“). Preto `push()` beží v najviac troch kolách a každé končí pullom; ten sa nerobí počas nedokončeného reseedu ani po varovaní, že sa server vrátil. Keď záverečný pull zlyhá, push platí a výsledok to povie (`not_confirmed`). Hneď na „prijaté“ končia len riadky, ktoré nič napísané nenesú, a riadky čakajúcej re-key dávky.
++- *Číslo, kľúč a podpis dáva len odosielateľ, tesne pred odoslaním* (`_to_send`, `SendKeys`): kľúč, ktorý má priečinok teraz podľa denníka, číslo nad základom a nad všetkým, čo kedy odišlo. Dovtedy text leží pod kľúčom, pod ktorým bol napísaný. Kľúč v hlavičke hovorí, pre koho bol napísaný: keď priečinok, v ktorom leží, patrí medzitým iným čitateľom, úprava ostane a je pomenovaná (`SEALED_FOR_OTHERS`); používateľ ju pustí presunom, aj do priečinka, v ktorom už je. Keď kľúč nie je tu, čaká a je pomenovaná; pod starým kľúčom neodíde nikdy. Úprava s otvorenou otázkou neodchádza.
++- *Otázka* je o najnovšej videnej kópii (`_question_stands`). Na konci pullu ju bez používateľa zavrie `second_pass.py`, keď kópia servera hovorí to isté čo úprava (dorazila), alebo to isté čo kópia, z ktorej úprava vznikla, pod kľúčom toho istého priečinka (stane sa jej základom). „Ponechať moje“ nič nepečatí.
++- *Zmazanie* nesie text a priečinok kópie, z ktorej vzniklo (`sync_collect._carries`), nikdy to, čo bolo pred zmazaním napísané; to ostane v koši tohto zariadenia. Čo zariadenie nikdy neopustilo, sa pri zmazaní neposiela.
++
++Po pulle sa preto znova pečatí len to, čo nič napísané nenesie. Testy `tests/test_only_a_pull_ends_an_unsent_edit.py`, `tests/test_only_the_sender_gives_the_key.py`, `tests/test_a_needless_question_goes.py`, `tests/test_a_delete_carries_the_servers_text.py`, `tests/test_a_cut_at_every_step.py`.
++
++**Označenie ako odoslané na mobile a webe** (review 526419e #2): prijatý objekt sa označí ako odoslaný len vo verzii, ktorá sa naozaj poslala (mobil `is_dirty = 0 … WHERE id = ? AND version = ? AND is_deleted = ?`; web vyradí z fronty len rovnakú verziu). Úprava uložená počas pushu ostane neodoslaná a odíde pri ďalšom. Review d150605 S4: web (`isSameSyncVersion`) porovná aj payload — úprava uložená počas pushu dostane rovnakú verziu, lebo strom sa ešte neposunul; prijatý push ju nevyradí z fronty ani nezmaže jej konflikt.
+ 
+ ### 7.3 Server push processing
+ 
+@@ -1414,9 +1431,9 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+ 
+ **Druhé zdieľanie prežilo odobratie člena (stavový test SM32).** Telefón aj notebook (ten istý admin účet) zdieľali priečinok s Bobom skôr, než videli zdieľanie toho druhého. Notebook Boba odobral a priečinok preklúčoval – stiahol pritom len obálku, ktorú držal. Obálka telefónu, teraz pre vyradený kľúč priečinka, ostala živá; telefón Bobov re-key zaradil (SM23), no k tomu kľúču nepatrí žiadny priečinok, takže nepreklúčoval nič a obálku nechal. `rekey_after_revocation` teraz pri DEK bez priečinka zmaže obálky odobratého člena a pošle ich tombstony v dávke (bez nového DEK).
+ 
+-**Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné neodoslané zmazanie tohto zariadenia a len keď tu drží aktuálny kľúč priečinka (inak ostane na svojom kľúči a nič naň nečaká; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej ustúpi, ak je jeho zápis len to isté zapečatenie (rovnaký rodič, kľúč, a to aktuálny podľa denníka, a rovnaký otvorený obsah: `reseal_plan.server_holds_this_reseal`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
++**Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné neodoslané zmazanie, ktoré menuje čakajúca re-key dávka, a len keď tu drží aktuálny kľúč priečinka (iné zmazanie ide s kópiou, z ktorej vzniklo, a ostane na jej kľúči; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). Neodoslané napísané sa tu nepečatí nikdy (balík 3.2, `own_text.for_the_sender`). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej na konci pullu ustúpi, ak jeho zápis hovorí to isté (`second_pass.py`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
+ 
+-**Kľúč, ktorý drží iné zariadenie (R13 d11-saq1, plán WP6).** Keď `DEKManager.unlock_dek` kľúč neotvorí ničím (riadok `deks` neexistuje a `key_store` ho nemá; pri staršej generácii tímového kľúča chýba nástupca, cez ktorého archív sa otvára), vyhodí `dek.KeyUnavailable(key, holders)`, podtriedu `KeyError`. `holders` dá potvrdený denník (`key_wait.holders_of`): kto ho podľa denníka smie držať, nie kto ho naozaj dostal – autor záznamu kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník dovoľuje držať; odobraného člena nemenuje nikdy (jeho zariadenie sa s tímom nesynchronizuje). Volajúci v synchronizácii ho mapujú na jeden stav `waits_for_key_held_elsewhere` (`src/sezam/vault/key_wait.py`, `KEY_WAITS_META`): rebase odmietnutej re-key dávky (`_rebase_pending_rekey`) dávku nechá a zapíše čakanie pre túto dávku; `_reseal_under_successors` podrží neodoslanú položku tohto zariadenia ako `FolderKeyNotHeld` (review 9 E3). Rozhodnutie, či dávka čaká (`key_wait.rekey_wait`), spája čakanie R16-Z SM26c (denník presunul priečinok na kľúč, ktorý tu nie je) a zapísané čakanie rebase; čakanie končí, keď kľúč príde (riadok `deks` alebo práve jeden riadok `key_store`, ktorý by `unlock_dek` otvoril – `key_store.may_open_held`; karanténny alebo inertný riadok sa nepočíta) alebo dávka zmizne; rebase, ktorý prejde, svoje zapísané čakanie zmaže. Dávka rotácie identity takto nečaká nikdy a vedľa varovania o návrate servera (rollback) push cestu cez držiteľa nemenuje: cestou von je tam úplná resynchronizácia (RC1 pravidlo b). Kým čaká, push pošle všetko mimo priečinkov dávky (`rekey_log_wait`). `push_with_queued_revocations` hlási čakanie (`rekey_waits`) aj vtedy, keď dávku vyrobil re-key po odovzdaní roly v tom istom volaní. Chyba kryptografie zo zrkadla ostáva `CryptoError`.
++**Kľúč, ktorý drží iné zariadenie (R13 d11-saq1, plán WP6).** Keď `DEKManager.unlock_dek` kľúč neotvorí ničím (riadok `deks` neexistuje a `key_store` ho nemá; pri staršej generácii tímového kľúča chýba nástupca, cez ktorého archív sa otvára), vyhodí `dek.KeyUnavailable(key, holders)`, podtriedu `KeyError`. `holders` dá potvrdený denník (`key_wait.holders_of`): kto ho podľa denníka smie držať, nie kto ho naozaj dostal – autor záznamu kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník dovoľuje držať; odobraného člena nemenuje nikdy (jeho zariadenie sa s tímom nesynchronizuje). Volajúci v synchronizácii ho mapujú na jeden stav `waits_for_key_held_elsewhere` (`src/sezam/vault/key_wait.py`, `KEY_WAITS_META`): rebase odmietnutej re-key dávky (`_rebase_pending_rekey`) dávku nechá a zapíše čakanie pre túto dávku; neodoslanú položku tohto zariadenia podrží a pomenuje odosielateľ (`sync_send._judged`, balík 3.2), čo nič napísané nenesie, `_reseal_under_successors` (`FolderKeyNotHeld`, review 9 E3). Rozhodnutie, či dávka čaká (`key_wait.rekey_wait`), spája čakanie R16-Z SM26c (denník presunul priečinok na kľúč, ktorý tu nie je) a zapísané čakanie rebase; čakanie končí, keď kľúč príde (riadok `deks` alebo práve jeden riadok `key_store`, ktorý by `unlock_dek` otvoril – `key_store.may_open_held`; karanténny alebo inertný riadok sa nepočíta) alebo dávka zmizne; rebase, ktorý prejde, svoje zapísané čakanie zmaže. Dávka rotácie identity takto nečaká nikdy a vedľa varovania o návrate servera (rollback) push cestu cez držiteľa nemenuje: cestou von je tam úplná resynchronizácia (RC1 pravidlo b). Kým čaká, push pošle všetko mimo priečinkov dávky (`rekey_log_wait`). `push_with_queued_revocations` hlási čakanie (`rekey_waits`) aj vtedy, keď dávku vyrobil re-key po odovzdaní roly v tom istom volaní. Chyba kryptografie zo zrkadla ostáva `CryptoError`.
+ 
+ **Znova zapečatený zápis v priečinku zmazanom inde (stavový test SM33).** Notebook zdieľal priečinok s Bobom a potom ho zmazal. Telefón, ktorý nevidel ani jedno, v ňom vytvoril záznam a Boba odobral (nepreklúčoval nič, SM23). Push notebooku priečinok preklúčoval a poslal zmazanie. Pull telefónu znova zapečatil jeho záznam novým kľúčom priečinka (SM28) a označil ho ako neodoslaný – až potom, čo pull obnovil priečinky s neodoslanou prácou, takže server záznam odmietal („parent folder is deleted“) pri každom pushi. `_reseal_under_successors` teraz po zmene spustí aj `_revive_folders_of_unsent`.
+ 
+diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
+index 1d1d412..ad099e2 100644
+--- a/docs/ZNAME_OBMEDZENIA.md
++++ b/docs/ZNAME_OBMEDZENIA.md
+@@ -71,6 +71,28 @@ nestane nič; ako to beží, je v TECHNICKA_DOKUMENTACIA.md 10.2. Z toho ostáva
+   ako pred krokom 3.1. Člen sa pripojí na novom trezore heslom, ktoré má teraz
+   server. Doriešiť to má krok 4.
+ 
++## Neodoslané úpravy na desktope (balík 3.2, časti B1 a B2)
++
++Ako to funguje, je v `docs/TECHNICKA_DOKUMENTACIA.md` („Neodoslaná úprava na
++desktope“). Nič napísané sa v nižšie uvedených prípadoch nestratí:
++
++- **Otázka navyše.** Server úpravu prijal, záverečný pull zlyhal a medzitým
++  (a) kolega zmenil tú istú položku, alebo (b) admin zmenil kľúč priečinka
++  a ja som písal ďalej: opýta sa. Rovnako keď záverečný pull po mojom zmazaní
++  zlyhal a ja som položku vzal z koša: opýta sa na moje vlastné zmazanie.
++- **Cudzí text v koši.** V koši ostatných leží posledný text, ktorý mali, nie
++  ten, čo som napísal a neodoslaný zmazal; ten je len v mojom koši.
++- **Priečinok zdieľaný medzitým.** Text napísaný *priamo* v súkromnom
++  priečinku, ktorý iné moje zariadenie medzitým zdieľalo, ide novým
++  čitateľom (zdieľanie nechá priečinku jeho kľúč; mení to krok 4.2). To isté
++  platí pre text odoslaný skôr, než sa zariadenie o zdieľaní dozvedelo. Text
++  v podpriečinku s vlastným kľúčom čaká a je pomenovaný.
++- **Čakajúca úprava bez miesta** je zatiaľ len pomenovaná vo výsledku pushu;
++  cesta von je presun položky, aj do priečinka, v ktorom je. Priečinok
++  „Obnovené“ príde s časťou E.
++- **Re-key dávka**, ktorá čaká na odoslanie, vezie aj zmazania a úpravy
++  svojich položiek pod svojím kľúčom, ako predtým (do kroku 3.3).
++
+ ## Obnova servera po strate dát
+ 
+ Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
+@@ -1429,20 +1451,10 @@ Teraz (`src/sezam/vault/key_resend.py`):
+ Testy `tests/test_reseed_sends_every_named_key.py`,
+ `tests/test_restore_resends_lost_keys.py`, mutanty RD1 až RD4.
+ 
+-Spolu so zapečatením znova (plán WP3, vyššie): reseed znova zaradí všetko
+-do fronty, takže náhrobok na nahradenom kľúči je v tej chvíli neodoslané
+-zmazanie tohto zariadenia a push ho pred odoslaním zapečatí aktuálnym kľúčom
+-priečinka, ak ho zariadenie drží (plán, časť 5: tak sa ruší výnimka R18-H3,
+-na ktorej d11-saq2 závisel). Kópia na nahradenom kľúči iného účtu tak na
+-reseedovaný server odíde len vtedy, keď zariadenie aktuálny kľúč priečinka
+-nedrží (záložné pravidlo R18-H3); vtedy kôš otvára práve kľúč, ktorý pošle
+-`key_resend`. Pôvodný predpoklad testu (neodoslané zmazanie ostane na kľúči
+-člena až po reseed) od WP3 neplatí; test teraz používa odoslané zmazanie,
+-ktoré re-key po odovzdaní minul, a beží v dvoch variantoch: zapečatenie pri
+-reseede (kôš na aktuálnom kľúči, kľúč člena aj tak odíde) a záložné pravidlo
+-(náhrobok odíde nezmenený na kľúči člena; bez `key_resend` ho nové
+-zariadenie neprečíta, x1). Pinované programy d11-saq2 a sar2 už bez
+-`send_keys_of_queued_writes` prejdú (pokrýva ich WP3).
++Od balíka 3.2 sa zmazanie znova nepečatí ani pri reseede: odíde tak, ako
++leží, na kľúči, ktorý mal server. Kôš na nahradenom kľúči iného účtu preto
++otvára práve kľúč, ktorý pošle `key_resend`; bez neho by ho nové zariadenie
++neprečítalo (x1), a to je scenár testu.
+ 
+ Kôš priečinka na stratenom kľúči (R13 d26-sa): reseed zo zariadenia, ktorého
+ tímový denník je pred jeho kópiami (pull uložil denník a potom spadol), dáva
 diff --git a/mobile/test/decide_pulled_vectors_test.dart b/mobile/test/decide_pulled_vectors_test.dart
 new file mode 100644
 index 0000000..b2e757a
@@ -339,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..de6b2e4 100644
+index 50008bb..13d05e5 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -352,19 +455,143 @@ index 50008bb..de6b2e4 100644
  KCD = "tests/test_phone_password_change.py::"
  KCDS = "mobile/lib/services/sync_service.dart"
  KCDA = "mobile/lib/services/auth_service.dart"
-@@ -2324,8 +2327,9 @@ MUTANTS = (
+@@ -2323,19 +2326,18 @@ MUTANTS = (
+         "R13 d12-sa1: a full resync's 'held' comes from the mirror it prunes, not from what the device opens",
      ),
      Mutant(
-         "GW1", "revert", "src/sezam/vault/sync_apply.py",
+-        "GW1", "revert", "src/sezam/vault/sync_apply.py",
 -        "gives_way = decision == \"conflict\" and server_holds_this_reseal(self, obj, payload)\n",
 -        "gives_way = False\n",
-+        "gives_way = gives_way or (\n"
-+        "                    decision == \"conflict\" and server_holds_this_reseal(self, obj, payload))\n",
-+        "pass\n",
-         ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+-        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
++        "GW1", "revert", "src/sezam/vault/sync_pull.py",
++        "            answer_what_says_the_same(self)\n",
++        "",
++        ("tests/test_reseal_after_archive_pruned.py",
++         "tests/test_reseal_ownership_rules.py"),
          "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
      ),
-@@ -10298,8 +10302,8 @@ MUTANTS += (
+     Mutant(
+-        "GW2", "open", "src/sezam/vault/reseal_plan.py",
+-        "            if decrypt(held, dek, raw_id, row[\"version\"], expected_blob_kind=blob_kind) != decrypt(\n"
+-        "                    pulled, their_dek, raw_id, obj.get(\"version\", 1), expected_blob_kind=blob_kind):\n"
+-        "                return False\n",
+-        "",
+-        ("tests/test_reseal_after_archive_pruned.py",),
++        "GW2", "open", "src/sezam/vault/second_pass.py",
++        '        row["parent"] or None, bool(row["is_deleted"])) and _content(theirs["text"]) == _content(mine.text)\n',
++        '        row["parent"] or None, bool(row["is_deleted"]))\n',
++        ("tests/test_a_needless_question_goes.py::test_a_copy_that_differs_in_anything_stays_a_question",),
+         "a queued change of the user's gives way to a server copy with other content (their edit is dropped)",
+     ),
+     # Plan WP3, review 1 B1: the owner of a team folder is the log's admin.
+@@ -2423,8 +2425,8 @@ MUTANTS = (
+     ),
+     Mutant(
+         "MK5", "open", "src/sezam/vault/rekey_log_wait.py",
+-        "    objects = [obj for obj in client._collect_dirty_objects() if obj[\"id\"] not in held]\n",
+-        "    objects = list(client._collect_dirty_objects())\n",
++        '    objects = [obj for obj in client._to_send(client._reseal_waits) if obj["id"] not in held]\n',
++        "    objects = list(client._to_send(client._reseal_waits))\n",
+         ("tests/test_rekey_rebase_waits_for_missing_key.py",),
+         "WP6 d11 saq1 (sibling RW3): the push beside a waiting re-key sends the batch's own objects",
+     ),
+@@ -6158,11 +6160,10 @@ MUTANTS = (
+     ),
+     Mutant(
+         "DS53", "revert", "src/sezam/vault/sync_pull.py",
+-        "                queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over\n"
+-        "                    self._db, object_id, object_type, server_version, payload,\n"
+-        '                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])\n',
++        '        queued_base.follow(self._db, object_id, question["object_type"], version,\n'
++        '                           bytes(question["server_payload"]), parent, question["server_is_deleted"], server_hash)\n',
+         "",
+-        (f"{DESK_FOLLOWS}::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
++        ("tests/test_r13_desktop_drop_follows_base.py::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
+         "web-p7 review 8 B1 (b): --keep local over an honest conflict does not move the copy held; the drop goes back to v1 while the server holds v2",
+     ),
+     Mutant(
+@@ -9053,11 +9054,10 @@ MUTANTS += (
+         'security: a key is made by a log this device does not trust',
+     ),
+     Mutant(
+-        "RT67", "revert", "src/sezam/vault/reseal_plan.py",
+-        '            if decrypt(held, dek, raw_id, row["version"], expected_blob_kind=blob_kind) != decrypt(\n',
+-        '            if parse_envelope(held).dek_id != parse_envelope(pulled).dek_id or decrypt(\n'
+-        '                    held, dek, raw_id, row["version"], expected_blob_kind=blob_kind) != decrypt(\n',
+-        ('tests/test_r13_restore_lost_key.py::test_two_devices_that_bring_the_same_item_back',),
++        "RT67", "revert", "src/sezam/vault/second_pass.py",
++        "        if _same(theirs, row, opened(dek_mgr, object_id, row)):\n",
++        '        if theirs["key"] == header_key(row["meta"]) and _same(theirs, row, opened(dek_mgr, object_id, row)):\n',
++        ("tests/test_r13_restore_lost_key.py::test_two_devices_that_bring_the_same_item_back",),
+         "a conflict to settle by hand per item of the removed member, the same content on both sides",
+     ),
+     Mutant(
+@@ -9282,10 +9282,10 @@ MUTANTS += (
+     ),
+     Mutant(
+         "RL69", "revert", "src/sezam/vault/crud.py",
+-        '        if old_node_id == new_node_id and not self._sealed_elsewhere(row["dek_id"], new_node_id):\n',
+-        '        if old_node_id == new_node_id:\n',
+-        (f'{RL_R1}::test_a_change_in_place_gives_no_new_readers_and_a_move_does',),
+-        'no way out: the admin cannot give an item to the folder it is in',
++        '        if old_node_id == new_node_id and not self._sealed_elsewhere(header_key(row["encrypted_meta"]), new_node_id):\n',
++        "        if old_node_id == new_node_id:\n",
++        ("tests/test_r13_r2_launder_review1.py::test_a_change_in_place_gives_no_new_readers_and_a_move_does",),
++        "no way out: the admin cannot give an item to the folder it is in",
+     ),
+     Mutant(
+         "RL70", "revert", "src/sezam/vault/crud.py",
+@@ -9422,16 +9422,16 @@ MUTANTS += (
+     ),
+     Mutant(
+         "RL97", "revert", "src/sezam/vault/team_log_local.py",
+-        'self._dek_mgr, folder, changes, trash=False)',
+-        'self._dek_mgr, folder, changes)',
+-        (f'{RL_R2}::test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops',),
++        "self._dek_mgr, folder, changes, trash=False,\n",
++        "self._dek_mgr, folder, changes,\n",
++        ("tests/test_r13_r2_launder_review2.py::test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops",),
+         "leak: a new desktop's pull seals the trash of the admin's own folder for Ops's readers",
+     ),
+     Mutant(
+         "RL108", "branch", "src/sezam/vault/personal_root.py",
+-        '"WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?" + left,\n',
++        '"WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?" + live,\n',
+         '"WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?",\n',
+-        (f'{RL_R2}::test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops',),
++        ("tests/test_r13_r2_launder_review2.py::test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops",),
+         "leak: a new desktop's pull seals the names of the admin's deleted folders for Ops's readers",
+     ),
+     Mutant(
+@@ -9471,18 +9471,18 @@ MUTANTS += (
+     ),
+     # R13 r2-home: what a re-key left elsewhere under the replaced key comes home after it.
+     Mutant(
+-        "RH1", "revert", "src/sezam/vault/sync_push.py",
+-        '        came = bring_home(self)\n',
+-        '        came = set()\n',
+-        ('tests/test_r13_r2_launder.py::test_the_removal_by_a_new_device_keeps_the_items_of_fin',),
++        "RH1", "revert", "src/sezam/vault/sync_send.py",
++        "        came = bring_home(self)\n",
++        "        came = set()\n",
++        ("tests/test_r13_r2_launder.py::test_the_removal_by_a_new_device_keeps_the_items_of_fin",),
+         "lockout: after the desktop's re-key nothing comes home",
+     ),
+     Mutant(
+-        "RH2", "revert", "src/sezam/vault/sync_push.py",
+-        'if i not in came}',
+-        '}',
+-        ('tests/test_r13_r2_home.py::test_a_desktop_that_stops_after_the_re_key_brings_them_home_later',),
+-        'a push says an item waits that just came home',
++        "RH2", "revert", "src/sezam/vault/sync_send.py",
++        "if i not in came}",
++        "}",
++        ("tests/test_r13_r2_home.py::test_a_desktop_that_stops_after_the_re_key_brings_them_home_later",),
++        "a push says an item waits that just came home",
+     ),
+     Mutant(
+         "RH3", "revert", "src/sezam/vault/bring_home.py",
+@@ -10298,8 +10298,8 @@ MUTANTS += (
      ),
      Mutant(
          "RL99", "revert", "src/sezam/vault/crud.py",
@@ -375,28 +602,84 @@ index 50008bb..de6b2e4 100644
          (f'{RL_R2}::test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew',),
          "a member's folder in the admin's own tree keeps Fin's key with a new name; the server refuses it on every push",
      ),
-@@ -13313,16 +13317,15 @@ MUTANTS += (
+@@ -12635,11 +12635,11 @@ WRITERS, APP = "src/sezam/vault/sync_writers.py", "web/static/js/app.js"
+ COUNTS, PAGE_COUNTS = I13 + "test_what_counts_as_left_with_its_owner", I13 + "test_what_the_page_counts_as_left_with_its_owner"
+ MUTANTS += (
+     Mutant(
+-        "FH1", "revert", "src/sezam/vault/sync_push.py",
+-        '        bring_removed_members_folders_home(self)\n',
+-        '',
+-        (I13 + "test_the_removal_brings_the_folder_home",),
+-        'loss: no new device of the admin shows the folder, and with the old desktop gone none does',
++        "FH1", "revert", "src/sezam/vault/sync_send.py",
++        "        bring_removed_members_folders_home(self)\n",
++        "",
++        ("tests/test_r13_i13_folder_in_a_removed_members_tree.py::test_the_removal_brings_the_folder_home",),
++        "loss: no new device of the admin shows the folder, and with the old desktop gone none does",
+     ),
+     Mutant(
+         "FH2", "revert", WRITERS,
+@@ -13313,26 +13313,26 @@ MUTANTS += (
      # server notices what a review of one module would not (package 5.1).
      Mutant(
          "MR1", "branch", "src/sezam/vault/sync_apply.py",
 -        '''"own_earlier_push": self._own_sent_version(
 -                            obj_id, version, payload_hash),''',
 -        '"own_earlier_push": False,',
-+        '"own_earlier_push": sent_by_me and version <= mine["version"]}',
+-        (STORY + "[edit again before the answer to the first one is there]",),
++        '"own_earlier_push": sent_by_me}',
 +        '"own_earlier_push": False}',
-         (STORY + "[edit again before the answer to the first one is there]",),
++        ("tests/model/replay.py::test_the_program_follows_the_rules[edit again before the answer to the first one is there]",),
          "an own earlier edit whose reply was lost becomes a conflict",
      ),
      Mutant(
          "MR2", "open", "src/sezam/vault/sync_apply.py",
 -        'gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)',
 -        'gives_way = decision == "conflict"',
-+        'decision == "conflict" and server_holds_this_reseal(self, obj, payload))',
-+        'decision == "conflict")',
-         (STORY + "[edit at the same time, keep mine]",),
+-        (STORY + "[edit at the same time, keep mine]",),
++        "                if not gives_way:\n"
++        "                    return\n",
++        '                if not gives_way and decision != "conflict":\n'
++        "                    return\n"
++        "                outbox.drop_write(self._db, obj_id)\n",
++        ("tests/model/replay.py::test_the_program_follows_the_rules[edit at the same time, keep mine]",),
          "lost text: a pull puts a colleague's text over an unsent edit and asks nobody",
      ),
-@@ -14094,6 +14097,334 @@ MUTANTS += (
+     Mutant(
+         "MR3", "branch", "src/sezam/vault/sync_pull.py",
+-        '''if keep == "server":
+-                table =''',
+-        '''if keep:
+-                table =''',
+-        (STORY + "[edit at the same time, keep mine]",),
++        '            (self._take_theirs if keep == "server" else self._keep_mine)(shadow)\n',
++        "            self._take_theirs(shadow)\n",
++        ("tests/model/replay.py::test_the_program_follows_the_rules[edit at the same time, keep mine]",),
+         "lost text: 'keep mine' keeps theirs",
+     ),
+     Mutant(
+@@ -13493,13 +13493,13 @@ MUTANTS += (
+     ),
+     Mutant(
+         "MR20", "open", "src/sezam/vault/sync_apply.py",
+-        """                    outbox.drop_write(self._db, obj_id)
+-                # R13 d12-sa1 (plan WP3)""",
+-        """                    outbox.drop_write(self._db, obj_id)
+-                    if not teamlog.is_admin(self.team_state(), self._user_id):
+-                        self._advance_commit_anchor(2 ** 40, "own")
+-                # R13 d12-sa1 (plan WP3)""",
+-        (STORY + "[edit again before the answer to the first one is there]",),
++        "                    outbox.drop_write(self._db, obj_id)\n"
++        '                if decision == "conflict":  # one',
++        "                    outbox.drop_write(self._db, obj_id)\n"
++        "                    if not teamlog.is_admin(self.team_state(), self._user_id):\n"
++        '                        self._advance_commit_anchor(2 ** 40, "own")\n'
++        '                if decision == "conflict":  # one',
++        ("tests/model/replay.py::test_the_program_follows_the_rules[edit again before the answer to the first one is there]",),
+         "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
+     ),
+     Mutant(
+@@ -14094,10 +14094,940 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -557,10 +840,11 @@ index 50008bb..de6b2e4 100644
 +    ),
 +    Mutant(
 +        "DP11", "open", "src/sezam/vault/sync_apply.py",
-+        '                    mine["hash"] = payload_hash  # a delete went without what is too large (sync_collect)\n',
++        '                    mine.update(hash=payload_hash, parent_ref=theirs["parent_ref"])\n',
 +        "                    pass\n",
-+        (DPT + "test_a_delete_of_a_too_large_item_keeps_it_whole_after_a_lost_reply",),
-+        "lost text: the delete that went without the content takes the content here too",
++        ("tests/test_decide_pulled_vectors.py::test_a_delete_of_a_too_large_item_keeps_it_whole_after_a_lost_reply",
++         "tests/test_a_delete_carries_the_servers_text.py"),
++        "lost text: a delete that went with the text the server has takes what was typed out of the trash here",
 +    ),
 +    Mutant(
 +        "DP12", "open", "src/sezam/vault/sync_held_edits.py",
@@ -593,25 +877,23 @@ index 50008bb..de6b2e4 100644
 +    ),
 +    Mutant(
 +        "OT2", "open", "src/sezam/vault/own_text.py",
-+        """    if row is None or (row["version"], row_payload_hash(row["meta"], row["data"])) == (
-+            row["base_version"], row["base_hash"]):
-+""",
-+        "    if row is None:\n",
-+        (OTT + "test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
++        '    if (row["version"], row_payload_hash(row["meta"], row["data"])) == base and (made_from is None or same_place):\n',
++        "    if False:\n",
++        ("tests/test_own_unsent_text_opens.py::test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
 +        "an unchanged item that is queued to carry something counts as typed and opens with a kept key",
 +    ),
 +    Mutant(
 +        "OT3", "revert", "src/sezam/vault/own_text.py",
-+        'for k in ("parent", "is_deleted")):\n',
-+        'for k in ("is_deleted",)):\n',
-+        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
++        'for k in ("parent", "is_deleted"))\n',
++        'for k in ("is_deleted",))\n',
++        ("tests/test_own_unsent_text_opens.py::test_every_reader_shows_my_unsent_text[new_key_not_here]",),
 +        "a folder I moved and did not rename is not shown while its new folder's key is not here",
 +    ),
 +    Mutant(
 +        "OT4", "revert", "src/sezam/vault/own_text.py",
-+        'for k in ("parent", "is_deleted")):\n',
-+        'for k in ("parent",)):\n',
-+        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
++        'for k in ("parent", "is_deleted"))\n',
++        'for k in ("parent",))\n',
++        ("tests/test_own_unsent_text_opens.py::test_every_reader_shows_my_unsent_text[new_key_not_here]",),
 +        "an item I took out of the trash is not shown while its folder's key is not here",
 +    ),
 +    Mutant(
@@ -728,9 +1010,618 @@ index 50008bb..de6b2e4 100644
 +        (OTT + "test_the_key_is_stored_with_the_text[restore_node]",),
 +        "restore_node: the text is written, but its key only by the next pull",
 +    ),
++)
++
++# Package 3.2 parts B1 and B2 (desktop): only a pull ends or moves an unsent edit; the sender
++# alone gives it number and key; a delete carries the text the server has.
++OPT = "tests/test_only_a_pull_ends_an_unsent_edit.py::"
++SGT = "tests/test_only_the_sender_gives_the_key.py::"
++DCT = "tests/test_a_delete_carries_the_servers_text.py::"
++CUT = "tests/test_a_cut_at_every_step.py::"
++NQT = "tests/test_a_needless_question_goes.py::"
++MUTANTS += (
++    Mutant(
++        "PE1", "revert", "src/sezam/vault/sync_push.py",
++        '                if obj is None or not (obj["object_type"] not in ("node", "entry") or obj_id in in_batch or (\n'
++        '                        obj.get("base_version"), obj.get("base_payload_hash")) == (obj["version"], obj["payload_hash"])):\n',
++        "                if obj is None:\n",
++        (OPT + "test_accepted_ends_nothing_and_sent_again_it_is_already_there",
++         OPT + "test_what_a_colleague_writes_on_top_before_my_pull_is_a_question"),
++        "the server's answer ends what was typed, and a colleague's text over it is taken without a question",
++    ),
++    Mutant(
++        "PE2", "branch", "src/sezam/vault/sync_push.py",
++        "obj_id in in_batch or (\n"
++        '                        obj.get("base_version"), obj.get("base_payload_hash")) == (obj["version"], obj["payload_hash"])):\n',
++        "obj_id in in_batch):\n",
++        ("tests/test_r13_demoted_writer_keeps_her_items.py",
++         "tests/test_sync_conformance.py",
++         "tests/test_integration_client_server.py"),
++        "a folder queued only to carry something stays marked unsent for good",
++    ),
++    Mutant(
++        "PE3", "open", "src/sezam/vault/sync_send.py",
++        "pending_states.reseed_state(self._db) or not (\n",
++        "not (\n",
++        (OPT + "test_no_pull_during_a_re_seed_or_after_the_server_went_back[reseed]",),
++        "a push of a half done re-seed pulls from a server that is not complete",
++    ),
++    Mutant(
++        "PE4", "open", "src/sezam/vault/sync_send.py",
++        '        if resp.get("rollback_warning") or pending_states',
++        "        if pending_states",
++        (OPT + "test_no_pull_during_a_re_seed_or_after_the_server_went_back[went_back]",),
++        "the push pulls from a server that just went back",
++    ),
++    Mutant(
++        "PE5", "revert", "src/sezam/vault/sync_send.py",
++        "MAX_ROUNDS = 3\n",
++        "MAX_ROUNDS = 1\n",
++        (OPT + "test_what_was_typed_on_goes_on_top_of_what_was_accepted",),
++        "what was typed on after an accepted push waits for the next sync",
++    ),
++    Mutant(
++        "PE6", "open", "src/sezam/vault/sync_send.py",
++        "MAX_ROUNDS = 3\n",
++        "MAX_ROUNDS = 9\n",
++        (OPT + "test_at_most_three_rounds",),
++        "a push goes round as long as somebody types",
++    ),
++    Mutant(
++        "PE7", "open", "src/sezam/vault/sync_send.py",
++        '            resp["not_confirmed"] = str(exc) or repr(exc)\n'
++        "            return False\n",
++        "            raise\n",
++        (OPT + "test_what_the_closing_pulls_had_to_say_is_passed_on",),
++        "a push that was accepted fails because its pull did",
++    ),
++    Mutant(
++        "PE8", "revert", "src/sezam/vault/sync_send.py",
++        '        resp["pulled"] = {**pulled, **{\n'
++        "            key: list(before.get(key) or []) + list(pulled.get(key) or [])\n"
++        "            for key in _TOLD_ONCE if before.get(key) or pulled.get(key)}}\n",
++        '        resp["pulled"] = pulled\n',
++        (OPT + "test_what_the_closing_pulls_had_to_say_is_passed_on",),
++        "what the pull of the first round warned about is told to nobody",
++    ),
++    Mutant(
++        "PE9", "revert", "src/sezam/vault/sync_send.py",
++        '                refused_server_copy(self._db, row["id"], refused.get(row["id"]) or {})\n'
++        "                or _form",
++        "                _form",
++        ("tests/test_r13_r2_launder.py",),
++        "a change refused over a copy no log takes waits for the next sync",
++    ),
++    Mutant(
++        "PE10", "open", "src/sezam/vault/sync_send.py",
++        "                or _form(row) not in self._tried\n"
++        "                and (row",
++        "                or (row",
++        (OPT + "test_an_edit_with_an_open_question_stays_and_is_named",
++         "tests/test_only_the_sender_gives_the_key.py",
++         "tests/test_a_cut_at_every_step.py"),
++        "the same request goes out three times to the same refusal",
++    ),
++    Mutant(
++        "PE11", "open", "src/sezam/vault/sync_send.py",
++        'if i in loose or i not in self._waits and not row["asked"]}\n',
++        "if i in loose or i not in self._waits}\n",
++        (OPT + "test_an_edit_with_an_open_question_stays_and_is_named",),
++        "an edit with an open question goes out over the colleague's text",
++    ),
++    Mutant(
++        "PE12", "revert", "src/sezam/vault/sync_send.py",
++        'if c.get("id") not in settled] + asked\n',
++        'if c.get("id") not in settled]\n',
++        (OPT + "test_an_edit_with_an_open_question_stays_and_is_named",),
++        "a push does not say that an edit waits for an answer",
++    ),
++    Mutant(
++        "PE13", "revert", "src/sezam/vault/sync_send.py",
++        '[c for c in resp.get("conflicts") or [] if c.get("id") not in settled]',
++        'list(resp.get("conflicts") or [])',
++        ("tests/test_only_a_pull_ends_an_unsent_edit.py",
++         "tests/test_a_cut_at_every_step.py"),
++        "a push names a refusal its own pull has settled",
++    ),
++    Mutant(
++        "PE14", "revert", "src/sezam/vault/sync_collect.py",
++        '("version", "is_deleted", "parent_ref", "payload_hash")] != [\n'
++        '                row["version"], row["is_deleted"], carried["parent"], hashlib.sha256(payload).hexdigest()]:',
++        '("version", "is_deleted")] != [row["version"], row["is_deleted"]]:',
++        (OPT + "test_the_same_number_with_other_content_is_signed_again",),
++        "the push sends the text it signed before under that number, not the one typed",
++    ),
++    Mutant(
++        "PE15", "revert", "src/sezam/vault/sync_apply.py",
++        "                if self._question_stands(obj):\n"
++        "                    return\n",
++        "",
++        (OPT + "test_a_question_is_about_the_newest_copy_seen",),
++        "an older copy takes the place of the colleague's text a question is about",
++    ),
++    Mutant(
++        "PE16", "open", "src/sezam/vault/sync_apply.py",
++        '        if obj["version"] == asked["version"]:\n'
++        '            logger.warning("EQUIV',
++        "        if False:\n"
++        '            logger.warning("EQUIV',
++        (OPT + "test_a_question_is_about_the_newest_copy_seen",),
++        "the server shows two texts under one number and nobody is told",
++    ),
++    Mutant(
++        "PE17", "revert", "src/sezam/vault/sync_apply.py",
++        '                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj_id,))\n'
++        "                    self._set_base(",
++        "                    self._set_base(",
++        (OPT + "test_a_question_goes_when_the_pull_ends_the_mark_or_moves_the_base",),
++        "a question stays open about an edit that arrived",
++    ),
++    Mutant(
++        "PE18", "open", "src/sezam/vault/second_pass.py",
++        '                or (not_taken.get(object_id) or 0) >= question["server_version"]\n'
++        '                or base == (question["server_version"], question["server_payload_hash"])):\n',
++        '                or (not_taken.get(object_id) or 0) >= question["server_version"]):\n',
++        (OPT + "test_a_question_whose_copy_is_the_base_stays",
++         NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question"),
++        "a question the re-key asked on purpose is answered without the user",
++    ),
++    Mutant(
++        "PE19", "revert", "src/sezam/vault/sync_pull.py",
++        '        self._set_base(object_id, version, server_hash, parent=parent or "")\n'
++        "        queued_base.follow(self._db, object_id, question",
++        '        self._rebase_local(object_id, question["object_type"], version, server_hash, server_parent=parent or "")\n'
++        "        queued_base.follow(self._db, object_id, question",
++        (OPT + "test_keep_mine_seals_nothing_and_the_push_numbers_it",),
++        "'keep mine' fails while the folder's new key is not here",
++    ),
++    Mutant(
++        "PE20", "open", "src/sezam/vault/sync_pull.py",
++        "        if server_hash is not None:  # else it was never in step with the server: still a new object\n",
++        "        if True:\n",
++        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",
++         "tests/test_rekey_rebase_keeps_local_edit.py",
++         "tests/test_rekey_rebase_waits_for_missing_key.py"),
++        "an item the server never had gets a base without a hash and is refused on every push",
++    ),
++    Mutant(
++        "PE21", "revert", "src/sezam/vault/crud.py",
++        "                    new_version = queued_base.next_number(self._db, entry_id)\n",
++        "                    new_version = version + 1\n",
++        (SGT + "test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over",),
++        "after 'keep mine' the key change gives an item the number the server's copy has",
++    ),
++    Mutant(
++        "PE22", "revert", "src/sezam/vault/crud.py",
++        "                    new_version = queued_base.next_number(self._db, meta_node_id)\n",
++        "                    new_version = meta_version + 1\n",
++        (SGT + "test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over",),
++        "after 'keep mine' the key change gives a folder the number the server's copy has",
++    ),
++    Mutant(
++        "PE23", "revert", "src/sezam/vault/misplaced.py",
++        '    queued_base.follow(db, object_id, obj["object_type"], obj["version"], base64.b64decode(obj["payload"]),\n'
++        '                       obj.get("parent_ref"), obj.get("is_deleted"), obj["payload_hash"])\n',
++        "",
++        ("tests/test_r13_r2_launder.py",
++         "tests/test_r13_r2_launder_review1.py"),
++        "the change goes above a refused copy, and what it was made on is lost: a delete then carries what was typed",
++    ),
++    Mutant(
++        "PE24", "revert", "src/sezam/vault/sync_resync.py",
++        "                    if obj_id in two_copies:\n"
++        "                        outbox.queue_write(self._db, obj_id)\n"
++        '                        self._set_base(obj_id, 0, NO_SERVER_COPY_HASH, parent="")\n'
++        "                        continue\n",
++        "",
++        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py::test_two_copies_of_one_number_below_a_refused_folder_are_a_question",),
++        "two devices hold two texts under one number for good, and nobody is asked",
++    ),
++    Mutant(
++        "NQ1", "open", "src/sezam/vault/second_pass.py",
++        "        if (row is None or object_id in batch or",
++        "        if (row is None or",
++        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
++        "an item drops out of the waiting re-key",
++    ),
++    Mutant(
++        "NQ2", "open", "src/sezam/vault/second_pass.py",
++        " or object_id in two_versions\n",
++        "\n",
++        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
++        "one of two copies the server shows under one number counts as arrived",
++    ),
++    Mutant(
++        "NQ3", "open", "src/sezam/vault/second_pass.py",
++        "    not_taken = {i: copy[0] for i, copy in (db.get_meta_json(REFUSED_COPIES_META) or {}).items()}\n",
++        "    not_taken = {}\n",
++        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
++        "a copy counts as the newest though a newer one was refused",
++    ),
++    Mutant(
++        "NQ4", "open", "src/sezam/vault/second_pass.py",
++        '            not_taken[object_id] = max(not_taken.get(object_id) or 0, obj.get("version") or 0)\n',
++        "            pass\n",
++        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
++        "a copy counts as the newest though a newer one is held back",
++    ),
++    Mutant(
++        "NQ5", "open", "src/sezam/vault/second_pass.py",
++        '        if made_from is None or made_from.get("hung"):\n',
++        "        if made_from is None:\n",
++        (NQT + "test_a_change_whose_first_copy_is_not_known_keeps_its_question",),
++        "an item a pull hung below the root is taken for one moved there",
++    ),
++    Mutant(
++        "NQ6", "open", "src/sezam/vault/second_pass.py",
++        'and _one_area(db, team, before.dek_id, theirs["key"]):\n',
++        "and True:\n",
++        (NQT + "test_a_copy_for_other_readers_is_not_the_one_the_change_was_made_on",),
++        "a copy under another folder's key becomes what the change was made on",
++    ),
++    Mutant(
++        "NQ7", "open", "src/sezam/vault/second_pass.py",
++        "    return was is not None and now is not None and was[0] == now[0]\n",
++        "    return True\n",
++        (NQT + "test_a_copy_for_other_readers_is_not_the_one_the_change_was_made_on",),
++        "a copy under another shared folder's key becomes what the change was made on",
++    ),
++    Mutant(
++        "NQ8", "open", "src/sezam/vault/second_pass.py",
++        '        return not {old, new} & set(db.get_meta_json("foreign_dek_ids") or [])\n',
++        "        return True\n",
++        ("tests/test_a_needless_question_goes.py",),
++        "another account's private key counts as my own",
++    ),
++    Mutant(
++        "NQ9", "open", "src/sezam/vault/second_pass.py",
++        '(theirs["parent"] or None, bool(theirs["is_deleted"])) == (\n'
++        '        row["parent"] or None, bool(row["is_deleted"])) and _content',
++        "_content",
++        (NQT + "test_a_copy_that_differs_in_anything_stays_a_question",),
++        "a copy in another folder, or a deleted one, says the same as the change",
++    ),
++    Mutant(
++        "NQ10", "revert", "src/sezam/vault/second_pass.py",
++        "        return [json.dumps(json.loads(text[kind]), sort_keys=True) for kind in sorted(text)]\n",
++        "        return sorted(text.items())\n",
++        (NQT + "test_a_copy_that_says_what_was_typed_here_has_arrived",),
++        "the same text written by another program in another order is a question",
++    ),
++    Mutant(
++        "NQ11", "revert", "src/sezam/vault/second_pass.py",
++        '            db.execute("DELETE FROM object_sent_version WHERE object_id = ? AND version = ? AND payload_hash <> ?",\n'
++        '                       (object_id, question["server_version"], question["server_payload_hash"]))\n',
++        "",
++        ("tests/test_a_needless_question_goes.py",
++         "tests/test_reseal_after_archive_pruned.py"),
++        "a number the server never took from here still counts as sent",
++    ),
++    Mutant(
++        "NQ12", "revert", "src/sezam/vault/second_pass.py",
++        "            client._keep_mine(question)\n",
++        "            pass\n",
++        (NQT + "test_a_copy_that_says_what_the_change_was_made_on_becomes_its_base",),
++        "a mere new key of the folder is a question about a text nobody changed",
++    ),
++    Mutant(
++        "SG1", "open", "src/sezam/vault/sync_send.py",
++        "        if (named[0] if named else None) != team_folder_at_or_above(self.db, self.team, folder):\n"
++        "            raise OtherReaders(SEALED_FOR_OTHERS)\n",
++        "",
++        (SGT + "test_private_text_does_not_go_to_the_readers_the_folder_above_got_meanwhile",),
++        "leak: private text goes to the readers the folder above got meanwhile",
++    ),
++    Mutant(
++        "SG2", "open", "src/sezam/vault/sync_send.py",
++        "            return self.opened(self.replaced.get(current, current))\n",
++        "            return self.opened(lies)\n",
++        (SGT + "test_nothing_goes_out_under_the_key_a_removed_member_holds",),
++        "leak: an edit goes out under the key a removed member holds",
++    ),
++    Mutant(
++        "SG3", "open", "src/sezam/vault/sync_send.py",
++        "            except NOT_OPENED as exc:\n"
++        "                key = exc\n"
++        "            yield",
++        "            except NOT_OPENED:\n"
++        '                key = (header_key(row["encrypted_meta"]), None)\n'
++        "            yield",
++        (SGT + "test_nothing_goes_out_under_the_key_a_removed_member_holds",),
++        "leak: what cannot get the new key goes out as it lies",
++    ),
++    Mutant(
++        "SG4", "open", "src/sezam/vault/sync_send.py",
++        "                if mine is None:  # no kept key opens it: whoever has its key is named\n"
++        '                    keys.opened(header_key(row["encrypted_meta"]))\n'
++        "                    raise CryptoError(NOT_READABLE)\n",
++        "",
++        (SGT + "test_nothing_goes_out_under_the_key_a_removed_member_holds[text_does_not_open]",),
++        "an edit that does not open here goes out under a key it is not sealed with",
++    ),
++    Mutant(
++        "SG5", "revert", "src/sezam/vault/sync_send.py",
++        "            if key_wait.holders_of(self.team, key_id) and not isinstance(exc, KeyUnavailable):\n"
++        "                raise KeyUnavailable(key_id, self.team) from exc\n",
++        "",
++        (SGT + "test_nothing_goes_out_under_the_key_a_removed_member_holds",),
++        "the user is not told who holds the key his edit waits for",
++    ),
++    Mutant(
++        "SG6", "revert", "src/sezam/vault/sync_send.py",
++        "            number = queued_base.next_number(self._db, object_id)\n",
++        '            number = row["version"] + 1\n',
++        (OPT + "test_keep_mine_seals_nothing_and_the_push_numbers_it",),
++        "an edit kept over a colleague's goes out under a number the server has",
++    ),
++    Mutant(
++        "SG7", "open", "src/sezam/vault/sync_send.py",
++        'number == sent > (row["base_version"] or 0)\n'
++        "                and self._own_sent_version(object_id, sent, self._carried_hash(row))) or (",
++        'number == sent > (row["base_version"] or 0)) or (',
++        ("tests/test_only_a_pull_ends_an_unsent_edit.py",
++         "tests/test_a_cut_at_every_step.py",
++         "tests/test_a_delete_carries_the_servers_text.py"),
++        "a number that went out once goes out again with another text",
++    ),
++    Mutant(
++        "SG8", "open", "src/sezam/vault/sync_send.py",
++        'or obj["id"] in loose or going.get(obj["id"]) == (obj["version"], obj["payload_hash"])]\n',
++        'or obj["id"] not in self._waits]\n',
++        ("tests/test_only_the_sender_gives_the_key.py",
++         "tests/test_only_a_pull_ends_an_unsent_edit.py",
++         "tests/test_a_cut_at_every_step.py"),
++        "what is typed between the numbering and the sending goes out under the old key",
++    ),
++    Mutant(
++        "SG9", "revert", "src/sezam/vault/sync_send.py",
++        "        return self._without_what_stays(objects, rows)\n",
++        "        return objects\n",
++        (SGT + "test_a_new_folder_that_waits_keeps_back_what_lies_in_it",),
++        "what lies in a new folder is sent without it and refused",
++    ),
++    Mutant(
++        "SG10", "revert", "src/sezam/vault/sync_send.py",
++        'if obj["id"] not in left | keys and not (',
++        'if obj["id"] not in left and not (',
++        (SGT + "test_a_new_folder_that_waits_keeps_back_what_lies_in_it",),
++        "the key of a new folder goes out without the folder",
++    ),
++    Mutant(
++        "SG11", "open", "src/sezam/vault/sync_send.py",
++        '            if row["asked"] or row["id"] in keys.in_batch:\n',
++        '            if row["asked"]:\n',
++        ("tests/test_rekey_rebase_keeps_local_edit.py",
++         "tests/test_second_rekey_rebase_keeps_newer_edit.py",
++         "tests/test_superseded_rekey_keeps_resealed_folder_sm55.py"),
++        "the sender numbers a row of the waiting re-key again, and the batch is refused",
++    ),
++    Mutant(
++        "SG12", "revert", "src/sezam/vault/sync_send.py",
++        "self.replaced.get(current, current)",
++        "current",
++        ("tests/test_rekey_rebase_keeps_local_edit.py",
++         "tests/test_rekey_rebase_waits_for_missing_key.py",
++         "tests/test_only_the_sender_gives_the_key.py"),
++        "an edit beside a waiting re-key goes out under the key the re-key replaces",
++    ),
++    Mutant(
++        "SG13", "revert", "src/sezam/vault/sync_push.py",
++        'self._to_send({}, only=lambda row: personal(row["type"], row["id"], row["parent"]))',
++        "self._to_send({})",
++        ("tests/test_inv7_personal_push_while_refused.py",),
++        "while the log is refused nothing of my own tree goes out",
++    ),
++    Mutant(
++        "SG14", "open", "src/sezam/vault/sync_send.py",
++        "                if only is not None and not only(row):\n"
++        "                    continue\n",
++        "",
++        (SGT + "test_while_the_log_is_refused_the_teams_text_lies_as_it_was_typed",),
++        "while the log is refused the team's text gets a key and a number",
++    ),
++    Mutant(
++        "SG15", "revert", "src/sezam/vault/sync_rekey.py",
++        "                self._name_waits(key_waits)\n",
++        "",
++        ("tests/test_rekey_rebase_waits_for_missing_key.py",
++         "tests/test_only_the_sender_gives_the_key.py"),
++        "a pull does not say which edits wait for a key",
++    ),
++    Mutant(
++        "SG16", "revert", "src/sezam/vault/crud.py",
++        "        if old_parent_id == new_parent_id and (\n"
++        '                name_key == row["dek_id"] or not self._sealed_elsewhere(name_key, new_parent_id)):\n',
++        "        if old_parent_id == new_parent_id:\n",
++        ("tests/test_r13_r2_launder_review2.py::test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers",),
++        "no way out: a folder that waits cannot be given to the readers of the one it is in",
++    ),
++    Mutant(
++        "SG17", "revert", "src/sezam/vault/sync_send.py",
++        '        if row["type"] == "entry" and key_id != lies:\n',
++        "        if False:\n",
++        ("tests/test_only_the_sender_gives_the_key.py",),
++        "an item keeps the note of its old key, and this device looks for its text under it",
++    ),
++    Mutant(
++        "SG18", "open", "src/sezam/vault/sync_rekey.py",
++        "                left_to_the_sender |= for_the_sender(self._dek_mgr)\n",
++        "",
++        (SGT + "test_the_new_key_of_the_folder_is_given_by_the_sender_in_one_push",
++         "tests/test_reseal_ownership_rules.py"),
++        "a pull seals and numbers what was typed",
++    ),
++    Mutant(
++        "SG19", "open", "src/sezam/vault/team_log_local.py",
++        "folder, changes, trash=False,\n"
++        "                                         left=for_the_sender(self._dek_mgr))\n",
++        "folder, changes, trash=False)\n",
++        (SGT + "test_private_text_does_not_go_to_the_readers_the_folder_above_got_meanwhile",),
++        "leak: private text in a subfolder is sealed for the readers of the folder above",
++    ),
++    Mutant(
++        "SG20", "open", "src/sezam/vault/personal_root.py",
++        '            if entry["id"] in the_senders:\n'
++        "                continue\n"
++        "            if apart:",
++        "            if apart:",
++        ("tests/test_r13_edit_vs_move.py",
++         "tests/test_r13_r2_launder.py",
++         "tests/test_r13_r2_launder_review1.py"),
++        "a pulled move seals the item typed here with the new folder's key",
++    ),
++    Mutant(
++        "SG21", "open", "src/sezam/vault/personal_root.py",
++        '            if child["id"] in the_senders:\n'
++        "                continue\n"
++        "            if apart:",
++        "            if apart:",
++        ("tests/test_r13_edit_vs_move.py",
++         "tests/test_r13_r2_launder.py",
++         "tests/test_r13_r2_launder_review1.py"),
++        "a pulled move seals the folder named here with the new folder's key",
++    ),
++    Mutant(
++        "SG22", "open", "src/sezam/vault/misplaced.py",
++        'moved_subtree_keys(db, row["id"], key_id, False, logged),\n'
++        "                         left=for_the_sender(dek_mgr))\n",
++        'moved_subtree_keys(db, row["id"], key_id, False, logged))\n',
++        ("tests/test_r13_r2_launder.py",
++         "tests/test_r13_r2_launder_review1.py",
++         "tests/test_r13_r2_launder_review2.py"),
++        "what goes home takes the text typed in it to other readers",
++    ),
++    Mutant(
++        "SG23", "open", "src/sezam/vault/own_text.py",
++        'and (row["is_deleted"] or typed(dek_mgr, row["id"])[0])}',
++        'and typed(dek_mgr, row["id"])[0]}',
++        ("tests/test_reseed_sends_every_named_key.py",
++         "tests/test_reseal_ownership_rules.py"),
++        "a delete is sealed again under another key though it goes with the copy the server has",
++    ),
++    Mutant(
++        "SG24", "open", "src/sezam/vault/sync_send.py",
++        'own["node_id"] and not self.refused):\n',
++        'own["node_id"]):\n',
++        ("tests/test_only_the_sender_gives_the_key.py",
++         "tests/test_inv7_personal_push_while_refused.py",
++         "tests/test_inv7_admin_while_refused.py"),
++        "while the log is refused a folder key it cannot judge seals an edit",
++    ),
++    Mutant(
++        "DC1", "revert", "src/sezam/vault/sync_collect.py",
++        "        carried = carried_by_delete(self._db, row)\n"
++        "        if carried is None or",
++        "        carried = None\n"
++        "        if carried is None or",
++        (DCT + "test_the_request_has_the_text_the_server_has_and_the_trash_what_was_typed",),
++        "a delete carries the text I typed and deleted without sending",
++    ),
++    Mutant(
++        "DC2", "revert", "src/sezam/vault/sync_collect.py",
++        '"parent": carried["parent"]}\n',
++        '"parent": row["parent"]}\n',
++        (DCT + "test_moved_and_then_deleted_it_is_deleted_where_the_server_has_it",),
++        "leak: a private item moved and then deleted goes into the trash of the readers of the new folder",
++    ),
++    Mutant(
++        "DC3", "revert", "src/sezam/vault/sync_collect.py",
++        'if carried is None or not payload_too_large(len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (\n',
++        "if carried is None or (\n",
++        ("tests/test_delete_too_large_n5.py",
++         "tests/test_a_delete_carries_the_servers_text.py"),
++        "a delete of a too large item a re-key names is refused for its size",
++    ),
++    Mutant(
++        "DC4", "revert", "src/sezam/vault/crud.py",
++        "                (entry_id,),\n"
++        "            )\n"
++        "            queued_base.leave_the_queue(self._db)\n"
++        "        self._search.remove_entry(entry_id)\n",
++        "                (entry_id,),\n"
++        "            )\n"
++        "        self._search.remove_entry(entry_id)\n",
++        (DCT + "test_what_never_left_the_device_is_not_sent_when_it_is_deleted",),
++        "an item that never left the device is marked unsent until the next push",
++    ),
++    Mutant(
++        "DC5", "revert", "src/sezam/vault/crud.py",
++        "            queued_base.leave_the_queue(self._db)\n"
++        "            self._db.commit()\n",
++        "            self._db.commit()\n",
++        (DCT + "test_what_never_left_the_device_is_not_sent_when_it_is_deleted",),
++        "a folder that never left the device is marked unsent until the next push",
++    ),
++    Mutant(
++        "DC6", "revert", "src/sezam/vault/sync_send.py",
++        "            leave_the_queue(db)\n",
++        "",
++        ("tests/test_r13_r2_launder_review2.py::test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers",),
++        "a private folder deleted before it was ever sent goes to the readers the folder above got",
++    ),
++    Mutant(
++        "DC7", "open", "src/sezam/vault/queued_base.py",
++        '            if row["id"] not in batch and not _left_this_device(db, row["id"]):\n',
++        '            if not _left_this_device(db, row["id"]):\n',
++        ("tests/test_a_delete_carries_the_servers_text.py",
++         "tests/test_rekey_rebase_keeps_local_edit.py",
++         "tests/test_superseded_rekey_keeps_resealed_folder_sm55.py"),
++        "a delete the waiting re-key names drops out of it",
++    ),
++    Mutant(
++        "DC8", "open", "src/sezam/vault/queued_base.py",
++        'and not _left_this_device(db, row["id"]):\n',
++        "and True:\n",
++        (DCT + "test_sent_once_and_never_seen_again_it_is_deleted_on_the_server_too",
++         DCT + "test_a_delete_waits_for_no_key"),
++        "a delete of what the server has is not sent",
++    ),
++    Mutant(
++        "DC9", "revert", "src/sezam/vault/queued_base.py",
++        '        db.execute(f"UPDATE {table} SET base_version = ?, base_hash = ? WHERE id = ?",\n'
++        '                   (row["version"], served_hash(db, object_id, row), object_id) if _left_this_device(db, object_id)\n'
++        "                   else (None, None, object_id))\n",
++        "",
++        ("tests/test_a_delete_carries_the_servers_text.py",),
++        "what is taken out of the trash builds on a copy no server has",
++    ),
++    Mutant(
++        "DC10", "revert", "src/sezam/vault/queued_base.py",
++        '    return held["payload_hash"] if held else row_payload_hash',
++        "    return row_payload_hash",
++        ("tests/test_a_delete_carries_the_servers_text.py",),
++        "a deleted item is named by the text typed here, which no server has",
++    ),
++    Mutant(
++        "DC11", "revert", "src/sezam/vault/sync_state.py",
++        "                payload_hash = None if is_deleted else hashlib.sha256(payload).hexdigest()\n",
++        "                payload_hash = hashlib.sha256(payload).hexdigest()\n",
++        (DCT + "test_a_delete_that_arrived_is_in_the_lists_of_a_new_identity",),
++        "a delete that arrived is missing in the lists of a new identity, and the server refuses it",
++    ),
++    Mutant(
++        "DC12", "revert", "src/sezam/vault/sync_writers.py",
++        '        return [row["version"], served_hash(self._db, obj["id"], row)]\n',
++        "        from .schema import row_payload_hash\n"
++        "\n"
++        '        return [row["version"], row_payload_hash(row["encrypted_meta"], row["encrypted_data"])]\n',
++        ("tests/test_a_delete_carries_the_servers_text.py",),
++        "the held copy of a deleted item is not recognised",
++    ),
++    Mutant(
++        "DC13", "branch", "src/sezam/vault/sync_apply.py",
++        'mine.update(hash=payload_hash, parent_ref=theirs["parent_ref"])',
++        "mine.update(hash=payload_hash)",
++        (DCT + "test_moved_and_then_deleted_it_is_deleted_where_the_server_has_it",),
++        "my own delete of a moved item takes the server's copy over what was typed",
++    ),
  )
  
- # Review 10 section 7 point 5: these run on every pull request too (the
+-# Review 10 section 7 point 5: these run on every pull request too (the
+-# whole list nightly). The ones this review asked for plus the vouchers'.
+ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
+ # Review 11 R11-P2-4: and these after the python job's suite on every push.
+ PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
 index eb318fa..375f558 100644
 --- a/src/sezam/cli.py
@@ -902,7 +1793,7 @@ index b571dd5..d6d2480 100644
      def get_field(self, key: str) -> Optional[EntryField]:
          for f in self.fields:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..d7501c7 100644
+index b0b7171..4dab1d3 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -10,7 +10,7 @@ import json
@@ -1343,7 +2234,18 @@ index b0b7171..d7501c7 100644
          )
  
          self._audit_log(
-@@ -1773,10 +1756,7 @@ class Vault:
+@@ -1763,7 +1746,9 @@ class Vault:
+         self._require_trusted_node_write(node_id)
+         self._require_trusted_node_write(new_parent_id)
+         self._require_owner_write(node_id, node_id)
+-        if old_parent_id == new_parent_id:
++        name_key = header_key(row["encrypted_meta"])
++        if old_parent_id == new_parent_id and (
++                name_key == row["dek_id"] or not self._sealed_elsewhere(name_key, new_parent_id)):
+             return  # No-op
+ 
+         # Prevent moving a node into itself or a descendant
+@@ -1773,10 +1758,7 @@ class Vault:
  
          # Decrypt meta with old parent's DEK (a personal root: its own)
          meta_dek_id, meta_dek = self._node_meta_dek({**dict(row), "id": node_id})
@@ -1355,7 +2257,7 @@ index b0b7171..d7501c7 100644
  
          # Re-encrypt meta with new parent's DEK; a personal root keeps its own.
          # (a personal root is top-level since TL7: no old parent)
-@@ -1818,6 +1798,7 @@ class Vault:
+@@ -1818,6 +1800,7 @@ class Vault:
                  "version = ? WHERE id = ?",
                  (new_parent_id, encrypted_meta, new_version, node_id),
              )
@@ -1363,7 +2265,7 @@ index b0b7171..d7501c7 100644
              reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes)
              take_strays_along(self._db, self.dek_mgr, confirmed_team(self._db), node_id, old_parent_id)
          # Every item below has a new path and maybe a new key (R11-P2-6m).
-@@ -1933,20 +1914,22 @@ class Vault:
+@@ -1933,20 +1916,22 @@ class Vault:
              (node_id,),
          )
  
@@ -1396,7 +2298,7 @@ index b0b7171..d7501c7 100644
                  results.append({
                      "id": row["id"],
                      "name": meta.name,
-@@ -1956,6 +1939,8 @@ class Vault:
+@@ -1956,6 +1941,8 @@ class Vault:
                  })
              except Exception:
                  continue
@@ -1405,7 +2307,7 @@ index b0b7171..d7501c7 100644
  
          return sorted(results, key=lambda x: x["name"].lower())
  
-@@ -2018,30 +2003,7 @@ class Vault:
+@@ -2018,30 +2005,7 @@ class Vault:
                      continue
  
                  try:
@@ -1437,7 +2339,7 @@ index b0b7171..d7501c7 100644
  
                      # Check if any field value matches all query tokens
                      matched_field = None
-@@ -3261,7 +3223,7 @@ class Vault:
+@@ -3261,7 +3225,7 @@ class Vault:
  
                      entry_id = entry_row["id"]
                      version = entry_row["version"]
@@ -1446,7 +2348,7 @@ index b0b7171..d7501c7 100644
  
                      # Decrypt with old DEK
                      deleted = bool(entry_row["is_deleted"])
-@@ -3341,8 +3303,9 @@ class Vault:
+@@ -3341,8 +3305,9 @@ class Vault:
                          continue
                      meta_node_id = meta_row["id"]
                      meta_version = meta_row["version"]
@@ -1457,7 +2359,7 @@ index b0b7171..d7501c7 100644
                          deleted=bool(meta_row["is_deleted"]),
                      )
                      if why is not None:
-@@ -3362,10 +3325,10 @@ class Vault:
+@@ -3362,10 +3327,10 @@ class Vault:
                                  dek=new_dek,
                                  dek_id=ulid_to_bytes(new_dek_id),
                                  object_id=ulid_to_bytes(meta_node_id),
@@ -1470,7 +2372,7 @@ index b0b7171..d7501c7 100644
                              meta_node_id,
                          ),
                      )
-@@ -3588,14 +3551,8 @@ class Vault:
+@@ -3588,14 +3553,8 @@ class Vault:
  
      # ── Internal helpers ──
  
@@ -1487,7 +2389,7 @@ index b0b7171..d7501c7 100644
  
      def _sealed_elsewhere(self, key: Optional[str], folder_id: Optional[str]) -> bool:
          """Whether something in ``folder_id`` is sealed with ``key`` for others
-@@ -3651,12 +3608,9 @@ class Vault:
+@@ -3651,12 +3610,9 @@ class Vault:
  
      def _opens_node(self, node_id: Optional[str]) -> bool:
          """Whether this account holds the key of the folder ``node_id``."""
@@ -1501,7 +2403,7 @@ index b0b7171..d7501c7 100644
              return False
          return True
  
-@@ -3692,13 +3646,7 @@ class Vault:
+@@ -3692,13 +3648,7 @@ class Vault:
              # A personal root (top-level, TL7) is named like a folder of the root.
              if parent_id or is_personal_root(self._db, self.dek_mgr, current):
                  try:
@@ -1516,7 +2418,7 @@ index b0b7171..d7501c7 100644
                  except Exception:
                      if self._opens_node(current) and not self._opens_node(parent_id):
                          parts.append(_sealed_folder_name(current))  # R18-L7: a shared top
-@@ -3725,33 +3673,8 @@ class Vault:
+@@ -3725,33 +3675,8 @@ class Vault:
  
          for row in rows:
              try:
@@ -1552,7 +2454,7 @@ index b0b7171..d7501c7 100644
                  node_path = self._build_node_path(row["node_id"])
                  self._search.add_entry(
                      entry_id=row["id"],
-@@ -3765,51 +3688,24 @@ class Vault:
+@@ -3765,51 +3690,24 @@ class Vault:
                  continue
  
      def _create_history_snapshot(self, entry_id: str) -> None:
@@ -1918,7 +2820,7 @@ index 247c1bc..b256915 100644
                  if put_home(db, dek_mgr, team, "node", child, own_root):
                      resealed.append(child["id"])
 diff --git a/src/sezam/vault/queued_base.py b/src/sezam/vault/queued_base.py
-index 4053703..2e0ff61 100644
+index 4053703..722fbfb 100644
 --- a/src/sezam/vault/queued_base.py
 +++ b/src/sezam/vault/queued_base.py
 @@ -33,6 +33,7 @@ import json
@@ -1929,7 +2831,7 @@ index 4053703..2e0ff61 100644
  
  PREFIX = "queued_base_copy:"
  
-@@ -79,10 +80,106 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
+@@ -79,10 +80,110 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
      return held
  
  
@@ -1997,24 +2899,28 @@ index 4053703..2e0ff61 100644
 +                          "WHERE id = ?", (object_id,))
 +        if row is None:
 +            continue
-+        known = db.fetchone("SELECT 1 FROM object_server_seq WHERE object_id = ? UNION ALL "
-+                            "SELECT 1 FROM object_sent_version WHERE object_id = ?", (object_id,) * 2)
 +        db.execute(f"UPDATE {table} SET base_version = ?, base_hash = ? WHERE id = ?",
-+                   (row["version"], served_hash(db, object_id, row), object_id) if known else (None, None, object_id))
++                   (row["version"], served_hash(db, object_id, row), object_id) if _left_this_device(db, object_id)
++                   else (None, None, object_id))
++
++
++def _left_this_device(db: Any, object_id: str) -> bool:
++    """A server was sent this folder or item, or a pull brought it."""
++    return db.fetchone("SELECT 1 FROM object_server_seq WHERE object_id = ? UNION ALL "
++                       "SELECT 1 FROM object_sent_version WHERE object_id = ?", (object_id,) * 2) is not None
 +
 +
 +def leave_the_queue(db: Any) -> None:
 +    """A folder or item that never left this device is not sent when it is
-+    deleted: it leaves the queue at once, and the trash here keeps it. (One a
-+    waiting re-key names goes with that re-key.) In the caller's transaction."""
++    deleted: it leaves the queue at once, and the trash here keeps it, whatever
++    queues it again (the move of its folder). (One a waiting re-key names goes
++    with that re-key.) In the caller's transaction."""
 +    from . import pending_states
 +
 +    batch = pending_states.rekey_batch(db).get("object_ids") or []
 +    for table in ("nodes", "entries"):
-+        for row in db.fetchall(
-+                f"SELECT id FROM {table} t WHERE is_deleted = 1 AND base_version IS NULL AND {outbox.queued('t')} "
-+                "AND NOT EXISTS (SELECT 1 FROM object_sent_version s WHERE s.object_id = t.id)"):
-+            if row["id"] not in batch:
++        for row in db.fetchall(f"SELECT id FROM {table} t WHERE is_deleted = 1 AND {outbox.queued('t')}"):
++            if row["id"] not in batch and not _left_this_device(db, row["id"]):
 +                outbox.drop_write(db, row["id"])
 +
 +
@@ -2053,7 +2959,7 @@ index efeb65f..fb74b15 100644
      resp["conflicts"] = [
          {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in sorted(too_large)
 diff --git a/src/sezam/vault/reseal_plan.py b/src/sezam/vault/reseal_plan.py
-index 851de25..2238ed2 100644
+index 851de25..42e5559 100644
 --- a/src/sezam/vault/reseal_plan.py
 +++ b/src/sezam/vault/reseal_plan.py
 @@ -22,24 +22,22 @@ Here the log decides (INV-1, INV-9):
@@ -2087,6 +2993,19 @@ index 851de25..2238ed2 100644
  from .team_log_local import local_team_state
  
  
+@@ -179,9 +177,9 @@ def may_reseal(*, mine: bool, owner: bool, folder_deleted: bool, trashed: bool,
+       deleted the folder and the item goes to the trash with it (``trashed``).
+     - A foreign target (another account's folder) is never sealed here.
+     - A tombstone is sealed again only while it is this device's own unsent
+-      delete (``unsent``: it goes out anyway, and goes out on the current key,
+-      not readable with the key a removed member holds), and only when the
+-      folder's current key is held here (``current_held``). Otherwise it
++      delete (``unsent``) that a waiting re-key names, and only when the
++      folder's current key is held here (``current_held``). Any other unsent
++      delete goes out with the copy the server has (sync_collect._carries),
+       stays on its key (R18-H3) and nothing waits for it. A delete the server
+       already holds is not written again by anyone: sealed again it was a new
+       write that raced another device's revival of the folder, and the
 @@ -224,86 +222,3 @@ def held_now(dek_mgr, ids: Iterable[str]) -> set[str]:
              continue
          held.add(dek_id)
@@ -2805,7 +3724,7 @@ index 1ccc6f1..ba2741e 100644
  
      def _record_pull_conflict(
 diff --git a/src/sezam/vault/sync_push.py b/src/sezam/vault/sync_push.py
-index 3155d23..0140c5f 100644
+index 3155d23..aa946f3 100644
 --- a/src/sezam/vault/sync_push.py
 +++ b/src/sezam/vault/sync_push.py
 @@ -12,8 +12,7 @@ from typing import Optional
@@ -2881,16 +3800,30 @@ index 3155d23..0140c5f 100644
              resp = {
                  **resp,
                  "accepted": list(resp.get("accepted", [])) + list(rest.get("accepted", [])),
-@@ -526,7 +512,7 @@ class PushMixin:
-                 return bool(key_nodes.get(obj["id"])) and in_personal_tree(self._db, key_nodes[obj["id"]], roots)
-             return False
+@@ -517,17 +503,12 @@ class PushMixin:
+         roots = set(personal_root_ids(self._db, self._dek_mgr))
+         key_nodes = {row["id"]: row["node_id"] for row in self._db.fetchall("SELECT id, node_id FROM deks")}
+ 
+-        def personal(obj: dict) -> bool:
+-            if obj["object_type"] == "node":
+-                return in_personal_tree(self._db, obj["id"], roots)
+-            if obj["object_type"] == "entry":
+-                return in_personal_tree(self._db, obj["parent_ref"], roots)
+-            if obj["object_type"] == "dek":
+-                return bool(key_nodes.get(obj["id"])) and in_personal_tree(self._db, key_nodes[obj["id"]], roots)
+-            return False
++        def personal(kind: str, object_id: str, parent: Optional[str]) -> bool:
++            folder = {"node": object_id, "entry": parent, "dek": key_nodes.get(object_id)}.get(kind)
++            return bool(folder) and in_personal_tree(self._db, folder, roots)
  
 -        collected = self._collect_dirty_objects()
-+        collected = self._to_send({})
-         objects = [obj for obj in collected if personal(obj)]
+-        objects = [obj for obj in collected if personal(obj)]
++        collected = self._to_send({}, only=lambda row: personal(row["type"], row["id"], row["parent"]))
++        objects = [obj for obj in collected if personal(obj["object_type"], obj["id"], obj["parent_ref"])]
          too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
          resp = {"accepted": [], "conflicts": [
-@@ -546,6 +532,16 @@ class PushMixin:
+             {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in too_large
+@@ -546,6 +527,16 @@ class PushMixin:
              raise refusal
          return {**resp, "team_log_refused": str(refusal)}
  
@@ -2907,7 +3840,7 @@ index 3155d23..0140c5f 100644
      def _put_back_log_for_push(self) -> bool:
          """Once per push: put back the log the server lost from this device's
          copy; True when the server holds a log afterwards."""
-@@ -760,13 +756,18 @@ class PushMixin:
+@@ -760,13 +751,18 @@ class PushMixin:
          # was marked pushed too and never reached the server.
          sent = {obj["id"]: obj for obj in objects}
          accepted_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
@@ -2927,7 +3860,7 @@ index 3155d23..0140c5f 100644
                      continue
                  self._hold_signed(obj, self._user_id, bytes(self._keypair.signing_pk))
                  if obj["object_type"] in ("node", "entry"):
-@@ -823,16 +824,6 @@ class PushMixin:
+@@ -823,16 +819,6 @@ class PushMixin:
                              "AND t.is_deleted = 1)",
                              (obj["id"], obj["id"], obj["version"]),
                          )
@@ -2944,7 +3877,7 @@ index 3155d23..0140c5f 100644
                  elif (
                      obj and obj["object_type"] in ("node", "entry")
                      and conflict.get("code") == COLLECTED_OBJECT
-@@ -840,11 +831,7 @@ class PushMixin:
+@@ -840,11 +826,7 @@ class PushMixin:
                      # A delete tombstone GC collected: no server copy is left to
                      # pick, so this change builds on the collected (version,
                      # hash) and brings the object back, as before the delete.
@@ -2957,7 +3890,7 @@ index 3155d23..0140c5f 100644
                  elif obj and obj["object_type"] in ("node", "entry") and refused_server_copy(
                      self._db, obj["id"], conflict
                  ):
-@@ -855,11 +842,7 @@ class PushMixin:
+@@ -855,11 +837,7 @@ class PushMixin:
                      # copy and supersedes it, as a re-key's copy does
                      # (sync_rekey onto_refused_copy).
                      take_newer_contents(self, confirmed_team(self._db), {obj["id"]})
@@ -3067,10 +4000,10 @@ index 4fe4187..0bc9e73 100644
                      ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..57e342a
+index 0000000..569b94d
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,322 @@
 +"""What goes out, and when it has arrived (package 3.2; part of SyncClient, sync_client.py).
 +
 +Only a pull ends or moves an unsent edit. The server's "accepted" changes
@@ -3099,7 +4032,7 @@ index 0000000..57e342a
 +from .dek import KeyUnavailable
 +from .misplaced import SEALED_FOR_OTHERS, OtherReaders, header_key
 +from .own_text import NOT_OPENED, OwnText, typed
-+from .queued_base import carried_by_delete
++from .queued_base import carried_by_delete, leave_the_queue
 +from .rekey_trash import refused_server_copy
 +from .reseal_plan import confirmed_team
 +from .schema import row_payload_hash
@@ -3276,6 +4209,7 @@ index 0000000..57e342a
 +        db, self._waits = self._db, dict(waits)
 +        keys = SendKeys(db, self._dek_mgr, local_team_state(db) if only is None else confirmed_team(db), only is not None)
 +        with db.transaction(immediate=True), log_read_once(db):
++            leave_the_queue(db)
 +            for row, mine, key in self._judged(keys):
 +                self._waits.pop(row["id"], None)
 +                if only is not None and not only(row):
@@ -4118,10 +5052,10 @@ index 0000000..7e2f8d5
 +    assert (t.own, row["version"]) in {(i, v) for i, v, _digest in t.client._held_entries()}
 diff --git a/tests/test_a_needless_question_goes.py b/tests/test_a_needless_question_goes.py
 new file mode 100644
-index 0000000..ca3bfe0
+index 0000000..876cb2e
 --- /dev/null
 +++ b/tests/test_a_needless_question_goes.py
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,197 @@
 +"""The second look at open questions (package 3.2; vault/second_pass.py).
 +
 +The pull decides by number and hash, and only the texts show that nothing is to
@@ -4140,7 +5074,7 @@ index 0000000..ca3bfe0
 +from sezam import key_vouchers
 +from sezam.crypto.aead import BlobKind, encrypt
 +from sezam.models import new_ulid, ulid_to_bytes
-+from sezam.vault import outbox, pending_states, queued_base, second_pass
++from sezam.vault import oplock, outbox, pending_states, queued_base, second_pass
 +from sezam.vault.own_text import opened, unsent_row
 +from sezam.vault.sync_writers import REFUSED_COPIES_META
 +from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
@@ -4256,7 +5190,8 @@ index 0000000..ca3bfe0
 +    elif why == "another copy of that number":
 +        q.client._equivocations = [{"id": q.item}]
 +    elif why == "a waiting re-key":
-+        pending_states.set_rekey_batch(q.db, {"object_ids": [q.item], "dek_map": {}})
++        with oplock.exclusive(q.db.path):
++            pending_states.set_rekey_batch(q.db, {"object_ids": [q.item], "dek_map": {}})
 +    elif why == "it is the base":  # sync_held_edits asks those on purpose
 +        q.db.execute("UPDATE entries SET base_version = ?, base_hash = ? WHERE id = ?",
 +                     (theirs["version"], theirs["payload_hash"], q.item))
@@ -4940,10 +5875,10 @@ index 0000000..9216a19
 +               for warning, line in push_report(laptop, result) if warning)
 diff --git a/tests/test_only_the_sender_gives_the_key.py b/tests/test_only_the_sender_gives_the_key.py
 new file mode 100644
-index 0000000..f44cbe3
+index 0000000..6daa162
 --- /dev/null
 +++ b/tests/test_only_the_sender_gives_the_key.py
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,334 @@
 +"""The sender alone gives an unsent edit its number, its key and its place
 +(package 3.2, part B2; vault/sync_send.py, vault/sync_collect.py).
 +
@@ -4965,6 +5900,7 @@ index 0000000..f44cbe3
 +from sezam.vault import outbox, revocation
 +from sezam.vault.misplaced import SEALED_FOR_OTHERS, header_key
 +from sezam.vault.sync_client import SyncClient
++from sezam.vault.team_log_local import TeamLogMismatch
 +from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
 +    PASSWORD,
 +    _client,
@@ -5206,6 +6142,77 @@ index 0000000..f44cbe3
 +    _new_id, now = t.key(t.bob, t.ops)
 +    assert sorted(o["id"] for o in requests if b"bobs" in _opened(o, now)) == sorted((t.x, new))
 +    assert _unsent(t.bob) == set() and "reseal_waits" not in result and result["conflicts"] == []
++
++
++def test_a_new_folder_that_waits_keeps_back_what_lies_in_it(team, requests):
++    """The name of my new Box lies under Mine's key, which is not here now. What
++    is in Box has Box's own key; sent alone, the server refused it for want of its folder."""
++    t = team
++    box = t.admin.create_node("Box", parent_id=t.mine)
++    inner = t.admin.create_node("Inner", parent_id=box)
++    typed = t.admin.create_entry(inner, "typed", _typed("in the new folder"))
++    keys = {t.key(t.admin, folder)[0] for folder in (box, inner)}
++    objects = []
++    send = SyncClient._send_push
++
++    def recorded(self, sent, *args, **kwargs):
++        objects.extend(o["id"] for o in sent)
++        return send(self, sent, *args, **kwargs)
++
++    back = _without_key(t.admin, t.key(t.admin, t.mine)[0])
++    with pytest.MonkeyPatch.context() as patch:
++        patch.setattr(SyncClient, "_send_push", recorded)
++        result = t.client.push()
++    assert set(result["reseal_waits"]) == {box, inner, typed} <= _unsent(t.admin) and result["conflicts"] == []
++    assert not {box, inner, typed, *keys} & set(objects)
++    assert _value(t.admin, typed) == "in the new folder"
++
++    back()
++    result = t.client.push()
++    assert result["conflicts"] == [] and "reseal_waits" not in result and _unsent(t.admin) == set()
++    t.second_client.pull()
++    assert _value(t.second, typed) == "in the new folder"
++
++
++def test_while_the_log_is_refused_the_teams_text_lies_as_it_was_typed(team, requests):
++    """Only my own tree goes out then; what I typed for others gets no key and no number."""
++    t = team
++    mine = t.bob.create_personal_folder("mine")
++    assert t.bobs.push()["conflicts"] == []
++    t.bob.update_entry(t.x, fields=_typed("for the team"))
++    revocation.revoke_member(t.admin, t.client, t.carol_id)
++    t.bobs.pull()
++    own = t.bob.create_entry(mine, "own", _typed("for me"))
++    with t.bob.db.transaction(immediate=True):
++        t.bob.db.execute("UPDATE team_log SET hash = ? WHERE seq = (SELECT MAX(seq) FROM team_log)", ("00" * 32,))
++    before = _row(t.bob, t.x)
++    requests.clear()
++    with pytest.raises(TeamLogMismatch):
++        t.bobs.push()
++    assert {o["id"] for o in requests} == {own}
++    assert _row(t.bob, t.x) == before and _value(t.bob, t.x) == "for the team"
++
++
++def test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over(team):
++    """'Keep mine' leaves the number as it is. The new key of the folder, which
++    numbers what it seals itself, takes one above the copy the change builds on."""
++    t = team
++    t.admin.update_entry(t.x, fields=_typed("mine"))
++    t.admin.rename_node(t.sub, "Sub mine")
++    for value in ("theirs", "theirs again"):
++        t.bob.update_entry(t.x, fields=_typed(value))
++        t.second.rename_node(t.sub, f"Sub {value}")
++        assert t.bobs.push()["conflicts"] == [] == t.second_client.push()["conflicts"]
++    t.client.pull()
++    for item, table in ((t.x, "entries"), (t.sub, "nodes")):
++        t.client.resolve_conflict(item, "local")
++        assert (_row(t.admin, item, table)["version"], _row(t.admin, item, table)["base_version"]) == (2, 3)
++    revocation.revoke_member(t.admin, t.client, t.carol_id)
++    assert t.client.push()["conflicts"] == [] and t.client.get_pull_conflicts() == []
++    assert _held(t.admin, t.url, t.x)["version"] == _held(t.admin, t.url, t.sub)["version"] == 4
++    t.bobs.pull()
++    assert _value(t.bob, t.x) == "mine"
++    assert "Sub mine" in {n["name"] for n in t.bob.list_nodes(t.ops)}
 diff --git a/tests/test_own_unsent_text_opens.py b/tests/test_own_unsent_text_opens.py
 new file mode 100644
 index 0000000..a21eaa0
@@ -5774,7 +6781,7 @@ index 37e259a..9ddcfcd 100644
      assert _server_object(db, t["x"])["parent_ref"] == t["fin"]
      _fin_reads(t, url, tmp_path, "v2")
 diff --git a/tests/test_r13_r2_launder_review1.py b/tests/test_r13_r2_launder_review1.py
-index 4ed34a2..516eabd 100644
+index 4ed34a2..216d0d9 100644
 --- a/tests/test_r13_r2_launder_review1.py
 +++ b/tests/test_r13_r2_launder_review1.py
 @@ -249,6 +249,18 @@ def test_what_an_admin_device_held_goes_back_as_far_as_it_opens(server, tmp_path
@@ -5858,6 +6865,82 @@ index 4ed34a2..516eabd 100644
          if damaged:
              row = _server_object(db, y)
              payload = _damage(bytes(row["payload"])) if damaged == "fields" else _sealed(
+@@ -759,7 +783,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
+     """The admin's new device re-keys Fin and renames Deep; the server withholds
+     those log records from the laptop, whose full resync hangs x in the root
+     (Deep is on a key its log does not name). An edit there stays under Fin's
+-    key and waits: sealed for the root, Alice lost x to it."""
++    key and waits: sealed for the root, Alice lost x to it. The pull that ends
++    the push brings the log and x in Deep: a question from then on (package 3.2)."""
+     url, db = server
+     t = _team(url, tmp_path)
+     lap, client = t["laptop"], _client(t["laptop"], url)
+@@ -780,7 +805,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
+     assert row["node_id"] == lap.db.get_meta("root_node_id")
+     key = misplaced.header_key(row["encrypted_meta"])
+     lap.update_entry(x, fields=_pw("edit"))
+-    assert x in client.push()["reseal_waits"]
++    sent = client.push()
++    assert [c["id"] for c in sent["conflicts"]] == [x] and "reseal_waits" not in sent
+     db._storage["team_log"] = whole
+     client.pull()
+     client.push()
+diff --git a/tests/test_r13_r2_launder_review2.py b/tests/test_r13_r2_launder_review2.py
+index dee7d60..018069d 100644
+--- a/tests/test_r13_r2_launder_review2.py
++++ b/tests/test_r13_r2_launder_review2.py
+@@ -30,7 +30,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (server: fixtu
+     server,
+ )
+ from tests.test_r13_r2_launder import _forge_folder, _new_desktop, _page, _signed_by_a_new_device, _team
+-from tests.test_r13_r2_launder_review1 import _pw, _sealed, _serve, _with_hr
++from tests.test_r13_r2_launder_review1 import _push_and_no_pull, _pw, _sealed, _serve, _with_hr
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
+ from tests.test_rekey_rebase_review8 import _server_object
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+@@ -182,8 +182,9 @@ def test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops(server, t
+ 
+ def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers(server, tmp_path):  # noqa: F811
+     """Honest: the laptop makes Q in Mine, with items it deletes again, while
+-    the second device shares Mine with Bob. Q's key folds into Mine's; its own
+-    unsent trash goes along, so a restore goes out."""
++    the second device shares Mine with Bob. Q's key folds into Mine's. What
++    never left the laptop stays in its trash, and restored it waits, named: it
++    was typed for the admin alone (package 3.2). Moved into Q by the user it goes out."""
+     url, db = server
+     t = _team(url, tmp_path)
+     lap, client = t["laptop"], _client(t["laptop"], url)
+@@ -197,7 +198,12 @@ def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_it
+     client.pull()
+     assert client.push()["conflicts"] == []
+     trash.restore_entry(lap, a)
++    assert not {r, a} & {o["id"] for o in db._storage["vault_objects"]}
+     trash.restore_node(lap, r)
++    assert client.push()["reseal_waits"] == dict.fromkeys((r, a), misplaced.SEALED_FOR_OTHERS)
++    assert not {r, a} & {o["id"] for o in db._storage["vault_objects"]}
++    lap.move_entry(a, q)
++    lap.move_node(r, q)
+     assert client.push()["conflicts"] == []
+     assert _reads(t["bob"], url, a) == "a"
+     assert _header(db, r) == _header(db, a) == _key_of(second, t["mine"])
+@@ -243,7 +249,7 @@ def test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew(server, t
+     alice.rename_node(deep, "Deeper")
+     _client(alice, url).push()
+     second.move_node(hers, t["mine"])
+-    other.push()
++    _push_and_no_pull(other)  # else the new name goes along with it (package 3.2)
+     for _ in range(2):
+         client.pull()
+         client.push()
+@@ -363,7 +369,7 @@ def test_an_unsent_edit_is_not_replaced_by_the_copy_a_pull_refused(server, tmp_p
+         alice.update_entry(y, fields=_pw(value))
+         hers_client.push()
+     second.move_node(hers, t["ops"])
+-    other.push()
++    _push_and_no_pull(other)  # else her edit goes along to Ops with it (package 3.2)
+     client.pull()
+     assert y in lap.db.get_meta_json(misplaced.OTHER_KEY_WRITES_META)
+     if edited == "after_it":
 diff --git a/tests/test_r13_web_rebase_over_rekey_rules.py b/tests/test_r13_web_rebase_over_rekey_rules.py
 index 20f8961..feec9cd 100644
 --- a/tests/test_r13_web_rebase_over_rekey_rules.py
