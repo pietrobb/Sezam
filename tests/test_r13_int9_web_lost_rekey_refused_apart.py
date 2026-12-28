@@ -67,6 +67,10 @@ SCRIPT = """(async () => {
         state.syncObjects.LOST_OWN = rec('LOST_OWN', 'entry', ids.F1, ids.A, ids.K1);
         apart(lost('LOST_OWN', ids.A));
     }
+    if (variant === 'the same as the copy taken') {
+        state.syncObjects.LOST_OWN = lost('LOST_OWN', ids.A);
+        apart(lost('LOST_OWN', ids.A));
+    }
     if (variant === 'not by the log') apart(lost('LOST_OWN', ids.A), false);
     if (variant === 'a tombstone') apart(lost('LOST_OWN', ids.A, { is_deleted: 1 }));
     if (variant === "a member's") apart(lost('LOST_BOB', ids.B));
@@ -101,6 +105,9 @@ def test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken(
     assert _sealed("new tab") == sorted([item, ["LOST_OWN", 2, 3, F1]])
     # A tab that took the copy under K1 before: once, on the server's copy.
     assert _sealed("over a taken copy") == sorted([item, ["LOST_OWN", 2, 3, F1]])
+    # One that took this very copy before the log was lost: once as well. In
+    # the batch twice, the server refused it on every try.
+    assert _sealed("the same as the copy taken") == sorted([item, ["LOST_OWN", 2, 3, F1]])
 
 
 def test_no_other_refused_copy_takes_the_place_of_the_copy_taken():

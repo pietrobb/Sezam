@@ -5092,14 +5092,15 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
             // before, or none, as for a new tab), so the re-key never saw it
             // and the server's copy stayed on the lost key for good (Bob read
             // nothing). An own lost copy the log refused is the server's copy
-            // sealed again here; a copy taken of it is left alone below
-            // (its server copy is this account's own: not refused for good).
+            // sealed again here, in place of any copy taken of it (the same
+            // one, when the page took it before the log was lost: once in a
+            // batch, the server takes no id twice).
             const lostRefused = new Map();
             for (const [id, { copy, byTeamLog }] of Object.entries(view.refusedCopies || {})) {
                 if (!byTeamLog || copy.is_deleted) continue;
                 if (isLostCopy(copy)) lostRefused.set(id, copy);
             }
-            const sealable = [...activeObjects, ...lostRefused.values()];
+            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];
             for (const syncObj of sealable) {
                 const sealedWith = encryptedPayloadDekId(syncObj);
                 const lostCopy = isLostCopy(syncObj);
@@ -9896,7 +9897,10 @@ function webHeldOfWritersOut(_sodium) {
  * `kept` (webHeldOfWritersOut).
  */
 async function sendItemsAfterTheirKeys(_sodium, kept = []) {
-    const items = webOutboxOps().filter(op => op.kind === 'item').map(op => op.objects[0]);
+    // One of each: two removals can leave the same item here, and the server
+    // refuses a request that names it twice. The one queued last counts.
+    const items = Object.values(Object.fromEntries(webOutboxOps().filter(op => op.kind === 'item')
+        .map(op => [op.objects[0].id, op.objects[0]])));
     items.push(...kept.filter(({ id }) => !items.some(item => item.id === id)));
     // A log the page refused judges no writer: nothing is built on.
     if (!items.length || state.teamLogRefusal) return 0;

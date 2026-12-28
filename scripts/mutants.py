@@ -6252,7 +6252,7 @@ MUTANTS = (
     # refused copies kept apart (the page's buildWebRekeyBatch).
     Mutant(
         "IH1", "revert", "web/static/js/app.js",
-        "            const sealable = [...activeObjects, ...lostRefused.values()];\n",
+        "            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];\n",
         "            const sealable = activeObjects;\n",
         ("tests/test_r13_d15_sa_web_lost_rekey.py::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed",
          f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
@@ -14260,6 +14260,30 @@ MUTANTS += (
         "                    if collected is not None and not _number_allowed(obj.version, collected[0]):",
         (NUS + "test_a_row_is_never_numbered_to_where_nothing_follows",),
         "a new row starts at a number after which there is none",
+    ),
+    Mutant(
+        "NU11", "open", "server/app/routers/sync.py",
+        "            if len({obj.id for obj in objects}) != len(objects):",
+        "            if len({obj.id for obj in req.objects}) != len(req.objects):",
+        ("tests/test_a_request_names_an_id_once.py::test_one_id_twice_writes_nothing",),
+        "one of two texts of an item is gone when the other lay in an uploaded part of the same request",
+    ),
+    Mutant(
+        "NU12", "revert", "web/static/js/app.js",
+        """    const items = Object.values(Object.fromEntries(webOutboxOps().filter(op => op.kind === 'item')
+        .map(op => [op.objects[0].id, op.objects[0]])));
+""",
+        """    const items = webOutboxOps().filter(op => op.kind === 'item').map(op => op.objects[0]);
+""",
+        ("tests/test_a_request_names_an_id_once.py::test_the_page_sends_an_item_two_removals_left_once",),
+        "an item two removals left in the page's queue makes the server refuse every sync of the page",
+    ),
+    Mutant(
+        "NU13", "revert", "web/static/js/app.js",
+        "[...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()]",
+        "[...activeObjects, ...lostRefused.values()]",
+        (f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",),
+        "a removal names an item twice and is refused on every try: the member stays",
     ),
 )
 

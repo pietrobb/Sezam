@@ -108,6 +108,7 @@ OUTDATED_CLIENT_BASE = (
 )
 
 
+NAMED_TWICE = "This request names one thing twice; nothing was stored. Update the Sezam app."
 NUMBER_REFUSED = "The server takes no number this high; nothing was stored. Synchronise and try again."
 
 
@@ -621,6 +622,10 @@ async def _sync_push(
                     "full resync required before pushing.",
                 )
             objects = await _with_staged_objects(cur, user_id, req, staged)
+            if len({obj.id for obj in objects}) != len(objects):
+                # The second copy would go over the first in one request: two
+                # texts, and nobody was asked which of them is the newer one.
+                raise HTTPException(status_code=400, detail=NAMED_TWICE)
             # Review e4cd15a (low): the identity key as of this lock. Read
             # before it, a rotation another device committed meanwhile left
             # the retired key verifying this batch, which then landed behind
