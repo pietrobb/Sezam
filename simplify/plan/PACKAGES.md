@@ -17,21 +17,13 @@
 9. **No finding:** no package gives "download again" an exception. Until 4.6 its switch still calls old recovery; nothing is released in between.
 10. **step4.md, F1, is not true today:** a change without rows gets no commit (`S/routers/sync.py:1286-1296`), so the server does not stop. See correction 1.
 
-## 2. The upgrade of an existing vault: can somebody be locked out?
+## 2. The upgrade of an existing vault: does not exist (28 December, evening)
 
-**Yes, as planned today.** No plan has these protections; all go into 4.7:
-
-- **The server** makes a backup before the upgrade by itself. But the test restores it with the *new* program (`tests/test_s2_backup_mariadb.py:80`); I found none with the *old* one.
-- **Devices make no copy.** Desktop (`V/db.py:289`) and phone (`database_service.dart:325`) change their file in place. Snapshots do not help: they are thinned out, and a password change deletes them.
-- **Which vaults come in:** only today's desktop format and the one before it (`V/schema.py:21-22`). A vault of the public release is refused and needs "init again + import" (handbook). SPEC promises "the same click" to all.
-- **What was typed but not sent** lies sealed the old way; each program must still read it after 3.2. An unsent *removal* dropped silently would leave Carol in the team; it must be shown beside her name.
-- **Somebody forgotten in the first start** is blocked next morning (decision C). **`new-start` cannot be taken back** (decision B). **The model does not know the upgrade** (MODEL.md, section 7).
-
-**Way back, tested in 4.7 before any release:** old server program + backup from before + the copy on each device = everybody works as on the evening before. What was typed after the upgrade is not in it; the manual must say so.
+Nothing was ever installed, so nothing is upgraded; see `plan/clean-start.md`, section 1. What stood here (a copy on each device before the first change of a format, a tested way back) becomes the rule for the SECOND release and goes into the technical document (clean-start, section 4, B).
 
 ## 3. The packages, in this order
 
-**Always:** first a red test. The full CI with `test_sync_state_machine.py`, `test_sync_conformance.py` and the counter stays green; "Green" names what matters besides. Each deleted test gets a line "old test, promise, new test". No release between 3.1 and 4.7. Lines are the plans' counts of whole functions or files.
+**Always:** first a red test. The full CI with `test_sync_state_machine.py`, `test_sync_conformance.py` and the counter stays green; "Green" names what matters besides. Each deleted test gets a line "old test, promise, new test". No release before 4.7. Lines are the plans' counts of whole functions or files.
 
 ### Step 3
 **3.0 Passwords survive a restore. Done and accepted** (e07eb35). Left: one wrong sentence in the technical document, one limit (review 2), and joining it with 3.1, which does not contain it.
@@ -48,6 +40,8 @@
 
 **3.3a, 3.3b, 3.3c, 3.4 Every team change is one block.** The design is `plan/p33.design.md` (28 Dec, accepted by the coordinator; it replaces the estimates that stood here and in step3.md). *Order:* 3.3a (core and server check, the module `V/team_change.py`, removal), 3.3b (lower, take away, new folder key; everything that reads a stored re-key goes), 3.4 (share, admit, found, hand over). **3.3c (the page)** beside 3.3b or 3.4. *Come / go:* about 1,330 / 5,200 without tests. *First tests, unchanged tests, demands on 4.4, 4.5, 4.6 and 4.7:* sections 10 and 13 of the design. *Approved by the user on 28 December* (section 14, 1): a removal that cannot take the new folder keys along goes alone, and the folder can be read but not edited until it has its key.
 
+**Clean start: L1, X, L2, F, L3a, L3b, L4, L5, L6.** The design is `plan/clean-start.md` (28 Dec, accepted by the coordinator; read its section 2 for the parts and section 3 for what falls away in EVERY design below, before you build from one). *Order after 3.1b, 3.2 and 4.1 part 1 are joined:* L1 alone; X alone (only with the user's yes, asked on 28 December); L2 with `auth_salt` and F by one person, beside it L3b and then L4 (entries 3, 4, 9, 13, 17, 18); then 3.3a with L5, L6, 3.2e and the rest of L4 beside it. Everything marked "if X" waits for that yes; without it X stays in 4.6a and 4.6b and F in 4.6b.
+
 ### Step 4
 **4.1 and 4.1b Numbers are times; the login record is one piece.** The design is `plan/p41.design.md` (28 Dec, accepted by the coordinator; it replaces the estimates that stood here and in step4.md). *Five parts:* 1 core and server, numbers (may go now, beside 3.2 to 3.4); 2a, 2b, 2c sending on desktop, phone, page (after 3.4); 3 server, the record (after 1); 4 desktop, the record; 5 phone and page, the record. *Come / go:* about 560 / 535 without tests. *Differs from the older plans:* a row that is only sealed again gets one more, not the same number; old login records in the information file are thinned out only in 4.7 (its section 8 says how); only three stored notes end here. *Added by the coordinator:* part 1 also changes the model of the rules (`tests/model/model.py`) to "one more" and runs its worlds again, so that the replay and the program follow the same rule.
 
@@ -61,10 +55,12 @@
 
 **4.6b Empty database and first installation. Middle. Outline: `plan/p44.design.md`, section 8.2. After 4.6a.** *Parts:* server, desktop, phone. *New (~200):* code on the console [Q9], accounts from the start. *Deleted:* `reseed` (725), `/rejoin` (95), phone `rejoin`. *First test:* database gone, information file there: one start, one click each. *Green:* first registration. (4.6a and b together: ~4,050 as counted by step4.md, plus ~1,900 of number 3.)
 
-**4.7 The upgrade. Large. After 4.6b.** *Parts:* all. *New:* an exact copy of the old vault on every device before the first write, never thinned out; format steps; old queues shown; folders to the top; names signed; a world for the upgrade in the model; in front of an old server the program says "update the server first" and changes nothing. *Also:* the five points of section 8 of `plan/p41.design.md` (numbers of old login records, `collected_objects`, old delete marks, thinning out the information file). *Deleted:* the 410 answer, `old_change`, notes that only serve old formats. *First test:* rehearsal with real vaults of 06c2adf (desktop, phone, page), of b896ea5, of the public release, and one without a server; killed at every step; then the way back with the old programs. *Green:* everything.
+**4.8 The page keeps its rows [Q12]. Middle. Before the first release (28 Dec): afterwards it would be a conversion in every browser.** *First test:* Dana types at noon, the server goes back: her item is in her list.
 
-### After that
-**4.8 The page keeps its rows [Q12]. Middle. After 4.7.** *First test:* Dana types at noon, the server goes back: her item is in her list. **5.2 Tests and judge. Large. After 4.7**, the judge first and alone. *First test:* every check for leaks and losses has a mutant that blinds it. **5.3 Documents and CI. Small. Last.** *First test:* every command named in them exists.
+### Before the first release
+**5.2 Tests and judge. Large.** The judge first and alone. *First test:* every check for leaks and losses has a mutant that blinds it. **5.3 Documents and CI.** The list is in `plan/clean-start.md`, section 4. *First test:* every command named in them exists. **R Packaging. Small.** One version number for all programs, how a person installs server, desktop and phone, the app's signing key kept in two places.
+
+**4.7 The rehearsal, then the first release.** No upgrade: nothing from before exists. A fresh installation with all real programs goes through the bad days of `plan/clean-start.md`, section 4, played by somebody who did not build it, with the handbook only. *It may begin only when `not_yet.json` and the list "new test owed" are empty.* On the day of the release one file of each kind is kept as a test file for every later version.
 
 ## 4. Who can work at the same time
 
@@ -108,7 +104,7 @@ Never together: 3.3a, 3.3b, 3.4 (same desktop files; 3.3c is JavaScript only and
 - **D. Old passwords in the information file.** Whoever steals the file and knows Bob's password of 2024 opens his old keys. *Recommended:* thin it out as in correction 15.
 - **E. One release for steps 3 and 4,** after the rehearsal of 4.7? *Recommended:* yes; 3.0 alone may go out before.
 - **F. Changing the password in page and phone.** Dana has only the browser, and her password leaked. *Recommended:* yes, a small screen in 4.1b.
-- **G. Devices still on the public release.** Peter's old laptop refuses its vault. *Recommended:* make it again and import; the old folder is kept.
+- **G.** Falls away (28 December): there are none.
 
 **To be told, not asked:** [Q7] reverses an earlier finding (`test_review14_handover_m1`: the next admin keeps no folder nobody shared with him). The program gets only about 3,000 lines shorter (step5.md). `restore` has a new option `--old-password` (3.0).
 

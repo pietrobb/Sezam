@@ -55,7 +55,7 @@ index 50f792b..c4adaf4 100644
      re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
      revokes).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index ecbbd62..bdd15f3 100644
+index ecbbd62..381056b 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1012,7 +1012,15 @@ signature = Ed25519_sign(signing_sk, signed_data)
@@ -71,7 +71,7 @@ index ecbbd62..bdd15f3 100644
 +- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
 +- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
 +
-+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US76.
++Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US75.
  
  ### 7.3 Server push processing
  
@@ -4984,7 +4984,7 @@ index 0d4853d..3970f0c 100644
          // Review 8595ec1 (R10-F): the team rows stay queued and are reported;
 diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
 new file mode 100644
-index 0000000..54d3dd4
+index 0000000..c6f83b5
 --- /dev/null
 +++ b/mobile/test/phone_unsent_edit_test.dart
 @@ -0,0 +1,1132 @@
@@ -5780,7 +5780,7 @@ index 0000000..54d3dd4
 +      await again(locks: locks);
 +      if (vault.isUnlocked) continue; // it was done sooner this time
 +      expect([vault.entries, vault.nodes], everyElement(isEmpty));
-+      expect(vault.rootNodeId, isNull);
++      expect([vault.rootNodeId, vault.teamLog], everyElement(isNull));
 +      await unlock();
 +    }
 +  });
@@ -7585,7 +7585,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..2c9aa9a 100644
+index de6b2e4..8c13ce6 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -8075,7 +8075,7 @@ index de6b2e4..2c9aa9a 100644
      ),
  )
  
-@@ -14156,6 +14075,590 @@ MUTANTS += (
+@@ -14156,6 +14075,583 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -8627,13 +8627,6 @@ index de6b2e4..2c9aa9a 100644
 +        "",
 +        (PHONE_RULES,),
 +        "a phone locked while it reads the vault again keeps the names in memory",
-+    ),
-+    Mutant(
-+        "US76", "open", "mobile/lib/services/vault_service.dart",
-+        "    if (!isUnlocked) return _forgetAll();\n",
-+        "    if (!isUnlocked) return;\n",
-+        (PHONE_RULES,),
-+        "a phone locked while it reads the vault again keeps the folder keys in memory",
 +    ),
 +    Mutant(
 +        "US62", "branch", "mobile/lib/services/vault_service.dart",

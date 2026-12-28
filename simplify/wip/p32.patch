@@ -319,7 +319,7 @@ index b14fb21..a069bc2 100644
    **S4(b) part 2a (desktop binding):** `core/py` is the PyO3 wheel
    `sezam-sync-core` (module `sezam_sync_core`, one function `call`), a
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 3f744f5..74dd655 100644
+index 3f744f5..1152ccf 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -559,6 +559,15 @@ preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_S
@@ -338,6 +338,15 @@ index 3f744f5..74dd655 100644
  - zmena hesla, org recovery a prevzatie KEK účtu prebalia tabuľku v tej istej transakcii (D2);
    obnova staršej kópie do nej prenesie riadky živého trezoru pod tým istým KEK, aj s karanténou;
  - povýšenie schémy 3 → 4 (`VaultDB._upgrade_3_to_4`) je jediné povýšenie: len DDL, pod výhradným
+@@ -939,7 +948,7 @@ Pri registrácii (`POST /api/users/register`):
+ 
+ Offline-first, explicitný push/pull. Lokálny vault je primárny. Delta sync (len zmenené objekty). Server-assigned `commit_seq` (monotónny counter).
+ 
+-**Desktop klient — moduly (review 6, R6-H).** `SyncClient` (`src/sezam/vault/sync_client.py`: prihlásenie, zmena kľúčov, org recovery, overovanie podpisov a TOFU, `_request`) skladá metódy z mixinov: `sync_push.py` (zber a odoslanie zmien), `sync_rekey.py` (dávky re-key po odobratí člena: uzavretie, rebase, prepečatenie), `sync_pull.py` (stiahnutie, overenie, poradie a väzba kľúčov), `sync_apply.py` (zápis jednotlivých stiahnutých objektov), `sync_resync.py` (full resync) a `sync_state.py` (checkpoint, kontrola rollbacku, base verzie). Konštanty, pomocné funkcie a výnimky sú v `sync_common.py`; `sync_client.py` ich re-exportuje (`__all__`), takže importy volajúcich sa nemenia. Rozdelenie je presun bez zmeny správania; `tests/test_review6_sync_client_split.py` stráži, že sa žiadny modul znovu nerozrastie nad 1 300 riadkov a že každá metóda je definovaná práve raz.
++**Desktop klient — moduly (review 6, R6-H).** `SyncClient` (`src/sezam/vault/sync_client.py`: prihlásenie, zmena kľúčov, org recovery, overovanie podpisov a TOFU, `_request`) skladá metódy z mixinov: `sync_send.py` (kolá pushu, výber a príprava neodoslaných úprav), `sync_push.py` (zber a odoslanie zmien), `sync_rekey.py` (dávky re-key po odobratí člena: uzavretie, rebase, prepečatenie), `sync_pull.py` (stiahnutie, overenie, poradie a väzba kľúčov), `sync_apply.py` (zápis jednotlivých stiahnutých objektov), `sync_resync.py` (full resync) a `sync_state.py` (checkpoint, kontrola rollbacku, base verzie). Konštanty, pomocné funkcie a výnimky sú v `sync_common.py`; `sync_client.py` ich re-exportuje (`__all__`), takže importy volajúcich sa nemenia. Rozdelenie je presun bez zmeny správania; `tests/test_review6_sync_client_split.py` stráži, že sa žiadny modul znovu nerozrastie nad 1 300 riadkov a že každá metóda je definovaná práve raz.
+ 
+ **Chybové kódy servera (review 6, R6-H).** Odmietnutia, podľa ktorých sa klient rozhoduje, nesú stály kód: odpoveď je `{"detail": ..., "code": ...}` (`server/app/errors.py`, výnimka `ApiError`; `detail` ostáva pre web a mobil bez zmeny). Kódy: `history_changed` (obnova zo zálohy, treba full resync), `stale_key_epoch`, `key_change_misses_deks`, `wrong_current_password`, `key_change_needs_proof` (zmena kľúčov bez aktuálneho hesla alebo admin key reset), `identity_rotation_needs_new_keys`, `atomic_batch_conflict`, `identity_key_rotated`, `token_invalid`, `token_revoked`; odmietnutý objekt v push odpovedi nesie `code` (`revoked_envelope`; `team_log_envelope` = obálka, ktorú tímový denník tomu účtu nedáva — desktop ju raz stiahne a nahlási, neposiela ju znova). Desktop klient dostane každú chybovú odpoveď ako `ServerError` (`status`, `code`, `detail`; text ostáva „Server error <status>: …“) a rozhoduje cez `server_error(exc, status, code)`, ktorá prejde aj reťazec `raise … from` — nie podľa slov v texte výnimky. Zoznam kódov je zrkadlený v `sync_common.py`; `tests/test_review6_server_error_codes.py` stráži zhodu oboch zoznamov a že desktop sa zariadi podľa kódu aj pri inom znení správ.
+ 
 @@ -998,12 +1007,20 @@ signature = Ed25519_sign(signing_sk, signed_data)
  
  **Limity jednej požiadavky** (`server/app/models/schemas.py`): najviac 1000 objektov, 1 MiB dekódovaného payloadu na objekt a 16 MiB na celú požiadavku. Nad limitom server odmietne celú požiadavku (422/413). Review 526419e #1: klienti preto push delia:
@@ -441,7 +450,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..f54c5b2 100644
+index 50008bb..04b63cc 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -678,7 +687,7 @@ index 50008bb..f54c5b2 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,964 @@ MUTANTS += (
+@@ -14094,10 +14094,971 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1204,6 +1213,13 @@ index 50008bb..f54c5b2 100644
 +        "",
 +        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py::test_two_copies_of_one_number_below_a_refused_folder_are_a_question",),
 +        "two devices hold two texts under one number for good, and nobody is asked",
++    ),
++    Mutant(
++        "PE25", "open", "src/sezam/vault/pending_states.py",
++        '                        db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (row["id"],))\n',
++        "",
++        ("tests/test_r18_h3_unopened_deleted_folder.py",),
++        "the question about work that was discarded stops the re-key of its folder for good",
 +    ),
 +    Mutant(
 +        "NQ1", "open", "src/sezam/vault/second_pass.py",
@@ -7587,6 +7603,92 @@ index 2a6b355..54ff97d 100644
      assert not pushed["accepted"] and door in {c["id"] for c in pushed["conflicts"]}, pushed
      assert db._storage["commit_counter"][0]["next_seq"] == head  # nothing committed
      return admin, desk, bob, client, ops, door
+diff --git a/tests/test_r17_n4_admin_push_while_refused.py b/tests/test_r17_n4_admin_push_while_refused.py
+index b197431..6dec821 100644
+--- a/tests/test_r17_n4_admin_push_while_refused.py
++++ b/tests/test_r17_n4_admin_push_while_refused.py
+@@ -17,7 +17,7 @@ from sezam import cli
+ from sezam.vault.revocation import grant_member, push_with_queued_revocations
+ from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, TeamLogMismatch, local_team_state
+ from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
+-from tests.test_inv7_personal_push_while_refused import STATES, _on_server
++from tests.test_inv7_personal_push_while_refused import STATES, _a_second_push_brings_nothing_new, _on_server
+ from tests.test_inv7_unlock_never_blocked import OTHER_GENESIS, _wrap_keys
+ from tests.test_team_log_desktop import _client, _confirm_founder, _found_with_bob, team  # noqa: F401
+ 
+@@ -58,7 +58,7 @@ def test_the_gui_push_of_a_granting_admin_sends_the_personal_tree(team, state):
+     except TeamLogMismatch as waits:
+         result = waits.pushed
+     assert _on_server(db, entry), result
+-    assert not admin.db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write' AND object_id = ?", (entry,))
++    assert _a_second_push_brings_nothing_new(db, client)
+ 
+ 
+ @pytest.mark.parametrize("state", STATES)
+diff --git a/tests/test_r17_r9c_desktop_reseal_wait.py b/tests/test_r17_r9c_desktop_reseal_wait.py
+index a8db949..0ba544b 100644
+--- a/tests/test_r17_r9c_desktop_reseal_wait.py
++++ b/tests/test_r17_r9c_desktop_reseal_wait.py
+@@ -4,14 +4,17 @@ Before a push, an unsent item sealed with a retired folder key is sealed again
+ with the folder's current key (SM26). When the shared core answers 'wait' (the
+ folder has a key this device does not hold yet), that item raised and the
+ error failed the whole push and every pull: nothing else went out. Now it
+-waits alone, is named in the push result, and the rest is sent.
++waits alone, is named in the push result, and the rest is sent. Since package
++3.2 the sender finds the folder's key (sync_send.SendKeys); what it does not
++hold here is taken away from it.
+ 
+ Red on 5812cfb: python -m pytest -q tests/test_r17_r9c_desktop_reseal_wait.py
+ """
+ 
+ from __future__ import annotations
+ 
+-from sezam.vault import revocation, sync_rekey
++from sezam.vault import revocation
++from sezam.vault.dek import KeyUnavailable
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+ from tests.test_revoke_unseen_grant_sm23 import invite_bob
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+@@ -44,28 +47,28 @@ def test_an_item_waiting_for_its_folders_key_does_not_hold_back_the_push(
+     unrelated = laptop.create_entry(other, "mine", [{"key": "password", "value": "x", "sensitive": True}])
+     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
+ 
+-    real_call = sync_rekey.sync_core.call
++    new_key = phone.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
++    unlock = laptop.dek_mgr.unlock_dek
+ 
+-    def core_says_wait(op, **kw):
+-        answers = real_call(op, **kw)
+-        if op == "reseal_targets":
+-            return [{**a, "send": "wait"} for a in answers]
+-        return answers
++    def not_here_yet(key):
++        if key == new_key:
++            raise KeyUnavailable(key, [laptop_client._user_id])
++        return unlock(key)
+ 
+-    monkeypatch.setattr(sync_rekey.sync_core, "call", core_says_wait)
+-    laptop_client.pull()  # the pull reseals too (SM26): it waits there as well
++    monkeypatch.setattr(laptop.dek_mgr, "unlock_dek", not_here_yet)
++    laptop_client.pull()
+     result = laptop_client.push()
+ 
+     assert _on_server(db, unrelated) and _on_server(db, other)
+     assert not _queued(laptop, unrelated)
+     assert _queued(laptop, waiting) and not _on_server(db, waiting)
+     assert waiting in result["reseal_waits"]
+-    assert "does not hold yet" in result["reseal_waits"][waiting]
++    assert f"waits for key {new_key}" in result["reseal_waits"][waiting]
+     assert any("wait for their folder's new key" in line
+                for _w, line in revocation.push_report(laptop, result))
+ 
+-    # The key arrives (the core answers as it really does): it goes out.
+-    monkeypatch.setattr(sync_rekey.sync_core, "call", real_call)
++    # The key arrives: it goes out.
++    monkeypatch.setattr(laptop.dek_mgr, "unlock_dek", unlock)
+     result = laptop_client.push()
+     assert not result.get("reseal_waits")
+     assert _on_server(db, waiting) and not _queued(laptop, waiting)
 diff --git a/tests/test_r18_h3_unopened_deleted_folder.py b/tests/test_r18_h3_unopened_deleted_folder.py
 index 63ed21f..5812dfc 100644
 --- a/tests/test_r18_h3_unopened_deleted_folder.py
@@ -7609,6 +7711,38 @@ index 63ed21f..5812dfc 100644
 +    assert teamlog.current_key(bob_client.team_state(), side) != old_key  # the removal finished
      assert "work_in_unopened_deleted_folder" not in {s.key for s in pending_states.pending_states(bob)}
  
+diff --git a/tests/test_rekey_dropped_keeps_rename_sm49.py b/tests/test_rekey_dropped_keeps_rename_sm49.py
+index 15ab738..2ad7ebe 100644
+--- a/tests/test_rekey_dropped_keeps_rename_sm49.py
++++ b/tests/test_rekey_dropped_keeps_rename_sm49.py
+@@ -9,8 +9,9 @@ rename was gone without a conflict. The rename is now held like any other
+ local edit and comes back as a conflict with the server's copy.
+ Since S6 the phone removes Bob by a member.remove in the team log; the laptop,
+ same account, holds no re-key of its own for him, so its push is a plain push
+-that the server refuses for the edited object. The edit stays local and the
+-next pull brings it back as the conflict.
++that the server refuses for the edited object. The phone's re-key says the same
++as the folder the rename was made on, so since package 3.2 the rename goes on
++top of it in the same push and nobody is asked.
+ """
+ 
+ from __future__ import annotations
+@@ -38,13 +39,10 @@ def test_rename_made_before_a_superseded_rekey_survives(server, tmp_path, monkey
+     laptop.rename_node(sub, "Renamed")
+     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
+ 
+-    revocation.push_with_queued_revocations(laptop, laptop_client)
+-    laptop_client.pull()
++    assert revocation.push_with_queued_revocations(laptop, laptop_client)["conflicts"] == []
+     assert not (pending_states.rekey_batch(laptop.db) or None)
+     assert "Renamed" in _names(laptop, parent), "the rename was dropped without the user"
+-    assert sub in {c["id"] for c in laptop_client.get_pull_conflicts()}
+-    laptop_client.resolve_conflict(sub, "local")
+-    laptop_client.push()
++    assert laptop_client.get_pull_conflicts() == []
+     phone_client.pull()
+     assert "Renamed" in _names(phone, parent)
+     laptop.lock()
 diff --git a/tests/test_rekey_rebase_waits_for_missing_key.py b/tests/test_rekey_rebase_waits_for_missing_key.py
 index 0fc1510..f824812 100644
 --- a/tests/test_rekey_rebase_waits_for_missing_key.py
@@ -7624,6 +7758,23 @@ index 0fc1510..f824812 100644
      sealed_with = _sealing_key(next(o for o in machine.db._storage["vault_objects"] if o["id"] == below))
      assert sealed_with in made_by_m6.values(), machine._trace()
      machine._push("A")
+diff --git a/tests/test_rekey_too_large_r5s1.py b/tests/test_rekey_too_large_r5s1.py
+index 8e6d957..2b346b3 100644
+--- a/tests/test_rekey_too_large_r5s1.py
++++ b/tests/test_rekey_too_large_r5s1.py
+@@ -64,8 +64,10 @@ def test_a_too_large_item_stops_no_re_key_and_the_queue_goes_on(
+     assert finish_queued_revocations(admin, client) == {bob_id: 1, carol_id: 1}
+     assert not _envelopes_live(db, carol_id) and not _envelopes_live(db, bob_id)
+     assert queued_revocations(admin) == []
+-    client.push()
+-    assert [big in line and "1 MiB" in line for line in stay_lines(admin.db)] == [True]
++    # Never sent, so no removed member holds it: the sender names it (package 3.2), on every push.
++    assert [(c["id"], c["error"]) for c in client.push()["conflicts"]] == [
++        (big, "exceeds the server's 1 MiB limit per object")]
++    assert stay_lines(admin.db) == []
+     assert admin.read_entry(big)["fields"][0]["key"] == "note"
+ 
+ 
 diff --git a/tests/test_reseal_after_archive_pruned.py b/tests/test_reseal_after_archive_pruned.py
 index 4d6a82f..3944ca7 100644
 --- a/tests/test_reseal_after_archive_pruned.py
@@ -7775,6 +7926,70 @@ index 3fefae5..cdaff67 100644
              assert after[gone]["is_deleted"] and after[gone]["version"] == before[gone]["version"] + 1
              assert _sealed_with(after[gone]["encrypted_meta"]) == own_key
          assert _served_copies_keys(db)[gone] == (own_key if current_key_held else bobs_key)
+diff --git a/tests/test_review6_dek_lost_by_restore_resent_sm87.py b/tests/test_review6_dek_lost_by_restore_resent_sm87.py
+index 3db63a1..ee66493 100644
+--- a/tests/test_review6_dek_lost_by_restore_resent_sm87.py
++++ b/tests/test_review6_dek_lost_by_restore_resent_sm87.py
+@@ -8,6 +8,9 @@ unchecked past the restore (SM39) and resent the lost audit records, but not
+ the lost DEK: the laptop counted it as held by the server. The deleted entry
+ landed under a key no other device could get, and the phone could not open
+ it in the trash. The DEKs the restored server lost now go out again too.
++
++Since package 3.2 only a pull moves an unsent change, and none ends a push that
++met a restored server: the delete waits for the full resync the warning names.
+ """
+ 
+ from __future__ import annotations
+@@ -43,10 +46,15 @@ def test_push_past_a_restore_sends_the_lost_dek_again(server, tmp_path):  # noqa
+ 
+     laptop.delete_entry(entry)
+     assert laptop.rekey_after_revocation(second) == 1
+-    client.push()
++    sent = client.push()
+     assert any(o["id"] == lost_dek for o in db._storage["vault_objects"])
++    assert sent["rollback_warning"] and [c["id"] for c in sent["conflicts"]] == [entry]
++    assert client.full_resync(confirmed=True)["dirty_exported"] == 1  # in the copy it saves
++    laptop.delete_entry(entry)
++    assert client.push()["conflicts"] == []
+ 
+     _client(phone, url).pull()
++    assert phone.dek_mgr.unlock_dek(lost_dek)
+     trash.restore_entry(phone, entry)
+     assert phone.read_entry(entry)["name"] == "vpn"
+     laptop.lock()
+diff --git a/tests/test_review6_sync_client_split.py b/tests/test_review6_sync_client_split.py
+index 406a199..b6f6217 100644
+--- a/tests/test_review6_sync_client_split.py
++++ b/tests/test_review6_sync_client_split.py
+@@ -10,7 +10,7 @@ from pathlib import Path
+ from sezam.vault import sync_client
+ 
+ VAULT = Path(sync_client.__file__).parent
+-SPLIT = ["sync_client", "sync_common", "sync_push", "sync_rekey", "sync_pull",
++SPLIT = ["sync_client", "sync_common", "sync_push", "sync_send", "sync_rekey", "sync_pull",
+          "sync_apply", "sync_resync", "sync_state", "sync_writers", "sync_vouchers",
+          "team_log_local", "sync_org_recovery", "sync_held_edits", "sync_own_keys",
+          "sync_collect", "sync_orphans"]
+diff --git a/tests/test_review_data_loss.py b/tests/test_review_data_loss.py
+index 5221634..fc343cb 100644
+--- a/tests/test_review_data_loss.py
++++ b/tests/test_review_data_loss.py
+@@ -277,6 +277,12 @@ def test_root_audit_and_tier2_deks_are_pushed_once(vault):
+     }
+     assert {scopes[d] for d in pushed_deks} >= {"root", "audit", "folder", "tier2"}
+     client.push()
+-    assert not [
+-        o for o in client._collect_dirty_objects() if o["object_type"] == "dek"
+-    ]
++
++    def left():
++        return {scopes[o["id"]] for o in client._collect_dirty_objects() if o["object_type"] == "dek"}
++
++    # The key of a folder or an item goes with it until a pull has brought it
++    # (package 3.2), and this stand-in for the server cannot answer one.
++    assert left() == {"folder", "tier2"}
++    outbox.drop_all_writes(vault.db)
++    assert left() == set()
 diff --git a/tests/test_revive_above_own_sent_version_sm18.py b/tests/test_revive_above_own_sent_version_sm18.py
 index 3bd9c48..d9f15e3 100644
 --- a/tests/test_revive_above_own_sent_version_sm18.py
@@ -7886,6 +8101,130 @@ index 3bd9c48..d9f15e3 100644
      assert any(o["id"] == entry and not o["is_deleted"] for o in db._storage["vault_objects"])
      laptop.lock()
      phone.lock()
+diff --git a/tests/test_spec_compliance.py b/tests/test_spec_compliance.py
+index 26d136a..bf440c6 100644
+--- a/tests/test_spec_compliance.py
++++ b/tests/test_spec_compliance.py
+@@ -981,6 +981,9 @@ class TestVaultCRUD:
+         )
+         assert initial["version"] == 1
+         assert initial["is_deleted"] == 0
++        # The server has it: one that never left the device is not sent when it is deleted (package 3.2).
++        vault.db.execute("INSERT INTO object_sent_version (object_id, version, payload_hash) VALUES (?, 1, ?)",
++                         (entry_id, initial["payload_hash"]))
+ 
+         vault.delete_entry(entry_id)
+ 
+diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
+index 80d98ce..4830c94 100644
+--- a/tests/test_sync_state_machine.py
++++ b/tests/test_sync_state_machine.py
+@@ -7352,9 +7352,8 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
+     the server withholds that archive from B's pull that brings A's re-key
+     and the withdrawal: without the held envelope B's unsent entry, still
+     sealed with the old key, never opened again ('No authorized team
+-    envelope opens this key'). Since R1 key_store keeps that key and plan
+-    WP3 seals the unsent delete again on the current key; the held envelope
+-    and R15 went (review 1 B2 of WP3)."""
++    envelope opens this key'). Since R1 key_store keeps that key; the held
++    envelope and R15 went (review 1 B2 of WP3)."""
+     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+     SecondAdminMachine.server = loopback_server
+     machine = SecondAdminMachine()
+@@ -7378,16 +7377,18 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
+         machine.track_member_keys()
+         machine.push(_Scripted(device="A"), None)
+         machine.server_withholds(_Scripted(device="B"), "dek_archive")
+-        # Plan WP3: B's unsent delete of the entry goes out on the folder's
+-        # current key (sealed again at the pull's end), and B still opens the
+-        # key the withdrawal took (key_store, R1; the held own envelope that
+-        # did this before is gone, review 1 B2).
++        # Package 3.2: B's unsent delete is sealed for nobody (it goes with the
++        # text the server has), what B had typed lies as it was typed, and B
++        # still opens the key the withdrawal took (key_store, R1; the held own
++        # envelope that did this before is gone, review 1 B2).
+         b = machine.devices["B"]
+         header = bytes(b.vault.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (entry,))[0])
+-        state = b.client.team_state()
+-        assert bytes_to_ulid(parse_envelope(header).dek_id) == teamlog.current_key(state, folder), machine._trace()
++        typed_under = bytes_to_ulid(parse_envelope(header).dek_id)
++        older = [key[0] for key in b.client.team_state().folders[folder][:-1]]
++        assert typed_under in older, machine._trace()
+         b.vault.dek_mgr._dek_cache.clear()
+-        b.vault.dek_mgr.unlock_dek(state.folders[folder][-2][0])
++        for key in (typed_under, older[-1]):
++            b.vault.dek_mgr.unlock_dek(key)
+         machine.track_member_keys()
+         machine._settle(lambda obj: keep if obj == entry else "server")
+     finally:
+diff --git a/tests/test_tombstone_after_gc_sm21.py b/tests/test_tombstone_after_gc_sm21.py
+index c5483b4..eb75a91 100644
+--- a/tests/test_tombstone_after_gc_sm21.py
++++ b/tests/test_tombstone_after_gc_sm21.py
+@@ -11,7 +11,6 @@ collected tombstone's (version, hash) and the phone's push is a conflict.
+ from __future__ import annotations
+ 
+ import asyncio
+-import hashlib
+ 
+ from sezam import cli
+ from server.app.main import _cleanup_tombstones
+@@ -23,9 +22,10 @@ from tests.test_integration_client_server import (
+ )
+ 
+ 
+-def _meta_hash(vault, node_id: str) -> str:
+-    row = vault.db.fetchone("SELECT encrypted_meta FROM nodes WHERE id = ?", (node_id,))
+-    return hashlib.sha256(bytes(row["encrypted_meta"])).hexdigest()
++def _sent_hash(vault, node_id: str) -> str:
++    """Of the newest copy sent: a delete carries the name the server had (package 3.2)."""
++    return vault.db.fetchone(
++        "SELECT payload_hash FROM object_sent_version WHERE object_id = ? ORDER BY version DESC", (node_id,))[0]
+ 
+ 
+ def test_tombstone_sent_after_gc_replaces_the_collected_one(server, tmp_path):  # noqa: F811
+@@ -40,7 +40,10 @@ def test_tombstone_sent_after_gc_replaces_the_collected_one(server, tmp_path):
+     laptop.delete_node(folder)
+     laptop_client = _client(laptop, url)
+     assert not laptop_client.push()["conflicts"]
++    # Twice, so that its delete has another number: a delete carries the name
++    # the server had (package 3.2), with the same number the two would be one.
+     phone.rename_node(folder, "phone-name")
++    phone.rename_node(folder, "phone-name-2")
+     phone.delete_node(folder)
+ 
+     for obj in db._storage["vault_objects"]:
+@@ -58,7 +61,7 @@ def test_tombstone_sent_after_gc_replaces_the_collected_one(server, tmp_path):
+     )["version"]
+     collected = next(o for o in db._storage["collected_objects"] if o["id"] == folder)
+     assert (collected["version"], collected["payload_hash"]) == (
+-        laptop_version, _meta_hash(laptop, folder)
++        laptop_version, _sent_hash(laptop, folder)
+     )
+     result = _client(phone, url).push()
+     assert folder not in {c["id"] for c in result["conflicts"]}, result
+diff --git a/tests/test_tombstone_content_sm2.py b/tests/test_tombstone_content_sm2.py
+index 44f073d..f52c9b2 100644
+--- a/tests/test_tombstone_content_sm2.py
++++ b/tests/test_tombstone_content_sm2.py
+@@ -5,7 +5,8 @@ this device last had. When another device edited the entry and then deleted
+ it, this device's trash showed the entry before that edit, and restoring it
+ there sent the old content back as the newest version: the edit was gone
+ without a conflict. A pulled tombstone now carries its content into the
+-local row, so every device's trash holds what was deleted.
++local row, so every device's trash holds what was deleted. (What was typed and
++deleted without being sent stays on the device it was typed on, package 3.2.)
+ """
+ 
+ from __future__ import annotations
+@@ -21,6 +22,7 @@ def test_restore_on_another_device_keeps_the_last_edit_before_delete(server, tmp
+     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
+ 
+     _set(laptop, entry_id, "edited-before-delete")
++    assert laptop_client.push()["accepted"]
+     laptop.delete_entry(entry_id)
+     assert laptop_client.push()["accepted"]
+ 
 diff --git a/tests/test_unknown_fields_are_kept.py b/tests/test_unknown_fields_are_kept.py
 new file mode 100644
 index 0000000..354919b
@@ -8049,6 +8388,18 @@ index 0000000..354919b
 +    restore_entry(laptop, deleted)
 +    _item_kept(laptop, deleted)
 +    laptop.lock()
+diff --git a/tests/test_vault.py b/tests/test_vault.py
+index c190783..11be1b6 100644
+--- a/tests/test_vault.py
++++ b/tests/test_vault.py
+@@ -378,6 +378,7 @@ class TestRekeyRevocation:
+ 
+         requests = []
+         client = SyncClient(vault.db, "https://sync.invalid", vault.keypair, vault._user_id)
++        client.set_dek_manager(vault.dek_mgr)
+         client.token = "test-token"
+ 
+         def fake_request(method, path, body=None, auth=False, extra_headers=None):
 diff --git a/tests/test_web_queued_too_large_r5s2.py b/tests/test_web_queued_too_large_r5s2.py
 index 4cf8707..3bb78e2 100644
 --- a/tests/test_web_queued_too_large_r5s2.py
