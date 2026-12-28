@@ -553,7 +553,7 @@ index 0ec51f2..dda3476 100644
      if (refusePath != null &&
          request.url.path == refusePath &&
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 24c88bd..ca58ca0 100644
+index 24c88bd..99cd341 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -65,6 +65,10 @@ KCD = "tests/test_phone_password_change.py::"
@@ -839,7 +839,7 @@ index 24c88bd..ca58ca0 100644
 +        "DK11", "revert", "src/sezam/vault/sync_pull.py",
 +        '                self._dek_mgr.unopened()):\n',
 +        '                False):\n',
-+        (DOKF + "test_the_next_sync_takes_the_servers_copy[another password]",),
++        ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies_about_a_new_key[check_token]",),
 +        "the server's good copy lies below the checkpoint and is never asked for",
 +    ),
 +    Mutant(

@@ -11480,10 +11480,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..686db7a
+index 0000000..b0f7cf7
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,450 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -11782,7 +11782,8 @@ index 0000000..686db7a
 +        assert [p.says(i) for i in p.items] == ["mine", "mine"]
 +
 +
-+def test_the_new_log_is_here_and_not_the_new_key(server, tmp_path):  # noqa: F811
++@pytest.mark.parametrize("edited", [True, False])
++def test_the_new_log_is_here_and_not_the_new_key(server, tmp_path, edited):  # noqa: F811
 +    """The admin removed Carol, and the first pull of the push fails: what is
 +    the phone's own goes, Fin's waits for the pull, and none of it goes out
 +    under the key Carol holds."""
@@ -11792,16 +11793,17 @@ index 0000000..686db7a
 +        p.do("create_personal", name="Own")
 +        [own] = {n["id"] for n in p.view["nodes"]} - before
 +        in_own = p.creates("my own", parent=own)
-+        p.edits(y, "mine")
++        if edited:
++            p.edits(y, "mine")
 +        new = p.creates("mine too")
 +        current = p.removes("carol")
 +        answer = p.do("push", fault=CUTS["accepted, and the pull fails"])
 +        first, second = ({o["id"] for o in request} for request in answer["pushed"])
-+        assert {own, in_own} <= first and second == {y, new}
++        assert {own, in_own} <= first and second == ({y, new} if edited else {new})
 +        assert reads(p.carols, p.pushed) == []
 +        p.settled()
 +        assert {p.key(y), p.key(new)} == {current}
-+        assert [p.says(y), p.says(new)] == ["mine", "mine too"]
++        assert [p.says(y), p.says(new)] == ["mine" if edited else "old", "mine too"]
 +
 +
 +def test_private_text_under_a_folder_shared_meanwhile(server, tmp_path):  # noqa: F811
@@ -11855,6 +11857,9 @@ index 0000000..686db7a
 +        if typed:
 +            p.edits(y, "typed, then deleted")
 +        p.do("delete_entry", id=y)
++        if pulled_first:  # cut before it goes: the next pull still agrees with this phone
++            assert p.tries("push", fault=CUTS["the request is lost"])["error"] and p.view["dirty"] == [y]
++            p.do("pull")
 +        assert p.do("push")["pulled_conflicts"] == []
 +        p.settled()
 +        now = p.row(y)
@@ -11958,7 +11963,7 @@ index 39cb42e..0dc955a 100644
          phone.close()
      row = _server_object(c.db, c.y)
 diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
-index e10797e..09e05e1 100644
+index e10797e..4b5abba 100644
 --- a/tests/test_r13_phone_edit_of_a_collected_item.py
 +++ b/tests/test_r13_phone_edit_of_a_collected_item.py
 @@ -102,8 +102,10 @@ def test_a_conflict_the_phone_shows_stays_the_users_choice(world):
@@ -11974,14 +11979,13 @@ index e10797e..09e05e1 100644
      answer = phone.do("sync", keep="server")
      assert sorted(answer["resolved"]) == sorted([a, b]) and _names(answer) == {"b", "c"}, answer
      assert phone.do("sync")["error"] is None
-@@ -163,9 +165,12 @@ def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
-     assert his.push()["conflicts"] == []
+@@ -164,8 +166,11 @@ def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
      client.pull()
      revoke_member(laptop, client, bob_id)
+     _collect(db, kept, dropped)
 +    # The phone learns of the removal: what it typed into his items is still shown.
 +    answer = phone.do("pull")
 +    assert {"kept", "dropped"} <= _names(answer) and set(answer["view"]["dirty"]) == {kept, dropped}, answer
-     _collect(db, kept, dropped)
  
 -    answer = phone.do("sync")  # sealed with the key the removal replaced; the pull brings the new one
 +    answer = phone.do("sync")  # typed under the key the removal replaced; goes out under the new one

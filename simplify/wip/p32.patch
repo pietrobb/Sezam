@@ -2748,6 +2748,18 @@ index 0000000..770a217
 +        BlobKind.ENTRY_META: row["meta"], BlobKind.ENTRY_DATA: row["data"]}
 +    return {kind: open_sealed(blob, dek, object_id, row["version"], kind, deleted=bool(row["is_deleted"]))[0]
 +            for kind, blob in blobs.items()}
+diff --git a/src/sezam/vault/pending_states.py b/src/sezam/vault/pending_states.py
+index 2c03858..2551eb0 100644
+--- a/src/sezam/vault/pending_states.py
++++ b/src/sezam/vault/pending_states.py
+@@ -481,6 +481,7 @@ def discard_work_in_unopened_folders(db) -> int:
+                 ):
+                     if outbox.has_write(db, row["id"]):
+                         outbox.drop_write(db, row["id"])
++                        db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (row["id"],))
+                         dropped += 1
+                     db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (row["id"],))
+         db.set_meta_json(UNOPENED_DELETED_FOLDERS_META, [])
 diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
 index 247c1bc..90b3418 100644
 --- a/src/sezam/vault/personal_root.py
@@ -7526,6 +7538,32 @@ index 20f8961..feec9cd 100644
      again = _outcome()["successor_reseal"]
      assert again["key"] == "01JD00000000000000000000NW" and again["version"] == 4, again
      assert again["meta"] == {"name": "vpn"}, again
+diff --git a/tests/test_r13_x1_rejoin_replaced_copy_saved.py b/tests/test_r13_x1_rejoin_replaced_copy_saved.py
+index e6dbcfa..89198ed 100644
+--- a/tests/test_r13_x1_rejoin_replaced_copy_saved.py
++++ b/tests/test_r13_x1_rejoin_replaced_copy_saved.py
+@@ -17,7 +17,7 @@ import sqlite3
+ from pathlib import Path
+ 
+ import tests.test_sync_state_machine as smm
+-from sezam.vault import pending_states
++from sezam.vault import pending_states, sync_pull
+ from sezam.vault.sync_apply import ApplyMixin
+ from sezam.vault.sync_common import pull_warnings
+ from sezam.vault.sync_pull import PullMixin
+@@ -66,6 +66,12 @@ def test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced(loopbac
+ 
+     monkeypatch.setattr(ApplyMixin, "_keeps_held_copy", spy_keeps)
+     monkeypatch.setattr(PullMixin, "pull", spy_pull)
++    # B is asked as before package 3.2: else its unsent delete goes above m6's
++    # re-key of the item without a question, lands, and the program meets
++    # another story than the rejoin's.
++    settle = sync_pull.answer_what_says_the_same
++    monkeypatch.setattr(sync_pull, "answer_what_says_the_same", lambda client: (
++        None if Path(client._db.path).parent.name == "B" else settle(client)))
+     _run_program(SecondAdminMachine, program)
+ 
+     assert replaced, "the x1 program no longer replaces a copy the rejoin held back"
 diff --git a/tests/test_r13_x2_push_conflict_no_pull_explains.py b/tests/test_r13_x2_push_conflict_no_pull_explains.py
 index 2a6b355..54ff97d 100644
 --- a/tests/test_r13_x2_push_conflict_no_pull_explains.py
@@ -7549,6 +7587,28 @@ index 2a6b355..54ff97d 100644
      assert not pushed["accepted"] and door in {c["id"] for c in pushed["conflicts"]}, pushed
      assert db._storage["commit_counter"][0]["next_seq"] == head  # nothing committed
      return admin, desk, bob, client, ops, door
+diff --git a/tests/test_r18_h3_unopened_deleted_folder.py b/tests/test_r18_h3_unopened_deleted_folder.py
+index 63ed21f..5812dfc 100644
+--- a/tests/test_r18_h3_unopened_deleted_folder.py
++++ b/tests/test_r18_h3_unopened_deleted_folder.py
+@@ -51,7 +51,9 @@ def test_the_new_admin_syncs_past_a_deleted_folder_it_cannot_open(team, server,
+     for _ in range(2):  # not once: on every sync
+         revocation.push_with_queued_revocations(bob, bob_client)
+         bob_client.pull()
+-    assert teamlog.current_key(bob_client.team_state(), side) != old_key  # the removal finished
++    # The re-key waits for the question about that work (package 3.2: the pull
++    # that ends a push asks it before the re-key; before, only an earlier pull).
++    assert [c["id"] for c in bob_client.get_pull_conflicts()] == [in_side]
+     assert bob.db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (side,))["is_deleted"] == 1
+     states = {s.key: s for s in pending_states.pending_states(bob)}
+     assert "work_in_unopened_deleted_folder" in states, states
+@@ -68,5 +70,6 @@ def test_the_new_admin_syncs_past_a_deleted_folder_it_cannot_open(team, server,
+         revocation.push_with_queued_revocations(bob, bob_client)
+         bob_client.pull()
+     assert not outbox.has_write(bob.db, in_side)
++    assert teamlog.current_key(bob_client.team_state(), side) != old_key  # the removal finished
+     assert "work_in_unopened_deleted_folder" not in {s.key for s in pending_states.pending_states(bob)}
+ 
 diff --git a/tests/test_rekey_rebase_waits_for_missing_key.py b/tests/test_rekey_rebase_waits_for_missing_key.py
 index 0fc1510..f824812 100644
 --- a/tests/test_rekey_rebase_waits_for_missing_key.py
@@ -8013,47 +8073,6 @@ index 4cf8707..3bb78e2 100644
          globalThis.t = (key) => key;
          const el = () => ({ classList: { add() {}, remove() {} }, dataset: { entryId: 'E' } });
          const els = {};
-diff --git a/tests/test_zz_dbg.py b/tests/test_zz_dbg.py
-new file mode 100644
-index 0000000..b32b406
---- /dev/null
-+++ b/tests/test_zz_dbg.py
-@@ -0,0 +1,35 @@
-+import tests.test_r13_x1_rejoin_replaced_copy_saved as T
-+from tests.test_sync_state_machine import loopback_server
-+import sezam.vault.pending_states as ps
-+from sezam.vault.db import VaultDB
-+def test_zz(loopback_server, monkeypatch):
-+    from sezam.vault import db as D
-+    cls=[c for c in vars(D).values() if isinstance(c,type) and hasattr(c,'set_meta_json')][0]
-+    real=cls.set_meta_json
-+    def smj(self,k,v):
-+        if k==ps.REJOIN_HELD_META: print("ZZ set", self.path[-40:] if isinstance(self.path,str) else self.path, v)
-+        return real(self,k,v)
-+    monkeypatch.setattr(cls,'set_meta_json',smj)
-+    from sezam.vault import reseed as R
-+    u0=R._upload_and_push
-+    def up(vault,url,pw,state,resumed):
-+        try: r=u0(vault,url,pw,state,resumed)
-+        except Exception as e: print("ZZ UP",state,repr(e)[:200]); raise
-+        print("ZZ UP",str(vault.db.path)[-22:],state,str(r)[:700]); return r
-+    monkeypatch.setattr(R,'_upload_and_push',up)
-+    cm=T.SecondAdminMachine
-+    r0=cm.operator_loses_the_server_and_a_device_reseeds
-+    t0=cm.teardown
-+    def td(self):
-+        for l in self.log[-32:]: print("ZZ LOG", l[:260])
-+        return t0(self)
-+    monkeypatch.setattr(cm,'teardown',td)
-+    k0=T.ApplyMixin._keeps_held_copy
-+    def spy(self, kind, obj_id, existing, lh, v, ph):
-+        held = obj_id in (self._db.get_meta_json(ps.REJOIN_HELD_META) or [])
-+        r=k0(self, kind, obj_id, existing, lh, v, ph)
-+        if held: print("ZZ held", kind,obj_id,dict(v=existing["version"],q=existing["queued"],d=existing["is_deleted"]),lh[:8],v,(ph or "")[:8],r)
-+        return r
-+    monkeypatch.setattr(T.ApplyMixin,'_keeps_held_copy',spy)
-+    try: T.test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced.__wrapped__(loopback_server, monkeypatch) if hasattr(T.test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced,'__wrapped__') else T.test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced(loopback_server, monkeypatch)
-+    except AssertionError as e: print("ZZ", str(e)[:100])
 diff --git a/tests/vectors/decide_pulled.json b/tests/vectors/decide_pulled.json
 new file mode 100644
 index 0000000..ad1f420

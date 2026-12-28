@@ -209,7 +209,7 @@ index 1d1d412..1701188 100644
    serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
    vo fronte nad ním ostáva konfliktom.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..9933399 100644
+index de6b2e4..ede0fc5 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -126,7 +126,7 @@ APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
@@ -1119,6 +1119,15 @@ index de6b2e4..9933399 100644
          (f"{APART_R2_RULES}::test_retry_names_a_conflict_only_for_the_write_rule_after_its_pull",),
          "web-p7 review 2 N1: a gate's refusal (founder not confirmed, confirmed log not here, key not here) becomes a conflict whose Use the server's version drops the change",
      ),
+@@ -4225,7 +4017,7 @@ MUTANTS = (
+         'WB125', 'open', 'web/static/js/app.js',
+         '    if (refusal) throw Object.assign(teamLogRefusedError(refusal), { writeRule: true });\n',
+         '    if (refusal) throw teamLogRefusedError(refusal);\n',
+-        (f"{APART}::test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out",),
++        ("tests/test_web_sender.py::test_who_may_only_read_now_keeps_what_she_typed_and_gets_a_way_out",),
+         "web-p7 review 2 N1: the write rule's verdict is not marked: P5 is refused on every Retry again (stuck)",
+     ),
+     Mutant(
 @@ -4236,11 +4028,12 @@ MUTANTS = (
          "web-p7 review 2 RY11: Keep overwrites a folder change queued here (an offline rename) with the copy taken: the user's change is lost",
      ),
@@ -3095,7 +3104,7 @@ index 7e84bba..8733223 100644
      else:
          assert row["payload_hash"] == x_v1["payload_hash"], row
 diff --git a/tests/test_r13_web_refused_copies_review1.py b/tests/test_r13_web_refused_copies_review1.py
-index 606dbce..db5a544 100644
+index 606dbce..cda273c 100644
 --- a/tests/test_r13_web_refused_copies_review1.py
 +++ b/tests/test_r13_web_refused_copies_review1.py
 @@ -36,6 +36,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -3139,6 +3148,25 @@ index 606dbce..db5a544 100644
          assert _reads(t["bob"], url, new) == "new"
      else:
          assert not rows, rows
+@@ -172,10 +177,13 @@ def test_a_queued_edit_is_shown_as_queued_over_refused_copies(server, tmp_path):
+                        fields=[{"key": "password", "value": "web-edit"}], fail=OFFLINE)
+         assert saved["view"]["dirty"] == [t["x"]], saved
+         _forge_move(db, t)
+-        view = tab.do("refresh")["view"]
+-        assert _parent_shown(view, t["sub"]) == t["fin"], view["nodes"]
+-        shown = [e for e in view["entries"] if e["id"] == t["x"]]
+-        assert [(e["password"], e["parent_ref"], e["undecryptable"]) for e in shown] == [
+-            ("web-edit", t["sub"], False)], shown
++        views = [tab.do("refresh")["view"]]
++        tab = WebTab(url, tmp_path / "again.log", tab.close())  # and where nothing is shown yet
++        views.append(tab.do("login", username="admin", password=PASSWORD, fail=OFFLINE)["view"])
++        for view in views:
++            assert _parent_shown(view, t["sub"]) == t["fin"], view["nodes"]
++            shown = [e for e in view["entries"] if e["id"] == t["x"]]
++            assert [(e["password"], e["parent_ref"], e["undecryptable"]) for e in shown] == [
++                ("web-edit", t["sub"], False)], shown
+     finally:
+         tab.kill()
 diff --git a/tests/test_r13_web_refused_copies_review2_rules.py b/tests/test_r13_web_refused_copies_review2_rules.py
 index 47ee24f..fb25903 100644
 --- a/tests/test_r13_web_refused_copies_review2_rules.py
@@ -4894,10 +4922,10 @@ index a3c2727..4e90e12 100644
 +    assert result["err"] == "NEW: no key here\nOLD: no key here\nIN_NEW: NEW: no key here", result
 diff --git a/tests/test_web_sender.py b/tests/test_web_sender.py
 new file mode 100644
-index 0000000..d9f5d91
+index 0000000..89fc8a8
 --- /dev/null
 +++ b/tests/test_web_sender.py
-@@ -0,0 +1,649 @@
+@@ -0,0 +1,677 @@
 +"""Package 3.2, the page: the sender alone gives an unsent change its number, key and signature.
 +
 +A change was sealed again whenever a pull saw a new folder key, a question was
@@ -5221,6 +5249,34 @@ index 0000000..d9f5d91
 +    assert sent["error"] is None and sent["view"]["dirty"] == [] and sent["view"]["conflicts"] == [], sent
 +    assert {_key_of(o) for o in _sent(sent)} == {new_dek}
 +    assert it.desk_value(it.entry) == "typed on" and it.desk_value(new) == "made on"
++
++
++@pytest.mark.parametrize("way_out", ["keep", "the server's version"])
++def test_who_may_only_read_now_keeps_what_she_typed_and_gets_a_way_out(team, way_out):
++    """Alice typed while she could write in Ops; since then she only reads it.
++    Her text is taken nowhere: it stays readable, she reads why and can save it
++    in the safety file, until she takes the server's version herself."""
++    it = team("alice")
++    _edit(it.tab, it.entry, "typed", fail=REQUEST_LOST)
++    _share_with_logged_member(it.url, it.laptop, it.alice_id, it.folder, "read")
++    revocation.push_with_queued_revocations(it.laptop, _client(it.laptop, it.url))
++    sent = it.tab.do("retry", bodies=True)
++    if not sent["view"]["conflicts"]:
++        sent = it.tab.do("retry", bodies=True)
++    assert sent["view"]["dirty"] == sent["view"]["conflicts"] == [it.entry], sent
++    assert _shown(sent["view"], it.entry) == "typed" and sent["keep_offered"], sent
++    view = it.reopen()
++    assert view["conflicts"] == [it.entry] and _shown(view, it.entry) == "typed", view
++    if way_out == "the server's version":
++        left = it.tab.do("use_server", confirm=True)
++        assert left["error"] is None and left["view"]["dirty"] == [], left
++        assert _shown(left["view"], it.entry) == "v1"
++    else:
++        kept = it.tab.do("keep_mine", confirm=True)
++        assert _shown(kept["view"], it.entry) == "typed" and kept["view"]["dirty"] == [it.entry], kept
++        assert it.entry in kept["error"] and "gives no write access" in kept["error"] and not _sent(kept), kept
++        assert it.entry in [o["id"] for o in json.loads(it.tab.do("export_unsent")["downloads"][0])["objects"]]
++    assert it.desk_value(it.entry) == "v1"
 +
 +
 +def test_a_delete_carries_the_servers_copy_and_nothing_typed(alone):
