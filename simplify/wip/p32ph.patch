@@ -4844,6 +4844,26 @@ index 7d642cb..fbcda09 100644
            File('$dir/res$n.json.tmp').writeAsStringSync(out);
            File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');
          }
+diff --git a/mobile/test/phone_identity_rotation_offline_test.dart b/mobile/test/phone_identity_rotation_offline_test.dart
+index c169a49..b25adcf 100644
+--- a/mobile/test/phone_identity_rotation_offline_test.dart
++++ b/mobile/test/phone_identity_rotation_offline_test.dart
+@@ -206,9 +206,12 @@ void main() {
+             expect(r.success, isTrue, reason: r.error);
+             await net.settle();
+             expect(vault.isUnlocked, isTrue);
+-            // The refused team's folder is not shown until the way out.
+-            expect(passwords(vault), cfg['conflict'] == true
+-                ? isEmpty : {'db01': 's3cret', 'offline': 'o1'});
++            // The refused team's folder is not shown until the way out; what was
++            // typed here and is not sent is (package 3.2).
++            expect(passwords(vault), {
++              if (cfg['conflict'] != true) 'db01': 's3cret',
++              'offline': 'o1',
++            });
+             final uid = vault.userId!;
+             expect(await readConfirmedTeamGenesis(uid), cfg['genesis']);
+             if (cfg['conflict'] == true) {
 diff --git a/mobile/test/phone_team_write_trust_test.dart b/mobile/test/phone_team_write_trust_test.dart
 index 0d4853d..3970f0c 100644
 --- a/mobile/test/phone_team_write_trust_test.dart

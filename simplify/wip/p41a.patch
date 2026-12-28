@@ -1,3 +1,76 @@
+diff --git a/SEZAM_SPEC_v15_FINAL.md b/SEZAM_SPEC_v15_FINAL.md
+index d239231..7a072a1 100644
+--- a/SEZAM_SPEC_v15_FINAL.md
++++ b/SEZAM_SPEC_v15_FINAL.md
+@@ -630,7 +630,7 @@ CREATE TABLE revoked_tokens (
+ -- 4. Automatická aktualizácia: server pridá ACL pri prijatí envelope AK access_level='write' (target_user_id + parent_ref)
+ --    Read-only envelopes (access_level='read') NEDOSTANÚ write_acl záznam
+ -- 5. Automatické odobranie: pri tombstone envelope alebo user revokácii
+--- 6. Tombstone GC maže aj osirelé write_acl záznamy
++-- 6. (zrušené v kroku 4.1: značky po zmazaní sa už nemažú)
+ CREATE TABLE write_acl (
+     user_id         VARCHAR(26) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     node_id         VARCHAR(26) NOT NULL,
+@@ -642,7 +642,7 @@ CREATE TABLE write_acl (
+ CREATE TABLE commit_counter (
+     id              INTEGER PRIMARY KEY DEFAULT 1,
+     next_seq        BIGINT NOT NULL DEFAULT 1,
+-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- najnižší commit_seq po tombstone GC
++    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- pokiaľ staršie verzie mazali tombstony; už sa neposúva
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ -- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
+ 
+@@ -986,11 +986,11 @@ Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Kaž
+ - **payload_hash sémantika:** `SHA-256(payload)` je **bitwise integrity check** (rovnaký šifrovaný blob?), nie semantic dedup (rovnaký plaintext?). Dva rôzne encrypty rovnakého plaintextu majú rôzny hash (kvôli random nonce). Toto je zámer
+ - Každý pushnutý objekt je podpísaný klientovým Ed25519 kľúčom — ostatní klienti môžu overiť autorov
+ 
+-### 8.4 Tombstone GC
++### 8.4 Značky po zmazaní
+ 
+-Tombstones (`is_deleted=1`) sa fyzicky mažú po **90 dňoch** od `modified_at`. Server aj klient. Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
++Tombstones (`is_deleted=1`) zostávajú na serveri natrvalo (od kroku 4.1; dovtedy sa fyzicky mazali po 90 dňoch od `modified_at`). Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
+ 
+-**Long-offline klient:** Server udržiava `gc_floor_seq` v `commit_counter`. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
++**Databáza, ktorú vyčistila staršia verzia:** `gc_floor_seq` v `commit_counter` hovorí, pokiaľ mazala. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
+ 
+ Full resync flow:
+ 1. GUI varovanie: "Máte X nesynchronizovaných zmien. Full resync ich prepíše."
+@@ -998,7 +998,7 @@ Full resync flow:
+ 3. Ak používateľ potvrdí: stiahni celý vault
+ 3. **Overí client_signature** na každom objekte (rovnako ako pri delta pull krok 3a)
+ 4. Nahraď lokálny stav
+-5. Dirty (nepushnuté) objekty sa stratia — dokumentovaná limitácia pre 90+ dní offline
++5. Dirty (nepushnuté) objekty sa stratia — dokumentovaná limitácia
+ 
+ ### 8.5 ETag pre efektívny pull
+ 
+@@ -1236,7 +1236,7 @@ Dôkazy: `server/app/`, `web/`, `tests/test_server_spec.py`, `tests/test_e2e_sce
+ - [x] Web UI (libsodium-wrappers, Argon2id WASM, CSP, SRI, PWA)
+ - [x] Kolega onboarding + `.sezam-key` backup
+ - [x] Delta sync + rollback protection + ETag
+-- [x] Tombstone GC (90d)
++- [x] Značky po zmazaní zostávajú natrvalo (do kroku 4.1 tombstone GC po 90 dňoch)
+ - [x] Secure Share (random 256-bit ID, expiry delete, PIN)
+ - [~] TOTP: seed v `encrypted_data` a countdown UI sú hotové; automatický import `otpauth://` nie je implementovaný
+ - [x] Org break-glass (Shamir)
+@@ -1311,7 +1311,7 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
+ | Invitation | 128-bit random, 72h, one-time, hashed | Nie plain text na serveri |
+ | Users status | pending/active/revoked | Explicitný lifecycle |
+ | `encrypted_meta` DEK | Folder DEK (nie globálny Metadata DEK) | Web user dešifruje len svoje vetvy |
+-| Tombstone GC | 90 dní | Potom fyzické vymazanie |
++| Značky po zmazaní | Natrvalo | Zariadenie sa o zmazaní dozvie po akomkoľvek čase |
+ | Push | Idempotentný (==version + ==payload_hash = OK) | Bezpečný retry, rôzny payload = 409 |
+ | Sync model | Server-assigned `commit_seq` | Server je autoritatívny zdroj poradia. Klient má `is_dirty` + `version` |
+ | Write ACL | Server-side `write_acl(user_id, node_id)` | Content-blind pre obsah, ale nie pre write permissions |
+@@ -1327,7 +1327,7 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
+ | `vault_use` security | **Open item Phase 3** — vyžaduje vlastný bezpečnostný model | Command whitelist, scope, approval — bude špecifikované pred Phase 3 implementáciou |
+ | Sync podpis | Viaže aj server-visible metadáta (object_type, parent_ref, target_user_id, is_deleted) | Ochrana pred topológia/ACL manipuláciou |
+ | Device bootstrap | Provisioning token (128-bit, 10min, one-time) | Obchádza Ed25519 auth pre prvé stiahnutie keypair |
+-| Tombstone GC long-offline | `gc_floor_commit_seq` + 410 Gone → full resync | Klient offline >90d musí urobiť full resync |
++| Databáza vyčistená staršou verziou | `gc_floor_seq` + 410 Gone → full resync | Klient, ktorý bol naposledy pred čistením, musí urobiť full resync |
+ | Share atómovosť | SELECT FOR UPDATE → check all → increment → return | Žiadne race conditions |
+ | JWT server key | Ed25519, generovaný pri štarte, v config/env | Manuálna rotácia, `alg=EdDSA, crv=Ed25519` |
+ | Identity key rotation | Manuálny incident response: revoke → re-onboard → re-key | Sekcia 2.8 |
 diff --git a/core/src/json.rs b/core/src/json.rs
 index 4dfc849..910d410 100644
 --- a/core/src/json.rs
@@ -353,8 +426,30 @@ index 0000000..2e17bcb
 +        other => panic!("{other}"),
 +    }
 +}
+diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
+index b14fb21..176b682 100644
+--- a/docs/SYNC_SINGLE_SOURCE.md
++++ b/docs/SYNC_SINGLE_SOURCE.md
+@@ -45,7 +45,7 @@ Each row: where, what is duplicated, which point removes it.
+ | # | Where | Two copies / gap | Point |
+ |---|---|---|---|
+ | 1.1 | `server/app/routers/sync.py:1052-1054` (push) | `base_version` and `base_payload_hash` are optional. With `base_version=None` the server takes **any** higher version — a blind overwrite. Web and phone never send a base. | 1 |
+-| 1.2 | `server/app/main.py:163` `_cleanup_tombstones` | Tombstone GC deletes the row: the server forgets the object's last version and hash, so the same `(id, version)` can later name different content (SM8, SM20, SM21). | 1 |
++| 1.2 | `server/app/main.py:163` `_cleanup_tombstones` (gone since step 4.1: a deleted item's row stays) | Tombstone GC deletes the row: the server forgets the object's last version and hash, so the same `(id, version)` can later name different content (SM8, SM20, SM21). | 1 |
+ | 1.3 | `src/sezam/vault/schema.py:42-121` | `object_base_version` and `object_base_hash` are separate tables kept in step with `nodes`/`entries` by triggers; a new base deletes the hash (`base_hash_reset`), so the hash is often unknown and not sent. | 1 |
+ | 1.4 | `src/sezam/vault/sync_state.py:221-410` | `_set_base_version`, `_sent_from`, `_written_without_my_write`, `_lost_same_version`, `_own_sent_version`, `_stamp_base_versions`, `_revives_collected_tombstone`, `_record_base_hash`, `_holds_server_copy`: number-based identity repaired case by case. | 1 |
+ | 1.5 | `src/sezam/vault/sync_resync.py` (full resync) | Matched local and server copies by number; patched in `ab815d0` to compare the hash. | 1 |
+@@ -96,7 +96,7 @@ Each row: where, what is duplicated, which point removes it.
+   `base_payload_hash`; a missing base on an existing object is a conflict,
+   not an overwrite. A create carries no base and is a conflict when the id
+   exists or was collected.
+-- Tombstone GC keeps a ledger `collected_objects(id, version, payload_hash,
++- Tombstone GC (gone since step 4.1; its ledger still counts) keeps a ledger `collected_objects(id, version, payload_hash,
+   commit_seq)` instead of forgetting. A write to a collected id is an update
+   of that ledger row (base must match it). Version numbers of an id are never
+   reused, so `(id, version)` names exactly one content forever.
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index cb11bc3..61134df 100644
+index cb11bc3..caa8500 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -943,6 +943,8 @@ Offline-first, explicitný push/pull. Lokálny vault je primárny. Delta sync (l
@@ -366,8 +461,88 @@ index cb11bc3..61134df 100644
  ### 7.2 Push
  
  ```
+@@ -1222,23 +1224,19 @@ Orphaned entries (strata prístupu počas offline):
+   - Lokálne zmazanie
+ ```
+ 
+-### 7.7 Tombstone GC
++### 7.7 Značky po zmazaní
+ 
+-| Parameter | Hodnota |
+-|-----------|---------|
+-| Tombstone retention | 90 dní od `modified_at` |
+-| GC | Server + klient |
+-| `gc_floor_seq` | Najvyšší `commit_seq` tombstonu, ktorý GC zmazal (aj v odpovedi pullu) |
+-| Long-offline klient | `since_commit_seq < gc_floor_seq` --> 410 Gone --> full resync |
+-| Hodiny GC | `commit_counter.gc_clock_ms`: hodiny servera, ale medzi behmi GC sa posunú najviac o čas, ktorý ozaj uplynul (monotónne hodiny procesu, po reštarte najviac 1 deň); späť nejdú. Review d150605 N7: hodiny servera posunuté o viac ako 90 dní dopredu predtým spravili expirovaným každý tombstone a jeden beh GC zmazal všetky. Dlhý výpadok servera hodiny GC oneskorí, čo tombstony len drží dlhšie |
++Čo server drží o zmazanej položke (tombstone: riadok s `is_deleted = 1`), zostáva natrvalo. Zariadenie, ktoré bolo preč akokoľvek dlho, sa o zmazaní dozvie bežným pullom. Jedna značka má 1 až 1,5 KB; tím so 100 ľuďmi, z ktorých každý zmaže 50 položiek za rok, pridá asi 6 MB za rok. Test: `tests/test_marks_stay.py`.
++
++**Databázy zo starších verzií.** Do kroku 4.1 server značku po 90 dňoch zmazal. Číslo a hash položky si nechal v `collected_objects` a zariadeniu, ktorého posledný pull bol starší, odpovedal 410 (`gc_floor_seq`: najvyšší `commit_seq` zmazanej značky), takže muselo začať odznova. Nič také už nerobí a nastavenie `SEZAM_TOMBSTONE_GC_DAYS` ignoruje. Databázy, ktoré takto vyčistil, však existujú, preto odmietnutie zápisu na také id, 410 a kód zariadení na to zostávajú do kroku 4.7. Nasledujúce odseky hovoria o nich; testy robia to, čo robil starší server, cez `tests/legacy_gc.py`.
+ 
+ **Checkpoint webu po GC (review d150605 #4).** Web po každom načítaní stránky stiahne celý trezor a porovná ho s checkpointom. Keď GC zmazal tombstone, ktorý checkpoint pokrýval, a nič iné sa nezmenilo, každé prihlásenie padalo na `STATE MISMATCH` (alebo `ROLLBACK DETECTED`, ak tombstone mal najvyššiu sekvenciu). Checkpoint preto drží aj `live_state_hash` (hash bez tombstonov). Rollback sa meria voči `head_commit_seq` (počítadlo, ktoré neklesá). Pull, ktorému chýbajú len tombstony pod `gc_floor_seq`, prejde, ak živé objekty sedia presne; skrytý živý objekt je stále rollback. Po plnom pulle web pokračuje deltami od `max(max_commit_seq, gc_floor_seq)`, inak by ďalší pull dostal 410. Desktop to predtým nerobil: full resync (a prvý pull nového zariadenia), ktorého najnovšie commity boli zozbierané tombstony, uložil `last_known_commit_seq = max_commit_seq` pod `gc_floor_seq`, a každý ďalší pull potom natrvalo končil na 410 (review a159e97, stavový test). Teraz uloží `max(max_commit_seq, gc_floor_seq)`; kotva tokenu commitu ostáva na `max_commit_seq`. Test: `tests/test_review8_full_snapshot_below_gc_floor.py`.
+ 
+ **Súbežné pully na desktope (review d150605 N8).** Desktopová aplikácia, príkaz CLI a MCP server ťahajú ten istý trezor. Keď jeden stiahol deltu a druhý medzitým stiahol ďalej a uložil checkpoint, prvý porovnal svoju staršiu dávku s novším checkpointom a ohlásil „Sync rollback detected“. Pull preto zapisuje v `BEGIN IMMEDIATE` a najprv overí, či sa `last_known_commit_seq` od stiahnutia nezmenil; ak áno, dávku zahodí a raz stiahne znova od nového stavu.
+ 
+-**Referenčná integrita (review d150605 #1).** Server neprijme živý uzol ani záznam, ktorého rodič chýba alebo je zmazaný, ani od admina (chyba „parent folder is deleted or missing“: priečinok obnov z koša alebo položku presuň). Desktop preto posiela dirty uzly v poradí rodič pred dieťaťom. GC nezmaže tombstone priečinka, pod ktorým ešte niečo visí (živá položka zo staršieho servera alebo tombstone, ktorý zostáva). Ak server zo staršej verzie už taký priečinok zmazal, pull aj full resync osirelé položky zavesia pod koreň (záznam si ponechá DEK z hlavičky) namiesto pádu na `FOREIGN KEY constraint failed`. Keď iné zariadenie zmazalo priečinok, v ktorom toto zariadenie má neodoslanú prácu (nový alebo upravený záznam či podpriečinok), pull aj full resync ten priečinok (a zmazané priečinky nad ním) vrátia: meta sa zapečatí o verziu vyššie než tombstone, priečinok je dirty a odíde pred položkou. Inak by ju server odmietal pri každom pushi a nikdy by neodišla (capability review 100).
++**Referenčná integrita (review d150605 #1).** Server neprijme živý uzol ani záznam, ktorého rodič chýba alebo je zmazaný, ani od admina (chyba „parent folder is deleted or missing“: priečinok obnov z koša alebo položku presuň). Desktop preto posiela dirty uzly v poradí rodič pred dieťaťom. Ak server zo staršej verzie priečinok zmazal natrvalo a niečo pod ním ostalo, pull aj full resync osirelé položky zavesia pod koreň (záznam si ponechá DEK z hlavičky) namiesto pádu na `FOREIGN KEY constraint failed`. Keď iné zariadenie zmazalo priečinok, v ktorom toto zariadenie má neodoslanú prácu (nový alebo upravený záznam či podpriečinok), pull aj full resync ten priečinok (a zmazané priečinky nad ním) vrátia: meta sa zapečatí o verziu vyššie než tombstone, priečinok je dirty a odíde pred položkou. Inak by ju server odmietal pri každom pushi a nikdy by neodišla (capability review 100).
+ 
+-**Obálky odobratých členov (review d150605 S5).** GC tombstony obálok (`object_type = 'envelope'`) nemaže. Keď ich zmazal, zastarané admin zariadenie poslalo obálku odobratého člena znova, server ju prijal ako nový objekt a vrátil mu `write_acl`. Server navyše neprijme živú obálku pre používateľa so `status = 'revoked'` (chyba „envelope for a revoked user“). Desktop si takú obálku po tejto chybe označí ako vybavenú (`envelope_sync_state`) a neposiela ju pri každom pushi; lokálne ostáva, lebo re-key podľa nej hľadá priečinky člena.
++**Obálky odobratých členov (review d150605 S5).** Tombstony obálok (`object_type = 'envelope'`) nemazal už ani starší server. Keď ich ešte mazal, zastarané admin zariadenie poslalo obálku odobratého člena znova, server ju prijal ako nový objekt a vrátil mu `write_acl`. Server navyše neprijme živú obálku pre používateľa so `status = 'revoked'` (chyba „envelope for a revoked user“). Desktop si takú obálku po tejto chybe označí ako vybavenú (`envelope_sync_state`) a neposiela ju pri každom pushi; lokálne ostáva, lebo re-key podľa nej hľadá priečinky člena.
+ 
+ **Replay obálky odobratého člena (review d615826 H2).** Obálka má dve verzie: živú a podpísaný tombstone. Desktop predtým živú verziu uložil znova vždy, keď ju server poslal, takže server mohol vrátiť starú podpísanú obálku odobratého člena (a zároveň ho vyhlásiť za aktívneho) a grant again (SM62) mu zapečatil nový kľúč priečinka. Id obálky, ktorej tombstone zariadenie stiahlo alebo ktorej odobratie server prijal pri pushi, je v `withdrawn_envelopes` a jej živá verzia sa už neprijme. Grant again pečatí znova len obálky, ktoré zariadenie samo vytvorilo; obálky prvýkrát stiahnuté zo servera sú v `pulled_envelopes` a znova ich zapečatí zariadenie, ktoré ich vytvorilo. `created_by` stiahnutej obálky je účet, ktorého kľúčom sa overil podpis, nie nepodpísané `owner_id` (`tests/test_review6_envelope_replay.py`). Člena však mohlo odobrať iné zariadenie alebo iný admin: notebook Bobovi zdieľal, telefón ho odobral a priečinok pre-kľúčoval, server notebooku tombstone nikdy neukázal (vrátil starú podpísanú obálku) a Boba vyhlásil za aktívneho; notebook mu nový kľúč zapečatil, lebo o odobratí rozhodoval len nepodpísaný stav zo servera (capability review, beh 139). Grant again teraz pečatí znova len obálku vytvorenú neskôr ako každý re-key na ceste k aktuálnemu kľúču: id nového DEK podpisuje jeho re-key a ULID nesie čas vzniku. Obálka staršia alebo rovnako stará patrila re-key, ktorý ju mohol ponechať alebo odobrať; grant zo SM62 vznikol až po zostavení re-key. Stav člena zo servera je už len ďalší dôvod nepečatiť. Samotný čas však nerozlíši re-key, ktorý grant videl a odobral, od re-key, ktorý ho nikdy nevidel: telefón Carol zdieľal a poslal, notebook (bez pullu) potom odobral Boba a pre-kľúčoval len z lokálnych obálok, a Carol ostala na vyradenom kľúči (capability review, beh 140). Re-key, ktorý odoberá člena (desktop `rekey_after_revocation`, web `buildWebRekeyBatch`), preto do 16 náhodných znakov id archívu (`dek_archive`) zapíše dve značky z kľúčovaného BLAKE2b pod novým DEK: „re-key odobratia“ (8 znakov) a „odobral tohto člena“ (8 znakov; `dek.removal_archive_id`, web `removalArchiveId`, rovnaké bajty). Id archívu je asociované dáta jeho AEAD pod novým DEK, ktorý server ani odobratý člen nemá: značku nevie vyrobiť ani zmeniť, a archív bez nej skryje aj nástupcu. Grant again na každom kroku reťaze: archív so značkou zadrží len člena, ktorého menuje, bez ohľadu na vek grantu; archív bez značky (staršie re-key) rozhoduje časom ako vyššie. Značka preto musí byť úplná: re-key odoberá len člena, ktorého menuje. Web predtým zapečatil nový kľúč len držiteľom, ktorých server vypísal ako `active`, a ostatných odobral bez mena, takže pred novým kľúčom ich na inom zariadení chránil už len nepodpísaný stav zo servera (capability review, beh 141). Ako desktop teraz web zapečatí nový kľúč každému držiteľovi okrem odoberaného; keď je iný držiteľ neaktívny, re-key odmietne a žiada najprv odobrať jeho (`sezam revoke-user ID`; jeho vlastný re-key ho pomenuje). Test `tests/test_review6_web_rekey_names_withdrawn.py`. Hranica: pri archívoch bez značky platí hranica hodín (zariadenie, ktorého hodiny pri re-key meškajú viac, než uplynulo od grantu, by grant znova zapečatilo) a zostáva aj medzera z behu 140 (grant starší než re-key, ktorý ho nevidel, sa znova nezapečatí).
+ 
+@@ -2604,7 +2602,7 @@ JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zm
+ 
+ Server sa asi po troch minútach vždy pozrie znova, takže po náprave začne obsluhovať aj bez reštartu. Nezistí tabuľku, v ktorej nič nechýba, len je staršia (napr. samotná `users` zo zálohy s tými istými účtami): vracajte vždy celú databázu.
+ 
+-**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu s inou koláciou, chýbajúcim stĺpcom či indexom alebo iným typom stĺpca (vznikla pred prvým verejným vydaním) server odmietne a povie, čo jej chýba (`tests/test_r12_one_current_schema.py`). Prvé vytváranie, ktoré niečo zabilo, dokončí: riadok `server_instance` sa zapisuje posledný, a kým chýba, musia byť ostatné tabuľky prázdne. MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`). `SEZAM_TOMBSTONE_GC_DAYS` musí byť aspoň 7 (`MIN_TOMBSTONE_GC_DAYS`), inak server neštartuje (0 predtým zmazalo každý tombstone pri ďalšom behu GC).
++**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu s inou koláciou, chýbajúcim stĺpcom či indexom alebo iným typom stĺpca (vznikla pred prvým verejným vydaním) server odmietne a povie, čo jej chýba (`tests/test_r12_one_current_schema.py`). Prvé vytváranie, ktoré niečo zabilo, dokončí: riadok `server_instance` sa zapisuje posledný, a kým chýba, musia byť ostatné tabuľky prázdne. MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`).
+ 
+ ---
+ 
+diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
+index 1d1d412..3c8f5b3 100644
+--- a/docs/ZNAME_OBMEDZENIA.md
++++ b/docs/ZNAME_OBMEDZENIA.md
+@@ -215,8 +215,8 @@ to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
+ PR6.
+ 
+ Desktop člena si medzitým nechá bokom, čo A podpísalo vyradeným kľúčom
+-(`held_for_retired_key`), aj zmazania. Ak server tie zmazania zozbieral (GC po
+-`tombstone_gc_days`) skôr, než B poslalo rotáciu, nikto ich už znova nepošle a
++(`held_for_retired_key`), aj zmazania. Ak server tie zmazania zozbieral (pred krokom
++4.1 po 90 dňoch, dnes už nie) skôr, než B poslalo rotáciu, nikto ich už znova nepošle a
+ desktop do R13 i19 čakal navždy, hoci mal všetko ostatné. Teraz na zmazanie,
+ ktoré zoznam servera od 0 už nemá a ktorého položku desktop nedrží, prestane
+ čakať. Zoznam od 0 si naň vypýta znova vždy, keď hranica GC servera
+@@ -495,7 +495,7 @@ podáva kópiu podpísanú vyradeným kľúčom, zariadenie nepresvedčí: zmena
+ vo fronte, zadržanie s cestou von `--drop-held` platí ako doteraz a zoznam od 0
+ sa pre tú istú kópiu druhý raz nepýta. Zoznam od 0, ktorý končí pod kontrolným
+ bodom, lebo posledný commit, ktorý zariadenie videlo, bol tombstone a server ho
+-medzitým zozbieral (GC po `tombstone_gc_days`, bez jediného commitu odvtedy),
++medzitým zozbieral (pred krokom 4.1, bez jediného commitu odvtedy),
+ desktop nerozozná od servera, ktorý sa vrátil: jeho kontrolný bod nenesie hash
+ živých objektov, ktorým to jadro (`check_state`, `gc_explains`) vie vysvetliť.
+ Stane sa to len vtedy, keď posledný commit je zmazanie od člena (zmazanie od
+diff --git a/docs/index.html b/docs/index.html
+index 5e06446..ee33e7e 100644
+--- a/docs/index.html
++++ b/docs/index.html
+@@ -879,9 +879,9 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
+ 
+ <p>Detects: rollback (lower commit_seq), silent payload changes, equivocation (same version, different payload).</p>
+ 
+-<h3>Tombstone GC</h3>
+-<p>Deleted objects (<code>is_deleted=1</code>) are physically removed after <strong>90 days</strong>. The audit log retains a signed record of the deletion.</p>
+-<p>If a client comes back after 90+ days offline with <code>since_commit_seq &lt; gc_floor_seq</code>, the server returns <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
++<h3>Deleted objects</h3>
++<p>What the server keeps of a deleted object (<code>is_deleted=1</code>) stays for good, so a device that was away for any length of time learns of the deletion with its next pull.</p>
++<p>Servers of earlier versions removed it after 90 days. On a database one of them cleaned up, a client with <code>since_commit_seq &lt; gc_floor_seq</code> still gets <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
+ 
+ <h3>Idempotent retry</h3>
+ <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 0d4ff93..c52690f 100644
+index 0d4ff93..afa7374 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -77,6 +77,10 @@ REPLAY = "core/src/teamlog/replay.rs"
@@ -381,7 +556,7 @@ index 0d4ff93..c52690f 100644
  CORE_VECTORS = ("team_log_vectors",)
  # The restore reverts are checked by the INV-2 property test alone: at the
  # per-push setting it has to find each of them (the review: 1 of 4); R6 only
-@@ -14155,6 +14159,80 @@ MUTANTS += (
+@@ -14155,6 +14159,97 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -459,6 +634,23 @@ index 0d4ff93..c52690f 100644
 +        (NUS + "test_a_row_is_never_numbered_to_where_nothing_follows",),
 +        "a new row starts at a number after which there is none",
 +    ),
++    Mutant(
++        "NU11", "open", "server/app/routers/sync.py",
++        "            if len({obj.id for obj in objects}) != len(objects):",
++        "            if len({obj.id for obj in req.objects}) != len(req.objects):",
++        ("tests/test_a_request_names_an_id_once.py::test_one_id_twice_writes_nothing",),
++        "one of two texts of an item is gone when the other lay in an uploaded part of the same request",
++    ),
++    Mutant(
++        "NU12", "revert", "web/static/js/app.js",
++        """    const items = Object.values(Object.fromEntries(webOutboxOps().filter(op => op.kind === 'item')
++        .map(op => [op.objects[0].id, op.objects[0]])));
++""",
++        """    const items = webOutboxOps().filter(op => op.kind === 'item').map(op => op.objects[0]);
++""",
++        ("tests/test_a_request_names_an_id_once.py::test_the_page_sends_an_item_two_removals_left_once",),
++        "an item two removals left in the page's queue makes the server refuse every sync of the page",
++    ),
  )
  
  # Review 10 section 7 point 5: these run on every pull request too (the
@@ -485,6 +677,88 @@ index 0000000..a76f256
 +    as ``clock.now_s()``: a test sets it here.
 +    """
 +    return max(0, int(time.time()) - EPOCH_2026)
+diff --git a/server/app/config.py b/server/app/config.py
+index e664367..6b74452 100644
+--- a/server/app/config.py
++++ b/server/app/config.py
+@@ -16,8 +16,6 @@ from pathlib import Path
+ 
+ from nacl.signing import SigningKey
+ 
+-# Shortest tombstone retention the server starts with (SEZAM_TOMBSTONE_GC_DAYS).
+-MIN_TOMBSTONE_GC_DAYS = 7
+ # Review 10 section 5: the HMAC hashes client IPs and derives the fake salts of
+ # unknown usernames; a short key can be brute-forced from them.
+ MIN_HMAC_SECRET_BYTES = 32
+@@ -72,9 +70,6 @@ class ServerConfig:
+     hmac_server_secret: str = ""  # For HMAC(server_secret, IP), user enumeration fake salts
+     cors_origins: list[str] = field(default_factory=list)
+ 
+-    # Tombstone GC
+-    tombstone_gc_days: int = 90
+-
+     # Share
+     share_expiry_cron_hours: int = 1
+ 
+@@ -132,14 +127,6 @@ class ServerConfig:
+             raise ValueError("SEZAM_HMAC_SECRET must be set and non-empty")
+         # Its length is checked at startup, once the database says whether
+         # this is a new installation (require_hmac_secret).
+-        # Review 8595ec1: 0 (or less) collected every tombstone on the next
+-        # run, and every device that had not pulled it needed a full resync.
+-        tombstone_gc_days = int(os.getenv("SEZAM_TOMBSTONE_GC_DAYS", "90"))
+-        if tombstone_gc_days < MIN_TOMBSTONE_GC_DAYS:
+-            raise ValueError(
+-                f"SEZAM_TOMBSTONE_GC_DAYS must be at least {MIN_TOMBSTONE_GC_DAYS} "
+-                f"(got {tombstone_gc_days})"
+-            )
+         return cls(
+             db_host=os.getenv("SEZAM_DB_HOST", "localhost"),
+             db_port=int(os.getenv("SEZAM_DB_PORT", "3306")),
+@@ -153,7 +140,6 @@ class ServerConfig:
+             base_url=os.getenv("SEZAM_BASE_URL", "http://localhost:8000"),
+             hmac_server_secret=hmac_server_secret,
+             cors_origins=cls.cors_origins_from_env(),
+-            tombstone_gc_days=tombstone_gc_days,
+             share_expiry_cron_hours=int(os.getenv("SEZAM_SHARE_EXPIRY_CRON_HOURS", "1")),
+             recovery_ip_max_failures_per_hour=int(
+                 os.getenv("SEZAM_RECOVERY_IP_MAX_FAILURES_PER_HOUR", "10")
+diff --git a/server/app/database.py b/server/app/database.py
+index 67de834..3295b0d 100644
+--- a/server/app/database.py
++++ b/server/app/database.py
+@@ -258,7 +258,9 @@ CREATE TABLE IF NOT EXISTS write_acl (
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+ 
+ -- One row, locked by every push. log_seq, log_hash: the last record of
+--- team_log, moved with it (app/whole.py).
++-- team_log, moved with it (app/whole.py). gc_floor_seq: up to here a server
++-- before step 4.1 cleared deleted items away; nothing moves it any more, nor
++-- the clock it went by (gc_clock_*). All of it goes with step 4.7.
+ CREATE TABLE IF NOT EXISTS commit_counter (
+     id              INTEGER PRIMARY KEY DEFAULT 1,
+     next_seq        BIGINT NOT NULL DEFAULT 1,
+@@ -273,16 +275,16 @@ CREATE TABLE IF NOT EXISTS commit_counter (
+ -- from a backup hands out the same commit_seq again, under a new token: a
+ -- device whose checkpoint names the old token knows the server went back
+ -- even when other devices have since pushed the head past its checkpoint.
+--- Tombstone GC keeps these rows (one per push): a device anchored below the
+--- GC floor must still be told apart from one the server lost commits for.
++-- They stay (one per push), also below gc_floor_seq: a device anchored there
++-- must still be told apart from one the server lost commits for.
+ CREATE TABLE IF NOT EXISTS commit_log (
+     last_seq        BIGINT PRIMARY KEY,
+     first_seq       BIGINT NOT NULL,
+     token           CHAR(32) NOT NULL
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+ 
+--- Folders and entries tombstone GC removed: their last version and payload
+--- hash stay, so the same (id, version) never names other content. A write
++-- Folders and entries a server before step 4.1 cleared away 90 days after
++-- they were deleted: their last version and payload hash stay, so the same (id, version) never names other content. A write
+ -- to a collected id builds on this row (docs/SYNC_SINGLE_SOURCE.md point 1).
+ CREATE TABLE IF NOT EXISTS collected_objects (
+     id              VARCHAR(26) PRIMARY KEY,
 diff --git a/server/app/errors.py b/server/app/errors.py
 index fdd8394..5bd3bea 100644
 --- a/server/app/errors.py
@@ -508,7 +782,7 @@ index fdd8394..5bd3bea 100644
  
  
 diff --git a/server/app/main.py b/server/app/main.py
-index d8dd24c..fa25a66 100644
+index d8dd24c..9f01d4e 100644
 --- a/server/app/main.py
 +++ b/server/app/main.py
 @@ -27,7 +27,7 @@ from .database import Database
@@ -520,7 +794,157 @@ index d8dd24c..fa25a66 100644
  from .routers import ai_policy, audit, auth, recovery, share, sync, sync_held, team_log, users
  from .whole import NotWhole
  
-@@ -482,6 +482,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+@@ -120,141 +120,6 @@ async def _cleanup_expired_shares(db: Database) -> None:
+         await conn.commit()
+ 
+ 
+-# Review d150605 N7: how far the GC clock may move on the first run of a
+-# process, which has no elapsed time of its own to go by.
+-GC_CLOCK_RESTART_STEP_MS = 86_400_000
+-# (monotonic time, GC clock written) of this process's last GC run.
+-_gc_clock_last_run: tuple[float, int] | None = None
+-
+-
+-def _gc_clock(stored_ms: int, stored_wall_ms: int, wall_ms: int) -> int:
+-    """The time tombstone GC goes by: the wall clock, but never faster than time passes.
+-
+-    Review d150605 N7: a server clock set forward by more than the retention
+-    (a bad NTP source, a reset RTC) made every tombstone look expired, and one
+-    GC run collected all of them. Between runs the clock advances at most by
+-    the elapsed monotonic time; it never goes back. A long outage leaves it
+-    behind, which only keeps tombstones longer.
+-
+-    Review 8595ec1: the elapsed time was per worker while the clock is shared.
+-    Each new worker's first run moved it a full day, and workers taking turns
+-    each added their own elapsed time. A worker now moves it at most to what
+-    it wrote last plus its own elapsed time; a first run at most by the wall
+-    time since the last run of any worker, and never more than a day.
+-    """
+-    global _gc_clock_last_run
+-    now = time.monotonic()
+-    last, _gc_clock_last_run = _gc_clock_last_run, None
+-    if not stored_ms:
+-        result = wall_ms
+-    else:
+-        if last is None:
+-            since_wall = wall_ms - stored_wall_ms if stored_wall_ms else GC_CLOCK_RESTART_STEP_MS
+-            limit = stored_ms + min(GC_CLOCK_RESTART_STEP_MS, max(0, since_wall))
+-        else:
+-            limit = last[1] + int((now - last[0]) * 1000) + 60_000
+-        if wall_ms > limit:
+-            logger.warning(
+-                "Server clock is %d s ahead of the time that passed since the last "
+-                "tombstone GC; GC goes by the elapsed time",
+-                (wall_ms - limit) // 1000,
+-            )
+-        result = max(stored_ms, min(wall_ms, limit))
+-    _gc_clock_last_run = (now, result)
+-    return result
+-
+-
+-async def _cleanup_tombstones(db: Database, tombstone_gc_days: int) -> None:
+-    """Delete tombstoned vault_objects older than tombstone_gc_days.
+-
+-    Updates gc_floor_seq to the max commit_seq of deleted tombstones
+-    BEFORE removing them, so clients that haven't synced in time
+-    get a 410 (full resync required).
+-    """
+-    async with db.transaction() as conn:
+-        async with conn.cursor() as cur:
+-            # Same lock order as sync_push (commit_counter first), so GC and a
+-            # push never wait for each other's vault_objects locks.
+-            await cur.execute(
+-                "SELECT gc_floor_seq, gc_clock_ms, gc_clock_wall_ms FROM commit_counter "
+-                "WHERE id = 1 FOR UPDATE"
+-            )
+-            row = await cur.fetchone()
+-            gc_floor = (row[0] if row else 0) or 0
+-            wall_ms = int(time.time() * 1000)
+-            clock_ms = _gc_clock(
+-                (row[1] if row else 0) or 0, (row[2] if row else 0) or 0, wall_ms
+-            )
+-            await cur.execute(
+-                "UPDATE commit_counter SET gc_clock_ms = %s, gc_clock_wall_ms = %s WHERE id = 1",
+-                (clock_ms, wall_ms),
+-            )
+-            cutoff_ms = clock_ms - tombstone_gc_days * 86400 * 1000
+-            await cur.execute(
+-                "SELECT id, commit_seq, object_type, version, payload_hash FROM vault_objects "
+-                "WHERE is_deleted = 1 AND modified_at < %s",
+-                (cutoff_ms,),
+-            )
+-            # Review d150605 S5: an envelope tombstone stays. Collected, the
+-            # access it took away came back when an outdated device resent the
+-            # envelope: the server took it as a new object and restored write_acl.
+-            tombstones = await cur.fetchall()
+-            doomed = {
+-                oid: seq for oid, seq, object_type, _v, _h in tombstones
+-                if object_type != "envelope"
+-            }
+-            ledger = {
+-                oid: (version, payload_hash)
+-                for oid, _seq, object_type, version, payload_hash in tombstones
+-                if object_type in ("node", "entry")
+-            }
+-            if doomed:
+-                # Review d150605 #1: a deleted folder that something kept still
+-                # hangs below (a live item an older server let in, or a tombstone
+-                # that stays) keeps its tombstone. Collecting it left that item
+-                # without a parent and broke every new device and full resync.
+-                await cur.execute(
+-                    "SELECT id, object_type, parent_ref FROM vault_objects "
+-                    "WHERE parent_ref IS NOT NULL"
+-                )
+-                children = [
+-                    (oid, parent) for oid, object_type, parent in await cur.fetchall()
+-                    if object_type in ("node", "entry") and parent
+-                ]
+-                while True:
+-                    still_parents = {parent for oid, parent in children if oid not in doomed}
+-                    kept = still_parents & doomed.keys()
+-                    if not kept:
+-                        break
+-                    for oid in kept:
+-                        del doomed[oid]
+-
+-            if doomed:
+-                # Update gc_floor_seq BEFORE deleting the tombstones
+-                await cur.execute(
+-                    "UPDATE commit_counter SET gc_floor_seq = %s WHERE id = 1",
+-                    (max(gc_floor, max(doomed.values())),),
+-                )
+-                for oid in doomed:
+-                    if oid in ledger:
+-                        await cur.execute(
+-                            "INSERT INTO collected_objects (id, version, payload_hash, commit_seq) "
+-                            "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+-                            "version = VALUES(version), payload_hash = VALUES(payload_hash), "
+-                            "commit_seq = VALUES(commit_seq)",
+-                            (oid, *ledger[oid], doomed[oid]),
+-                        )
+-                    await cur.execute(
+-                        "DELETE FROM vault_objects WHERE id = %s AND is_deleted = 1",
+-                        (oid,),
+-                    )
+-                    # Only the collected folder's write_acl goes. Review
+-                    # 8595ec1: dropping every row of a folder that is not live
+-                    # also took it from a folder in the trash, and restored it
+-                    # came back read-only for its members.
+-                    await cur.execute("DELETE FROM write_acl WHERE node_id = %s", (oid,))
+-
+-
+ async def _periodic_cleanup(db: Database, config: ServerConfig) -> None:
+     """Background task running periodic cleanups.
+ 
+@@ -269,7 +134,6 @@ async def _periodic_cleanup(db: Database, config: ServerConfig) -> None:
+             await _cleanup_spent_challenges(db, config.spent_challenge_ttl_seconds)
+             await _cleanup_revoked_tokens(db)
+             await _cleanup_expired_shares(db)
+-            await _cleanup_tombstones(db, config.tombstone_gc_days)
+             await _cleanup_recovery_name_limits(db, config.recovery_lock_seconds)
+             await _cleanup_key_material_archive(db, config.key_material_archive_days)
+         except Exception:
+@@ -482,6 +346,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
          response.headers["Strict-Transport-Security"] = (
              "max-age=63072000; includeSubDomains"
          )
@@ -639,6 +1063,96 @@ index 5d3e251..2cbcc55 100644
  ACCOUNT_EXISTS = "account_exists"
  USERNAME_TAKEN = "username_taken"
  ORG_RECOVERY_SUPERSEDED = "org_recovery_superseded"
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 71e8a0b..1d3c816 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -120,6 +120,21 @@ def _private_control_endpoints(tmp_path_factory, monkeypatch):
+     monkeypatch.setattr(ssh_agent, "known_hosts_path", lambda: str(known_hosts))
+ 
+ 
++@pytest.fixture
++def real_clock():
++    """The server's clock runs in this test (see _the_clock_stands)."""
++
++
++@pytest.fixture(autouse=True)
++def _the_clock_stands(request, monkeypatch):
++    """A number is the server's time or one more than the last (SPEC G6). The
++    time it says stands at 0 here, so every number a test counts is one more.
++    It runs for the random model and the replay, for the tests with a real
++    MariaDB, and for a test that asks for ``real_clock``."""
++    if not {"real_clock", "mariadb"} & set(request.fixturenames):
++        monkeypatch.setattr("server.app.clock.now_s", lambda: 0)
++
++
+ @pytest.fixture(autouse=True)
+ def _keep_pytest_dumpable(monkeypatch):
+     """In-process 'mcp-serve' / 'ssh-agent' runs must not make the whole
+diff --git a/tests/legacy_gc.py b/tests/legacy_gc.py
+new file mode 100644
+index 0000000..f24d3aa
+--- /dev/null
++++ b/tests/legacy_gc.py
+@@ -0,0 +1,58 @@
++"""A database an older server cleared of its delete marks.
++
++Until step 4.1 the server deleted a mark 90 days after the item: it kept the
++item's number and hash in ``collected_objects`` and told every device whose
++last pull was older to start over (``gc_floor_seq``, answer 410). Today a mark
++stays for ever, but such databases exist, and what a device does with them has
++to stay right until step 4.7. This is what that server did to them.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import time
++
++
++async def _cleanup_tombstones(db, days: int) -> None:
++    async with db.transaction() as conn:
++        async with conn.cursor() as cur:
++            await cur.execute("SELECT gc_floor_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
++            floor = (await cur.fetchone() or (0,))[0] or 0
++            await cur.execute(
++                "SELECT id, commit_seq, object_type, version, payload_hash FROM vault_objects "
++                "WHERE is_deleted = 1 AND modified_at < %s",
++                (int(time.time() * 1000) - days * 86400 * 1000,),
++            )
++            # An envelope's mark stayed: collected, a device that was behind
++            # brought the access back.
++            doomed = {row[0]: row[1:] for row in await cur.fetchall() if row[2] != "envelope"}
++            await cur.execute(
++                "SELECT id, object_type, parent_ref FROM vault_objects WHERE parent_ref IS NOT NULL")
++            children = [(oid, parent) for oid, kind, parent in await cur.fetchall() if kind in ("node", "entry")]
++            # So did that of a folder something kept still hangs below.
++            while kept := {parent for oid, parent in children if oid not in doomed} & doomed.keys():
++                doomed = {oid: row for oid, row in doomed.items() if oid not in kept}
++            if doomed:
++                await cur.execute(
++                    "UPDATE commit_counter SET gc_floor_seq = %s WHERE id = 1",
++                    (max(floor, *(seq for seq, *_ in doomed.values())),),
++                )
++            for oid, (seq, kind, version, payload_hash) in doomed.items():
++                if kind in ("node", "entry"):
++                    await cur.execute(
++                        "INSERT INTO collected_objects (id, version, payload_hash, commit_seq) "
++                        "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
++                        "version = VALUES(version), payload_hash = VALUES(payload_hash), "
++                        "commit_seq = VALUES(commit_seq)",
++                        (oid, version, payload_hash, seq),
++                    )
++                await cur.execute("DELETE FROM vault_objects WHERE id = %s AND is_deleted = 1", (oid,))
++                await cur.execute("DELETE FROM write_acl WHERE node_id = %s", (oid,))
++
++
++def _gc(db, days: int = 0) -> None:
++    """Every mark the server holds is old enough now."""
++    for obj in db._storage["vault_objects"]:
++        if obj.get("is_deleted"):
++            obj["modified_at"] = 0
++    asyncio.run(_cleanup_tombstones(db, days))
 diff --git a/tests/model/RULES.md b/tests/model/RULES.md
 index db63f79..d1acbd5 100644
 --- a/tests/model/RULES.md
@@ -735,6 +1249,18 @@ index cc6b40d..9213be8 100644
      named = set()
      for k in elsewhere(s, d) + [D.log]:
          t = team(k)
+diff --git a/tests/model/replay.py b/tests/model/replay.py
+index b9124ad..750e20e 100644
+--- a/tests/model/replay.py
++++ b/tests/model/replay.py
+@@ -41,6 +41,7 @@ from tests.model.telling import WORLDS, Difference, Telling, alike  # noqa: E402
+ HERE = Path(__file__).resolve().parent
+ STORIES = {s["name"]: s for f in ("stories.json", "daily.json") for s in json.loads((HERE / f).read_text(encoding="utf-8"))}
+ NOT_YET = HERE / "not_yet.json"
++pytestmark = pytest.mark.usefixtures("real_clock")  # the real server's own time
+ LISTED = 64                  # stories and kinds of cuts on the list "not yet": never raise it
+ 
+ 
 diff --git a/tests/test_a_request_names_an_id_once.py b/tests/test_a_request_names_an_id_once.py
 new file mode 100644
 index 0000000..155ae4f
@@ -851,6 +1377,279 @@ index 1d42f7d..5f8f688 100644
      # R11-P2-6: a server reply's team log head, read from the reply's text.
      Row("team_log_head_in_reply", HEAD_REPLIES,
          web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),
+diff --git a/tests/test_gc_clock_jump_n7.py b/tests/test_gc_clock_jump_n7.py
+deleted file mode 100644
+index 7c84783..0000000
+--- a/tests/test_gc_clock_jump_n7.py
++++ /dev/null
+@@ -1,74 +0,0 @@
+-"""Review d150605 N7: a server clock jump past the retention collected every tombstone.
+-
+-Tombstone GC compared modified_at with the wall clock. A clock set forward by
+-more than 90 days (a bad NTP source, a reset RTC) made a tombstone written a
+-minute ago look expired: one run collected them all, and every device that had
+-not pulled them got a 410 and a full resync.
+-"""
+-
+-from __future__ import annotations
+-
+-import asyncio
+-import time
+-
+-from sezam import cli
+-from server.app import main
+-from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+-    PASSWORD,
+-    _client,
+-    _vault,
+-    server,
+-)
+-
+-DAY_S = 86_400
+-
+-
+-def _tombstones(db) -> set[str]:
+-    return {o["id"] for o in db._storage["vault_objects"] if o.get("is_deleted")}
+-
+-
+-def _gc(db, monkeypatch, *, ahead_days: float = 0) -> None:
+-    real = time.time
+-    with monkeypatch.context() as m:
+-        m.setattr(main.time, "time", lambda: real() + ahead_days * DAY_S)
+-        asyncio.run(main._cleanup_tombstones(db, 90))
+-
+-
+-def test_a_clock_jump_does_not_collect_fresh_tombstones(server, tmp_path, monkeypatch):  # noqa: F811
+-    url, db = server
+-    laptop = _vault(tmp_path / "laptop", "admin")
+-    folder = laptop.create_node("F")
+-    gone = laptop.create_entry(folder, "gone", [{"key": "k", "value": "v"}])
+-    cli._server_connect_flow(url, laptop, PASSWORD)
+-    laptop.delete_entry(gone)
+-    assert _client(laptop, url).push()["conflicts"] == []
+-    laptop.lock()
+-    assert gone in _tombstones(db)
+-
+-    _gc(db, monkeypatch)  # a normal run: nothing is 90 days old
+-    assert gone in _tombstones(db)
+-
+-    _gc(db, monkeypatch, ahead_days=200)  # the clock jumps forward
+-    assert gone in _tombstones(db)
+-
+-    monkeypatch.setattr(main, "_gc_clock_last_run", None)  # server restarted
+-    _gc(db, monkeypatch, ahead_days=200)
+-    assert gone in _tombstones(db)
+-    assert db._storage["commit_counter"][0]["gc_floor_seq"] == 0
+-
+-
+-def test_tombstones_older_than_the_retention_still_go(server, tmp_path, monkeypatch):  # noqa: F811
+-    url, db = server
+-    laptop = _vault(tmp_path / "laptop", "admin")
+-    gone = laptop.create_entry(laptop.create_node("F"), "gone", [{"key": "k", "value": "v"}])
+-    cli._server_connect_flow(url, laptop, PASSWORD)
+-    laptop.delete_entry(gone)
+-    assert _client(laptop, url).push()["conflicts"] == []
+-    laptop.lock()
+-
+-    _gc(db, monkeypatch)
+-    for obj in db._storage["vault_objects"]:
+-        if obj["id"] == gone:
+-            obj["modified_at"] = int((time.time() - 91 * DAY_S) * 1000)
+-    _gc(db, monkeypatch)
+-    assert gone not in _tombstones(db)
+diff --git a/tests/test_gc_revival_not_equivocation_sm8.py b/tests/test_gc_revival_not_equivocation_sm8.py
+index f49b0bb..40fa2e9 100644
+--- a/tests/test_gc_revival_not_equivocation_sm8.py
++++ b/tests/test_gc_revival_not_equivocation_sm8.py
+@@ -19,7 +19,7 @@ from tests.test_integration_client_server import (
+     _vault,
+     server,  # noqa: F401  (fixture)
+ )
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def _root_entries(vault) -> dict[str, dict]:
+diff --git a/tests/test_handover_rekey_collected_trash_sm18.py b/tests/test_handover_rekey_collected_trash_sm18.py
+index d0d71ea..4ac13e4 100644
+--- a/tests/test_handover_rekey_collected_trash_sm18.py
++++ b/tests/test_handover_rekey_collected_trash_sm18.py
+@@ -17,7 +17,7 @@ from __future__ import annotations
+ 
+ import asyncio
+ 
+-from server.app.main import _cleanup_tombstones
++from tests.legacy_gc import _cleanup_tombstones
+ from sezam import teamlog
+ from sezam.vault import pending_states, revocation
+ from sezam.vault.team_migration import hand_over_admin
+diff --git a/tests/test_identity_rotation_envelopes_past_gc_floor_sm57.py b/tests/test_identity_rotation_envelopes_past_gc_floor_sm57.py
+index 89e75f8..5bb5333 100644
+--- a/tests/test_identity_rotation_envelopes_past_gc_floor_sm57.py
++++ b/tests/test_identity_rotation_envelopes_past_gc_floor_sm57.py
+@@ -14,7 +14,7 @@ from sezam.vault import revocation
+ from tests.key_changes import change_keys
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def test_identity_rotation_with_shared_folder_goes_out_after_the_server_compacted(
+diff --git a/tests/test_identity_rotation_past_gc_floor_sm54.py b/tests/test_identity_rotation_past_gc_floor_sm54.py
+index 27418a4..5505488 100644
+--- a/tests/test_identity_rotation_past_gc_floor_sm54.py
++++ b/tests/test_identity_rotation_past_gc_floor_sm54.py
+@@ -10,7 +10,7 @@ from sezam.vault.sync_client import KeyEpochStale
+ from tests.key_changes import change_keys
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ import pytest
+ 
+diff --git a/tests/test_integration_client_server.py b/tests/test_integration_client_server.py
+index 53cdac9..0d2fd7d 100644
+--- a/tests/test_integration_client_server.py
++++ b/tests/test_integration_client_server.py
+@@ -520,7 +520,7 @@ def test_gui_bootstrap_with_failed_keypair_upload_finishes_on_reconnect(
+ 
+ 
+ def _gc_tombstones(db) -> None:
+-    """What server.app.main._cleanup_tombstones does once the GC window passed."""
++    """What an older server did 90 days after a deletion (tests/legacy_gc.py)."""
+     objects = db._storage["vault_objects"]
+     tombstones = [o for o in objects if o.get("is_deleted")]
+     assert tombstones, "nothing to collect"
+diff --git a/tests/test_inv3_replay_over_tombstone.py b/tests/test_inv3_replay_over_tombstone.py
+index bd534f0..0ea5400 100644
+--- a/tests/test_inv3_replay_over_tombstone.py
++++ b/tests/test_inv3_replay_over_tombstone.py
+@@ -25,7 +25,7 @@ from tests.test_integration_client_server import (
+     _vault,
+     server,  # noqa: F401  (fixture)
+ )
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def _live_entries(vault) -> dict[str, dict]:
+diff --git a/tests/test_key_change_past_gc_floor_sm40.py b/tests/test_key_change_past_gc_floor_sm40.py
+index ee71b60..3be8b3a 100644
+--- a/tests/test_key_change_past_gc_floor_sm40.py
++++ b/tests/test_key_change_past_gc_floor_sm40.py
+@@ -15,7 +15,7 @@ from sezam.vault.sync_client import KeyEpochStale
+ from tests.key_changes import change_keys
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ import pytest
+ 
+diff --git a/tests/test_landed_change_of_detached_dek_sm64.py b/tests/test_landed_change_of_detached_dek_sm64.py
+index 430f8b3..720c2c3 100644
+--- a/tests/test_landed_change_of_detached_dek_sm64.py
++++ b/tests/test_landed_change_of_detached_dek_sm64.py
+@@ -12,7 +12,7 @@ from __future__ import annotations
+ from tests.key_changes import change_keys
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ NEW_PASSWORD = "pw-2-Sezam!-landed"
+ 
+diff --git a/tests/test_marks_stay.py b/tests/test_marks_stay.py
+new file mode 100644
+index 0000000..3dc1fd0
+--- /dev/null
++++ b/tests/test_marks_stay.py
+@@ -0,0 +1,83 @@
++"""What the server keeps of a deleted item (its mark) stays for ever (step 4.1).
++
++It went after 90 days, by a clock of its own. A device that was away for longer
++then had to start over, and what it did with the items the server no longer
++knew was a source of errors for years. A mark is 1 to 1.5 KB; a team of 100
++that deletes 50 items a year each adds about 6 MB a year.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import time
++
++import pytest
++
++from sezam import cli
++from tests.test_integration_client_server import (
++    PASSWORD,
++    _client,
++    _vault,
++    server,  # noqa: F401  (fixture)
++)
++
++DAY_MS = 86_400_000
++
++
++def _clean_up_once(db, monkeypatch) -> None:
++    """One round of what the server does every few minutes."""
++    from server.app import main
++    from server.app.config import ServerConfig
++
++    async def leader():
++        return True
++
++    async def stop(_seconds):
++        raise asyncio.CancelledError
++
++    monkeypatch.setattr(db, "hold_maintenance_lock", leader, raising=False)
++    with monkeypatch.context() as once:
++        once.setattr(main.asyncio, "sleep", stop)
++        with pytest.raises(asyncio.CancelledError):
++            asyncio.run(main._periodic_cleanup(db, ServerConfig(hmac_server_secret="x" * 32)))
++
++
++def test_a_device_that_was_away_for_200_days_learns_of_a_delete(server, tmp_path, monkeypatch, caplog):  # noqa: F811
++    url, db = server
++    laptop = _vault(tmp_path / "laptop", "admin")
++    folder = laptop.create_node("Team")
++    pw = [{"key": "password", "value": "x", "sensitive": True}]
++    old, kept = laptop.create_entry(folder, "old", pw), laptop.create_entry(folder, "kept", pw)
++    gone = laptop.create_node("Gone")
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    away = _vault(tmp_path / "away", "admin")
++    cli._server_connect_flow(url, away, PASSWORD)
++    assert {e["name"] for e in away.list_entries(folder)} == {"old", "kept"}
++
++    laptop.delete_entry(old)
++    laptop.delete_node(gone)
++    assert {old, gone} <= {row["id"] for row in _client(laptop, url).push()["accepted"]}
++    for row in db._storage["vault_objects"]:
++        row["modified_at"] = int(time.time() * 1000) - 200 * DAY_MS
++    _clean_up_once(db, monkeypatch)
++    assert "Periodic cleanup failed" not in caplog.text
++
++    marks = {row["id"] for row in db._storage["vault_objects"] if row["is_deleted"]}
++    assert marks == {old, gone}
++    # The next pull is an ordinary one: no 410, no question, no start over.
++    assert not _client(away, url).pull().get("full_resync")
++    assert [e["id"] for e in away.list_entries(folder)] == [kept]
++    assert gone not in {n["id"] for n in away.list_nodes()}
++    laptop.lock()
++    away.lock()
++
++
++@pytest.mark.parametrize("days", ["0", "90", "no number"])
++def test_an_old_setting_for_the_clean_up_stops_no_server(monkeypatch, days):
++    """It is in the settings of servers that run today; one that refused to
++    start over it would take the whole team's database away."""
++    from server.app.config import ServerConfig
++
++    monkeypatch.setenv("SEZAM_HMAC_SECRET", "x" * 32)
++    monkeypatch.setenv("SEZAM_TOMBSTONE_GC_DAYS", days)
++    assert ServerConfig.from_env().hmac_server_secret == "x" * 32
 diff --git a/tests/test_number_vectors.py b/tests/test_number_vectors.py
 new file mode 100644
 index 0000000..7db2f14
@@ -895,10 +1694,10 @@ index 0000000..7db2f14
 +    assert got == [case["expect"] for _, case in CASES]
 diff --git a/tests/test_numbers_server.py b/tests/test_numbers_server.py
 new file mode 100644
-index 0000000..96efa14
+index 0000000..197c23d
 --- /dev/null
 +++ b/tests/test_numbers_server.py
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,252 @@
 +"""Numbers are times: the server's half (SPEC G6, tests/model/RULES.md).
 +
 +Of two copies of one row the higher number is the newer one, and so it is with
@@ -1064,12 +1863,19 @@ index 0000000..96efa14
 +        assert answer.headers["Sezam-Time"] == str(NOW), path
 +
 +
-+def test_the_servers_time_is_seconds_since_2026(monkeypatch):
++def test_the_servers_time_is_seconds_since_2026(monkeypatch, real_clock):
 +    from server.app import clock
 +
 +    for unix, said in ((1_767_225_600, 0), (1_767_225_661.9, 61), (0, 0), (IN_2090 + 1_767_225_600, IN_2090)):
 +        monkeypatch.setattr(clock.time, "time", lambda unix=unix: unix)
 +        assert clock.now_s() == said
++
++
++def test_the_clock_stands_in_a_test_that_does_not_ask_for_it():
++    """tests/conftest.py: so every number the other tests count is one more."""
++    from server.app import clock
++
++    assert clock.now_s() == 0
 +
 +
 +# ── A clock that was wrong, and a server that was put back ──
@@ -1144,6 +1950,489 @@ index 0000000..96efa14
 +    laptop.pull(mock_db)
 +    number = laptop.base[0]
 +    assert await laptop.send(b"after the restore") == number + 1
+diff --git a/tests/test_r13_i19_held_delete_the_server_collected.py b/tests/test_r13_i19_held_delete_the_server_collected.py
+index ebbecb9..2d02e13 100644
+--- a/tests/test_r13_i19_held_delete_the_server_collected.py
++++ b/tests/test_r13_i19_held_delete_the_server_collected.py
+@@ -22,7 +22,7 @@ import asyncio
+ import pytest
+ 
+ import tests.test_sync_state_machine as sm
+-from server.app.main import _cleanup_tombstones
++from tests.legacy_gc import _cleanup_tombstones
+ from sezam.vault import pending_states, sync_reask
+ from sezam.vault.sync_client import SyncClient
+ from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401
+diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
+index e10797e..3bd3649 100644
+--- a/tests/test_r13_phone_edit_of_a_collected_item.py
++++ b/tests/test_r13_phone_edit_of_a_collected_item.py
+@@ -32,7 +32,7 @@ def _pw(value):
+ 
+ def _collect(db, *items):
+     """The GC window passed for every tombstone: the server's own collector."""
+-    from server.app.main import _cleanup_tombstones
++    from tests.legacy_gc import _cleanup_tombstones
+ 
+     for obj in db._storage["vault_objects"]:
+         if obj.get("is_deleted"):
+diff --git a/tests/test_reattached_folder_moves_back_sm51.py b/tests/test_reattached_folder_moves_back_sm51.py
+index 3d293e6..ece18e3 100644
+--- a/tests/test_reattached_folder_moves_back_sm51.py
++++ b/tests/test_reattached_folder_moves_back_sm51.py
+@@ -19,7 +19,7 @@ import copy
+ from sezam import cli
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _restore, sees_rollback
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def _dirty(vault) -> list[str]:
+diff --git a/tests/test_restore_over_rewritten_tombstone_sm56.py b/tests/test_restore_over_rewritten_tombstone_sm56.py
+index 4123370..163e6ff 100644
+--- a/tests/test_restore_over_rewritten_tombstone_sm56.py
++++ b/tests/test_restore_over_rewritten_tombstone_sm56.py
+@@ -14,7 +14,7 @@ from __future__ import annotations
+ from sezam import cli
+ from sezam.vault import trash
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def _dirty(vault) -> list[str]:
+diff --git a/tests/test_review10_gc_clock_workers.py b/tests/test_review10_gc_clock_workers.py
+deleted file mode 100644
+index 9bcd5be..0000000
+--- a/tests/test_review10_gc_clock_workers.py
++++ /dev/null
+@@ -1,130 +0,0 @@
+-"""Review 8595ec1 (low): the GC clock guard was per worker, and GC days were not checked.
+-
+-The guard against a server clock jumping forward (review d150605 N7) let the
+-GC clock move by the time elapsed in the worker that ran GC. The clock lives
+-in the database and is shared, so every new worker's first run moved it a
+-full day, and workers taking turns each added their own elapsed time: enough
+-worker restarts after a jump collected tombstones written a minute earlier.
+-SEZAM_TOMBSTONE_GC_DAYS=0 was taken as is and collected every tombstone.
+-"""
+-
+-from __future__ import annotations
+-
+-import asyncio
+-import time
+-
+-import pytest
+-
+-from sezam import cli
+-from server.app import main
+-from server.app.config import ServerConfig
+-from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+-    PASSWORD,
+-    _client,
+-    _vault,
+-    server,
+-)
+-
+-DAY_S = 86_400
+-
+-
+-def _tombstones(db) -> set[str]:
+-    return {o["id"] for o in db._storage["vault_objects"] if o.get("is_deleted")}
+-
+-
+-def _fresh_tombstone(url, tmp_path) -> str:
+-    laptop = _vault(tmp_path / "laptop", "admin")
+-    gone = laptop.create_entry(laptop.create_node("F"), "gone", [{"key": "k", "value": "v"}])
+-    cli._server_connect_flow(url, laptop, PASSWORD)
+-    laptop.delete_entry(gone)
+-    assert _client(laptop, url).push()["conflicts"] == []
+-    laptop.lock()
+-    return gone
+-
+-
+-class _Clocks:
+-    """Fake wall and monotonic time for the GC runs of several workers."""
+-
+-    def __init__(self, monkeypatch):
+-        self.wall = time.time()
+-        self.mono = 1000.0
+-        self.workers: dict[str, tuple[float, int] | None] = {}
+-        monkeypatch.setattr(main.time, "time", lambda: self.wall)
+-        monkeypatch.setattr(main.time, "monotonic", lambda: self.mono)
+-        monkeypatch.setattr(main, "_gc_clock_last_run", None)
+-
+-    def gc(self, db, worker: str) -> None:
+-        main._gc_clock_last_run = self.workers.get(worker)
+-        asyncio.run(main._cleanup_tombstones(db, 90))
+-        self.workers[worker] = main._gc_clock_last_run
+-
+-    def pass_time(self, seconds: float) -> None:
+-        self.wall += seconds
+-        self.mono += seconds
+-
+-
+-def test_new_workers_after_a_clock_jump_do_not_collect_fresh_tombstones(
+-    server, tmp_path, monkeypatch  # noqa: F811
+-):
+-    url, db = server
+-    gone = _fresh_tombstone(url, tmp_path)
+-    clocks = _Clocks(monkeypatch)
+-    clocks.gc(db, "w0")
+-    clocks.wall += 200 * DAY_S  # the clock jumps forward
+-
+-    # Workers come and go (restarts, recycling); each new one runs GC once.
+-    for n in range(100):
+-        clocks.pass_time(60)
+-        clocks.gc(db, f"new-{n}")
+-
+-    assert gone in _tombstones(db)
+-    assert db._storage["commit_counter"][0]["gc_floor_seq"] == 0
+-
+-
+-def test_workers_taking_turns_move_the_clock_by_the_time_that_passed(
+-    server, tmp_path, monkeypatch  # noqa: F811
+-):
+-    url, db = server
+-    _fresh_tombstone(url, tmp_path)
+-    clocks = _Clocks(monkeypatch)
+-    clocks.gc(db, "a")
+-    clocks.gc(db, "b")
+-    start = db._storage["commit_counter"][0]["gc_clock_ms"]
+-    clocks.wall += 200 * DAY_S
+-
+-    for _ in range(10):
+-        for worker in ("a", "b"):
+-            clocks.pass_time(3600)
+-            clocks.gc(db, worker)
+-
+-    moved_ms = db._storage["commit_counter"][0]["gc_clock_ms"] - start
+-    # 20 hours passed; a minute of slack per run.
+-    assert moved_ms <= (20 * 3600 + 20 * 60 + 60) * 1000, moved_ms / 3_600_000
+-
+-
+-def test_the_clock_still_follows_the_time_that_passes(server, tmp_path, monkeypatch):  # noqa: F811
+-    url, db = server
+-    _fresh_tombstone(url, tmp_path)
+-    clocks = _Clocks(monkeypatch)
+-    clocks.gc(db, "a")
+-    start = db._storage["commit_counter"][0]["gc_clock_ms"]
+-    for worker in ("a", "b", "a", "c", "b"):
+-        clocks.pass_time(3600)
+-        clocks.gc(db, worker)
+-    assert db._storage["commit_counter"][0]["gc_clock_ms"] - start == 5 * 3600 * 1000
+-
+-
+-@pytest.mark.parametrize("days", ["0", "-1", "6"])
+-def test_tombstone_gc_days_below_the_minimum_is_refused(monkeypatch, days):
+-    monkeypatch.setenv("SEZAM_HMAC_SECRET", "x" * 32)
+-    monkeypatch.setenv("SEZAM_TOMBSTONE_GC_DAYS", days)
+-    with pytest.raises(ValueError, match="SEZAM_TOMBSTONE_GC_DAYS"):
+-        ServerConfig.from_env()
+-
+-
+-def test_tombstone_gc_days_default_and_valid(monkeypatch):
+-    monkeypatch.setenv("SEZAM_HMAC_SECRET", "x" * 32)
+-    monkeypatch.delenv("SEZAM_TOMBSTONE_GC_DAYS", raising=False)
+-    assert ServerConfig.from_env().tombstone_gc_days == 90
+-    monkeypatch.setenv("SEZAM_TOMBSTONE_GC_DAYS", "7")
+-    assert ServerConfig.from_env().tombstone_gc_days == 7
+diff --git a/tests/test_review10_gc_keeps_trashed_write_acl.py b/tests/test_review10_gc_keeps_trashed_write_acl.py
+deleted file mode 100644
+index d9393ec..0000000
+--- a/tests/test_review10_gc_keeps_trashed_write_acl.py
++++ /dev/null
+@@ -1,64 +0,0 @@
+-"""Review 8595ec1 (R10-H): tombstone GC took the write access of folders in the trash.
+-
+-After collecting expired tombstones, GC dropped every write_acl row whose
+-folder was not live - also a folder deleted yesterday and still in the trash.
+-Restored from the trash, the folder came back for its members read-only: their
+-envelopes were unchanged, so nothing granted write again.
+-
+-Runs against a real MariaDB (SEZAM_TEST_MARIADB): the mock database does not
+-evaluate the subquery the old cleanup used.
+-"""
+-
+-from __future__ import annotations
+-
+-import os
+-import time
+-
+-import pytest
+-from ulid import ULID
+-
+-pytest.importorskip("aiomysql")
+-
+-from server.app.main import _cleanup_tombstones  # noqa: E402
+-from tests.test_review2_server_mariadb import _add_user, mariadb  # noqa: E402, F401
+-
+-DAY_MS = 86_400_000
+-
+-
+-async def _acl(db) -> set[tuple[str, str]]:
+-    async with db.acquire() as conn:
+-        async with conn.cursor() as cur:
+-            await cur.execute("SELECT user_id, node_id FROM write_acl")
+-            return {tuple(row) for row in await cur.fetchall()}
+-
+-
+-@pytest.mark.asyncio
+-async def test_gc_keeps_write_acl_of_a_folder_in_the_trash(mariadb):  # noqa: F811
+-    admin, _ = await _add_user(mariadb, "admin")
+-    member, _ = await _add_user(mariadb, "member")
+-    now_ms = int(time.time() * 1000)
+-    live, trashed, expired = str(ULID()), str(ULID()), str(ULID())
+-    async with mariadb.acquire() as conn:
+-        async with conn.cursor() as cur:
+-            for seq, (node, deleted, modified) in enumerate((
+-                (live, 0, now_ms), (trashed, 1, now_ms), (expired, 1, now_ms - 91 * DAY_MS),
+-            ), start=1):
+-                await cur.execute(
+-                    "INSERT INTO vault_objects (id, object_type, payload, owner_id, version, "
+-                    "commit_seq, is_deleted, payload_hash, modified_at) "
+-                    "VALUES (%s, 'node', %s, %s, 1, %s, %s, %s, %s)",
+-                    (node, os.urandom(16), admin, seq, deleted, "0" * 64, modified),
+-                )
+-                await cur.execute(
+-                    "INSERT INTO write_acl (user_id, node_id, granted_at) VALUES (%s, %s, %s)",
+-                    (member, node, now_ms),
+-                )
+-
+-    await _cleanup_tombstones(mariadb, 90)
+-
+-    async with mariadb.acquire() as conn:
+-        async with conn.cursor() as cur:
+-            await cur.execute("SELECT id FROM vault_objects")
+-            ids = {row[0] for row in await cur.fetchall()}
+-    assert ids == {live, trashed}
+-    assert await _acl(mariadb) == {(member, live), (member, trashed)}
+diff --git a/tests/test_review2_server_mariadb.py b/tests/test_review2_server_mariadb.py
+index ce733df..7df3e49 100644
+--- a/tests/test_review2_server_mariadb.py
++++ b/tests/test_review2_server_mariadb.py
+@@ -163,28 +163,6 @@ async def test_two_devices_of_one_user_update_and_create_concurrently(mariadb):
+     assert len(set(seqs)) == len(seqs)
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_tombstone_gc_running_during_pushes_never_deadlocks(mariadb):
+-    from server.app.main import _cleanup_tombstones
+-
+-    user_id, sk = await _add_user(mariadb, "gc")
+-    for _ in range(4):
+-        doomed = [str(ULID()) for _ in range(10)]
+-        await _push(mariadb, user_id, [_signed(sk, oid, 1) for oid in doomed])
+-        async with mariadb.acquire() as conn:
+-            async with conn.cursor() as cur:
+-                await cur.execute(
+-                    "UPDATE vault_objects SET is_deleted = 1, modified_at = 0 WHERE id IN ("
+-                    + ",".join(["%s"] * len(doomed)) + ")",
+-                    doomed,
+-                )
+-        jobs = [_push(mariadb, user_id, [_signed(sk, str(ULID()), 1)]) for _ in range(15)]
+-        jobs.insert(7, _cleanup_tombstones(mariadb, 1))
+-        results = await asyncio.gather(*jobs, return_exceptions=True)
+-        failures = [r for r in results if isinstance(r, BaseException)]
+-        assert not failures, repr(failures[0]) if failures else ""
+-
+-
+ def test_run_transaction_retries_deadlocks_only():
+     """Unit check (no MariaDB needed) of the retry wrapper itself."""
+     import pymysql
+diff --git a/tests/test_review8_full_snapshot_below_gc_floor.py b/tests/test_review8_full_snapshot_below_gc_floor.py
+index bd67aed..3a78f7e 100644
+--- a/tests/test_review8_full_snapshot_below_gc_floor.py
++++ b/tests/test_review8_full_snapshot_below_gc_floor.py
+@@ -17,7 +17,7 @@ from tests.test_integration_client_server import (
+     _vault,
+     server,  # noqa: F401  (fixture)
+ )
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def _newest_commits_collected(url, tmp_path, db):
+diff --git a/tests/test_review_server_medium.py b/tests/test_review_server_medium.py
+index 1a8d50c..d1f5e8f 100644
+--- a/tests/test_review_server_medium.py
++++ b/tests/test_review_server_medium.py
+@@ -252,7 +252,8 @@ async def test_periodic_cleanup_skips_without_maintenance_lock(monkeypatch):
+ 
+     calls = []
+     for name in ("_cleanup_spent_challenges", "_cleanup_revoked_tokens",
+-                 "_cleanup_expired_shares", "_cleanup_tombstones"):
++                 "_cleanup_expired_shares", "_cleanup_recovery_name_limits",
++                 "_cleanup_key_material_archive"):
+         async def record(*_args, _name=name):
+             calls.append(_name)
+         monkeypatch.setattr(main, name, record)
+@@ -276,7 +277,7 @@ async def test_periodic_cleanup_skips_without_maintenance_lock(monkeypatch):
+ 
+     with pytest.raises(asyncio.CancelledError):
+         await main._periodic_cleanup(FakeDb(leader=True), config)
+-    assert len(calls) == 4
++    assert len(calls) == 5
+ 
+ 
+ class _FakeCursor:
+diff --git a/tests/test_revive_above_own_sent_version_sm18.py b/tests/test_revive_above_own_sent_version_sm18.py
+index 3bd9c48..207ebdf 100644
+--- a/tests/test_revive_above_own_sent_version_sm18.py
++++ b/tests/test_revive_above_own_sent_version_sm18.py
+@@ -19,7 +19,7 @@ from __future__ import annotations
+ import asyncio
+ 
+ from sezam import cli
+-from server.app.main import _cleanup_tombstones
++from tests.legacy_gc import _cleanup_tombstones
+ from tests.test_integration_client_server import (
+     PASSWORD,
+     _client,
+diff --git a/tests/test_revoked_envelope_resent_r5s5.py b/tests/test_revoked_envelope_resent_r5s5.py
+index 79733e2..47bab0c 100644
+--- a/tests/test_revoked_envelope_resent_r5s5.py
++++ b/tests/test_revoked_envelope_resent_r5s5.py
+@@ -17,7 +17,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     server,
+ )
+ from tests.test_revoke_second_member_8b import _admin_with_two_members, _envelopes_live
+-from tests.test_tombstone_gc_orphans_r5k1 import _gc
++from tests.legacy_gc import _gc
+ 
+ 
+ def _bob_envelope(db, bob_id):
+diff --git a/tests/test_same_version_after_gc_sm20.py b/tests/test_same_version_after_gc_sm20.py
+index 72727a7..9071fda 100644
+--- a/tests/test_same_version_after_gc_sm20.py
++++ b/tests/test_same_version_after_gc_sm20.py
+@@ -17,7 +17,7 @@ import asyncio
+ 
+ from sezam import cli
+ from sezam.vault import trash
+-from server.app.main import _cleanup_tombstones
++from tests.legacy_gc import _cleanup_tombstones
+ from tests.test_integration_client_server import (
+     PASSWORD,
+     _client,
+diff --git a/tests/test_sync_conformance.py b/tests/test_sync_conformance.py
+index e1578e3..1c26f94 100644
+--- a/tests/test_sync_conformance.py
++++ b/tests/test_sync_conformance.py
+@@ -400,7 +400,7 @@ class Server:
+     def step(self, step: dict) -> None:
+         do = step["do"]
+         if do == "gc":
+-            from server.app.main import _cleanup_tombstones
++            from tests.legacy_gc import _cleanup_tombstones
+ 
+             for obj in self.db._storage["vault_objects"]:
+                 if obj.get("is_deleted"):
+diff --git a/tests/test_sync_s1_version_identity.py b/tests/test_sync_s1_version_identity.py
+index 5bbde1f..d549b7b 100644
+--- a/tests/test_sync_s1_version_identity.py
++++ b/tests/test_sync_s1_version_identity.py
+@@ -14,7 +14,7 @@ import hashlib
+ 
+ import pytest
+ 
+-from server.app.main import _cleanup_tombstones
++from tests.legacy_gc import _cleanup_tombstones
+ from tests.test_review8_member_push_h7 import ALICE, _folders, _push
+ from tests.test_server_spec import (  # noqa: F401  (fixtures)
+     _create_regular_user,
+diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
+index 80d98ce..42a5a17 100644
+--- a/tests/test_sync_state_machine.py
++++ b/tests/test_sync_state_machine.py
+@@ -104,6 +104,7 @@ DEEP = int(os.environ.get("SEZAM_STATEFUL_EXAMPLES", "0"))
+ MAX_DEVICES = 3
+ MAX_MEMBERS = 2
+ SETTLE_ROUNDS = 6
++pytestmark = pytest.mark.usefixtures("real_clock")  # numbers as a real server makes them
+ 
+ 
+ class _Server:
+@@ -4136,7 +4137,7 @@ class SyncMachine(RuleBasedStateMachine):
+     @rule()
+     def gc_tombstones(self):
+         """The GC window passed for every tombstone the server holds now."""
+-        from server.app.main import _cleanup_tombstones
++        from tests.legacy_gc import _cleanup_tombstones
+ 
+         objects = self.db._storage["vault_objects"]
+         for obj in objects:
+diff --git a/tests/test_tombstone_after_gc_sm21.py b/tests/test_tombstone_after_gc_sm21.py
+index c5483b4..33af4aa 100644
+--- a/tests/test_tombstone_after_gc_sm21.py
++++ b/tests/test_tombstone_after_gc_sm21.py
+@@ -14,7 +14,7 @@ import asyncio
+ import hashlib
+ 
+ from sezam import cli
+-from server.app.main import _cleanup_tombstones
++from tests.legacy_gc import _cleanup_tombstones
+ from tests.test_integration_client_server import (
+     PASSWORD,
+     _client,
+diff --git a/tests/test_tombstone_gc_orphans_r5k1.py b/tests/test_tombstone_gc_orphans_r5k1.py
+index ae5b034..5f6c962 100644
+--- a/tests/test_tombstone_gc_orphans_r5k1.py
++++ b/tests/test_tombstone_gc_orphans_r5k1.py
+@@ -10,8 +10,6 @@ orphan to delete it.
+ 
+ from __future__ import annotations
+ 
+-import asyncio
+-
+ from sezam import cli
+ from tests.test_integration_client_server import (
+     PASSWORD,
+@@ -30,15 +28,6 @@ def _root_entries(vault) -> dict[str, str]:
+     return {e["name"]: e["id"] for e in vault.list_entries(root)}
+ 
+ 
+-def _gc(db, days: int = 0) -> None:
+-    from server.app.main import _cleanup_tombstones
+-
+-    for obj in db._storage["vault_objects"]:
+-        if obj.get("is_deleted"):
+-            obj["modified_at"] = 0
+-    asyncio.run(_cleanup_tombstones(db, days))
+-
+-
+ def test_server_refuses_a_live_entry_below_a_deleted_folder(server, tmp_path):  # noqa: F811
+     url, db = server
+     laptop = _vault(tmp_path / "laptop", "admin")
+@@ -62,27 +51,6 @@ def test_server_refuses_a_live_entry_below_a_deleted_folder(server, tmp_path):
+     phone.lock()
+ 
+ 
+-def test_gc_keeps_a_deleted_folder_something_still_hangs_below(server, tmp_path):  # noqa: F811
+-    url, db = server
+-    laptop = _vault(tmp_path / "laptop", "admin")
+-    folder = laptop.create_node("F")
+-    sub = laptop.create_node("Sub", parent_id=folder)
+-    laptop.create_entry(sub, "alive", [{"key": "password", "value": "x", "sensitive": True}])
+-    gone = laptop.create_node("Gone")
+-    cli._server_connect_flow(url, laptop, PASSWORD)
+-    laptop.lock()
+-
+-    # What an older server let in: F and Sub tombstoned, the entry still live.
+-    for obj in db._storage["vault_objects"]:
+-        if obj["id"] in (folder, sub, gone):
+-            obj["is_deleted"] = 1
+-    _gc(db)
+-
+-    ids = {o["id"] for o in db._storage["vault_objects"]}
+-    assert folder in ids and sub in ids
+-    assert gone not in ids
+-
+-
+ def test_new_device_and_full_resync_reattach_an_orphan(server, tmp_path):  # noqa: F811
+     url, db = server
+     laptop = _vault(tmp_path / "laptop", "admin")
 diff --git a/tests/vectors/numbers.json b/tests/vectors/numbers.json
 new file mode 100644
 index 0000000..c7bebcd

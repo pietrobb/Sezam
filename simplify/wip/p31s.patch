@@ -136,7 +136,7 @@ index cb11bc3..68cdbd4 100644
  Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_key_change_keeps_the_last_copy.py` (posledná kópia vlastného kľúča), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 1d1d412..d49b133 100644
+index 1d1d412..0571cac 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -4254,3 +4254,53 @@ Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
@@ -192,7 +192,7 @@ index 1d1d412..d49b133 100644
 +
 +Testy: `tests/test_dead_own_key_shuts_nothing.py`,
 +`tests/test_page_dead_own_key.py`, `tests/test_phone_dead_own_key.py`, mutanty
-+DK01 až DK42.
++DK01 až DK46.
 diff --git a/mobile/lib/screens/vault_screen.dart b/mobile/lib/screens/vault_screen.dart
 index d54218c..6c51af0 100644
 --- a/mobile/lib/screens/vault_screen.dart
@@ -322,7 +322,7 @@ index fb9beb0..37b3d46 100644
      var data = jsonDecode(response.body) as Map<String, dynamic>;
      // May the reply be applied: the shared sync core decides
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..123787f 100644
+index f283550..edd0027 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -311,6 +311,8 @@ class VaultService {
@@ -462,7 +462,7 @@ index f283550..123787f 100644
      }
    }
  
-@@ -1267,16 +1346,18 @@ class VaultService {
+@@ -1267,16 +1346,24 @@ class VaultService {
      String? parentRef, {
      String? existingDekId,
      String? existingParentRef,
@@ -476,22 +476,28 @@ index f283550..123787f 100644
 -    existingParentRef: existingParentRef,
 -    team: teamLog?.team,
 -  );
-+  }) => doesNotOpen(parentRef)
-+      ? throw StateError(folderDoesNotOpen)
-+      : resolveWriteDekId(
-+          parentRef: parentRef,
-+          nodes: _nodes,
-+          heldDekIds: _deks.keys.toSet(),
-+          rootDekId: _rootDekId!,
-+          folderDekIds: _folderDekIds,
-+          existingDekId: existingDekId,
-+          existingParentRef: existingParentRef,
-+          team: teamLog?.team,
-+        );
++  }) {
++    if (doesNotOpen(parentRef)) {
++      // What is in there under another key, that opens, keeps it, as on the
++      // desktop (in a team folder _assertTeamLogAllows has the last word).
++      if (_deks.containsKey(existingDekId)) return existingDekId!;
++      throw StateError(folderDoesNotOpen);
++    }
++    return resolveWriteDekId(
++      parentRef: parentRef,
++      nodes: _nodes,
++      heldDekIds: _deks.keys.toSet(),
++      rootDekId: _rootDekId!,
++      folderDekIds: _folderDekIds,
++      existingDekId: existingDekId,
++      existingParentRef: existingParentRef,
++      team: teamLog?.team,
++    );
++  }
  
    /// Verify cached signatures and continuity before any local key is used.
    /// Corruption must not downgrade the vault to the rules of a vault without one.
-@@ -3294,6 +3375,8 @@ class VaultService {
+@@ -3294,6 +3381,8 @@ class VaultService {
    /// Soft-delete a node (folder) and all its children.
    Future<void> deleteNode(String nodeId) async {
      _ensureUnlocked();
@@ -547,7 +553,7 @@ index 0ec51f2..dda3476 100644
      if (refusePath != null &&
          request.url.path == refusePath &&
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 24c88bd..adc0ba3 100644
+index 24c88bd..ca58ca0 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -65,6 +65,10 @@ KCD = "tests/test_phone_password_change.py::"
@@ -741,7 +747,7 @@ index 24c88bd..adc0ba3 100644
          ("tests/test_review11_lone_admin_without_log.py",),
          "the admin of an organisation without a log is told that only the password works, not that the log is missing",
      ),
-@@ -14163,6 +14189,491 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
+@@ -14163,6 +14189,519 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
  PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
  
  
@@ -1027,8 +1033,8 @@ index 24c88bd..adc0ba3 100644
 +    ),
 +    Mutant(
 +        "DK37", "open", "mobile/lib/services/vault_service.dart",
-+        '  }) => doesNotOpen(parentRef)\n',
-+        '  }) => false\n',
++        '    if (doesNotOpen(parentRef)) {\n      // What is in there',
++        '    if (false) {\n      // What is in there',
 +        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
 +        "the phone seals into a folder that does not open with another key",
 +    ),
@@ -1066,6 +1072,34 @@ index 24c88bd..adc0ba3 100644
 +        '',
 +        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
 +        "the phone asks for everything from 0 at every sync while a key stays dead",
++    ),
++    Mutant(
++        "DK43", "open", "web/static/js/app.js",
++        "    const own = obj => !obj.signer || obj.signer === state.userId;\n    for (const node",
++        "    const own = obj => obj.signer === state.userId;\n    for (const node",
++        ("tests/test_review2_web_crit.py::test_own_unreadable_ancestor_still_fails_closed",),
++        "a folder that does not open and whose signer is unknown is passed over, and what is typed goes under another key",
++    ),
++    Mutant(
++        "DK44", "open", "web/static/js/app.js",
++        '        if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return existing.dekId;\n',
++        '',
++        ("tests/test_page_dead_own_key.py::test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open[folder]",),
++        'the page changes and deletes no item that opens in a folder that does not',
++    ),
++    Mutant(
++        "DK45", "open", "web/static/js/app.js",
++        'if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return',
++        'if (state.deks?.[existing?.dekId]) return',
++        ("tests/test_review_web.py::test_write_dek_follows_header_then_folder_then_root",),
++        'an item moved into a folder that does not open takes its old key along',
++    ),
++    Mutant(
++        "DK46", "open", "mobile/lib/services/vault_service.dart",
++        "      if (_deks.containsKey(existingDekId)) return existingDekId!;\n",
++        "",
++        (DOKD + "test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open[folder]",),
++        "the phone changes no item that opens in a folder that does not",
 +    ),
 +    Mutant(
 +        "UK01", "open", "src/sezam/teamlog.py",
@@ -1146,7 +1180,7 @@ index 24c88bd..adc0ba3 100644
 +    ),
 +    Mutant(
 +        "UK12", "open", "src/sezam/vault/revocation.py",
-+        '    lines += [(True, w) for w in unusable_key_warnings(local_team_state(vault.db), vault.db.get_meta("user_id"))]\n',
++        '    lines += [(True, line) for line in result.get("unusable_keys") or []]\n',
 +        '',
 +        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served',),
 +        'a push leaves him out without a word',
@@ -2354,7 +2388,7 @@ index 1f0f53f..18e9917 100644
          return
      new_id = new_ulid()
 diff --git a/src/sezam/vault/revocation.py b/src/sezam/vault/revocation.py
-index 552c7bb..0e04b7b 100644
+index 552c7bb..2af7400 100644
 --- a/src/sezam/vault/revocation.py
 +++ b/src/sezam/vault/revocation.py
 @@ -19,6 +19,7 @@ from .sync_limits import SyncUnitTooLarge
@@ -2365,7 +2399,15 @@ index 552c7bb..0e04b7b 100644
  )
  from .team_log_local import (
      TeamLogMismatch,
-@@ -666,6 +667,17 @@ def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
+@@ -627,6 +628,7 @@ def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
+         result["queue_refused"] = refused
+     result["handover_rekeyed"] = {**lost, **finish_handover_rekeys(vault, client)}
+     result["rekeys_not_here"] = rekeys_this_device_cannot_make(vault)
++    result["unusable_keys"] = unusable_key_warnings(local_team_state(vault.db), client._user_id)
+     batch = pending_states.rekey_batch(vault.db)
+     if batch and not result.get("rekey_waits") and not result.get("rollback_warning"):
+         # Deep run d11 (saq1), plan WP6: a re-key made above (after the
+@@ -666,6 +668,17 @@ def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
      return waiting
  
  
@@ -2383,7 +2425,7 @@ index 552c7bb..0e04b7b 100644
  def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
      """What ``push_with_queued_revocations`` did and what waits, as
      (is_warning, line): one list for 'sezam push' and the GUI's Finish
-@@ -710,12 +722,9 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
+@@ -710,12 +723,9 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
          for user_id, reason in too_large.items()
      ]
      lines += [
@@ -2394,7 +2436,7 @@ index 552c7bb..0e04b7b 100644
 -        for folder, wait in (result.get("rekeys_not_here") or {}).items()
 +        (True, f"Warning: {line}") for line in rekeys_elsewhere_lines(result.get("rekeys_not_here") or {})
      ]
-+    lines += [(True, w) for w in unusable_key_warnings(local_team_state(vault.db), vault.db.get_meta("user_id"))]
++    lines += [(True, line) for line in result.get("unusable_keys") or []]
      lines += [
          (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")
          for user_id, count in (result.get("rekeyed") or {}).items()
@@ -3161,7 +3203,7 @@ index 0000000..ff2d152
 +    sealed = key_change.waiting_sealed_again(team.client(), team.alice, generate_keypair())
 +    assert [env for _payload, env in sealed] == [rows[team.carol_id]]
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
-index 5923089..4b8c4ea 100644
+index 5923089..e098953 100644
 --- a/tests/test_crypto.py
 +++ b/tests/test_crypto.py
 @@ -1408,6 +1408,9 @@ class TestRollbackCheckpointFailClosed:
@@ -3194,6 +3236,27 @@ index 5923089..4b8c4ea 100644
          def can_unwrap(self, dek_id, wrapped, version):
              return False  # the fake wraps open with no KEK
  
+@@ -3446,9 +3455,9 @@ class TestWebPersonalDekInheritance:
+         )[1].split("// ── Delete modal", 1)[0]
+ 
+         assert "const folderDekId = isPersonalRoot" in save
+-        assert "resolveInheritedPersonalDekId(parentRef)" in save
++        assert "resolveInheritedPersonalDekId(parentRef, existingEntry)" in save
+         assert "dekId: folderDekId" in save
+-        assert "const isPersonal = !!resolveInheritedPersonalDekId(parentRef);" in save
++        assert "const isPersonal = !!resolveInheritedPersonalDekId(parentRef, existingEntry);" in save
+         assert "const entryDekId = resolveWriteDekId(parentRef, existingEntry);" in save
+         assert "const writePolicy = !isPersonal" in save
+         assert "state.deks[dekId] || state.deks[state.rootDekId]" not in src
+@@ -3465,7 +3474,7 @@ class TestWebPersonalDekInheritance:
+         )[1].split("// ── Auto-lock", 1)[0]
+         bases = "\n".join(
+             name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+-            for name in ("function webBase(", "function webBaseNow(")
++            for name in ("function webBase(", "function webBaseNow(", "function webClosedFolders(")
+         )
+         script = f"""
+ const assert = require('assert');
 @@ -3616,7 +3625,12 @@ class TestDesktopForeignPersonalDeks:
                  "VALUES (?, NULL, 'folder', ?, 1)",
                  (broken_owned_id, b"corrupt owned wrap"),
@@ -4065,10 +4128,10 @@ index ef6e026..3e6dd46 100644
      desktop.lock()
 diff --git a/tests/test_page_dead_own_key.py b/tests/test_page_dead_own_key.py
 new file mode 100644
-index 0000000..9b78c09
+index 0000000..852d946
 --- /dev/null
 +++ b/tests/test_page_dead_own_key.py
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,172 @@
 +"""SPEC G4 on the web page: an own key the server holds in a copy no password
 +of this account opens. The folder is named with a sentence a person
 +understands, everything else is read and typed (below a root whose own key is
@@ -4210,6 +4273,22 @@ index 0000000..9b78c09
 +    assert tab.do("edit_offered", id=item)["data"] == {"edit": False}
 +
 +
++@pytest.mark.parametrize("which", ["folder", "personal"])
++def test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open(account, which):
++    """It opens there, so it is changed and deleted there, under its own key."""
++    url, _db, laptop, dead = account
++    folder = _folder(laptop, {"folder": "Old lab", "personal": "Mine"}[which])
++    items = [laptop.create_entry(folder, name, _field("own"), tier=2) for name in ("kept", "dropped")]
++    _syncs(laptop, url)
++    tab = dead(which)
++    assert {"kept": "own", "dropped": "own"}.items() <= _read(tab).items()
++    assert tab.do("save_object", mode="entry", id=items[0], fields=_field("typed"))["error"] is None
++    assert tab.do("delete_entry", id=items[1])["error"] is None
++    _client(laptop, url).pull()
++    assert laptop.get_field_value(items[0], "password") == "typed"
++    assert items[1] not in {e["id"] for e in laptop.list_entries(folder)}
++
++
 +def test_a_key_the_page_still_has_goes_with_the_new_password(account):
 +    """The dead copy came while the page was open: it kept the key, and the
 +    change of the password on it sends the key sealed under the new one."""
@@ -4227,10 +4306,10 @@ index 0000000..9b78c09
 +    assert _all_read(laptop) == set(SECRETS)
 diff --git a/tests/test_phone_dead_own_key.py b/tests/test_phone_dead_own_key.py
 new file mode 100644
-index 0000000..2b55239
+index 0000000..60cba73
 --- /dev/null
 +++ b/tests/test_phone_dead_own_key.py
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,144 @@
 +"""SPEC G4 on the phone (the unmodified app services, tests/phone_device.py):
 +an own key that opens nowhere on it. The folder is named "does not open",
 +everything else is read and typed (below a root whose own key is the dead one
@@ -4248,7 +4327,9 @@ index 0000000..2b55239
 +
 +from sezam import cli
 +from tests.phone_device import PhoneDevice, flutter
-+from tests.test_dead_own_key_shuts_nothing import LOCKED, SECRETS, _all_read, _filled, _folder, _key, _send_dead
++from tests.test_dead_own_key_shuts_nothing import (
++    LOCKED, SECRETS, _all_read, _field, _filled, _folder, _key, _send_dead,
++)
 +from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 +from tests.test_key_change_cut_everywhere import NEW, _learns, _syncs
 +
@@ -4354,45 +4435,135 @@ index 0000000..2b55239
 +    synced = phone.do("sync")
 +    assert synced["error"] is None and synced["view"]["dirty"] == [], synced
 +    assert _read(synced["view"]) == SECRETS and synced["view"]["closed"] == [], synced
-diff --git a/tests/test_r15_admin_from_log.py b/tests/test_r15_admin_from_log.py
-index f025205..6cbc0ef 100644
---- a/tests/test_r15_admin_from_log.py
-+++ b/tests/test_r15_admin_from_log.py
-@@ -28,7 +28,7 @@ GATED = ("canEditObject", "buildWebRekeyBatch", "openShamirSetupModal")
++
++
++@pytest.mark.parametrize("which", ["folder", "personal"])
++def test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open(account, which):
++    """It opens there, so it is changed and deleted there, under its own key."""
++    url, db, laptop, connect = account
++    folder = _folder(laptop, {"folder": "Old lab", "personal": "Mine"}[which])
++    items = [laptop.create_entry(folder, name, _field("own"), tier=2) for name in ("kept", "dropped")]
++    _syncs(laptop, url)
++    _send_dead(db, laptop, url, _key(laptop, which))
++    phone, view = connect()
++    assert view["closed"] == [folder] and {"kept": "own", "dropped": "own"}.items() <= _read(view).items()
++    assert phone.do("edit_entry", id=items[0], name="kept", value="typed")["error"] is None
++    assert phone.do("delete_entry", id=items[1])["error"] is None
++    sent = phone.do("sync")
++    assert sent["error"] is None and sent["view"]["dirty"] == []
++    _client(laptop, url).pull()
++    assert laptop.get_field_value(items[0], "password") == "typed"
++    assert items[1] not in {e["id"] for e in laptop.list_entries(folder)}
+diff --git a/tests/test_r15_web_owner_from_signer.py b/tests/test_r15_web_owner_from_signer.py
+index e4eaa78..0fb85f4 100644
+--- a/tests/test_r15_web_owner_from_signer.py
++++ b/tests/test_r15_web_owner_from_signer.py
+@@ -32,6 +32,7 @@ def _state(root_owner: str, root_signer: str) -> dict:
  
  
- def _run(script: str):
--    names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "openShamirSetupModal",
-+    names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "openShamirSetupModal",
-              "webPinnedTeamGenesis", "webIsAdmin", "webLoneAccountWithoutLog"]
-     helpers = TEAMLOG_JS + "\n" + "\n".join(_function(n) for n in names)
-     prelude = f"""
-diff --git a/tests/test_review6_web_rekey_names_withdrawn.py b/tests/test_review6_web_rekey_names_withdrawn.py
-index 4086971..8c35af1 100644
---- a/tests/test_review6_web_rekey_names_withdrawn.py
-+++ b/tests/test_review6_web_rekey_names_withdrawn.py
-@@ -13,7 +13,7 @@ from __future__ import annotations
+ RESOLVE = """(() => {
++  t = key => key;
+   try { return resolveInheritedPersonalDekId('TEAM') ?? 'none'; }
+   catch (e) { return e.message; }
+ })()"""
+@@ -39,8 +40,7 @@ RESOLVE = """(() => {
  
- from tests.test_review_web import _run, pytestmark  # noqa: F401
+ def test_own_unreadable_folder_the_server_gives_to_another_fails_closed():
+     source = _function("resolveInheritedPersonalDekId")
+-    assert _run_source(source, RESOLVE, _state(root_owner=ADMIN, root_signer=ME)) == (
+-        "Parent folder is unavailable.")
++    assert _run_source(source, RESOLVE, _state(root_owner=ADMIN, root_signer=ME)) == "tree.why_closed"
  
--FUNCTIONS = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId",
-+FUNCTIONS = ["buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId",
-              "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId"]
  
- SCRIPT = r"""
-diff --git a/tests/test_review8_web_rekey_h4.py b/tests/test_review8_web_rekey_h4.py
-index d8ea799..0cd271d 100644
---- a/tests/test_review8_web_rekey_h4.py
-+++ b/tests/test_review8_web_rekey_h4.py
-@@ -18,7 +18,7 @@ from __future__ import annotations
- from tests.test_review_web import _run, pytestmark  # noqa: F401
+ def test_another_accounts_unreadable_folder_the_server_gives_to_me_is_walked_past():
+diff --git a/tests/test_review2_web_crit.py b/tests/test_review2_web_crit.py
+index 8fecbbd..3f912f1 100644
+--- a/tests/test_review2_web_crit.py
++++ b/tests/test_review2_web_crit.py
+@@ -109,13 +109,14 @@ def test_unreadable_foreign_ancestor_is_skipped():
  
- SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
--REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
-+REKEY = ["buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
- SWEEP = ["resealOwnWritesUnderSuccessors", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
+ def test_own_unreadable_ancestor_still_fails_closed():
+     script = """(() => {
++      t = key => key;
+       try { resolveInheritedPersonalDekId('TEAM'); return 'resolved'; }
+       catch (e) { return e.message; }
+     })()"""
+-    assert _run(_function("resolveInheritedPersonalDekId"), script, _nodes(ME)) == "Parent folder is unavailable."
++    assert _run(_function("resolveInheritedPersonalDekId"), script, _nodes(ME)) == "tree.why_closed"
+     unknown = _nodes(ADMIN)
+     del unknown["nodes"]["ROOT"]["signer"]
+-    assert _run(_function("resolveInheritedPersonalDekId"), script, unknown) == "Parent folder is unavailable."
++    assert _run(_function("resolveInheritedPersonalDekId"), script, unknown) == "tree.why_closed"
  
- STATE = r"""
+ 
+ def test_pull_keeps_the_signer_of_an_unreadable_node():
+diff --git a/tests/test_review_web.py b/tests/test_review_web.py
+index 33b92b4..82b0b7e 100644
+--- a/tests/test_review_web.py
++++ b/tests/test_review_web.py
+@@ -99,6 +99,10 @@ HELPERS = [
+     "webKeepWidens",
+     # R13 restore-2: the lost re-keys the page notes, the accounts the server lost.
+     "noteWebLostRekeys", "webAccountsTheServerLacks",
++    # Package 3.1b: a folder whose own key opens nowhere here (SPEC G4).
++    "webClosedFolders",
++    # and whether a member's public key takes a folder key.
++    "takesAKey",
+ ]
+ 
+ # Top-level constants of the page those helpers read, added the same way.
+@@ -255,12 +259,13 @@ DEK_STATE = {
+         "TEAM": {"id": "TEAM", "parent_ref": "ROOT"},
+         "SUB": {"id": "SUB", "parent_ref": "TEAM"},
+         "PLAIN": {"id": "PLAIN", "parent_ref": "ROOT"},
++        "DARK": {"id": "DARK", "parent_ref": "ROOT"},
+         "ME": {"id": "ME", "parent_ref": "ROOT", "personal": True, "dekId": "PERSONALDEK"},
+     },
+     "syncObjects": {
+         "00SHAREDDEK000000000000000": {"id": "00SHAREDDEK000000000000000", "object_type": "dek", "parent_ref": "TEAM", "is_deleted": 0,
+                                        "signer": "ADMIN"},
+-        "01G0NEDEK00000000000000000": {"id": "01G0NEDEK00000000000000000", "object_type": "dek", "parent_ref": "PLAIN", "is_deleted": 0,
++        "01G0NEDEK00000000000000000": {"id": "01G0NEDEK00000000000000000", "object_type": "dek", "parent_ref": "DARK", "is_deleted": 0,
+                                        "signer": "ADMIN"},
+         # Review 7c10379 H3: folder keys count from the admin (top-level folder signer).
+         "ROOT": {"id": "ROOT", "object_type": "node", "parent_ref": None, "signer": "ADMIN"},
+@@ -269,14 +274,21 @@ DEK_STATE = {
+ 
+ 
+ def test_write_dek_follows_header_then_folder_then_root():
+-    script = """({
++    script = """(() => {
++      t = key => key;
++      const refused = (...args) => { try { return resolveWriteDekId(...args); } catch (e) { return e.message; } };
++      return {
+       newInShared: resolveWriteDekId('TEAM'),
+       newInSubfolder: resolveWriteDekId('SUB'),
+-      newInPlainFolderWithoutHeldDek: resolveWriteDekId('PLAIN'),
++      newInPlainFolder: resolveWriteDekId('PLAIN'),
++      newInFolderWhoseKeyDoesNotOpen: refused('DARK'),
++      movedThere: refused('DARK', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000' }),
++      itsOwnKeyThere: refused('DARK', { parent_ref: 'DARK', dekId: 'OLDDEK' }),
+       editKeepsHeaderDek: resolveWriteDekId('TEAM', { parent_ref: 'TEAM', dekId: 'OLDDEK' }),
+       moveUsesDestination: resolveWriteDekId('PLAIN', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000' }),
+       personalWins: resolveWriteDekId('ME', { parent_ref: 'ME', dekId: 'ROOTDEK' }),
+-    })"""
++      };
++    })()"""
+ 
+     result = _run(
+         ["resolveInheritedPersonalDekId", "nearestFolderDekId", "provenDekSuccessors",
+@@ -288,7 +300,10 @@ def test_write_dek_follows_header_then_folder_then_root():
+     assert result == {
+         "newInShared": "00SHAREDDEK000000000000000",
+         "newInSubfolder": "00SHAREDDEK000000000000000",
+-        "newInPlainFolderWithoutHeldDek": "ROOTDEK",
++        "newInPlainFolder": "ROOTDEK",
++        "newInFolderWhoseKeyDoesNotOpen": "tree.why_closed",
++        "movedThere": "tree.why_closed",
++        "itsOwnKeyThere": "OLDDEK",
+         "editKeepsHeaderDek": "OLDDEK",
+         "moveUsesDestination": "ROOTDEK",
+         "personalWins": "PERSONALDEK",
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
 index 80d98ce..112897e 100644
 --- a/tests/test_sync_state_machine.py
@@ -4415,19 +4586,6 @@ index 80d98ce..112897e 100644
                  # Holds a key of its own in an older copy (a lying full
                  # resync): it says so and pulls stop until a full resync.
                  self.resync_due.add(device)
-diff --git a/tests/test_team_log_web_rekey.py b/tests/test_team_log_web_rekey.py
-index 8b5b998..1489b79 100644
---- a/tests/test_team_log_web_rekey.py
-+++ b/tests/test_team_log_web_rekey.py
-@@ -25,7 +25,7 @@ from tests.web_tab import WebTab
- 
- TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
- FUNCTIONS = [
--    "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
-+    "buildWebRekeyBatch", "takesAKey", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
-     "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
-     "webFolderTree", "provenDekSuccessors", "generateULID",
-     "webLogAdmins", "removalArchiveId", "hexToBytes", "bytesToHex", "pushWebRekeyBatch", "handleInviteUser",
 diff --git a/web/static/css/app.css b/web/static/css/app.css
 index 4dcf3d1..bd3320b 100644
 --- a/web/static/css/app.css
@@ -4442,7 +4600,7 @@ index 4dcf3d1..bd3320b 100644
  .tree-children { padding-left: 1.2rem; }
  
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index a20ded0..c3e2b4e 100644
+index a20ded0..58be7b1 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -1264,7 +1264,7 @@ function setupEventListeners() {
@@ -4651,7 +4809,7 @@ index a20ded0..c3e2b4e 100644
 +        if (obj.object_type !== 'dek' || obj.is_deleted || !obj.parent_ref || obj.scope === 'tier2') continue;
 +        (keys[obj.parent_ref] ??= []).push(obj);
 +    }
-+    const own = obj => (obj.signer || obj.owner_id || state.userId) === state.userId;
++    const own = obj => !obj.signer || obj.signer === state.userId;
 +    for (const node of Object.values(state.nodes || {})) {
 +        const seen = new Set();
 +        for (let at = node; at && !seen.has(at.id); at = state.nodes[at.parent_ref]) {
@@ -4668,17 +4826,26 @@ index a20ded0..c3e2b4e 100644
  }
  
  /** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
-@@ -12860,6 +12930,9 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12855,11 +12925,17 @@ function trashedNode(nodeId, objects = state.syncObjects) {
+     return null;
+ }
+ 
+-function resolveInheritedPersonalDekId(parentRef) {
++function resolveInheritedPersonalDekId(parentRef, existing = null) {
+     // INV-7: outside the personal tree a refused log names itself and its way out.
      if (state.teamLogRefusal && parentRef && !webPersonalTree(state.nodes || {}, state.syncObjects || {}).tree.includes(parentRef)) {
          throw state.teamLogRefusal;
      }
 +    if (webClosedFolders().has(parentRef)) {
++        // What is in there under another key, that opens, keeps it, as on the
++        // desktop (in a team folder assertTeamLogAllowsWrite has the last word).
++        if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return existing.dekId;
 +        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });
 +    }
      const visited = new Set();
      let nodeId = parentRef;
  
-@@ -12875,12 +12948,12 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12875,12 +12951,12 @@ function resolveInheritedPersonalDekId(parentRef) {
          if (node._undecryptable) {
              // Review 2052248 #8: a team member cannot read the admin's folders
              // above a shared one. Another user's folder is never OUR personal
@@ -4695,6 +4862,24 @@ index a20ded0..c3e2b4e 100644
              nodeId = node.parent_ref;
              continue;
          }
+@@ -13137,7 +13213,7 @@ function nearestFolderDekId(folderId) {
+  * H3: sealed under the new folder's key, its tier 2 took that key out).
+  */
+ function resolveWriteDekId(parentRef, existing = null) {
+-    const personalDekId = resolveInheritedPersonalDekId(parentRef);
++    const personalDekId = resolveInheritedPersonalDekId(parentRef, existing);
+     if (personalDekId) return personalDekId;
+     const team = state.teamLog?.team || null;
+     const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
+@@ -13460,7 +13536,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+ 
+         // Every descendant of a personal root inherits its private DEK;
+         // otherwise the key comes from the ciphertext header / folder DEK.
+-        const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
++        const isPersonal = !!resolveInheritedPersonalDekId(parentRef, existingEntry);
+         const entryDekId = resolveWriteDekId(parentRef, existingEntry);
+ 
+         const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
 diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
 index bd3e89b..7e06955 100644
 --- a/web/static/js/i18n.js

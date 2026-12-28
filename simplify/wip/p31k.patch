@@ -2758,7 +2758,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index c178dd9..311bd85 100644
+index c178dd9..51b9e7e 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,21 @@ class Mutant:
@@ -3348,7 +3348,7 @@ index c178dd9..311bd85 100644
          (STORY + "[new keys]",),
          "new keys whose reply is lost: the device says for ever that the server lost data and synchronises no more",
      ),
-@@ -13709,6 +13504,671 @@ MUTANTS += (
+@@ -13709,6 +13504,685 @@ MUTANTS += (
          (STORY + "[edit again before the answer to the first one is there]",),
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
@@ -3518,6 +3518,20 @@ index c178dd9..311bd85 100644
 +        "'Nothing was changed' although the server has the new password: the user throws it away",
 +    ),
 +    Mutant(
++        "KC98", "revert", KCO,
++        '        holds = _server_holds(client, blob["wrapped_kek"]) if lost else False\n',
++        '        holds = _server_holds(client, blob["wrapped_kek"]) if refused is None else False\n',
++        (KCR + "test_a_setup_taken_is_never_said_to_have_changed_nothing",),
++        "lockout: the new shares are on the server, the user hears that nothing was changed and keeps the void ones",
++    ),
++    Mutant(
++        "KC99", "open", KCO,
++        "        if refused is None or holds is None:\n",
++        "        if refused is None:\n",
++        (KCR + "test_a_setup_taken_is_never_said_to_have_changed_nothing",),
++        "a refused second try says that nothing was changed, though nobody could say what became of the first",
++    ),
++    Mutant(
 +        "KC18", "open", KC,
 +        '        if dek_id in foreign and teamlog.may_hold_key(team, me, dek_id):\n            seal(',
 +        '        if False:\n            seal(',
@@ -3603,8 +3617,8 @@ index c178dd9..311bd85 100644
 +    ),
 +    Mutant(
 +        "KC30", "open", KCO,
-+        '            if _server_holds(client, blob["wrapped_kek"]):\n                return\n',
-+        '            return\n',
++        "        if holds:\n            return\n",
++        "        if lost:\n            return\n",
 +        (KCR + "test_a_setup_the_server_did_not_take_keeps_the_shares_printed_before",),
 +        "shares the server never got are printed as working",
 +    ),
@@ -8102,7 +8116,7 @@ index 711d769..72670e4 100644
      from .team_log_state import rekey_waiting_for_log_key
  
 diff --git a/src/sezam/vault/org_recovery_server.py b/src/sezam/vault/org_recovery_server.py
-index ebc3230..3aeede5 100644
+index ebc3230..94e39b3 100644
 --- a/src/sezam/vault/org_recovery_server.py
 +++ b/src/sezam/vault/org_recovery_server.py
 @@ -1,35 +1,46 @@
@@ -8313,7 +8327,7 @@ index ebc3230..3aeede5 100644
  
  
  def _client(vault: "Vault") -> SyncClient:
-@@ -219,67 +121,263 @@ def _client(vault: "Vault") -> SyncClient:
+@@ -219,67 +121,275 @@ def _client(vault: "Vault") -> SyncClient:
      return client
  
  
@@ -8365,24 +8379,33 @@ index ebc3230..3aeede5 100644
 +
 +def _register(client: SyncClient, blob: dict) -> None:
 +    """The blob and its log records in one request. NotChanged: the server
-+    refused it; NotConfirmed: no answer says whether it took it."""
++    refused it; NotConfirmed: no answer says whether it took it. After a lost
++    answer a refusal says nothing by itself (key_change._deliver): the log
++    moved on because the server has these records already."""
++    lost = False
 +    for attempt in range(key_change.TRIES):
 +        body = {
 +            "objects": [], "atomic_batch": True, "org_recovery": blob,
 +            "key_epoch": int(client._db.get_meta("key_epoch") or "0"),
 +            "team_log": _records(client, blob),
 +        }
++        refused = None
 +        try:
 +            key_change.answered(client, "POST", "/api/sync", body, auth=True)
 +            return
 +        except ConnectionError:
-+            if _server_holds(client, blob["wrapped_kek"]):
-+                return
++            lost = True
 +        except ServerError as exc:
-+            if exc.code != TEAM_LOG_HEAD_MOVED or attempt == key_change.TRIES - 1:
-+                raise NotChanged(key_change.reason(exc)) from exc
-+            with key_change.online():
-+                client.pull()
++            refused = exc
++        holds = _server_holds(client, blob["wrapped_kek"]) if lost else False
++        if holds:
++            return
++        if refused is None or holds is None:
++            continue
++        if refused.code != TEAM_LOG_HEAD_MOVED or attempt == key_change.TRIES - 1:
++            raise NotChanged(key_change.reason(refused)) from refused
++        with key_change.online():
++            client.pull()
 +    raise NotConfirmed(
 +        "Not confirmed, checking: the server's answer did not arrive. These shares are not shown, "
 +        "because it is not known whether they work. Set the shares up again when the server answers; "
@@ -8403,11 +8426,14 @@ index ebc3230..3aeede5 100644
 +    return {key: blob[key] for key in ("wrapped_kek", "threshold", "total_shares", "key_epoch")}
 +
 +
-+def _server_holds(client: SyncClient, wrapped_kek: str) -> bool:
++def _server_holds(client: SyncClient, wrapped_kek: str) -> Optional[bool]:
++    """Whether the server has this blob; None: it did not say."""
 +    try:
 +        blob = key_change.answered(client, "GET", "/api/org-recovery/blob") or {}
-+    except (ConnectionError, ServerError):
-+        return False
++    except ConnectionError:
++        return None
++    except ServerError as exc:
++        return False if exc.status == 404 else None  # 404: no shares there
 +    return str(blob.get("wrapped_kek") or "").lower() == wrapped_kek.lower()
 +
 +
@@ -8625,7 +8651,7 @@ index ebc3230..3aeede5 100644
      if issue == "other_admin":
          recovery_pk = vault.db.get_meta("org_recovery_pk")
          if vault.db.get_meta(OTHER_ADMIN_NOTED_META) == recovery_pk:
-@@ -289,141 +387,24 @@ def register_while_password_known(vault: "Vault", password: str) -> Optional[str
+@@ -289,141 +399,24 @@ def register_while_password_known(vault: "Vault", password: str) -> Optional[str
      return None
  
  
@@ -8634,12 +8660,12 @@ index ebc3230..3aeede5 100644
 -    "new recovery key. These new shares are the valid ones: the old setup was not "
 -    "restored. The next unlock or 'sezam push' registers the new key again"
 -)
+-
 +def held_wrap(vault: "Vault") -> Optional[dict]:
 +    """The blob for the server made with this vault's shares, while it still
 +    opens the current key; None once a new password voided it."""
 +    wrap = vault.db.get_meta_json(SERVER_WRAP_META)
 +    return wrap if wrap and wrap.get("recovery_signing_pk") else None
- 
  
 -def _server_holds(vault: "Vault", wrapped_kek: str) -> bool:
 -    """Whether the server's org recovery blob is ``wrapped_kek``; False when
@@ -8651,7 +8677,7 @@ index ebc3230..3aeede5 100644
 -    if not isinstance(blob, dict):
 -        return False
 -    return str(blob.get("wrapped_kek") or "").lower() == wrapped_kek.lower()
--
+ 
 -
 -def _outcome_unknown(exc: BaseException) -> bool:
 -    """Whether a failed registration may have been stored by the server: only
@@ -18873,10 +18899,10 @@ index 6bb0dc4..475e5b1 100644
 +    assert "the printed recovery shares no longer work on the server" in result.output
 diff --git a/tests/test_org_recovery_in_one_request.py b/tests/test_org_recovery_in_one_request.py
 new file mode 100644
-index 0000000..2379f4e
+index 0000000..04e58ca
 --- /dev/null
 +++ b/tests/test_org_recovery_in_one_request.py
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,437 @@
 +"""Printed recovery shares: set up and used on the server, or nothing changed.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The shares are what a
@@ -18889,6 +18915,7 @@ index 0000000..2379f4e
 +
 +import copy
 +import sys
++from urllib.error import URLError
 +
 +import pytest
 +from click.testing import CliRunner
@@ -18897,6 +18924,7 @@ index 0000000..2379f4e
 +from sezam.vault import org_recovery_server
 +from sezam.vault.crud import Vault
 +from sezam.vault.key_change import NotChanged, NotConfirmed, Offline, ServerWentBack
++from sezam.vault.sync_client import SyncClient
 +from sezam.vault.sync_common import ServerError
 +from tests.key_changes import change_keys
 +from tests.test_ai_r1_snapshots import _cli_env
@@ -19016,6 +19044,40 @@ index 0000000..2379f4e
 +    with pytest.raises(ValueError, match="incorrect"):
 +        Vault(tmp_path / "laptop").org_recovery(first, NEW)
 +    _reset(tmp_path / "laptop", again, NEW)
++
++
++@pytest.mark.parametrize(("lost", "works"), [({1, 2, 4}, "new"), ({1, 2, 4, 5, 6}, "not said")])
++def test_a_setup_taken_is_never_said_to_have_changed_nothing(founded, tmp_path, monkeypatch, lost, works):  # noqa: F811
++    """The answer lost, and the one to the question whether the server has these
++    shares. It refuses the second try, because its log has their record already,
++    and the pull is lost too (``lost`` counts from the first try). Who hears that
++    nothing was changed keeps the old shares, and they open nothing any more."""
++    url, _db, laptop, _desktop = founded
++    first = _setup(laptop)
++    real, asked = SyncClient._request, []
++
++    def bad_line(client, method, path, body=None, *args, **kw):
++        if asked or (body or {}).get("org_recovery"):
++            asked.append(path)
++        if len(asked) == 1 or len(asked) not in lost:
++            answer = real(client, method, path, body, *args, **kw)
++        if len(asked) in lost:
++            raise URLError("connection reset")
++        return answer
++
++    with monkeypatch.context() as network:
++        network.setattr(SyncClient, "_request", bad_line)
++        try:
++            shares = _setup(laptop, replace=True)
++        except NotConfirmed:  # "do not rely on the ones printed before"
++            shares = None
++    _syncs(laptop, url)
++    if works == "new" or shares:
++        laptop.lock()
++        with pytest.raises(ValueError, match="incorrect"):
++            Vault(tmp_path / "laptop").org_recovery(first, NEW)
++        _reset(tmp_path / "laptop", shares, NEW)
++        _new_device(url, tmp_path, NEW, PASSWORD)
 +
 +
 +# ── The reset with the shares ──

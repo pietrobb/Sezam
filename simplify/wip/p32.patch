@@ -466,7 +466,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..cdba410 100644
+index 50008bb..0137bb5 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -703,7 +703,7 @@ index 50008bb..cdba410 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,944 @@ MUTANTS += (
+@@ -14094,10 +14094,942 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1494,10 +1494,8 @@ index 50008bb..cdba410 100644
 +        'moved_subtree_keys(db, row["id"], key_id, False, logged),\n'
 +        "                         left=for_the_sender(db, dek_mgr))\n",
 +        'moved_subtree_keys(db, row["id"], key_id, False, logged))\n',
-+        ("tests/test_r13_r2_launder.py",
-+         "tests/test_r13_r2_launder_review1.py",
-+         "tests/test_r13_r2_launder_review2.py"),
-+        "what goes home takes the text typed in it to other readers",
++        (SGT + "test_what_a_pulled_move_leaves_at_home_takes_along_what_was_typed_as_it_lies",),
++        "what a pull brings home takes along the text typed in it, sealed and numbered by the pull",
 +    ),
 +    Mutant(
 +        "SG24", "open", "src/sezam/vault/sync_send.py",
@@ -6083,10 +6081,10 @@ index 0000000..c5e4151
 +               for warning, line in push_report(laptop, result) if warning)
 diff --git a/tests/test_only_the_sender_gives_the_key.py b/tests/test_only_the_sender_gives_the_key.py
 new file mode 100644
-index 0000000..4a71b08
+index 0000000..39ec05b
 --- /dev/null
 +++ b/tests/test_only_the_sender_gives_the_key.py
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,387 @@
 +"""The sender alone gives an unsent edit its number, its key and its place
 +(package 3.2, part B2; vault/sync_send.py, vault/sync_collect.py).
 +
@@ -6320,6 +6318,36 @@ index 0000000..4a71b08
 +        assert [now[k] for k in ("version", "encrypted_meta")] == [before[k] for k in ("version", "encrypted_meta")]
 +    assert {c["id"] for c in t.client.get_pull_conflicts()} == {deep, inside}  # both are under the key of Mine there
 +    assert (t.admin.read_node(deep)["name"], _value(t.admin, inside)) == ("Deep, typed", "typed")
++
++
++def test_what_a_pulled_move_leaves_at_home_takes_along_what_was_typed_as_it_lies(team, requests):
++    """My other desktop removes Carol and takes Box out of Ops into Dave's folder; it does not know Inner in it.
++    Inner goes back into Ops, under its new key, and what was typed in it gets that key when it is sent."""
++    t = team
++    dave_id, dave = _logged_member(t.url, t.tmp_path, t.admin, "dave", keep=True)
++    dave.lock()
++    daves = t.admin.create_node("Dave's", parent_id=t.admin.db.get_meta("root_node_id"))
++    box = t.admin.create_node("Box", parent_id=t.ops)
++    assert t.client.push()["conflicts"] == []
++    _share_with_logged_member(t.url, t.admin, dave_id, daves, "read")
++    t.second_client.pull()
++    inner = t.admin.create_node("Inner", parent_id=box)
++    item = t.admin.create_entry(inner, "item", _typed("v1"))
++    assert t.client.push()["conflicts"] == []
++    t.admin.update_entry(item, fields=_typed("typed"))
++    before, old = _row(t.admin, item), t.key(t.admin, t.ops)[1]
++    t.second_client.pull = lambda: {"pulled": 0}
++    revocation.revoke_member(t.second, t.second_client, t.carol_id)
++    t.second.move_node(box, daves)
++    assert t.second_client._push()["conflicts"] == []
++    t.client.pull()
++    assert _row(t.admin, inner, "nodes")["parent_id"] == t.ops
++    assert [_row(t.admin, item)[k] for k in ("version", "encrypted_data")] == [before[k] for k in ("version", "encrypted_data")]
++    requests.clear()
++    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
++    [sent] = [o for o in requests if o["id"] == item]
++    assert b"typed" in _opened(sent, t.key(t.admin, t.ops)[1])
++    assert not _opened(sent, old) and not _opened(sent, t.key(t.admin, daves)[1])
 +
 +
 +@pytest.mark.parametrize("here", ["key_missing", "folder_still_on_the_old_key", "text_does_not_open"])
