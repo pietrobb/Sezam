@@ -32,6 +32,7 @@ from server.app import personal_tree, team_log
 from server.app.models import schemas
 from server.app.routers import ai_policy as server_ai
 from server.app.routers import recovery as server_recovery
+from server.app.routers import sync as server_sync
 from sezam import teamlog, usernames
 from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
@@ -71,6 +72,7 @@ KEY_STORE = _vectors("key_store.json")
 LOST = _vectors("lost_by_server.json")
 GATE = _vectors("rollback_gate.json")
 CURSOR = _vectors("next_cursor.json")
+NUMBERS = _vectors("numbers.json")
 # Every head a server serves in tests/vectors/team_log_mismatch.json, as the
 # pull (team_log_head) and the team log endpoint (head) reply with it.
 HEAD_REPLIES = list({
@@ -439,6 +441,12 @@ CORE_UNIFICATION = [
                  " { responseSeq: c.max_commit_seq, gcFloor: c.gc_floor_seq, headSeq: c.head_commit_seq })",
                  ("syncPositionAfter",)),
         phone=True),
+    # SPEC G6. The server asks which numbers it takes; the programs give their
+    # numbers, and settle the login record, in the next parts of step 4.1.
+    Row("number_allowed", [_without(c) for c in NUMBERS["number_allowed"]],
+        server=lambda a: server_sync._number_allowed(a["n"], a["last"])),
+    Row("next_number", [_without(c) for c in NUMBERS["next_number"]]),
+    Row("login_step", [_without(c, "line") for c in NUMBERS["login_step"]]),
     # R11-P2-6: a server reply's team log head, read from the reply's text.
     Row("team_log_head_in_reply", HEAD_REPLIES,
         web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),

@@ -257,6 +257,7 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
                 .or_else(|| crate::kdf::run(op, input))
                 .or_else(|| crate::rekey_archive::run(op, input))
                 .or_else(|| crate::revive::run(op, input))
+                .or_else(|| crate::number::run(op, input))
                 .or_else(|| crate::signers::run(op, input))
                 .or_else(|| crate::server::run(op, input))
                 .or_else(|| crate::folder_key::run(op, input))

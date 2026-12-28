@@ -27,7 +27,7 @@ from .database import Database
 from .dependencies import get_db, set_globals, whole_database
 from .errors import ApiError
 from .models.schemas import MAX_REQUEST_BODY_BYTES
-from . import backup, team_log as team_log_state
+from . import backup, clock, team_log as team_log_state
 from .routers import ai_policy, audit, auth, recovery, share, sync, sync_held, team_log, users
 from .whole import NotWhole
 
@@ -482,6 +482,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=63072000; includeSubDomains"
         )
+        response.headers["Sezam-Time"] = str(clock.now_s())
         path = request.url.path
         is_share_response = (
             path in {"/api/share", "/api/shares", "/s"}

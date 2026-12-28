@@ -500,7 +500,7 @@ class PushRequest(BaseModel):
     # Team log records that land with this push in one transaction, onto the head.
     team_log: Optional[list[TeamLogRecord]] = Field(default=None, max_length=1000)
     atomic_batch: bool = False
-    key_epoch: int = Field(default=0, ge=0)
+    key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     # Password/KEK rotation: the new key material travels with the DEK rewrap
     # batch and the epoch advance, so the server applies all three in one
     # transaction (never a new password with DEKs still under the old KEK).

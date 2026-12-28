@@ -77,6 +77,10 @@ REPLAY = "core/src/teamlog/replay.rs"
 SERVER_CORE = "core/src/server.rs"
 SERVER_VECTORS = ("server_rules_vectors",)
 RULES = "core/src/teamlog/rules.rs"
+NUMBER = "core/src/number.rs"
+NUMBER_VECTORS = ("number_vectors",)
+NUV = "tests/test_number_vectors.py::"
+NUS = "tests/test_numbers_server.py::"
 CORE_VECTORS = ("team_log_vectors",)
 # The restore reverts are checked by the INV-2 property test alone: at the
 # per-push setting it has to find each of them (the review: 1 of 4); R6 only
@@ -14182,6 +14186,80 @@ MUTANTS += (
         "        content = sp.read_text(encoding=\"utf-8\").encode()\n",
         ("tests/test_ai_p4_mcp_serve_lock.py",),
         "a session marker overwritten by a lock stops the next command with an error",
+    ),
+    # ── Step 4.1: numbers are times (tests/model/RULES.md G6) ──
+    Mutant(
+        "NU1", "open", NUMBER,
+        "    Ok(if n > HIGHEST { after(base)? } else { n })",
+        "    Ok(n)",
+        NUMBER_VECTORS, "a device gives a number the server does not take, and its change waits for ever",
+        py=(NUV + "test_each_case",), web=(NUV + "test_the_page_gives_each_case",),
+    ),
+    Mutant(
+        "NU2", "open", NUMBER,
+        "    n <= HIGHEST || last.checked_add(1) == Some(n)",
+        "    n > 0 || last.checked_add(1) == Some(n)",
+        NUMBER_VECTORS, "a row is pushed to the last number there is and nobody can change it any more",
+        py=(NUV + "test_each_case", NUS + "test_a_row_is_never_numbered_to_where_nothing_follows"),
+        web=(NUV + "test_the_page_gives_each_case",),
+    ),
+    Mutant(
+        "NU3", "branch", NUMBER,
+        "    n <= HIGHEST || last.checked_add(1) == Some(n)",
+        "    n <= HIGHEST",
+        NUMBER_VECTORS, "a row somebody pushed to the highest number can never be changed again",
+        py=(NUV + "test_each_case", NUS + "test_a_row_somebody_pushed_to_the_highest_number"),
+        web=(NUV + "test_the_page_gives_each_case",),
+    ),
+    Mutant(
+        "NU4", "open", NUMBER,
+        ".min(HIGHEST_TIME);",
+        ".min(HIGHEST);",
+        NUMBER_VECTORS, "an hour with a clock far ahead uses up the numbers: the next change is not newer any more",
+        py=(NUV + "test_each_case", NUS + "test_a_clock_that_was_wrong_and_a_restore_block_nobody"),
+        web=(NUV + "test_the_page_gives_each_case",),
+    ),
+    Mutant(
+        "NU5", "open", NUMBER,
+        '        (Some(m), Some(s)) if s.number < m.number => "give",\n',
+        "",
+        NUMBER_VECTORS, "a server that was put back takes the newer password away from the device that has it",
+        py=(NUV + "test_each_case",), web=(NUV + "test_the_page_gives_each_case",),
+    ),
+    Mutant(
+        "NU6", "open", NUMBER,
+        '        _ if replaced => "give_keys",\n',
+        "",
+        NUMBER_VECTORS, "a device takes personal keys the team log names as replaced, and with them loses its place in the team",
+        py=(NUV + "test_each_case",), web=(NUV + "test_the_page_gives_each_case",),
+    ),
+    Mutant(
+        "NU7", "open", "server/app/routers/sync.py",
+        "                if not _number_allowed(req.key_epoch, server_key_epoch):",
+        "                if False:",
+        (NUS + "test_a_login_record_is_never_numbered_to_where_nothing_follows",),
+        "one request numbers a login record so high that the password can never be changed again",
+    ),
+    Mutant(
+        "NU8", "open", "server/app/routers/sync.py",
+        "                    if not _number_allowed(obj.version, existing[0]):",
+        "                    if False:",
+        (NUS + "test_a_row_is_never_numbered_to_where_nothing_follows",),
+        "one change numbers a row so high that nobody can change it any more",
+    ),
+    Mutant(
+        "NU9", "branch", "server/app/routers/sync.py",
+        "                    if not _number_allowed(obj.version, collected[0] if collected else 0):",
+        "                    if collected is None and not _number_allowed(obj.version, 0):",
+        (NUS + "test_a_collected_item_comes_back_above_the_number_it_had",),
+        "the limit is not asked about an item an older server cleared away",
+    ),
+    Mutant(
+        "NU10", "branch", "server/app/routers/sync.py",
+        "                    if not _number_allowed(obj.version, collected[0] if collected else 0):",
+        "                    if collected is not None and not _number_allowed(obj.version, collected[0]):",
+        (NUS + "test_a_row_is_never_numbered_to_where_nothing_follows",),
+        "a new row starts at a number after which there is none",
     ),
 )
 

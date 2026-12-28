@@ -524,6 +524,16 @@ def writer_ok(log, r, i):
     return right(log, r[3], AREA[i]) >= 2
 
 
+def sealed_again(s, texts):
+    """G6: a row that is only sealed again gets one more than the number it had, never
+    the time. The number belongs to the text here, so its copies elsewhere get it too;
+    an unsent edit made from it stays just above it."""
+    had = {e[0]: int(e[1]) for e in s.typed if e[0] in texts}
+    return s._replace(typed=tuple(
+        (e[0], e[1] + 1) + e[2:] if e[0] in had or e[2] & 16 and int(e[1]) in {had.get(c) for c in e[4]} else e
+        for e in s.typed))
+
+
 def new_key_block(s, d, log, new_keys):
     """Everything the server has in these areas, sealed again with the new key and
     signed by the admin. What does not open, or was signed by somebody who may not
@@ -540,7 +550,8 @@ def new_key_block(s, d, log, new_keys):
             if mistake("envelopes not checked"):
                 may |= readers(s.db.log, a)
             holders += ((k, may),)
-    return db._replace(rows=rows, log=log), holders
+    s = sealed_again(s, {r[0] for r, old in zip(rows, db.rows) if r != old})
+    return s, db._replace(rows=rows, log=log), holders
 
 
 def open_key(s, key, p):
@@ -1105,7 +1116,7 @@ def team_change(s, d, kind, p, arg, areas=(), blocked=None, asks=None):
     s = s._replace(fresh=uid + 1 + len(W.areas))
     holders = s.holders
     if areas:
-        db, holders = new_key_block(s, d, log, new_keys_)
+        s, db, holders = new_key_block(s, d, log, new_keys_)
     acc = db.acc
     if blocked is not None:
         acc = put(acc, p, acc[p]._replace(status=2 if blocked else 1))
@@ -1471,7 +1482,7 @@ def finish_start(s, d, ticked, usual, by_force=False):
         return None
     choices_ = start_choices(s, d, log)
     s = s._replace(fresh=fresh)
-    rows, decided, closed = [], set(), {r[0] for r in db.rows if r and r[2]}
+    rows, decided, again, closed = [], set(), set(), {r[0] for r in db.rows if r and r[2]}
     s = s._replace(typed=tuple(e[:2] + (e[2] | 64,) + e[3:] if e[0] in closed else e for e in s.typed))
     for i, (pick, other) in enumerate(choices_):
         r = db.rows[i]
@@ -1482,12 +1493,15 @@ def finish_start(s, d, ticked, usual, by_force=False):
             decided |= {pick, other}
             s, pick = same_text_again(s, d, i, other, pick, in_start=True)
             s = readable_from_now(give_number(s, pick, (pick, other)), pick, i)
+        else:
+            again.add(pick)
         if pick and refused(s, number(s, pick), number(s, r[0]) if r else 0):
             return None
         if r and not r[2] and r[0] != pick:
             decided.add(r[0])                               # shown to the admin, and he signed without it
         creator = r[4] if r else CREATOR[i] if rule("keep_creator") == "yes" or CREATOR[i] < 0 else p
         rows.append((pick, log.keys[AREA[i]], 0, p, creator) if pick else 0)
+    s = sealed_again(s, again)
     named = set()
     for k in elsewhere(s, d) + [D.log]:
         t = team(k)

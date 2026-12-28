@@ -45,6 +45,7 @@ from ..errors import (
     KEY_CHANGE_MISSES_DEKS,
     KEY_CHANGE_NEEDS_PROOF,
     KEY_VOUCHERS_INCOMPLETE,
+    NUMBER_TOO_HIGH,
     PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
@@ -105,6 +106,16 @@ OUTDATED_CLIENT_BASE = (
     "This app version sends changes in a form the server no longer accepts. "
     "Update the Sezam app."
 )
+
+
+NUMBER_REFUSED = "The server takes no number this high; nothing was stored. Synchronise and try again."
+
+
+def _number_allowed(number: int, last: int) -> bool:
+    """SPEC G6: whether a row or a login record may get this number; ``last``:
+    the one it has (0: none). The core's rule (core/src/number.rs): none so high
+    that nothing could follow it, and nothing about the time."""
+    return team_log.core_rule("number_allowed", n=number, last=last) is True
 
 
 def _refuse_base_by_version_only(objects) -> None:
@@ -715,6 +726,8 @@ async def _sync_push(
             # per object kept the global lock 67 s for a 100k-object push.
             next_seq = seq_before_push + 1
             if req.key_epoch > server_key_epoch:
+                if not _number_allowed(req.key_epoch, server_key_epoch):
+                    raise ApiError(409, NUMBER_TOO_HIGH, NUMBER_REFUSED)
                 if not req.atomic_batch:
                     raise HTTPException(
                         status_code=409,
@@ -1167,6 +1180,7 @@ async def _sync_push(
                     dek_scope = existing[9] if existing else None
 
                 if existing is None:
+                    collected = None
                     if stored_type in ("node", "entry"):
                         # Tombstone GC kept the collected copy's (version, hash):
                         # a write to that id builds on it, at a higher version.
@@ -1187,9 +1201,12 @@ async def _sync_push(
                                     server_payload_hash=collected[1],
                                 ))
                                 continue
-                            await cur.execute(
-                                "DELETE FROM collected_objects WHERE id = %s", (obj.id,)
-                            )
+                    if not _number_allowed(obj.version, collected[0] if collected else 0):
+                        conflicts.append(PushObjectResult(
+                            id=obj.id, error=NUMBER_REFUSED, code=NUMBER_TOO_HIGH))
+                        continue
+                    if collected is not None:
+                        await cur.execute("DELETE FROM collected_objects WHERE id = %s", (obj.id,))
                     # New object — assign commit_seq
                     commit_seq = next_seq
                     next_seq += 1
@@ -1239,6 +1256,11 @@ async def _sync_push(
                         conflicts.append(PushObjectResult(
                             id=obj.id, error="not owner (read-only)"
                         ))
+                        continue
+
+                    if not _number_allowed(obj.version, existing[0]):
+                        conflicts.append(PushObjectResult(
+                            id=obj.id, error=NUMBER_REFUSED, code=NUMBER_TOO_HIGH))
                         continue
 
                     # Only owner/admin may change the write_policy, and only when
