@@ -33,7 +33,7 @@ index 7b3e7cc..9e8debe 100644
  Po obnove zariadenia:
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..e5f6da3 100644
+index b356dac..4190051 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -81,8 +81,38 @@ používateľ nespraví tento postup:
@@ -73,15 +73,26 @@ index b356dac..e5f6da3 100644
 +  obnova novšej zálohy. Pomôže `--old-password MENO`, alebo heslo zmeniť znova.
 +
 +Testy: `tests/test_s2_login_records.py`, `tests/test_s2_login_records_mariadb.py`,
-+mutanty LR1 až LR37.
++mutanty LR1 až LR39.
  
  Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
  neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..9c6734d 100644
+index 7af09d3..a9d5f3c 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -7164,6 +7164,228 @@ MUTANTS += (
+@@ -7122,8 +7122,8 @@ MUTANTS += (
+     ),
+     Mutant(
+         "BR11", "revert", S2R,
+-        'db.prepare(conn, cur, backed_up=True)',
+-        'db.prepare(conn, cur)',
++        'db.prepare(conn, cur, backed_up=True, keep=named)',
++        'db.prepare(conn, cur, keep=named)',
+         (f"{S2}::test_a_backup_of_an_older_sezam_is_upgraded",),
+         'the backup of before an upgrade cannot be restored',
+     ),
+@@ -7164,6 +7164,284 @@ MUTANTS += (
      ),
  )
  
@@ -209,10 +220,10 @@ index 7af09d3..9c6734d 100644
 +    ),
 +    Mutant(
 +        "LR18", "open", S2C,
-+        '(not settled and account["login"] in hashes)',
-+        'False',
-+        (f"{LR}::test_a_restore_right_after_an_image_does_not_take_the_image_for_the_last_word",),
-+        'a wrong disk image and a restore, and the leaked password is back',
++        'older = account["login"] in hashes or ',
++        'older = ',
++        (f"{LR}::test_the_way_out_holds_when_the_database_of_before_was_there_for_a_moment",),
++        'a wrong backup and a restore, and the password nobody knows is back',
 +    ),
 +    Mutant(
 +        "LR19", "branch", S2C,
@@ -265,7 +276,7 @@ index 7af09d3..9c6734d 100644
 +    ),
 +    Mutant(
 +        "LR26", "open", DATABASE,
-+        '        return await self._newer_logins(conn)\n',
++        '        return await self._newer_logins(conn, keep)\n',
 +        '        return []\n',
 +        (f"{LR}::test_the_new_password_stays_and_the_leaked_one_is_dead",),
 +        'a restore brings the leaked password back',
@@ -293,7 +304,7 @@ index 7af09d3..9c6734d 100644
 +    ),
 +    Mutant(
 +        "LR30", "branch", S2R,
-+        'await team_changes.write_new(conn, directory, settled=False)',
++        'await team_changes.write_new(conn, directory, settled=())',
 +        'pass',
 +        (f"{LR}::test_a_full_disk_does_not_stop_a_password_change",),
 +        'a password the full disk did not take is lost with the restore',
@@ -304,6 +315,62 @@ index 7af09d3..9c6734d 100644
 +        '            pass\n',
 +        (f"{LR}::test_an_error_in_the_middle_leaves_no_half_of_a_login",),
 +        'the keypair of one password and the keys of another: nobody opens the vault',
++    ),
++    Mutant(
++        "LR32", "open", S2C,
++        ' or account["epoch"] < last.get("epoch", 0)\n',
++        '\n',
++        (f"{LR}::test_an_image_from_before_the_file_began_is_not_the_newer_one",),
++        'an old disk image and a restore, and the leaked password is back',
++    ),
++    Mutant(
++        "LR33", "open", DATABASE,
++        'if line[1].get("account") not in keep]',
++        'if not keep]',
++        (f"{LR}::test_the_way_out_for_one_brings_nobody_elses_leaked_password_back",),
++        "one person's way out gives everybody the leaked password back",
++    ),
++    Mutant(
++        "LR34", "branch", DATABASE,
++        'if line[1].get("account") not in keep]',
++        ']',
++        (f"{LR}::test_the_way_out_for_one_brings_nobody_elses_leaked_password_back",),
++        'the way out leads nowhere: the password nobody knows stays',
++    ),
++    Mutant(
++        "LR35", "branch", S2R,
++        'await team_changes.write_new(conn, directory, settled=named)',
++        'pass',
++        (f"{LR}::test_the_way_out_for_one_brings_nobody_elses_leaked_password_back",),
++        'at the next start the password nobody knows is back',
++    ),
++    Mutant(
++        "LR36", "open", S2R,
++        'await team_changes.write_new(conn, directory, settled=named)',
++        'await team_changes.write_new(conn, directory)',
++        (f"{LR}::test_the_way_out_for_one_loses_nobody_elses_when_the_others_cannot_be_put_back_yet",),
++        "one person's way out and a short error, and somebody else's leaked password is the last one for good",
++    ),
++    Mutant(
++        "LR37", "branch", S2R,
++        'await team_changes.write_new(conn, directory, settled=named)',
++        'await asyncio.gather(team_changes.write_new(conn, directory, settled=named), return_exceptions=True)',
++        (f"{LR}::test_a_full_disk_and_the_way_out_was_not_taken",),
++        'at the next start the password nobody knows is back, and nobody was told',
++    ),
++    Mutant(
++        "LR38", "branch", S2R,
++        'if unknown := [name for name in names if name not in there]:',
++        'names = [name for name in names if name in there]\n    if unknown := []:',
++        (f"{LR}::test_the_operators_command_takes_several_names_and_only_those_it_knows",),
++        'a name with a slip of the pen, and nobody is told that his password was not taken back',
++    ),
++    Mutant(
++        "LR39", "branch", S2R,
++        ' WHERE encrypted_keypair IS NOT NULL"',
++        '"',
++        (f"{LR}::test_the_operators_command_takes_several_names_and_only_those_it_knows",),
++        'an account is left without any password',
 +    ),
 +)
 +
@@ -955,7 +1022,7 @@ index 232976f..e551081 100644
  
  def append(directory: Path, lines: list[str]) -> None:
 diff --git a/tests/schema_double.py b/tests/schema_double.py
-index 1447fcd..34b7906 100644
+index 1447fcd..8ec17cf 100644
 --- a/tests/schema_double.py
 +++ b/tests/schema_double.py
 @@ -18,6 +18,7 @@ import json
@@ -982,9 +1049,9 @@ index 1447fcd..34b7906 100644
              table = sql.split("`")[1]
              names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]
              self._results = [tuple(row.get(name) for name in names) for row in self._storage[table]]
-+        elif sql.startswith("SELECT id, username FROM restoring__users WHERE encrypted_keypair IS NOT NULL"):
++        elif sql.startswith("SELECT id, username FROM restoring__users"):
 +            self._results = [(u["id"], u["username"]) for u in self._storage["restoring__users"]
-+                             if u["encrypted_keypair"] is not None]
++                             if u["encrypted_keypair"] is not None or "encrypted_keypair IS NOT NULL" not in sql]
          elif sql.startswith("INSERT INTO `"):
              table = sql.split("`")[1]
              names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]
@@ -1061,10 +1128,10 @@ index 7e9e058..b22b57b 100644
  
 diff --git a/tests/test_s2_login_records.py b/tests/test_s2_login_records.py
 new file mode 100644
-index 0000000..ecdb275
+index 0000000..d8c7683
 --- /dev/null
 +++ b/tests/test_s2_login_records.py
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,725 @@
 +"""A password changed since the backup stays changed after the restore
 +(server/app/team_changes.py ``put_back``).
 +
@@ -1727,6 +1794,17 @@ index 0000000..ecdb275
 +
 +
 +@pytest.mark.asyncio
++async def test_the_way_out_holds_when_the_database_of_before_was_there_for_a_moment(two):
++    """The operator went back to it, saw that it was the wrong one, and restored the same backup again."""
++    await _by_command(two, "admin")
++    before, = _files(two.maria, "*-before-restore.sql.gz")
++    await _restore(two.maria, before)
++    assert _user(two.maria)["encrypted_keypair"] == _keypair(NEW)
++    await _by_command(two)
++    await _one_has_the_old_and_the_other_the_new(two)
++
++
++@pytest.mark.asyncio
 +async def test_the_operators_command_takes_several_names_and_only_those_it_knows(two, command, capsys):  # noqa: F811
 +    then = _data(two.maria)
 +    for wrong in ("bobb", "carol"):
@@ -1781,10 +1859,10 @@ index 0000000..ecdb275
 +    assert "bob" in said and "removed, by admin" in said
 diff --git a/tests/test_s2_login_records_mariadb.py b/tests/test_s2_login_records_mariadb.py
 new file mode 100644
-index 0000000..1c10975
+index 0000000..cc6407e
 --- /dev/null
 +++ b/tests/test_s2_login_records_mariadb.py
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,422 @@
 +"""A password changed since the backup, with a real desktop, a real server and
 +the real command on a real MariaDB; and what only a real database shows: a kill
 +after any statement, a password change in the middle of the file's look.
@@ -2088,15 +2166,15 @@ index 0000000..1c10975
 +    assert await backup._note(config, wait_s=20)  # MariaDB lets go of a closed connection's lock a moment later
 +
 +
-+async def _let_go(db) -> None:
-+    """The same for a restore that was killed: until then nobody else is served."""
-+    async with db._pool.acquire() as conn, conn.cursor() as cur:
-+        for _ in range(1000):
-+            await cur.execute("SELECT IS_FREE_LOCK(%s)", (database.RESTORE_LOCK_NAME,))
-+            if (await cur.fetchone())[0]:
-+                return
-+            await asyncio.sleep(0.01)
-+    raise AssertionError("the killed restore still holds its lock")
++async def _restored(db, config, path, **options) -> None:  # noqa: F811
++    """And of a restore's, killed or not: until then nobody is served."""
++    try:
++        await _restore(config, path, **options)
++    finally:
++        async with db._pool.acquire() as conn, conn.cursor() as cur:
++            await cur.execute("SELECT GET_LOCK(%s, 20)", (database.RESTORE_LOCK_NAME,))
++            assert (await cur.fetchone())[0] == 1
++            await cur.execute("SELECT RELEASE_LOCK(%s)", (database.RESTORE_LOCK_NAME,))
 +
 +
 +@pytest.mark.parametrize("named", (False, True))
@@ -2135,7 +2213,7 @@ index 0000000..1c10975
 +
 +    monkeypatch.setattr(backup, "connect", connected)
 +    monkeypatch.setattr(aiomysql.Connection, "query", counted)
-+    await _restore(config, path, **options)  # how many there are
++    await _restored(mariadb, config, path, **options)  # how many there are
 +    total, number = done, 2
 +    assert await _login(mariadb, team.admin) == (old if named else new) and total > (30 if named else 40)
 +    for last in range(1, total + 1):
@@ -2146,9 +2224,8 @@ index 0000000..1c10975
 +            await _written(config)
 +        victim, done = None, 0
 +        with pytest.raises(Exception):
-+            await _restore(config, path, **options)
++            await _restored(mariadb, config, path, **options)
 +        done, last = -(10**6), None
-+        await _let_go(mariadb)
 +        between = await _worker(name)  # as it is, nobody has started yet
 +        now = await _login(between, team.admin)
 +        await between.close()
@@ -2195,7 +2272,7 @@ index 0000000..1c10975
 +    await _written(config)
 +    lines, found = team_changes.entries(config.backup_dir), team_changes._found
 +    (pathlib.Path(config.backup_dir) / team_changes.FILE).unlink()
-+    await _restore(config, path)
++    await _restored(mariadb, config, path)
 +
 +    async def and_then_he_changed_it(cur, lines):
 +        answer = await found(cur, lines)
