@@ -26,6 +26,164 @@ index 8b0faeb..dba9794 100644
  | `withdraw_unsent_grant` | drops an envelope the server refused (never shared) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.revocation:grant_member` |
  
  ## SyncClient (`sezam.vault.sync_client.SyncClient`)
+diff --git a/docs/METRICS_RATCHET.json b/docs/METRICS_RATCHET.json
+index 1d8e55d..cfbd8ec 100644
+--- a/docs/METRICS_RATCHET.json
++++ b/docs/METRICS_RATCHET.json
+@@ -41,7 +41,7 @@
+   },
+   "stored_side_notes": {
+     "what": "names the desktop keeps notes under in vault_meta (*_META constants and every other key it writes)",
+-    "baseline": 106,
++    "baseline": 105,
+     "exceptions": []
+   },
+   "stored_operations": {
+diff --git a/docs/PRIRUCKA_POUZIVATELA.md b/docs/PRIRUCKA_POUZIVATELA.md
+index a85ed9d..beb62ce 100644
+--- a/docs/PRIRUCKA_POUZIVATELA.md
++++ b/docs/PRIRUCKA_POUZIVATELA.md
+@@ -236,6 +236,10 @@ Je to zámerne bezpečnostné opatrenie. Proces premeny vášho hesla na šifrov
+ - **Desktop a mobilná appka:** Áno, vaše dáta sú uložené lokálne na zariadení. Môžete ich používať bez internetu. Synchronizácia so serverom prebehne, keď sa pripojíte.
+ - **Webový prehliadač:** Nie, webové rozhranie vyžaduje pripojenie na server.
+ 
++### Pri priečinku je napísané „(neotvára sa)“. Prišiel som o heslá?
++
++Nie. Vaše heslo je správne a všetko ostatné funguje. Len kľúč tohto jedného priečinka sa na tomto zariadení nedá otvoriť. Nič sa nezmazalo. Keď máte iné zariadenie, na ktorom sa priečinok otvára, zmeňte na ňom heslo; ak je to tímový priečinok, požiadajte správcu, nech vám ho sprístupní znova. Po najbližšej synchronizácii sa otvorí.
++
+ ### Ako funguje zdieľanie hesiel v tíme?
+ 
+ Administrátor vám pridelí prístup k priečinkom. Vy uvidíte len tie priečinky, ku ktorým máte prístup. Všetko je šifrované — ani server nevidí, čo je v priečinku.
+diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
+index b14fb21..c4ba69c 100644
+--- a/docs/SYNC_SINGLE_SOURCE.md
++++ b/docs/SYNC_SINGLE_SOURCE.md
+@@ -71,7 +71,7 @@ Each row: where, what is duplicated, which point removes it.
+ | 3.1 | `nodes.is_dirty`, `entries.is_dirty` (`schema.py:134,147`); ≈140 uses in `crud.py`, `sync_*.py`, `personal_root.py`, `rekey_abandon.py`, `reseed.py`, `trash.py` | "Must be sent" is a flag on the data row; the row's content and "what was queued" are one copy. | 3 |
+ | 3.2 | `audit_sync_state`, `envelope_sync_state`, `withdrawn_envelopes`, `pulled_envelopes` (`schema.py:21-37`) | Sent/unsent of audit records and envelopes, each its own table. | 3 |
+ | 3.3 | `object_sent_version`, `object_sent_base` (`schema.py:51-67`) | "What was sent" kept apart from "what is queued". | 3 (with 1) |
+-| 3.4 | `src/sezam/vault/pending_states.py` (`pending_key_rotation` + `last_pushed_key_epoch`, `pending_rekey_batch` with `held_edits`, `queued_revocations`, `org_recovery_*`, `pending_server_reseed`, `pending_bootstrap_keypair_upload`), `sync_common.py` (`STALE_OWN_WRAPS_META`, `LOST_WITHDRAWALS_META`, `DETACHED_DEKS_META`, `REFUSED_DEKS_META`, `REATTACHED_META`, `REVIVED_FOLDERS_META`), `sync_rekey.py:28` (`ROTATION_SEALED_META`), `team_log_local.py:29` (`PENDING_META`) | Pending operations as JSON in `vault_meta`, each with its own ordering rules. | 3 |
++| 3.4 | `src/sezam/vault/pending_states.py` (`pending_key_rotation` + `last_pushed_key_epoch`, `pending_rekey_batch` with `held_edits`, `queued_revocations`, `org_recovery_*`, `pending_server_reseed`, `pending_bootstrap_keypair_upload`), `sync_common.py` (`LOST_WITHDRAWALS_META`, `DETACHED_DEKS_META`, `REFUSED_DEKS_META`, `REATTACHED_META`, `REVIVED_FOLDERS_META`), `sync_rekey.py:28` (`ROTATION_SEALED_META`), `team_log_local.py:29` (`PENDING_META`) | Pending operations as JSON in `vault_meta`, each with its own ordering rules. | 3 |
+ | 3.5 | `src/sezam/vault/crud.py` re-seal on identity rotation (patched in `ab815d0`) | Re-seals from the current `deks`/`access_envelopes`, not from the state after the queued revocation. | 3 |
+ | 3.6 | `mobile/lib/services/database_service.dart:216` `vault_objects.is_dirty`; `sync_service.dart:248,274,2136,2146`; `vault_service.dart` (14 uses); `key_rotation.dart`; `unsent_changes.dart` | Same flag model; key rotations are dirty rows too. | 3 |
+ | 3.7 | `web/static/js/app.js` `state.dirtyObjects` + `state.syncConflicts` (`saveWebDirtyState` 4909), `state.sentWrites` (`loadWebSentWrites` 5010) | Dirty map in IndexedDB, sent writes in another. | 3 |
+@@ -225,7 +225,7 @@ writes are the server copies it signed. Left in `vault_meta`, because none is
+ an operation waiting for the server: `last_pushed_key_epoch` (the key epoch
+ the server acknowledged), `team_rotation_sealed_seq` (how far this device
+ sealed envelopes for rotated members), and what pulls and refusals showed —
+-`stale_own_dek_wraps`, `detached_dek_folders`, `refused_folder_deks`,
++`detached_dek_folders`, `refused_folder_deks`,
+ `reattached_parents`.
+ **S3 projected state (done):** the desktop decides on
+ `team_log_local.projected_team_state` — the local log with the queued re-key
+diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
+index cb11bc3..68cdbd4 100644
+--- a/docs/TECHNICKA_DOKUMENTACIA.md
++++ b/docs/TECHNICKA_DOKUMENTACIA.md
+@@ -817,6 +817,14 @@ organizácie. Návrh a formát: `docs/DESIGN_TEAM_LOG.md`.
+   Re-key zapečatí nový kľúč presne členom, ktorým denník dáva prístup k priečinku, a na ich úrovni.
+   Aktuálny kľúč priečinka je len najvyššia generácia v denníku. Starší sa len číta, neznámy sa
+   nepoužije.
++- **Verejný kľúč, ktorým sa nedá nič zapečatiť** (`teamlog.takes_a_key`; naše aplikácie taký
++  nevyrobia): takého člena klienti vynechajú, ostatným kľúče pošlú a adminovi ho menujú pri každom
++  pulle a pushi (`teamlog.without_a_usable_key`, na webe pruh). Zdieľať mu priečinok ani odovzdať
++  rolu admina sa nedá. Predtým ukončil adminovi každý pull chybou. Server taký kľúč nevezme pri
++  registrácii, bootstrape, návrate účtu, zmene vlastných kľúčov ani v novom zázname `member.add` a
++  `member.keys`. Prehratie denníka sa naň nepýta: denník, ktorý ho už má, by inak zavrel celý tím.
++  Cesta von: člen si urobí nové kľúče (`sezam rotate-identity`), alebo ho admin odoberie a pozve
++  znova. Telefón nepečatí nikomu nič. Testy: `tests/test_a_public_key_nothing_can_be_sealed_to.py`.
+ - **Migrácia existujúcej organizácie:** `sezam team-log init` (admin): genesis tohto admina,
+   `member.add` pre každý schválený účet s potvrdeným odtlačkom, `folder.key` gen 0 a `access.set` podľa
+   dnešných obálok, všetko v jednom pridaní. Členovia potvrdia odtlačok zakladateľa
+@@ -992,7 +1000,7 @@ signature = Ed25519_sign(signing_sk, signed_data)
+ - **SM4:** full resync, ktorý ponechá neodoslanú zmenu objektu, čo sa na serveri medzitým zmenil (iný základ ako kópia servera), ju zapíše ako konflikt so serverovou kópiou. Predtým ostala ako obyčajná neodoslaná zmena, ktorú server navždy odmietal a žiadny pull konflikt neukázal.
+ - **SM5:** full resync zahodí len neodoslané zmazanie objektu, ktorý server mal a už nemá (GC). Záznam vytvorený a zmazaný offline (napr. spolu s priečinkom) server nikdy nemal; predtým ho resync zahodil a z koša zmizol na všetkých zariadeniach. Teraz ide ako tombstone a v koši ostane.
+ - **Review 7c10379 H1:** full resync nezníži verziu DEK a obalenie, ktoré KEK tohto účtu otvorí, nikdy nevymení za také, ktoré neotvorí (`_own_dek_wraps` / `_restore_own_dek_wraps` v `sync_resync.py`). Predtým resync nastavil všetky DEK na verziu 0 a prevzal hocijakú kópiu servera. Server, ktorý si nechal obalenia spred zmeny hesla (starý KEK, stará verzia, vtedy platne podpísané), ich poslal po falošnom rollbacku alebo 410 a trezor sa už neotvoril ani novým, ani starým heslom. Vlastný DEK, ktorý server vynechal, hoci ním je zapečatené, čo ostalo, sa ponechá. Ak server drží nižšiu verziu, push mu pošle lokálnu kópiu.
+-- **Review 7c10379 R7-G (stavový test, kľúč, ktorý zariadenie nemalo):** to isté klamstvo o DEK priečinka, ktorý zariadenie ešte nedržalo: prevzalo starú kópiu, ktorú jeho KEK neotvorí, checkpoint prešiel za aktuálnu kópiu a žiadny delta pull ju už nepriniesol — záznamy priečinka sa tam natrvalo neotvorili. DEK podpísaný týmto účtom (podpis overený), ktorý KEK zariadenia pri jeho `key_epoch` neotvorí, sa teraz zapíše do `vault_meta.stale_own_dek_wraps`; pull potom odmietne s odkazom na `sezam pull --full-resync` a `sezam status` stav ukáže (`stale_own_wraps`). Full resync s poctivým serverom kópiu nahradí a značku zruší. Test `test_sync_state_machine_full_resync_lies_about_a_new_key`.
++- **Review 7c10379 R7-G (stavový test, kľúč, ktorý zariadenie nemalo):** to isté klamstvo o DEK priečinka, ktorý zariadenie ešte nedržalo: prevzalo starú kópiu, ktorú jeho KEK neotvorí, checkpoint prešiel za aktuálnu kópiu a žiadny delta pull ju už nepriniesol — záznamy priečinka sa tam natrvalo neotvorili. Taký kľúč pull nezastaví (SPEC G4, `docs/ZNAME_OBMEDZENIA.md`, „Jeden vlastný kľúč, ktorý sa neotvára“): kópia, ktorá sa neotvorí, nenahradí kľúč, ktorý sa tu otvára, `sezam status` priečinok menuje (`stale_own_wraps`, počíta sa z riadkov, nič sa neukladá) a pull si kópiu servera vypýta znova, kým nepríde taká, čo sa otvorí. Test `test_sync_state_machine_full_resync_lies_about_a_new_key`.
+ - **Review 7c10379 R7-G (stavový test, zmena hesla po klamlivom full resyncu):** iné zariadenie zmenilo heslo, server potom tomuto odpovedal na full resync kópiami DEK spred zmeny; zariadenie si nechalo svoje (prebalené prevzatím, v starej verzii). Jeho vlastná zmena hesla ich prebalila na verziu, ktorú server už drží, a push padal pri každom pokuse na holom 409 `Atomic batch conflict` — pull pred opakovaním za checkpoint nič nepriniesol. Keď server po tomto pulle hlási pri každom odmietnutom DEK verziu aspoň takú, akú zmena posiela, push teraz odmietne s odkazom na `sezam pull --full-resync` (žurnál zmeny kópie servera prebalí, SM40). Test `test_sync_state_machine_password_change_after_a_lying_full_resync`.
+ - **Review 7c10379 H8:** re-key batch, ktorý server prijal so stratenou odpoveďou a ktorého kópie priniesol pull späť (od 956656b sú čisté), push uzavrie ako odoslaný hneď na začiatku (`close_rekey_if_landed`). Predtým každý push padal na „Atomic re-key batch is missing N local object(s)“.
+ 
+@@ -1138,7 +1146,7 @@ d) Atomic batch:
+ 
+ | Stav | Kde | resolve | drop |
+ |---|---|---|---|
+-| kľúč účtu v kópii spred zmeny hesla (review 7c10379 R7-G) — pull stojí | `stale_own_dek_wraps` | `sezam pull --full-resync` (prevezme aktuálne kópie servera) | — |
++| vlastný kľúč, ktorý sa na tomto zariadení neotvára (SPEC G4) — nestojí nič, zavretý je len jeho priečinok | počíta sa z `deks` a `key_store` | príde s pullom, keď ho pošle zariadenie, ktoré ho ešte otvára (zmena hesla na ňom), alebo keď admin priečinok zdieľa znova | — |
+ | server sa vrátil (obnova zo zálohy; review 7c10379 Y6) — pull aj push stoja | `server_rollback_head` | postup v `docs/ZNAME_OBMEDZENIA.md` (RC1 pravidlo b: vyhrá stav servera, neodoslané do súboru) | — |
+ | nedokončená zmena hesla, kľúčov alebo dielov zo staršej verzie | riadok `key_change` staršej verzie v `outbox` alebo `key_epoch > last_pushed_key_epoch` | dokončiť staršou verziou (`sezam push`); táto verzia nič nezmení, trezor sa otvorí a číta | — |
+ | re-key po odobratí člena (aj zadržané úpravy) | `pending_rekey_batch` | `sezam push` | `sezam abandon-rekey` |
+@@ -1737,9 +1745,11 @@ Stránka (`changeWebPasswordLocked`, tlačidlo „Heslo“ v hlavičke) a telef
+ - telefón pred zmenou synchronizuje a zmenu po odpovedi prevezme tou istou cestou ako zmenu z iného zariadenia (`adoptPasswordChangedElsewhere`: riadky v jednej transakcii SQLite aj so stavom, z ktorého odomknutie dokončí Keychain). Neodoslané zmeny zmenu hesla nezastavia, ostanú vo fronte a otvorí ich nové heslo. Kľúče drží v kópii: zámok telefónu počas zmeny vynuluje tie v pamäti trezora;
+ - nastavenie dielov na webe pošle zabalený kľúč aj záznam `org.recovery` v jednej požiadavke (`registerWebRecoveryLocked`), obnova dielmi nové heslo aj nový obal.
+ 
++Nové vlastné kľúče a priečinok, ktorého kľúč na zariadenie ešte neprišiel (`key_change._envelopes`; web a telefón vlastné kľúče nemenia): keď kľúč čaká tu na potvrdenie nových kľúčov toho, kto ho poslal, admin najprv potvrdí a až potom mení svoje. Jeho jediná obálka sa otvára kľúčmi, ktoré by opustil, a druhý admin nie je. Členovi zmena prejde a výsledok priečinok menuje; kľúč mu k novým kľúčom zapečatí najbližší sync admina. Keď z kľúča nemá nič ani server, zmena prejde a priečinok menuje. Predtým sa taký priečinok preskočil bez slova.
++
+ Vlastný kľúč, ktorý neotvorí žiadne heslo, telefón nezamkne: odomkne sa bez neho aj bez siete a prihlásenie sa na predchádzajúce heslo pýta len vtedy, keď práve prevzalo kľúče zo servera. Predtým jeden taký kľúč telefón zavrel natrvalo.
+ 
+-Bývalý admin mení heslo tiež: kľúče priečinkov, ktoré robil ako admin a server ich drží pri jeho účte, server v zmene kľúčov prijme, ak sa na nich nemení nič okrem obalu a podpisu (`_not_a_personal_dek(obj, kept)` v `routers/sync.py`). Predtým server odmietol celú zmenu.
++Bývalý admin mení heslo tiež: kľúče priečinkov, ktoré robil ako admin a server ich drží pri jeho účte, server v zmene kľúčov aj v bežnom pushi prijme, ak sa na nich nemení nič okrem obalu a podpisu (`_not_a_personal_dek(obj, kept)` v `routers/sync.py`). Predtým server odmietol celú zmenu, a v pushi každú kópiu, ktorou zariadenie nahrádzalo na serveri mŕtvu.
+ 
+ Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_key_change_keeps_the_last_copy.py` (posledná kópia vlastného kľúča), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
+ 
+diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
+index 1d1d412..d49b133 100644
+--- a/docs/ZNAME_OBMEDZENIA.md
++++ b/docs/ZNAME_OBMEDZENIA.md
+@@ -4254,3 +4254,53 @@ Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
+ `tests/test_r13_r2_launder_phone.py` (skutočný
+ server), `mobile/test/team_log_client_test.dart`, mutanty RL22 až RL140 (tie, čo
+ platia aj po r2-home a rekey-net) a RH1 až RH82 (bez RH34 a RH65), EM1 až EM37.
++
++## Opravené: jeden vlastný kľúč, ktorý sa neotvára, nezavrie trezor (SPEC G4)
++
++Predtým: keď sa čo len jeden vlastný kľúč (priečinka, koreňa, audit) nedal
++otvoriť (poškodený riadok, kópia pod iným heslom), trezor sa neotvoril vôbec, a
++to ani so správnym heslom. Vlastník prišiel o všetko pre jeden priečinok.
++
++Teraz:
++
++- **Správne heslo pozná zariadenie podľa súkromných kľúčov účtu.** Kľúč z hesla
++  (KEK) otvorí zabalené súkromné kľúče: heslo je správne. Neotvorí ich: „Wrong
++  master password“, skôr než sa program pozrie na kľúče priečinkov. O kľúči
++  priečinka sa pri hesle nerozhoduje. Diely obnovy dávajú ten istý KEK a overujú
++  sa rovnako.
++- **Kľúč, ktorý sa neotvorí ani z riadku, ani z uložených kópií (`key_store`),
++  je pomenovaný a nič nezastaví.** Priečinok je v zozname s „(does not open)“ /
++  „(neotvára sa)“ a s vetou, čo s tým. Ostatné sa číta aj píše, aj priečinky pod
++  ním, ak majú kľúč vlastný; ich mená pod zavretým koreňom sa nedajú prečítať.
++  Platí to pre CLI, GUI, relácie, AI prístup (MCP), diely obnovy, zmenu hesla,
++  obnovenie z kópie, telefón aj web.
++- **Riadok kľúča sa neprepíše kópiou, ktorá sa neotvára, a nezmaže sa.** Vymení
++  ho len kópia, ktorá sa otvára. Pull si ju vypýta znova (telefón raz za
++  spustenie) a zariadenie, ktoré kľúč ešte otvára, ju pošle, keď vidí na serveri
++  novšiu mŕtvu kópiu, alebo pri najbližšej zmene hesla.
++- **Audit kľúč, ktorý sa neotvára,** nahradí nový; staré záznamy auditu ostanú
++  zapečatené starým.
++- **Keď sa neotvára nič,** trezor sa nepovažuje za otvorený (`NoKeyOpens`), a
++  program to povie inak ako zlé heslo.
++- **Bývalý admin** smie na server poslať znova zabalený kľúč vlastného priečinka
++  aj bez zmeny hesla; predtým to server prijal len v zmene kľúčov a mŕtva
++  kópia na ňom ostala.
++
++Obmedzenia:
++
++- Poškodený záznam súkromných kľúčov sa od zlého hesla rozoznať nedá: oboje sa
++  neotvorí. Pomôže iné zariadenie, server (nové zariadenie s heslom) alebo
++  uložená kópia trezoru.
++- Kým je mŕtvy kľúč koreňa, nedá sa na tom zariadení založiť nový priečinok
++  najvyššej úrovne. Do existujúcich sa píše.
++- Admin, ktorému sa neotvára kľúč *tímového* priečinka, nedostane nové vlastné
++  kľúče, kým priečinok neotvorí (nikto iný by ho potom neotvoril). Heslo si
++  zmeniť môže. Pri odobratí člena dostanú nový kľúč ostatné priečinky hneď a
++  tento pomenovaný čaká na zariadenie, ktoré ho otvára.
++- AI prístup skryje všetko pod priečinkom, ktorého AI pravidlo sa nedá prečítať.
++- Web a telefón prihlásia aj účet, v ktorom sa neotvára žiadny kľúč, a povedia
++  to pri každom priečinku.
++
++Testy: `tests/test_dead_own_key_shuts_nothing.py`,
++`tests/test_page_dead_own_key.py`, `tests/test_phone_dead_own_key.py`, mutanty
++DK01 až DK42.
 diff --git a/mobile/lib/screens/vault_screen.dart b/mobile/lib/screens/vault_screen.dart
 index d54218c..6c51af0 100644
 --- a/mobile/lib/screens/vault_screen.dart
@@ -334,7 +492,7 @@ index f283550..123787f 100644
      // Delete all entries in this folder
      final childEntries = _entries.values
 diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
-index 7d642cb..73e368c 100644
+index 7d642cb..e8dc33c 100644
 --- a/mobile/test/phone_device_test.dart
 +++ b/mobile/test/phone_device_test.dart
 @@ -65,6 +65,11 @@ void main() {
@@ -349,11 +507,52 @@ index 7d642cb..73e368c 100644
              'entries': [
                for (final e in vault.allEntries)
                  {
+@@ -382,6 +387,7 @@ void main() {
+             'resolved': resolved,
+             'pulled_conflicts': pulledConflicts,
+             'told': told,
++            'from_zero': net.fromZero,
+           });
+           File('$dir/res$n.json.tmp').writeAsStringSync(out);
+           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');
+diff --git a/mobile/test/support/real_server_phone.dart b/mobile/test/support/real_server_phone.dart
+index 0ec51f2..dda3476 100644
+--- a/mobile/test/support/real_server_phone.dart
++++ b/mobile/test/support/real_server_phone.dart
+@@ -58,6 +58,9 @@ class Net extends http.BaseClient {
+   /// The next POST to this path reaches the server, its answer never comes.
+   String? dropResponsePath;
+ 
++  /// How many pulls asked for everything from 0.
++  int fromZero = 0;
++
+   /// Called with each request's path as it is sent (e.g. to lock the app
+   /// while a flow waits on the network).
+   void Function(String path)? onSend;
+@@ -93,6 +96,7 @@ class Net extends http.BaseClient {
+ 
+   Future<http.StreamedResponse> _send(http.BaseRequest request) async {
+     paths.add(request.url.path);
++    if (request.url.queryParameters['full_resync'] == 'true') fromZero++;
+     onSend?.call(request.url.path);
+     if (refusePath != null &&
+         request.url.path == refusePath &&
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 24c88bd..6d22f27 100644
+index 24c88bd..adc0ba3 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -593,21 +593,21 @@ MUTANTS = (
+@@ -65,6 +65,10 @@ KCD = "tests/test_phone_password_change.py::"
+ KCDS = "mobile/lib/services/sync_service.dart"
+ KCDA = "mobile/lib/services/auth_service.dart"
+ KCDK = "mobile/lib/services/key_rotation.dart"
++DOKF = "tests/test_dead_own_key_shuts_nothing.py::"
++DOKP = "tests/test_page_dead_own_key.py::"
++DOKD = "tests/test_phone_dead_own_key.py::"
++SEAL = "tests/test_a_public_key_nothing_can_be_sealed_to.py::"
+ DATABASE = "server/app/database.py"
+ WHOLE = "server/app/whole.py"
+ S1W = "tests/test_s1_whole_database.py"
+@@ -593,21 +597,21 @@ MUTANTS = (
      ),
      Mutant(
          "PC3", "revert", "mobile/lib/services/vault_service.dart",
@@ -380,7 +579,7 @@ index 24c88bd..6d22f27 100644
          '          false) {\n        continue;',
          (f"{PHONE_SHARED}::test_a_members_phone_writes_in_a_folder_shared_with_them[desktop]",),
          "phone-check: a folder whose key the account does not hold shows",
-@@ -3795,8 +3795,8 @@ MUTANTS = (
+@@ -3795,8 +3799,8 @@ MUTANTS = (
      ),
      Mutant(
          "IF8", "revert", "web/static/js/app.js",
@@ -391,7 +590,7 @@ index 24c88bd..6d22f27 100644
          (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
          "int7-fix: this account's own folder it cannot read fails the rebase and its pull",
      ),
-@@ -5612,8 +5612,8 @@ MUTANTS = (
+@@ -5612,8 +5616,8 @@ MUTANTS = (
      ),
      Mutant(
          "DT35", "revert", "src/sezam/vault/crud.py",
@@ -402,7 +601,7 @@ index 24c88bd..6d22f27 100644
          ("tests/test_r13_d15_sa_web_lost_rekey.py",),
          "x1 (d15-sa review 5 B1): a re-key the admin cannot make raises CryptoError out of every push",
      ),
-@@ -11108,15 +11108,15 @@ MUTANTS += (
+@@ -11108,15 +11112,15 @@ MUTANTS += (
      ),
      Mutant(
          'SE1', 'branch', 'web/static/js/app.js',
@@ -422,7 +621,7 @@ index 24c88bd..6d22f27 100644
          ('tests/test_r13_page_window_shared_folder.py::test_a_member_works_in_a_shared_folder_from_the_pages_screens',),
          'the window leaves out a folder shared with the member',
      ),
-@@ -11143,15 +11143,15 @@ MUTANTS += (
+@@ -11143,15 +11147,15 @@ MUTANTS += (
      ),
      Mutant(
          'SE6', 'branch', 'web/static/js/app.js',
@@ -442,7 +641,37 @@ index 24c88bd..6d22f27 100644
          ('tests/test_r13_page_window_shared_folder.py::test_a_member_works_in_a_shared_folder_from_the_pages_screens',),
          'a folder nobody shared with the account is called shared',
      ),
-@@ -13627,8 +13627,8 @@ MUTANTS += (
+@@ -12326,7 +12330,7 @@ MUTANTS += (
+     ),
+     Mutant(
+         "IN29", "revert", 'src/sezam/vault/personal_root.py',
+-        '            if team is None:\n                raise  # a rejoin goes on; the folder waits for a key that opens\n',
++        '            continue  # the folder waits for a key that opens; the others go on\n',
+         '            raise\n',
+         (I9 + "test_a_rejoin_shows_no_one_a_private_folder_and_does_not_fail_on_one",),
+         "lockout: a member whose folder's key does not open can never rejoin",
+@@ -13397,7 +13401,7 @@ MUTANTS += (
+     Mutant(
+         "MR10", "branch", KC,
+         """        except ConnectionError:
+-            pass
++            lost = True
+         except (ServerError, KeyEpochStale) as exc:""",
+         """        except ConnectionError:
+             return
+@@ -13474,9 +13478,10 @@ MUTANTS += (
+     Mutant(
+         "MR18", "open", KC,
+         """        except ConnectionError:
+-            pass
++            lost = True
+         except (ServerError, KeyEpochStale) as exc:""",
+         """        except ConnectionError:
++            lost = True
+             if new.bundle is not None:
+                 client._advance_commit_anchor(2 ** 40, "00" * 16)
+         except (ServerError, KeyEpochStale) as exc:""",
+@@ -13627,8 +13632,8 @@ MUTANTS += (
      ),
      Mutant(
          "KC17", "open", KC,
@@ -453,7 +682,7 @@ index 24c88bd..6d22f27 100644
          (KCT + "test_an_own_key_that_does_not_open_is_named_and_stops_nothing",),
          "SPEC G4: a key that does not open is not named, and the server refuses every change",
      ),
-@@ -13890,7 +13890,7 @@ MUTANTS += (
+@@ -13890,7 +13895,7 @@ MUTANTS += (
      ),
      Mutant(
          "KC49", "open", KCJ,
@@ -462,7 +691,7 @@ index 24c88bd..6d22f27 100644
          "",
          (KCP + "test_a_key_that_does_not_open_does_not_stop_the_change",),
          "one own key that opens under no known password refuses every password change and every recovery, for "
-@@ -13989,7 +13989,7 @@ MUTANTS += (
+@@ -13989,16 +13994,37 @@ MUTANTS += (
      Mutant(
          "KC61", "open", "server/app/routers/sync.py",
          "kept = existing[5] if (\n"
@@ -471,8 +700,29 @@ index 24c88bd..6d22f27 100644
          "                    ) else None\n",
          'kept = obj.parent_ref\n',
          (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
-@@ -13997,8 +13997,8 @@ MUTANTS += (
+         "a member's own key names any folder, in any push",
      ),
++    Mutant(
++        "KC87", "revert", KC,
++        '                             for obj in pending_states.held_for_their_signer(db).values()):\n',
++        '                             for obj in ()):\n',
++        (KCKEEP + 'test_the_admins_new_keys_wait_for_a_folder_key_that_waits_to_be_confirmed',),
++        "the only admin's new keys leave a folder key behind that waits to be confirmed",
++    ),
++    Mutant(
++        "KC88", "branch", KC,
++        '            if admin and any(dek_id in (obj.get("id"), obj.get("parent_ref"))\n                             for obj in pending_states.held_for_their_signer(db).values()):\n',
++        '            if admin:\n',
++        (KCKEEP + 'test_a_folder_the_server_has_nothing_of_stops_no_new_keys',),
++        'an admin can never change his own keys again once the server lost a folder the log names',
++    ),
++    Mutant(
++        "KC89", "revert", KC,
++        '                    "confirm the new keys it asks about (\'sezam status\' says what it waits for), then change yours")\n            unopened.append(name)\n',
++        '                    "confirm the new keys it asks about (\'sezam status\' says what it waits for), then change yours")\n',
++        (KCKEEP + 'test_a_members_new_keys_name_the_folder_that_waits_to_be_confirmed',),
++        'a folder whose key waits is left behind without a word',
++    ),
      Mutant(
          "KC86", "revert", "server/app/routers/sync.py",
 -        'rotation is not None and admin_code is None and existing and',
@@ -482,6 +732,573 @@ index 24c88bd..6d22f27 100644
          ("tests/test_review11_lone_admin_without_log.py",),
          "the admin of an organisation without a log is told that only the password works, not that the log is missing",
      ),
+@@ -14163,6 +14189,491 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
+ PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
+ 
+ 
++MUTANTS += (
++    # SPEC G4: one own key that opens nowhere keeps nothing else shut.
++    Mutant(
++        "DK01", "open", "src/sezam/vault/dek.py",
++        '            raise NoKeyOpens()\n',
++        '            pass\n',
++        (DOKF + "test_a_vault_whose_keys_are_all_damaged_does_not_count_as_opened",),
++        "a vault in which nothing opens counts as open and shows itself empty",
++    ),
++    Mutant(
++        "DK02", "revert", "src/sezam/vault/dek.py",
++        '            except (CryptoError, KeyError, ValueError):\n'
++        '                return False\n'
++        '            return True\n',
++        '            except KeyDoesNotOpen:\n'
++        '                raise\n'
++        '            except (CryptoError, KeyError, ValueError):\n'
++        '                return False\n'
++        '            return True\n',
++        (DOKF + "test_the_right_password_opens_everything_else[folder-another password]",),
++        "lockout: one own key that opens nowhere shuts the whole vault",
++    ),
++    Mutant(
++        "DK03", "revert", "src/sezam/vault/dek.py",
++        '        except (CryptoError, ValueError) as failed:',
++        '        except CryptoError as failed:',
++        (DOKF + "test_the_right_password_opens_everything_else[folder-no key at all]",),
++        "lockout: a row that is no wrapped key at all shuts the whole vault",
++    ),
++    Mutant(
++        "DK04", "revert", "src/sezam/vault/dek.py",
++        '            except KeyDoesNotOpen:\n'
++        '                continue\n'
++        '        return self.create_dek("audit")\n',
++        '            except KeyDoesNotOpen:\n'
++        '                raise\n'
++        '        return self.create_dek("audit")\n',
++        (DOKF + "test_the_right_password_opens_everything_else[audit-another password]",),
++        "nothing can be typed beside an audit key that does not open",
++    ),
++    Mutant(
++        "DK05", "revert", "src/sezam/vault/dek.py",
++        '                foreign_dek_ids |= {dek_id} & was_foreign\n',
++        '                foreign_dek_ids.add(dek_id)\n',
++        (DOKF + "test_the_right_password_opens_everything_else[folder-another password]",),
++        "a new password calls the dead own key another account's: it is not named and not asked for any more",
++    ),
++    Mutant(
++        "DK06", "revert", "src/sezam/vault/dek.py",
++        '        if own and store:\n',
++        '        if False:\n',
++        (DOKF + "test_a_note_of_an_older_program_is_read_once",),
++        "a dead own key an older program noted stays another account's for good",
++    ),
++    Mutant(
++        "DK07", "revert", "src/sezam/vault/sync_apply.py",
++        '        if existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (\n',
++        '        if False and existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (\n',
++        (DOKF + "test_a_copy_that_does_not_open_replaces_no_key_that_does",),
++        "a dead copy the server serves is written over the row that opens",
++    ),
++    Mutant(
++        "DK08", "open", "src/sezam/vault/sync_apply.py",
++        '            self._dek_mgr.reseal_own(obj_id, version)\n'
++        '            return\n',
++        '            return\n',
++        (DOKF + "test_a_copy_that_does_not_open_replaces_no_key_that_does",),
++        "the device that still opens the key never sends it: every other device waits for good",
++    ),
++    Mutant(
++        "DK09", "revert", "src/sezam/vault/sync_apply.py",
++        '            foreign = not opens and not mine\n',
++        '            foreign = not opens\n',
++        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[folder-None]",),
++        "a new device calls the account's own dead key another account's and never names it",
++    ),
++    Mutant(
++        "DK10", "open", "src/sezam/vault/sync_collect.py",
++        '            if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, row["encrypted_dek"], row["version"]):\n'
++        '                continue  # SPEC G4: a copy that opens nothing goes nowhere\n',
++        '',
++        (DOKF + "test_dead_on_the_server_too_another_device_of_the_account_brings_it",),
++        "a dead row goes to the server over the copy other devices open",
++    ),
++    Mutant(
++        "DK11", "revert", "src/sezam/vault/sync_pull.py",
++        '                self._dek_mgr.unopened()):\n',
++        '                False):\n',
++        (DOKF + "test_the_next_sync_takes_the_servers_copy[another password]",),
++        "the server's good copy lies below the checkpoint and is never asked for",
++    ),
++    Mutant(
++        "DK12", "revert", "src/sezam/vault/sync_pull.py",
++        '                if dek_id not in foreign and not self._dek_mgr.does_not_open(dek_id) and (\n',
++        '                if dek_id not in foreign and (\n',
++        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens",),
++        "a pull fails on a key it cannot open to say what it is for",
++    ),
++    Mutant(
++        "DK13", "open", "src/sezam/vault/sync_resync.py",
++        '            as_they_are = held_ids + dead + (\n',
++        '            as_they_are = held_ids + (\n',
++        (DOKF + "test_dead_on_the_server_too_another_device_of_the_account_brings_it",),
++        "a full resync writes over the row of a dead own key",
++    ),
++    Mutant(
++        "DK14", "open", "src/sezam/vault/sync_resync.py",
++        '            kept_dek_ids += self._own_deks_still_in_use([*own_wraps, *dead], kept_dek_ids)\n',
++        '            kept_dek_ids += self._own_deks_still_in_use(list(own_wraps), kept_dek_ids)\n',
++        (DOKF + "test_a_full_resync_beside_a_dead_key[opens nowhere]",),
++        "a full resync deletes the row of a dead own key the server does not list",
++    ),
++    Mutant(
++        "DK15", "open", "src/sezam/vault/sync_resync.py",
++        '                    self._dek_mgr.reseal_own(dek_id, server_versions[dek_id])\n',
++        '                    pass\n',
++        (DOKF + "test_a_full_resync_beside_a_dead_key[opens here]",),
++        "after a full resync no other device ever gets the key only this one opens",
++    ),
++    Mutant(
++        "DK16", "revert", "src/sezam/vault/sync_state.py",
++        '            if obj_id in dead:\n'
++        '                continue',
++        '            if False:\n'
++        '                continue',
++        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[folder-password and own keys]",),
++        "one dead own key refuses new own keys for good",
++    ),
++    Mutant(
++        "DK17", "revert", "src/sezam/vault/personal_root.py",
++        '    except KeyDoesNotOpen:  # SPEC G4: what this device called it while it opened\n'
++        '        personal = ',
++        '    except KeyDoesNotOpen:\n'
++        '        personal = False and ',
++        (DOKF + "test_the_right_password_opens_everything_else[personal-another password]",),
++        "a personal folder that does not open is not shown at all",
++    ),
++    Mutant(
++        "DK18", "revert", "src/sezam/vault/personal_root.py",
++        '            closed = closed or row\n'
++        '            continue\n',
++        '            continue\n',
++        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[root-None]",),
++        "a new device sends a second root beside the account's own, whose key does not open yet: everything below it is out of sight for good",
++    ),
++    Mutant(
++        "DK19", "open", "src/sezam/vault/personal_root.py",
++        '    return closed if team is None or teamlog.is_admin(team, db.get_meta("user_id")) else None\n',
++        '    return closed\n',
++        (DOKF + "test_a_members_new_device_takes_no_folder_that_does_not_open_for_its_root",),
++        "a member takes for his root a top folder no key of his opens",
++    ),
++    Mutant(
++        "DK20", "revert", "src/sezam/vault/crud.py",
++        '        except NoKeyOpens:\n'
++        '            self.lock()\n'
++        '            raise\n'
++        '        self._audit = AuditLog(self._db)\n',
++        '        except NoKeyOpens:\n'
++        '            raise\n'
++        '        self._audit = AuditLog(self._db)\n',
++        (DOKF + "test_a_vault_whose_keys_are_all_damaged_does_not_count_as_opened",),
++        "a vault that did not open keeps its keys in memory and counts as unlocked",
++    ),
++    Mutant(
++        "DK21", "revert", "src/sezam/vault/crud.py",
++        '                if row["id"] in shared_tops or self.does_not_open(row["parent_id"] or row["id"]):\n',
++        '                if row["id"] in shared_tops:\n',
++        (DOKF + "test_the_right_password_opens_everything_else[root-another password]",),
++        "below a top folder that does not open every folder disappears",
++    ),
++    Mutant(
++        "DK22", "revert", "src/sezam/vault/crud.py",
++        '            own_tops |= {',
++        '            _ = {',
++        (DOKF + "test_the_right_password_opens_everything_else[personal-another password]",),
++        "a top folder of this account's that does not open is not listed",
++    ),
++    Mutant(
++        "DK23", "revert", "src/sezam/vault/crud.py",
++        '            dek = None  # SPEC G4',
++        '            raise  # SPEC G4',
++        (DOKF + "test_the_right_password_opens_everything_else[folder-another password]",),
++        "the list of a folder that does not open is an error, not what still opens in it",
++    ),
++    Mutant(
++        "DK24", "revert", "src/sezam/vault/crud.py",
++        '        makes = [r for r in rows if self.opens_key(r["dek_id"]) or not self._db.fetchone(\n',
++        '        makes = [r for r in rows if True or not self._db.fetchone(\n',
++        (DOKF + "test_a_member_is_removed_beside_a_team_folder_that_does_not_open",),
++        "after a member is removed one dead team key stops every sync of the admin",
++    ),
++    Mutant(
++        "DK25", "revert", "src/sezam/vault/team_folders_home.py",
++        '    except KeyDoesNotOpen:  # SPEC G4: they stay where they are\n'
++        '        return []\n',
++        '    except KeyDoesNotOpen:\n'
++        '        raise\n',
++        (DOKF + "test_team_folders_stay_where_they_are_while_the_top_key_does_not_open",),
++        "a server restored from nothing is not filled again while the admin's top key does not open",
++    ),
++    Mutant(
++        "DK26", "open", "src/sezam/mcp/broker.py",
++        '            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}\n',
++        '            return {"id": node_id, "parent_id": None, "tier": 0, "ai_read_secret": False}\n',
++        (DOKF + "test_ai_access_sees_the_rest_and_nothing_it_may_not",),
++        "security: a folder whose rule cannot be read counts as open to AI programs",
++    ),
++    Mutant(
++        "DK27", "revert", "src/sezam/mcp/broker.py",
++        '        except (CryptoError, KeyError, ValueError):\n'
++        '            return {"id": node_id,',
++        '        except KeyError:\n'
++        '            return {"id": node_id,',
++        (DOKF + "test_ai_access_sees_the_rest_and_nothing_it_may_not",),
++        "one folder that does not open stops AI access to everything",
++    ),
++    Mutant(
++        "DK28", "revert", "src/sezam/cli.py",
++        '        except (VaultSchemaRefused, KeyDoesNotOpen, NoKeyOpens) as exc:\n',
++        '        except VaultSchemaRefused as exc:\n',
++        (DOKF + "test_all_damaged_is_no_wrong_attempt_in_the_terminal", DOKF + "test_a_session_the_shares_and_the_programs_open_it",),
++        "the terminal answers with a traceback instead of the reason",
++    ),
++    Mutant(
++        "DK29", "revert", "server/app/routers/sync.py",
++        '                        admin_code is None and not obj.is_deleted and existing and existing[2] == user_id\n',
++        '                        rotation is not None and admin_code is None and existing and existing[2] == user_id\n',
++        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
++        "a former admin's device that still opens his folder's key cannot replace the copy that opens nowhere, and every push of it is refused",
++    ),
++    Mutant(
++        "DK30", "open", "web/static/js/app.js",
++        '    if (webClosedFolders().has(parentRef)) {\n',
++        '    if (false) {\n',
++        (DOKP + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
++        "the page seals into a folder that does not open with another key, where no device looks for it",
++    ),
++    Mutant(
++        "DK31", "open", "web/static/js/app.js",
++        '    if (webClosedFolders().has(node.id)) return false;\n',
++        '',
++        (DOKP + "test_a_folder_that_does_not_open_is_not_offered",),
++        "the window offers a folder that does not open",
++    ),
++    Mutant(
++        "DK32", "revert", "web/static/js/app.js",
++        '        : !node._undecryptable || node.signer === state.userId;\n',
++        '        : !node._undecryptable;\n',
++        (DOKP + "test_a_folder_that_does_not_open_is_not_offered",),
++        "below a top folder that does not open the window offers none of the folders that do",
++    ),
++    Mutant(
++        "DK33", "revert", "web/static/js/app.js",
++        "classList.toggle('hidden', !canEdit || !!entry._undecryptable);",
++        "classList.toggle('hidden', !canEdit);",
++        (DOKP + "test_an_item_that_does_not_open_is_not_typed_over",),
++        "the page offers an empty form over an item that does not open; saved, the item is gone",
++    ),
++    Mutant(
++        "DK34", "revert", "web/static/js/app.js",
++        '    if (!opens && !held) return null;\n',
++        '    if (!opens) return null;\n',
++        (DOKP + "test_a_key_the_page_still_has_goes_with_the_new_password",),
++        "a key only this tab still opens is lost with the new password",
++    ),
++    Mutant(
++        "DK35", "revert", "web/static/js/app.js",
++        '        if (state.allNodes.some(node => !node.parent_ref && node._undecryptable && node.signer === state.userId)) return 0;\n',
++        '',
++        (DOKP + "test_no_second_root_is_made_beside_one_that_does_not_open",),
++        "the page makes a second root beside the admin's own that does not open",
++    ),
++    Mutant(
++        "DK36", "revert", "web/static/js/app.js",
++        "    if (closed.has(node.id)) displayName += ` ${escapeHtml(t('tree.does_not_open'))}`;\n",
++        '',
++        (DOKP + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
++        "the page shows a folder that does not open as an empty one",
++    ),
++    Mutant(
++        "DK37", "open", "mobile/lib/services/vault_service.dart",
++        '  }) => doesNotOpen(parentRef)\n',
++        '  }) => false\n',
++        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
++        "the phone seals into a folder that does not open with another key",
++    ),
++    Mutant(
++        "DK38", "open", "mobile/lib/services/vault_service.dart",
++        '    if (doesNotOpen(nodeId)) throw StateError(folderDoesNotOpen);\n',
++        '',
++        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
++        "the phone deletes a folder with what is in it unseen",
++    ),
++    Mutant(
++        "DK39", "revert", "mobile/lib/services/vault_service.dart",
++        '          !own && !_folderDekIds.containsKey(id)) {\n',
++        '          !_folderDekIds.containsKey(id)) {\n',
++        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[root]",),
++        "the phone does not show a top folder that does not open, nor what lies in it",
++    ),
++    Mutant(
++        "DK40", "revert", "mobile/lib/services/vault_service.dart",
++        '      _rootNodeId ??= id;\n',
++        '',
++        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[root]",),
++        "the phone has no root while its own does not open: nothing below it shows",
++    ),
++    Mutant(
++        "DK41", "revert", "mobile/lib/services/sync_service.dart",
++        '        _vault.hasDeadOwnKeys;\n',
++        '        false;\n',
++        (DOKD + "test_a_key_damaged_on_the_phone_comes_from_the_server[folder]",),
++        "the phone never asks for the server's good copy of a key damaged on it",
++    ),
++    Mutant(
++        "DK42", "branch", "mobile/lib/services/sync_service.dart",
++        '    if (ownKeysToo) _ownKeysAsked = true;\n',
++        '',
++        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
++        "the phone asks for everything from 0 at every sync while a key stays dead",
++    ),
++    Mutant(
++        "UK01", "open", "src/sezam/teamlog.py",
++        '    except (CryptoError, ValueError):\n        return False\n    return True\n\n\ndef key_recipients',
++        '    except (CryptoError, ValueError):\n        return True\n    return True\n\n\ndef key_recipients',
++        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served',),
++        "a member whose public key takes nothing ends the admin's sync",
++    ),
++    Mutant(
++        "UK02", "open", "src/sezam/teamlog.py",
++        ' for r in _ask(state, "key_recipients", folder) if takes_a_key(r[1])]',
++        ' for r in _ask(state, "key_recipients", folder)]',
++        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served', SEAL + 'test_a_removal_beside_him_gives_everybody_else_the_next_key',),
++        'he stays in the list each new folder key is sealed to',
++    ),
++    Mutant(
++        "UK03", "revert", "src/sezam/teamlog.py",
++        'if member.active and not takes_a_key(member.encryption_pk))',
++        'if member.active and takes_a_key(member.encryption_pk))',
++        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served',),
++        'the wrong members are named as having no usable key',
++    ),
++    Mutant(
++        "UK04", "revert", "src/sezam/crypto/envelope_crypto.py",
++        '    if not takes_a_key(recipient_pk.hex()):\n',
++        '    if False:\n',
++        (SEAL + 'test_nothing_is_shared_with_him_or_handed_over_to_him',),
++        "a share with him ends with 'Unexpected library error'",
++    ),
++    Mutant(
++        "UK05", "open", "src/sezam/vault/key_change.py",
++        '        if not teamlog.takes_a_key(encryption_pk.hex()):\n            return  #',
++        '        if False:\n            return  #',
++        (SEAL + 'test_a_new_folder_key_without_a_team_log_leaves_him_out',),
++        "his public key stops the change of the account's own keys",
++    ),
++    Mutant(
++        "UK06", "open", "src/sezam/vault/key_change.py",
++        '        if not teamlog.takes_a_key(encryption_pk.hex()):\n            continue\n',
++        '',
++        (SEAL + 'test_what_waits_is_sealed_with_new_keys_for_everybody_else',),
++        'new own keys are not taken over beside a grant of his that waits',
++    ),
++    Mutant(
++        "UK07", "open", "src/sezam/vault/crud.py",
++        '                    if not teamlog.takes_a_key(bytes(key_row["encryption_pk"]).hex()):\n',
++        '                    if False:\n',
++        (SEAL + 'test_a_new_folder_key_without_a_team_log_leaves_him_out',),
++        'a removal without a team log ends at his public key',
++    ),
++    Mutant(
++        "UK08", "open", "src/sezam/vault/sync_rekey.py",
++        '\n                        or not takes_a_key(bytes(key_row["encryption_pk"]).hex())):\n',
++        '):\n',
++        (SEAL + 'test_a_waiting_grant_of_his_does_not_go_onto_the_next_key',),
++        'a waiting grant of his ends the sync after a re-key',
++    ),
++    Mutant(
++        "UK09", "open", "src/sezam/vault/rekey_abandon.py",
++        '    if pin is None or not takes_a_key(bytes(pin["encryption_pk"]).hex()):\n',
++        '    if pin is None:\n',
++        (SEAL + 'test_a_re_key_given_up_leaves_him_out',),
++        'a re-key cannot be given up beside a grant of his',
++    ),
++    Mutant(
++        "UK10", "open", "src/sezam/vault/team_migration.py",
++        '    if user_id in teamlog.without_a_usable_key(state):\n',
++        '    if False:\n',
++        (SEAL + 'test_nothing_is_shared_with_him_or_handed_over_to_him',),
++        'the admin role goes to somebody who can be given no key',
++    ),
++    Mutant(
++        "UK11", "open", "src/sezam/vault/sync_pull.py",
++        '            result["unusable_keys"] = unusable\n',
++        '            pass\n',
++        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served',),
++        'a pull leaves him out without a word',
++    ),
++    Mutant(
++        "UK12", "open", "src/sezam/vault/revocation.py",
++        '    lines += [(True, w) for w in unusable_key_warnings(local_team_state(vault.db), vault.db.get_meta("user_id"))]\n',
++        '',
++        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served',),
++        'a push leaves him out without a word',
++    ),
++    Mutant(
++        "UK13", "branch", "src/sezam/vault/sync_common.py",
++        '    if state is None or not teamlog.is_admin(state, me):\n        return []\n    return ["Warning: "',
++        '    if state is None:\n        return []\n    return ["Warning: "',
++        (SEAL + 'test_he_is_left_out_and_named_and_the_others_are_served',),
++        'every member is warned at each sync of something only the admin can settle',
++    ),
++    Mutant(
++        "UK14", "open", "server/app/models/schemas.py",
++        '    invitation_token: str = Field(min_length=1, max_length=256)\n    username: Username\n    signing_pk: str = Field(pattern=HEX_KEY)\n    encryption_pk: EncryptionKey\n',
++        '    invitation_token: str = Field(min_length=1, max_length=256)\n    username: Username\n    signing_pk: str = Field(pattern=HEX_KEY)\n    encryption_pk: str = Field(pattern=HEX_KEY)\n',
++        (SEAL + 'test_no_request_brings_one[RegisterRequest]', SEAL + 'test_the_server_refuses_it_at_registration',),
++        'an account registers with a public key nothing can be sealed to',
++    ),
++    Mutant(
++        "UK15", "open", "server/app/models/schemas.py",
++        'class BootstrapRequest(BaseModel):\n    username: Username\n    signing_pk: str = Field(pattern=HEX_KEY)\n    encryption_pk: EncryptionKey\n',
++        'class BootstrapRequest(BaseModel):\n    username: Username\n    signing_pk: str = Field(pattern=HEX_KEY)\n    encryption_pk: str = Field(pattern=HEX_KEY)\n',
++        (SEAL + 'test_no_request_brings_one[BootstrapRequest]',),
++        "the first admin's account is made with such a key",
++    ),
++    Mutant(
++        "UK16", "open", "server/app/models/schemas.py",
++        '    signing_pk: str = Field(pattern=HEX_KEY)\n    encryption_pk: EncryptionKey\n    key_epoch',
++        '    signing_pk: str = Field(pattern=HEX_KEY)\n    encryption_pk: str = Field(pattern=HEX_KEY)\n    key_epoch',
++        (SEAL + 'test_no_request_brings_one[RejoinRequest]',),
++        'an account comes back with such a key',
++    ),
++    Mutant(
++        "UK17", "open", "server/app/models/schemas.py",
++        '    new_encryption_pk: EncryptionKey\n',
++        '    new_encryption_pk: str = Field(pattern=HEX_KEY)\n',
++        (SEAL + 'test_no_request_brings_one[IdentityRotation]',),
++        'an account changes to such a key',
++    ),
++    Mutant(
++        "UK18", "open", "server/app/team_log.py",
++        '    if kind in ("member.add", "member.keys") and not history and not core.takes_a_key(data["encryption_pk"]):\n',
++        '    if kind in ("member.keys",) and not history and not core.takes_a_key(data["encryption_pk"]):\n',
++        (SEAL + 'test_the_log_of_the_server_asks_it_of_each_new_record[member.add]',),
++        'an account an older server registered with such a key comes into the log',
++    ),
++    Mutant(
++        "UK19", "open", "server/app/team_log.py",
++        '    if kind in ("member.add", "member.keys") and not history and not core.takes_a_key(data["encryption_pk"]):\n',
++        '    if kind in ("member.add",) and not history and not core.takes_a_key(data["encryption_pk"]):\n',
++        (SEAL + 'test_the_log_of_the_server_asks_it_of_each_new_record[member.keys]',),
++        'a member.keys record brings such a key into the log',
++    ),
++    Mutant(
++        "UK20", "branch", "server/app/team_log.py",
++        '    if kind in ("member.add", "member.keys") and not history and not core.takes_a_key(data["encryption_pk"]):\n',
++        '    if kind in ("member.add", "member.keys") and not core.takes_a_key(data["encryption_pk"]):\n',
++        (SEAL + 'test_the_log_of_the_server_asks_it_of_each_new_record[member.add]',),
++        'a log that holds such a key is refused at a restore: the whole team is shut out',
++    ),
++    Mutant(
++        "UK21", "open", "web/static/js/app.js",
++        '        if (!takesAKey(recipientPk, _sodium)) continue;\n        const sealed',
++        '        const sealed',
++        (SEAL + 'test_the_admins_page_opens_beside_him',),
++        "the admin's page does not open beside such a member",
++    ),
++    Mutant(
++        "UK22", "open", "web/static/js/app.js",
++        '                if (!takesAKey(recipientPk, _sodium)) continue;\n',
++        '',
++        (SEAL + 'test_the_admins_page_opens_beside_him',),
++        'a removal on the page ends at his public key',
++    ),
++    Mutant(
++        "UK23", "open", "web/static/js/app.js",
++        '    if (unusable.length) lines.push(',
++        '    if (false) lines.push(',
++        (SEAL + 'test_the_admins_page_opens_beside_him',),
++        'the page leaves him out without a word',
++    ),
++)
++
+ def _apply(work: Path, mutant: Mutant) -> bytes:
+     """The file's bytes before the mutant (b'' when it no longer fits). Its
+     line endings are kept: a checkout with CRLF matches the mutant on LF and
+diff --git a/server/app/models/schemas.py b/server/app/models/schemas.py
+index 77c091e..864f462 100644
+--- a/server/app/models/schemas.py
++++ b/server/app/models/schemas.py
+@@ -11,6 +11,7 @@ import sezam_sync_core
+ from argon2 import Type, extract_parameters
+ from argon2.exceptions import InvalidHashError
+ from pydantic import (
++    AfterValidator,
+     BaseModel,
+     BeforeValidator,
+     ConfigDict,
+@@ -20,6 +21,7 @@ from pydantic import (
+     model_validator,
+ )
+ 
++from ..team_log import core as teamlog
+ 
+ MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
+ MAX_SYNC_OBJECTS = 1_000
+@@ -62,6 +64,18 @@ HEX_BYTES = r"^(?:[0-9a-fA-F]{2})+$"
+ HEX_KEY = r"^[0-9a-fA-F]{64}$"
+ HEX_CHALLENGE = r"^[0-9a-fA-F]{80}$"
+ HEX_SIGNATURE = r"^[0-9a-fA-F]{128}$"
++
++
++def usable_key(encryption_pk: str) -> str:
++    """The account's public key as given, refused when nothing can be sealed to it
++    (the team log's rule, server/app/team_log.py asks the same)."""
++    if not teamlog.takes_a_key(encryption_pk):
++        raise ValueError("this public key cannot be used: nothing can be sealed to it")
++    return encryption_pk
++
++
++# A current encryption key of an account. (An archived one is sealed to no more.)
++EncryptionKey = Annotated[str, Field(pattern=HEX_KEY), AfterValidator(usable_key)]
+ # Object ids are ULIDs and fit VARCHAR(26) exactly: anything else used to be
+ # truncated silently by INSERT IGNORE (review 2052248).
+ OBJECT_ID = r"^[0-9A-Za-z]{26}$"
+@@ -252,7 +266,7 @@ class IdentityRotation(BaseModel):
+     """
+ 
+     new_signing_pk: str = Field(pattern=HEX_KEY)
+-    new_encryption_pk: str = Field(pattern=HEX_KEY)
++    new_encryption_pk: EncryptionKey
+     rotation_signature: str = Field(pattern=HEX_SIGNATURE)
+     authorization_signature: str = Field(pattern=HEX_SIGNATURE)
+     # Goal #443: signed by the NEW key; the old key's objects verify under
+@@ -315,7 +329,7 @@ class ArchivedIdentityKey(BaseModel):
+ class BootstrapRequest(BaseModel):
+     username: Username
+     signing_pk: str = Field(pattern=HEX_KEY)
+-    encryption_pk: str = Field(pattern=HEX_KEY)
++    encryption_pk: EncryptionKey
+     # Reseed (`sezam server reseed`): keep an existing identity on an empty
+     # server. All four ride together and the signature (over a fresh
+     # /auth/challenge, see auth.reseed_message) proves the identity key.
+@@ -335,7 +349,7 @@ class RejoinRequest(BaseModel):
+     username: Username
+     user_id: str = Field(pattern=OBJECT_ID)
+     signing_pk: str = Field(pattern=HEX_KEY)
+-    encryption_pk: str = Field(pattern=HEX_KEY)
++    encryption_pk: EncryptionKey
+     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
+     challenge: str = Field(pattern=HEX_CHALLENGE)
+     signature: str = Field(pattern=HEX_SIGNATURE)
+@@ -352,7 +366,7 @@ class RegisterRequest(BaseModel):
+     invitation_token: str = Field(min_length=1, max_length=256)
+     username: Username
+     signing_pk: str = Field(pattern=HEX_KEY)
+-    encryption_pk: str = Field(pattern=HEX_KEY)
++    encryption_pk: EncryptionKey
+ 
+ class RegisterResponse(BaseModel):
+     user_id: str
 diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
 index 82076bc..ad8e249 100644
 --- a/server/app/routers/sync.py
@@ -501,6 +1318,20 @@ index 82076bc..ad8e249 100644
                      ) else None
                      if _not_a_personal_dek(obj, kept):
                          conflicts.append(PushObjectResult(
+diff --git a/server/app/team_log.py b/server/app/team_log.py
+index 2e482c7..b151150 100644
+--- a/server/app/team_log.py
++++ b/server/app/team_log.py
+@@ -453,6 +453,9 @@ async def _check_against_users(
+     refuse = lambda message: ApiError(400, TEAM_LOG_REFUSED, {  # noqa: E731
+         "message": message, "seq": body.get("seq"),
+     })
++    if kind in ("member.add", "member.keys") and not history and not core.takes_a_key(data["encryption_pk"]):
++        # The replay takes it (a log that holds one must open for the team), a new record does not.
++        raise refuse(f"{kind}: this public key cannot be used, nothing can be sealed to it; invite the account again")
+     if kind == "genesis":
+         row = await _user_row(cur, data["user_id"])
+         if not history and (row is None or row[0] != "active" or not row[1] or not _keys_match(row, data)):
 diff --git a/src/sezam/authority.py b/src/sezam/authority.py
 index 365d74c..8b17670 100644
 --- a/src/sezam/authority.py
@@ -614,6 +1445,33 @@ index eb318fa..b8737c9 100644
 +    elif not elsewhere:
          click.echo(f"User {user_id} had no access envelopes. No re-keying needed.")
  
+ 
+diff --git a/src/sezam/crypto/envelope_crypto.py b/src/sezam/crypto/envelope_crypto.py
+index b16b6bc..faf5bbd 100644
+--- a/src/sezam/crypto/envelope_crypto.py
++++ b/src/sezam/crypto/envelope_crypto.py
+@@ -12,6 +12,7 @@ import hashlib
+ 
+ from nacl.public import Box, PrivateKey, PublicKey
+ 
++from ..teamlog import takes_a_key
+ 
+ 
+ def create_envelope(
+@@ -28,7 +29,14 @@ def create_envelope(
+ 
+     Returns:
+         Encrypted envelope (nonce + ciphertext).
++
++    Raises ValueError for a public key that takes none. A list of people leaves
++    such a member out first (``teamlog.key_recipients``, ``takes_a_key``).
+     """
++    if not takes_a_key(recipient_pk.hex()):
++        raise ValueError(
++            "This account's public key cannot be used: nothing can be sealed to it. The account has to "
++            "make new keys ('sezam rotate-identity'), or be removed and invited again.")
+     box = Box(PrivateKey(bytes(sender_sk)), PublicKey(recipient_pk))
+     return box.encrypt(bytes(dek))  # Returns nonce + ciphertext
  
 diff --git a/src/sezam/gui/entry_detail.py b/src/sezam/gui/entry_detail.py
 index a3ad6ec..9b8643d 100644
@@ -742,8 +1600,62 @@ index d44791a..2c3ae71 100644
          ]
          visible_entries = [
              {"name": entry["name"], "path": f"{path}/{entry['name']}".strip("/")}
+diff --git a/src/sezam/teamlog.py b/src/sezam/teamlog.py
+index 6c80aad..5b923f2 100644
+--- a/src/sezam/teamlog.py
++++ b/src/sezam/teamlog.py
+@@ -17,10 +17,12 @@ from __future__ import annotations
+ import json
+ import weakref
+ from dataclasses import dataclass, field
++from functools import lru_cache
+ from typing import Any, Optional
+ 
+ import sezam_sync_core
+-from nacl.exceptions import BadSignatureError
++from nacl.exceptions import BadSignatureError, CryptoError
++from nacl.public import Box, PrivateKey, PublicKey
+ from nacl.signing import SigningKey, VerifyKey
+ 
+ # The core's rules this file was written for (core/Cargo.toml).
+@@ -355,9 +357,33 @@ def may_write(state: TeamState, folder: str, user_id: str) -> bool:
+     return _ask(state, "may_write", folder, user_id)
+ 
+ 
++@lru_cache(maxsize=4096)
++def takes_a_key(encryption_pk: str) -> bool:
++    """Whether anything can be sealed to this public key (hex).
++
++    libsodium refuses to seal to a few 32-byte values that are no usable key.
++    No client of ours makes one. The server takes none (registration,
++    member.add, member.keys); the replay does not ask, since a log that holds
++    one already would shut out the whole team."""
++    try:
++        Box(PrivateKey(b"\1" * PrivateKey.SIZE), PublicKey(bytes.fromhex(encryption_pk)))
++    except (CryptoError, ValueError):
++        return False
++    return True
++
++
+ def key_recipients(state: TeamState, folder: str) -> list[tuple[str, str, str]]:
+-    """Exactly the members a new key of ``folder`` is sealed to: (user_id, encryption_pk, level)."""
+-    return [tuple(r) for r in _ask(state, "key_recipients", folder)]
++    """Exactly the members a new key of ``folder`` is sealed to: (user_id, encryption_pk, level).
++
++    Without a member whose public key takes none (``without_a_usable_key``
++    names them): one of them ended the sync for everybody."""
++    return [tuple(r) for r in _ask(state, "key_recipients", folder) if takes_a_key(r[1])]
++
++
++def without_a_usable_key(state: Optional[TeamState]) -> list[str]:
++    """The active members no folder key can be sealed to."""
++    return sorted(uid for uid, member in (state.members if state else {}).items()
++                  if member.active and not takes_a_key(member.encryption_pk))
+ 
+ 
+ def may_hold_key(state: TeamState, user_id: str, dek_id: str) -> bool:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..1d5a4c0 100644
+index b0b7171..6ae0037 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -40,7 +40,7 @@ from .db import (
@@ -751,7 +1663,7 @@ index b0b7171..1d5a4c0 100644
      unfinished_vault,
  )
 -from .dek import DEKManager
-+from .dek import DEKManager, KeyDoesNotOpen
++from .dek import DEKManager, KeyDoesNotOpen, NoKeyOpens
  from .key_rotation import (
      ORG_RECOVERY_VERSIONS,
      org_recovery_box_key,
@@ -787,7 +1699,7 @@ index b0b7171..1d5a4c0 100644
 -        self._dek_mgr.unlock_all_deks()
 +        try:
 +            self._dek_mgr.unlock_all_deks()
-+        except BaseException:
++        except NoKeyOpens:
 +            self.lock()
 +            raise
          self._audit = AuditLog(self._db)
@@ -896,7 +1808,18 @@ index b0b7171..1d5a4c0 100644
  
      def _rekey_rows(
          self, rows: list, revoked_user_id: str, team, withheld: set, handover: bool = False,
-@@ -3568,9 +3571,8 @@ class Vault:
+@@ -3438,6 +3441,10 @@ class Vault:
+                             f"Missing verified encryption key for user {env_user_id}"
+                         )
+ 
++                    if not teamlog.takes_a_key(bytes(key_row["encryption_pk"]).hex()):
++                        logger.warning("The public key of %s cannot be used: no new folder key for them", env_user_id)
++                        continue
++
+                     from nacl.public import Box, PublicKey as NaClPublicKey
+ 
+                     recipient_pk = NaClPublicKey(bytes(key_row["encryption_pk"]))
+@@ -3568,9 +3575,8 @@ class Vault:
          lines = []
          children = self.list_nodes(node_id)
          entries = self.list_entries(node_id)
@@ -907,7 +1830,7 @@ index b0b7171..1d5a4c0 100644
              + [(e["name"], e["id"], False) for e in entries]
          )
  
-@@ -3651,14 +3653,20 @@ class Vault:
+@@ -3651,14 +3657,20 @@ class Vault:
  
      def _opens_node(self, node_id: Optional[str]) -> bool:
          """Whether this account holds the key of the folder ``node_id``."""
@@ -931,7 +1854,7 @@ index b0b7171..1d5a4c0 100644
  
      def _shared_top_ids(self, root_id: str) -> list[str]:
          """Review f474fc4 R18-L7: folders this account opens below a folder
-@@ -3668,7 +3676,27 @@ class Vault:
+@@ -3668,7 +3680,27 @@ class Vault:
              "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
              (root_id,),
          )
@@ -960,7 +1883,7 @@ index b0b7171..1d5a4c0 100644
  
      def _build_node_path(self, node_id: str) -> str:
          """Build full path for a node (e.g. 'servers/hetzner')."""
-@@ -3690,7 +3718,7 @@ class Vault:
+@@ -3690,7 +3722,7 @@ class Vault:
  
              parent_id = row["parent_id"]
              # A personal root (top-level, TL7) is named like a folder of the root.
@@ -969,7 +1892,7 @@ index b0b7171..1d5a4c0 100644
                  try:
                      meta_dek_id, meta_dek = self._node_meta_dek(
                          {**dict(row), "id": current}
-@@ -3700,10 +3728,13 @@ class Vault:
+@@ -3700,10 +3732,13 @@ class Vault:
                      )
                      parts.append(meta.name)
                  except Exception:
@@ -1179,7 +2102,7 @@ index e047cc2..e523579 100644
              try:
                  new_encrypted = encrypt_dek_wrap(
 diff --git a/src/sezam/vault/key_change.py b/src/sezam/vault/key_change.py
-index 9e634c2..c193278 100644
+index 9e634c2..c613b34 100644
 --- a/src/sezam/vault/key_change.py
 +++ b/src/sezam/vault/key_change.py
 @@ -55,7 +55,6 @@ from .sync_common import (
@@ -1190,6 +2113,25 @@ index 9e634c2..c193278 100644
      TEAM_LOG_HEAD_MOVED,
      TEAM_LOG_REQUIRED,
      WRONG_CURRENT_PASSWORD,
+@@ -330,14 +329,14 @@ def waiting_sealed_again(client: "SyncClient", vault: "Vault", new: KeyPair) ->
+         known = db.fetchone("SELECT encryption_pk FROM known_keys WHERE user_id = ?", (row["user_id"],))
+         if member is None and known is None:
+             continue
++        encryption_pk = bytes.fromhex(member.encryption_pk) if member is not None else bytes(known["encryption_pk"])
++        if not teamlog.takes_a_key(encryption_pk.hex()):
++            continue
+         try:
+             raw = vault.dek_mgr.unlock_dek(row["dek_id"])
+         except (CryptoError, ValueError):
+             continue
+-        sealed.append((create_envelope(
+-            raw, new.to_nacl_private_key().encode(),
+-            bytes.fromhex(member.encryption_pk) if member is not None else bytes(known["encryption_pk"]),
+-        ), row["id"]))
++        sealed.append((create_envelope(raw, new.to_nacl_private_key().encode(), encryption_pk), row["id"]))
+     return sealed
+ 
+ 
 @@ -491,17 +490,16 @@ def _request_body(
          sealed, closed = _envelopes(client, vault, new.keypair, absent)
          objects.extend(sealed)
@@ -1225,6 +2167,47 @@ index 9e634c2..c193278 100644
                  continue
          version = max(int(row["version"] or 1), int(pushed[dek_id] or 0)) + 1
          try:
+@@ -559,8 +557,8 @@ def _envelopes(
+     - everybody seals to himself, from his own device, what the log lets him
+       open by an envelope (SPEC Q8), so he waits for no admin.
+     The log says who and at which level, not this device's rows. Nothing for
+-    the ``absent`` accounts and keys (_not_there). Second: the folders shared
+-    with this account whose key does not open here.
++    the ``absent`` accounts and keys (_not_there). Second: the folders of this
++    account whose key does not open here, or is not here.
+     """
+     db, dek_mgr, me = vault.db, vault.dek_mgr, client._user_id
+     team = client.team_state()
+@@ -571,6 +569,8 @@ def _envelopes(
+     unopened: list[str] = []
+ 
+     def seal(dek_id: str, uid: str, encryption_pk: bytes, level: str) -> None:
++        if not teamlog.takes_a_key(encryption_pk.hex()):
++            return  # he stops nobody's change; every pull names him (teamlog.without_a_usable_key)
+         objects.append(client._make_sync_object(
+             id=new_ulid(), object_type="envelope",
+             payload=create_envelope(dek_mgr.unlock_dek(dek_id), sender, encryption_pk),
+@@ -581,7 +581,19 @@ def _envelopes(
+     for folder in sorted(team.folders) if team is not None else ():
+         dek_id = teamlog.current_key(team, folder)
+         level = team.access.get(folder, {}).get(me) or ("write" if admin else None)
+-        if level is None or dek_id in absent or not db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
++        if level is None or dek_id in absent:
++            continue
++        if not db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
++            # Not here after the pull just made: it waits here to be taken in (its
++            # envelope opens with the keys left behind now, and only the admin could
++            # seal another), or the server has none of it.
++            name = _folder_name(vault, folder)
++            if admin and any(dek_id in (obj.get("id"), obj.get("parent_ref"))
++                             for obj in pending_states.held_for_their_signer(db).values()):
++                raise NotChanged(
++                    f"the key of the team folder {name} waits on this device to be taken in; run 'sezam pull' and "
++                    "confirm the new keys it asks about ('sezam status' says what it waits for), then change yours")
++            unopened.append(name)
+             continue
+         try:
+             dek_mgr.unlock_dek(dek_id)
 diff --git a/src/sezam/vault/pending_states.py b/src/sezam/vault/pending_states.py
 index 2c03858..bafe701 100644
 --- a/src/sezam/vault/pending_states.py
@@ -1255,7 +2238,7 @@ index 2c03858..bafe701 100644
          ))
  
 diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
-index 247c1bc..8e8e825 100644
+index 247c1bc..14665e8 100644
 --- a/src/sezam/vault/personal_root.py
 +++ b/src/sezam/vault/personal_root.py
 @@ -15,6 +15,7 @@ from nacl.exceptions import CryptoError
@@ -1275,18 +2258,17 @@ index 247c1bc..8e8e825 100644
      except (CryptoError, KeyError, ValueError, TypeError):
          return False
      team_keys = team_key_ids(db) | ({dek_id} if dek_mgr.opened_by_envelope(dek_id) else set())
-@@ -151,8 +154,8 @@ def fold_personal_tree_keys(db, dek_mgr, team=None) -> int:
-     for row in sorted(rows, key=lambda r: depth(r["node_id"])):  # parents first
+@@ -152,8 +155,7 @@ def fold_personal_tree_keys(db, dek_mgr, team=None) -> int:
          try:
              _fold_key(db, dek_mgr, row["id"], row["node_id"])
--        except (CryptoError, KeyError):
+         except (CryptoError, KeyError):
 -            if team is None:
-+        except (CryptoError, KeyError) as exc:
-+            if team is None and not isinstance(exc, KeyDoesNotOpen):
-                 raise  # a rejoin goes on; the folder waits for a key that opens
+-                raise  # a rejoin goes on; the folder waits for a key that opens
++            continue  # the folder waits for a key that opens; the others go on
      return len(rows)
  
-@@ -210,7 +213,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
+ 
+@@ -210,7 +212,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
  
  def served_root_to_adopt(db, dek_mgr, rows):
      """The top-level node a device takes as its root among those the server
@@ -1295,7 +2277,7 @@ index 247c1bc..8e8e825 100644
  
      With several admins the server holds several roots, and an admin envelope
      opens the others' too. The account's own root is the one under its KEK; a
-@@ -219,19 +222,30 @@ def served_root_to_adopt(db, dek_mgr, rows):
+@@ -219,19 +221,30 @@ def served_root_to_adopt(db, dek_mgr, rows):
      is served too and opens for nobody else: it is never a candidate.
  
      ``rows`` are local rows (``id``, ``dek_id``) of served top-level nodes.
@@ -1328,11 +2310,44 @@ index 247c1bc..8e8e825 100644
  
  
  def take_root_made_meanwhile(client) -> None:
+diff --git a/src/sezam/vault/rekey_abandon.py b/src/sezam/vault/rekey_abandon.py
+index 1f0f53f..18e9917 100644
+--- a/src/sezam/vault/rekey_abandon.py
++++ b/src/sezam/vault/rekey_abandon.py
+@@ -27,6 +27,7 @@ from nacl.exceptions import CryptoError
+ 
+ from ..crypto.aead import BlobKind, encrypt, parse_envelope
+ from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
++from ..teamlog import takes_a_key
+ from . import key_store, oplock, outbox, pending_states
+ from .sealed import open_sealed
+ from .sync_common import queued_for_removal, reseal_key_row, vouched_access_level
+@@ -146,10 +147,10 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
+     ) is None:
+         return
+     pin = db.fetchone("SELECT encryption_pk FROM known_keys WHERE user_id = ?", (grant["user_id"],))
+-    if pin is None:
++    if pin is None or not takes_a_key(bytes(pin["encryption_pk"]).hex()):
+         logger.warning(
+             "The grant of %s made while the re-key waited was dropped: the member's "
+-            "key is not pinned here; share the folder again", grant["user_id"],
++            "key is not pinned here, or cannot be used; share the folder again", grant["user_id"],
+         )
+         return
+     new_id = new_ulid()
 diff --git a/src/sezam/vault/revocation.py b/src/sezam/vault/revocation.py
-index 552c7bb..809df5d 100644
+index 552c7bb..0e04b7b 100644
 --- a/src/sezam/vault/revocation.py
 +++ b/src/sezam/vault/revocation.py
-@@ -666,6 +666,17 @@ def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
+@@ -19,6 +19,7 @@ from .sync_limits import SyncUnitTooLarge
+ from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
+ from .sync_common import (
+     ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, queued_for_removal,
++    unusable_key_warnings,
+ )
+ from .team_log_local import (
+     TeamLogMismatch,
+@@ -666,6 +667,17 @@ def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
      return waiting
  
  
@@ -1350,7 +2365,7 @@ index 552c7bb..809df5d 100644
  def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
      """What ``push_with_queued_revocations`` did and what waits, as
      (is_warning, line): one list for 'sezam push' and the GUI's Finish
-@@ -710,11 +721,7 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
+@@ -710,12 +722,9 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
          for user_id, reason in too_large.items()
      ]
      lines += [
@@ -1361,8 +2376,10 @@ index 552c7bb..809df5d 100644
 -        for folder, wait in (result.get("rekeys_not_here") or {}).items()
 +        (True, f"Warning: {line}") for line in rekeys_elsewhere_lines(result.get("rekeys_not_here") or {})
      ]
++    lines += [(True, w) for w in unusable_key_warnings(local_team_state(vault.db), vault.db.get_meta("user_id"))]
      lines += [
          (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")
+         for user_id, count in (result.get("rekeyed") or {}).items()
 diff --git a/src/sezam/vault/sync_apply.py b/src/sezam/vault/sync_apply.py
 index 251f0cd..f38a45a 100644
 --- a/src/sezam/vault/sync_apply.py
@@ -1483,10 +2500,18 @@ index d70445a..a5c192f 100644
              if cached is not None and cached["version"] == row["version"]:
                  objects.append(cached)
 diff --git a/src/sezam/vault/sync_common.py b/src/sezam/vault/sync_common.py
-index 5d3e251..e457f7d 100644
+index 5d3e251..563dd62 100644
 --- a/src/sezam/vault/sync_common.py
 +++ b/src/sezam/vault/sync_common.py
-@@ -38,9 +38,6 @@ COMMIT_ANCHOR_META = "commit_anchor"
+@@ -9,6 +9,7 @@ from typing import Optional
+ 
+ from nacl.signing import VerifyKey
+ 
++from .. import teamlog
+ from . import outbox, pending_states, sync_core
+ 
+ # Kept under the original module name (log filters, review 6 R6-H split).
+@@ -38,9 +39,6 @@ COMMIT_ANCHOR_META = "commit_anchor"
  # Base of a change built on no server copy (stateful test SM42): version 0
  # names no server copy, so the server takes it only as a new object.
  NO_SERVER_COPY_HASH = "0" * 64
@@ -1496,19 +2521,60 @@ index 5d3e251..e457f7d 100644
  # RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
  # manual, nothing is merged back automatically.
  FULL_RESYNC_HINT = (
+@@ -427,6 +425,20 @@ def equivocation_warning(ids: list[str]) -> str:
+     return sync_core.call("equivocation_warning", ids=list(ids))
+ 
+ 
++UNUSABLE_KEY = (
++    "the public key of {user_id} cannot be used, nothing can be sealed to it: they get no folder key and "
++    "open no team folder. They have to make new keys ('sezam rotate-identity'), or remove them "
++    "('sezam revoke-user {user_id}') and invite them again."
++)
++
++
++def unusable_key_warnings(state: Optional[teamlog.TeamState], me: str) -> list[str]:
++    """For the team log's admin ``me``: who was left out, and the way out."""
++    if state is None or not teamlog.is_admin(state, me):
++        return []
++    return ["Warning: " + UNUSABLE_KEY.format(user_id=uid) for uid in teamlog.without_a_usable_key(state)]
++
++
+ def pull_warnings(result: dict) -> list[str]:
+     """Security warnings of a pull/full-resync result that the user must see."""
+     warnings = []
+@@ -453,6 +465,7 @@ def pull_warnings(result: dict) -> list[str]:
+             "held back until that account syncs the device that changed its key ('sezam status' "
+             "says more); the rest of the pull came in."
+         )
++    warnings += result.get("unusable_keys", [])
+     if result.get("equivocations"):
+         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
+     for saved_to in sorted({str(r["saved_to"]) for r in result.get("replaced_at_rejoin", [])}):
+@@ -594,8 +607,6 @@ def withdraw_from_removed_members(db, team, user_id: str) -> None:
+     R12 seed 120506 (@73): only an admin's. A former admin's envelopes are
+     the new admin's to re-key (queue_revoked_holders, SM14 R16-Z); queued
+     on a member, the re-key never ran and its sync waited for good."""
+-    from .. import teamlog
+-
+     if team is None or not teamlog.is_admin(team, user_id):
+         return
+     queue = pending_states.revocation_queue(db)
 diff --git a/src/sezam/vault/sync_pull.py b/src/sezam/vault/sync_pull.py
-index 1ccc6f1..bc3c859 100644
+index 1ccc6f1..15f2498 100644
 --- a/src/sezam/vault/sync_pull.py
 +++ b/src/sezam/vault/sync_pull.py
-@@ -31,7 +31,6 @@ from .sync_common import (
+@@ -31,9 +31,9 @@ from .sync_common import (
      logger,
      SERVER_ROLLBACK_META,
      RESEND_LOST_META,
 -    STALE_OWN_WRAPS_META,
      SyncRollbackWarning,
      TofuKeyChangeError,
++    unusable_key_warnings,
      withdraw_from_removed_members,
-@@ -223,9 +222,10 @@ class PullMixin:
+ )
+ 
+@@ -223,9 +223,10 @@ class PullMixin:
          # this delta does not bring: the list from 0 instead (sync_reask).
          asked_for = sync_reask.ask_from_zero(
              self._db, {o.get("id") for o in resp["objects"]}, _seq(resp.get("gc_floor_seq")) or 0) if since else None
@@ -1522,7 +2588,16 @@ index 1ccc6f1..bc3c859 100644
              # checkpoint, no delta brings it. Asked once; what still does not
              # open is named (pending_states, a key change) and stops nothing.
              self._own_wraps_asked = True
-@@ -580,22 +580,6 @@ class PullMixin:
+@@ -453,6 +454,8 @@ class PullMixin:
+             result["held_for_retired_key"] = len(held_for_retired_key)
+         if rollback_warning is None:
+             self._audit_once(last_seq, result)
++        if unusable := unusable_key_warnings(self.team_state(), self._user_id):
++            result["unusable_keys"] = unusable
+         conflicts = self.get_pull_conflicts()
+         if conflicts:
+             result["conflicts"] = conflicts
+@@ -580,22 +583,6 @@ class PullMixin:
                  logger.warning("Checking folders applied before H4 failed (next pull retries): %s", exc)
          return result
  
@@ -1545,7 +2620,7 @@ index 1ccc6f1..bc3c859 100644
      def get_pull_conflicts(self) -> list[dict]:
          """Return all unresolved pull conflicts, including persisted shadows."""
          rows = self._db.fetchall(
-@@ -861,7 +845,7 @@ class PullMixin:
+@@ -861,7 +848,7 @@ class PullMixin:
                  continue
              if not dek_row["node_id"]:
                  named = team is not None and dek_id in team.dek_index
@@ -1554,6 +2629,28 @@ index 1ccc6f1..bc3c859 100644
                      dek_id in self._new_unbound_dek_ids or named and dek_row["scope"] == "audit"
                  ):
                      self._derive_unbound_scope(dek_id, named)
+diff --git a/src/sezam/vault/sync_rekey.py b/src/sezam/vault/sync_rekey.py
+index 6322d49..e756b6a 100644
+--- a/src/sezam/vault/sync_rekey.py
++++ b/src/sezam/vault/sync_rekey.py
+@@ -12,6 +12,7 @@ from nacl.exceptions import CryptoError
+ 
+ from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
+ from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
++from ..teamlog import takes_a_key
+ from . import key_wait, oplock, outbox, pending_states, sync_core
+ from .dek import KeyUnavailable
+ from .misplaced import OtherReaders, newest_held, take_newer_contents
+@@ -1092,7 +1093,8 @@ class RekeyMixin:
+                 )
+                 if key_row is None:
+                     continue
+-                if env["user_id"] in revoked | withheld or holds_current(env, current):
++                if (env["user_id"] in revoked | withheld or holds_current(env, current)
++                        or not takes_a_key(bytes(key_row["encryption_pk"]).hex())):
+                     drop_unsent(env["id"])
+                     continue
+                 new_id = new_ulid()
 diff --git a/src/sezam/vault/sync_resync.py b/src/sezam/vault/sync_resync.py
 index 4fe4187..e9a72b7 100644
 --- a/src/sezam/vault/sync_resync.py
@@ -1672,6 +2769,379 @@ index 20cb4fa..67ba493 100644
          db.execute(
              "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
              (root, encrypt(name, key, ulid_to_bytes(key_id), ulid_to_bytes(folder), version,
+diff --git a/src/sezam/vault/team_migration.py b/src/sezam/vault/team_migration.py
+index 629f2e5..403b034 100644
+--- a/src/sezam/vault/team_migration.py
++++ b/src/sezam/vault/team_migration.py
+@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Callable, Optional
+ from .. import teamlog
+ from ..models import new_ulid
+ from . import oplock, unnamed_removal
+-from .sync_common import CONFIRMED_MEMBER_KEYS_META, confirm_member_keys, vouched_access_level
++from .sync_common import CONFIRMED_MEMBER_KEYS_META, UNUSABLE_KEY, confirm_member_keys, vouched_access_level
+ from .team_log_local import unlogged_folder_keys
+ 
+ if TYPE_CHECKING:
+@@ -305,6 +305,8 @@ def _admin_member(vault: Vault, client: SyncClient, user_id: str):
+     member = state.members.get(user_id)
+     if user_id == me or member is None or not member.active:
+         raise ValueError(f"{user_id} is not another active member of the team log")
++    if user_id in teamlog.without_a_usable_key(state):
++        raise ValueError(f"nothing was handed over: {UNUSABLE_KEY.format(user_id=user_id)}")
+     unnamed_removal.refuse_half_a_removal(state, user_id)
+     return state, member
+ 
+diff --git a/tests/test_a_public_key_nothing_can_be_sealed_to.py b/tests/test_a_public_key_nothing_can_be_sealed_to.py
+new file mode 100644
+index 0000000..ff2d152
+--- /dev/null
++++ b/tests/test_a_public_key_nothing_can_be_sealed_to.py
+@@ -0,0 +1,345 @@
++"""One member whose public key takes no folder key stops nobody else.
++
++SPEC G5: he is left out and named, everybody else is served, and the admin's
++sync, removals and own new keys end well. No client of ours makes such a key;
++the server takes none any more (registration, member.add, member.keys). A log
++that holds one from before is replayed as it is: refused, it would shut out
++the whole team.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import time
++from types import SimpleNamespace
++
++import pytest
++from pydantic import ValidationError
++
++import tests.test_integration_client_server as integration
++from sezam import cli, teamlog
++from sezam.crypto.keys import generate_keypair
++from sezam.models import new_ulid
++from sezam.vault import key_change, outbox, team_migration
++from sezam.vault.rekey_abandon import abandon_pending_rekey
++from sezam.vault.revocation import grant_member, push_report, push_with_queued_revocations, revoke_member
++from sezam.vault.sync_client import SyncClient, pull_warnings
++from sezam.vault.team_migration import hand_over_admin
++from server.app import team_log
++from server.app.errors import ApiError
++from server.app.models import schemas
++from tests import web_tab
++from tests.test_integration_client_server import PASSWORD, _client, _logged_member, _vault, server  # noqa: F401
++from tests.test_key_change_cut_everywhere import _change
++from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
++from tests.test_r13_i22_envelope_of_a_replaced_key import lost, rule  # noqa: F401
++from tests.test_rekey_rebase_review8 import _folder_shared_with_member
++
++TAKES_NOTHING, NOR_THIS = bytes(32), b"\1" + bytes(31)
++
++
++def _of_an_older_server():
++    """What a server from before the check took."""
++    mp = pytest.MonkeyPatch()
++    mp.setattr(teamlog, "takes_a_key", lambda _pk: True, raising=False)
++    return mp
++
++
++def _joins(url, tmp_path, admin, name, encryption_pk=TAKES_NOTHING, logged=True):
++    """A member who registered with a key that takes nothing, approved and
++    (``logged``) in the log like any other."""
++    mp = _of_an_older_server()
++    if not logged:
++        mp.setattr(team_migration, "add_member", lambda *a, **k: None)
++
++    def vault(path, username):
++        made = _vault(path, username)
++        made.keypair.encryption_pk = encryption_pk
++        return made
++    mp.setattr(integration, "_vault", vault)
++    try:
++        return _logged_member(url, tmp_path, admin, name, keep=True)
++    finally:
++        mp.undo()
++
++
++class _Team:
++    def __init__(self, server, tmp_path):  # noqa: F811
++        self.url, self.db = server
++        self.path = tmp_path
++        self.alice = _vault(tmp_path / "alice", "admin")
++        self.ops = self.alice.create_node("Ops")
++        self.alice.create_entry(self.ops, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
++        cli._server_connect_flow(self.url, self.alice, PASSWORD)
++        self.bad_id, self.bad = _joins(self.url, tmp_path, self.alice, "bad")
++        self.bob_id, self.bob = _logged_member(self.url, tmp_path, self.alice, "bob", keep=True)
++        self.carol_id, self.carol = _logged_member(self.url, tmp_path, self.alice, "carol", keep=True)
++        grant_member(self.alice, self.client(), self.bob_id, self.ops, "write", confirm_fingerprint=lambda _fp: True)
++
++    def client(self, vault=None) -> SyncClient:
++        return _client(vault or self.alice, self.url)
++
++    def access(self, *ids) -> None:
++        """Rights in the log without an envelope: what each new admin sync seals."""
++        self.client().append_team_log(
++            [("access.set", {"user_id": uid, "folder": self.ops, "level": "read"}) for uid in ids])
++
++    def served(self) -> set[str]:
++        key = self.alice.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (self.ops,))["dek_id"]
++        return {o["target_user_id"] for o in self.db._storage["vault_objects"]
++                if o["object_type"] == "envelope" and o["parent_ref"] == key and not o["is_deleted"]}
++
++    def names_him(self, lines) -> bool:
++        return any(self.bad_id in line and "cannot be used" in line for line in lines)
++
++
++@pytest.fixture
++def team(server, tmp_path):  # noqa: F811
++    team = _Team(server, tmp_path)
++    yield team
++    for vault in (team.alice, team.bad, team.bob, team.carol):
++        vault.lock()
++
++
++def test_he_is_left_out_and_named_and_the_others_are_served(team):
++    team.access(team.bad_id, team.carol_id)
++    for _ in range(2):  # and every sync after it
++        assert team.names_him(pull_warnings(team.client().pull()))
++        said = push_with_queued_revocations(team.alice, team.client())
++        assert not said["conflicts"] and team.names_him(line for _warning, line in push_report(team.alice, said))
++    assert team.served() == {team.bob_id, team.carol_id}
++    _in_step(team.carol, team.url)
++    assert _reads(team.carol, "vpn") == "ops-pw"
++    assert not pull_warnings(team.client(team.carol).pull())  # she can do nothing about it
++
++
++def test_a_removal_beside_him_gives_everybody_else_the_next_key(team):
++    team.access(team.bad_id, team.carol_id)
++    team.client().pull()
++    push_with_queued_revocations(team.alice, team.client())
++    assert revoke_member(team.alice, team.client(), team.bob_id) == 1
++    team.alice.create_entry(team.ops, "after", [{"key": "password", "value": "Bob is gone", "sensitive": True}])
++    _in_step(team.alice, team.url)
++    assert team.served() == {team.carol_id}
++    _in_step(team.carol, team.url)
++    assert _reads(team.carol, "after") == "Bob is gone"
++
++
++def test_the_admins_new_own_keys_beside_him(team):
++    team.access(team.bad_id, team.carol_id)
++    _change(team.alice, team.url, "own keys")
++    _in_step(team.alice, team.url)
++    assert team.served() == {team.bob_id, team.carol_id}
++    for vault in (team.bob, team.carol):
++        _in_step(vault, team.url)
++        assert _reads(vault, "vpn") == "ops-pw"
++
++
++def test_nothing_is_shared_with_him_or_handed_over_to_him(team):
++    """Both are for one person: refused as a whole, in words that name the way out."""
++    records = team.client().team_state().head_seq
++    with pytest.raises(ValueError, match="make new keys .'sezam rotate-identity'"):
++        grant_member(team.alice, team.client(), team.bad_id, team.ops, "read", confirm_fingerprint=lambda _fp: True)
++    with pytest.raises(ValueError, match="nothing was handed over: .*rotate-identity"):
++        hand_over_admin(team.alice, team.client(), team.bad_id, lambda _fp: True)
++    _in_step(team.alice, team.url)
++    assert team.client().team_state().head_seq == records and team.served() == {team.bob_id}
++
++
++def test_with_new_keys_of_his_he_gets_his_folder(team):
++    team.access(team.bad_id)
++    _in_step(team.alice, team.url)
++    _change(team.bad, team.url, "own keys")
++    _in_step(team.alice, team.url)
++    _in_step(team.bad, team.url)
++    assert _reads(team.bad, "vpn") == "ops-pw"
++    assert not team.names_him(pull_warnings(team.client().pull()))
++
++
++def test_a_log_that_holds_such_a_key_still_opens_for_the_team(team):
++    team.access(team.bad_id)
++    assert _new_device_reads(team.url, team.path / "new", "admin", PASSWORD, "vpn") == "ops-pw"
++    assert _new_device_reads(team.url, team.path / "new-bob", "bob", PASSWORD, "vpn") == "ops-pw"
++    dave_id, dave = _logged_member(team.url, team.path, team.alice, "dave", keep=True)
++    grant_member(team.alice, team.client(), dave_id, team.ops, "read", confirm_fingerprint=lambda _fp: True)
++    _in_step(dave, team.url)
++    assert _reads(dave, "vpn") == "ops-pw"
++    dave.lock()
++
++
++# ── The server takes none ──
++
++
++def test_the_server_refuses_it_at_registration(team, monkeypatch):
++    users = len(team.db._storage["users"])
++    invitation = team.client().create_invitation()
++    eve = _vault(team.path / "eve", "eve")
++    eve.keypair.encryption_pk = TAKES_NOTHING
++    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
++    register = lambda: cli._server_register_and_upload(  # noqa: E731
++        team.url, eve, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
++        genesis_hash=invitation.get("genesis_hash"))
++    with pytest.raises(Exception, match="cannot be used"):
++        register()
++    assert len(team.db._storage["users"]) == users
++    # The invitation is not used up by it.
++    eve.keypair.encryption_pk = bytes(eve.keypair.to_nacl_private_key().public_key)
++    register()
++    assert len(team.db._storage["users"]) == users + 1
++    eve.lock()
++
++
++def test_the_server_takes_no_record_that_brings_one(team, monkeypatch):
++    """An account an older server registered comes into no log; nor does a member change to such a key."""
++    pending_id, pending = _joins(team.url, team.path, team.alice, "pending", NOR_THIS, logged=False)
++    pending.lock()
++    records = team.client().team_state().head_seq
++    with pytest.raises(RuntimeError, match="cannot be used"):
++        team_migration.add_member(team.alice, team.client(), pending_id, lambda _fp: True)
++    _in_step(team.alice, team.url)
++    assert team.client().team_state().head_seq == records
++
++    made = generate_keypair()
++    made.encryption_pk = NOR_THIS
++    monkeypatch.setattr(key_change, "generate_keypair", lambda: made)
++    with pytest.raises(key_change.NotChanged, match="HTTP 422.*Nothing was changed"):
++        _change(team.bob, team.url, "own keys")
++    _in_step(team.bob, team.url)
++    assert team.client().team_state().head_seq == records and _reads(team.bob, "vpn") == "ops-pw"
++
++
++@pytest.mark.parametrize("request_of", [
++    schemas.BootstrapRequest, schemas.RegisterRequest, schemas.RejoinRequest, schemas.IdentityRotation])
++def test_no_request_brings_one(request_of):
++    """Everywhere an account gives the server its public keys."""
++    field = "new_encryption_pk" if request_of is schemas.IdentityRotation else "encryption_pk"
++    ask = lambda key: [e["msg"] for e in _errors(request_of, {field: key.hex()}) if e["loc"] == (field,)]  # noqa: E731
++    assert "cannot be used" in ask(TAKES_NOTHING)[0] and "cannot be used" in ask(NOR_THIS)[0]
++    assert ask(generate_keypair().encryption_pk) == []
++
++
++def _errors(model, fields: dict) -> list[dict]:
++    with pytest.raises(ValidationError) as caught:
++        model(**fields)
++    return caught.value.errors()
++
++
++@pytest.mark.parametrize("kind", ["member.add", "member.keys"])
++def test_the_log_of_the_server_asks_it_of_each_new_record(monkeypatch, kind):
++    """The replay of records it took before does not (a restore, a new device)."""
++    async def row(_cur, _user_id, **_lock):
++        return "active", 0, b"\7" * 32, NOR_THIS
++    monkeypatch.setattr(team_log, "_user_row", row)
++    body = {"type": kind, "seq": 7, "data": {
++        "user_id": new_ulid(), "signing_pk": "07" * 32, "encryption_pk": NOR_THIS.hex()}}
++    asyncio.run(team_log._check_against_users(None, body, None, {}, history=True))
++    with pytest.raises(ApiError) as refused:
++        asyncio.run(team_log._check_against_users(None, body, None, {}))
++    assert "cannot be used" in refused.value.detail["message"] and refused.value.detail["seq"] == 7
++
++
++# ── The page ──
++
++
++def test_the_admins_page_opens_beside_him(team):
++    team.access(team.bad_id, team.carol_id)
++    tab = web_tab.WebTab(team.url, team.path / "tab.log")
++    try:
++        said = tab.do("login", username="admin", password=PASSWORD)
++        assert said["error"] is None and [e["name"] for e in said["view"]["entries"]] == ["vpn"]
++        assert any("team.unusable_key" in line for line in said["view"]["noTeamLog"])
++        assert team.served() == {team.bob_id, team.carol_id}
++        assert tab.do("revoke", user_id=team.bob_id)["error"] is None
++        assert tab.do("save_object", mode="entry", name="after", parent=team.ops,
++                      fields=[{"key": "password", "value": "Bob is gone", "sensitive": True}])["error"] is None
++    finally:
++        tab.close()
++    _in_step(team.alice, team.url)
++    assert team.served() == {team.carol_id}
++    _in_step(team.carol, team.url)
++    assert _reads(team.carol, "after") == "Bob is gone"
++
++
++# ── The lists taken from this device's own rows (no log, or a grant that waits) ──
++
++
++def _pinned(vault, user_id: str, encryption_pk: bytes) -> None:
++    keys, now = generate_keypair(), int(time.time() * 1000)
++    vault.db.execute(
++        "INSERT OR REPLACE INTO known_keys (user_id, signing_pk, encryption_pk, fingerprint, first_seen, last_verified) "
++        "VALUES (?, ?, ?, ?, ?, ?)", (user_id, keys.signing_pk, encryption_pk, keys.fingerprint, now, now))
++
++
++def _holders(vault, folder: str) -> set[str]:
++    return {row["user_id"] for row in vault.db.fetchall(
++        "SELECT e.user_id FROM access_envelopes e JOIN nodes n ON n.dek_id = e.dek_id WHERE n.id = ?", (folder,))}
++
++
++def test_a_new_folder_key_without_a_team_log_leaves_him_out(tmp_path):
++    vault = _vault(tmp_path / "v", "admin")
++    vault.db.set_meta("user_id", new_ulid())
++    vault._user_id = vault.db.get_meta("user_id")
++    folder = vault.create_node("Ops")
++    ids = {name: new_ulid() for name in ("bad", "bob", "carol")}
++    for uid in ids.values():
++        keys = generate_keypair()
++        _pinned(vault, uid, keys.encryption_pk)
++        vault.grant_folder_access(folder, uid, keys.encryption_pk, "read")
++    _pinned(vault, ids["bad"], TAKES_NOTHING)
++    for row in vault.db.fetchall("SELECT id FROM access_envelopes"):
++        outbox.sent(vault.db, outbox.ENVELOPE, row["id"])
++    # The account's own new keys: his old envelope goes, a new one is made for the others.
++    client = SimpleNamespace(_user_id=vault._user_id, team_state=lambda: None, _make_sync_object=lambda **obj: obj)
++    made, _unopened = key_change._envelopes(client, vault, generate_keypair(), set())
++    assert {o["target_user_id"] for o in made if not o.get("is_deleted")} == {ids["bob"], ids["carol"]}
++    assert vault.rekey_after_revocation(ids["bob"]) == 1
++    assert _holders(vault, folder) == {ids["carol"]}
++    vault.lock()
++
++
++def test_a_re_key_given_up_leaves_him_out(server, tmp_path):  # noqa: F811
++    url, db = server
++    laptop, phone, folder, _entry, _old, bob = _folder_shared_with_member(url, tmp_path, db)
++    others = [_logged_member(url, tmp_path, laptop, name) for name in ("dora", "emil")]
++    for uid in others:
++        _client(laptop, url).verified_encryption_pk(uid)
++    assert laptop.rekey_after_revocation(bob) == 1
++    for uid in others:
++        row = laptop.db.fetchone("SELECT encryption_pk FROM known_keys WHERE user_id = ?", (uid,))
++        laptop.grant_folder_access(folder, uid, bytes(row["encryption_pk"]), "read")
++    laptop.db.execute("UPDATE known_keys SET encryption_pk = ? WHERE user_id = ?", (TAKES_NOTHING, others[0]))
++    abandon_pending_rekey(_client(laptop, url))
++    assert _holders(laptop, folder) - {bob} == {others[1]}
++    laptop.lock()
++    phone.lock()
++
++
++def test_a_waiting_grant_of_his_does_not_go_onto_the_next_key(rule):  # noqa: F811
++    team, second = rule.team, rule.team.second
++    old, dave = rule.keys[3], team.ids["dave"]
++    second.db.execute("DELETE FROM access_envelopes WHERE user_id = ? AND dek_id IN (?, ?)", (dave, old, rule.keys[4]))
++    env = new_ulid()
++    second.db.execute(
++        "INSERT INTO access_envelopes (id, dek_id, user_id, created_by, access_level, encrypted_dek) "
++        "VALUES (?, ?, ?, ?, 'write', ?)", (env, old, dave, second.db.get_meta("user_id"), b"x"))
++    outbox.put(second.db, outbox.TEAM_GRANT,
++               [["access.set", {"folder": team.folder, "user_id": dave, "level": "write"}]], env)
++    client = _client(second, team.url)
++    client.pin_envelope_holder_keys()
++    second.db.execute("UPDATE known_keys SET encryption_pk = ? WHERE user_id = ?", (TAKES_NOTHING, dave))
++    client._grant_again_on_successors()
++    assert not second.db.fetchall("SELECT id FROM access_envelopes WHERE user_id = ? AND dek_id IN (?, ?)",
++                                  (dave, old, rule.keys[4]))
++
++
++def test_what_waits_is_sealed_with_new_keys_for_everybody_else(team):
++    """An envelope that never went out is sealed again when the account's new keys are taken over."""
++    rows = {}
++    key = team.alice.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (team.ops,))["dek_id"]
++    for uid in (team.bad_id, team.carol_id):
++        rows[uid] = new_ulid()
++        team.alice.db.execute(
++            "INSERT INTO access_envelopes (id, dek_id, user_id, created_by, access_level, encrypted_dek) "
++            "VALUES (?, ?, ?, ?, 'read', ?)", (rows[uid], key, uid, team.alice.db.get_meta("user_id"), b"x"))
++    sealed = key_change.waiting_sealed_again(team.client(), team.alice, generate_keypair())
++    assert [env for _payload, env in sealed] == [rows[team.carol_id]]
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
 index 5923089..4b8c4ea 100644
 --- a/tests/test_crypto.py
@@ -1723,10 +3193,10 @@ index 5923089..4b8c4ea 100644
              db.close()
 diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
 new file mode 100644
-index 0000000..e9ce06d
+index 0000000..0990480
 --- /dev/null
 +++ b/tests/test_dead_own_key_shuts_nothing.py
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,632 @@
 +"""One own key that opens nowhere on this device keeps nothing else shut.
 +
 +SPEC G4: such a key is named and stops nothing. The right password is the one
@@ -2168,6 +3638,65 @@ index 0000000..e9ce06d
 +    assert new.db.get_meta("root_node_id") == old.db.get_meta("root_node_id")
 +
 +
++def test_a_members_new_device_takes_no_folder_that_does_not_open_for_its_root(server, tmp_path):  # noqa: F811
++    """Only his personal folder is his at the top: taken for the root while
++    its key does not open, it was shown as the whole vault."""
++    url, db = server
++    admin = _vault(tmp_path / "admin", "admin")
++    cli._server_connect_flow(url, admin, PASSWORD)
++    _bob_id, bob = _logged_member(url, tmp_path, admin, "bob", keep=True)
++    bob.create_entry(bob.create_personal_folder("Mine"), "bank", _field("pin"))
++    _in_step(bob, url)
++    _send_dead(db, bob, url, _key(bob, "personal"))
++    new = _vault(tmp_path / "new", "bob")
++    cli._server_connect_flow(url, new, PASSWORD)
++    _in_step(new, url)
++    assert new.dek_mgr.unopened() and _reads(new, "bank") is None
++    for device in (bob, new, bob, new):
++        _in_step(device, url)
++    assert _reads(new, "bank") == "pin" and new.get_tree() == bob.get_tree()
++    for vault in (admin, bob, new):
++        vault.lock()
++
++
++def test_a_note_of_an_older_program_is_read_once(tmp_path):
++    """It kept a dead own key among the other accounts' keys, and a second
++    list that said which of them is not: unread, the key is nobody's for good."""
++    vault = _filled(tmp_path / "v")
++    key = _key(vault, "folder")
++    vault.db.set_meta_json("foreign_dek_ids", [key])
++    vault.db.set_meta_json("stale_own_dek_wraps", [key])
++    _kill(vault, key)
++    vault.unlock(PASSWORD)
++    assert vault.dek_mgr.unopened() == {key}
++    assert vault.db.get_meta_json("foreign_dek_ids") == [] and vault.db.get_meta("stale_own_dek_wraps") is None
++    vault.lock()
++
++
++@pytest.mark.parametrize("which", ["opens here", "opens nowhere"])
++def test_a_full_resync_beside_a_dead_key(pair, tmp_path, which):  # noqa: F811
++    """The copy the server lists does not open. The key this device still
++    opens goes back above it; the row of one that opens nowhere stays, also
++    when the server does not list the key at all."""
++    url, db, laptop, desktop = pair
++    key = _lab(laptop, url)
++    _syncs(desktop, url)
++    if which == "opens here":
++        _send_dead(db, laptop, url, key)
++        _client(desktop, url).full_resync(confirmed=True)
++        _client(desktop, url).push()
++        assert _reads(desktop, "gone") == "treasure"
++        assert _new_device_reads(url, tmp_path / "after", "admin", PASSWORD, "gone") == "treasure"
++        return
++    _kill(desktop, key)
++    desktop.unlock(PASSWORD)
++    dead = _row(desktop, key)
++    objects = db._storage["vault_objects"]
++    objects[:] = [o for o in objects if o["id"] != key]
++    _client(desktop, url).full_resync(confirmed=True)
++    assert _row(desktop, key) == dead and desktop.dek_mgr.unopened() == {key}
++
++
 +def test_a_copy_that_does_not_open_replaces_no_key_that_does(pair, tmp_path):  # noqa: F811
 +    """The server serves a newer own copy no password opens: the device that
 +    still has the key keeps it, and sends it again, so that every other opens it."""
@@ -2367,18 +3896,23 @@ index e3f2762..79574e3 100644
      assert (_server_dek(mock_db)["version"], _server_dek(mock_db)["parent_ref"]) == (2, again["parent_ref"])
  
 diff --git a/tests/test_key_change_keeps_the_last_copy.py b/tests/test_key_change_keeps_the_last_copy.py
-index 7c0a940..e4e16f2 100644
+index 7c0a940..60dbce3 100644
 --- a/tests/test_key_change_keeps_the_last_copy.py
 +++ b/tests/test_key_change_keeps_the_last_copy.py
-@@ -19,7 +19,6 @@ from sezam.models import new_ulid, ulid_to_bytes
+@@ -17,9 +17,10 @@ from sezam import cli
+ from sezam.crypto.aead import encrypt_dek_wrap
+ from sezam.models import new_ulid, ulid_to_bytes
  from sezam.vault import oplock
- from sezam.vault.revocation import grant_member, push_with_queued_revocations
+-from sezam.vault.revocation import grant_member, push_with_queued_revocations
++from sezam.vault.key_change import NotChanged
++from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
  from sezam.vault.sync_client import SyncClient
 -from sezam.vault.sync_common import STALE_OWN_WRAPS_META
++from sezam.vault.team_migration import hand_over_admin
  from tests.test_integration_client_server import (  # noqa: F401
      PASSWORD, _client, _logged_member, _vault, server,
  )
-@@ -52,9 +51,8 @@ def _new_device_reads(url, path, name, password, title) -> str | None:
+@@ -52,9 +53,8 @@ def _new_device_reads(url, path, name, password, title) -> str | None:
      ("stale", False), ("stale", True), ("damaged", False), ("damaged", True), ("no key at all", True),
      ("ahead", True)])
  def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, flagged, kind):  # noqa: F811
@@ -2390,7 +3924,7 @@ index 7c0a940..e4e16f2 100644
      open has a later version than the server's."""
      url, _db, laptop, _desktop = pair
      folder = laptop.create_node("Old lab")
-@@ -69,7 +67,7 @@ def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad,
+@@ -69,7 +69,7 @@ def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad,
      with oplock.exclusive(laptop.db.path):
          laptop.db.execute("UPDATE deks SET encrypted_dek = ?, version = ? WHERE id = ?", (wrap, version, row["id"]))
          if flagged:
@@ -2399,6 +3933,83 @@ index 7c0a940..e4e16f2 100644
                  laptop.db.set_meta_json(meta, [row["id"]])
      laptop.lock()
      laptop.unlock(PASSWORD)
+@@ -150,3 +150,76 @@ def test_a_right_raised_while_the_member_changed_his_keys_reaches_him(server, tm
+             if o["object_type"] == "envelope" and o["target_user_id"] == bob_id and not o["is_deleted"]].count("write")
+     assert _reads(bob, "db01") == "s3cret"
+     assert _new_device_reads(url, tmp_path / "new", "bob", PASSWORD, "db01") == "s3cret"
++
++
++def _key_from_unconfirmed_hands(server, tmp_path):  # noqa: F811
++    """Bob, the admin now, changed his own keys and gave Lab its next key. Desk
++    (who handed the role over) and Dave (a reader) have not confirmed his keys:
++    what he sent waits on their devices."""
++    url, _db = server
++    desk = _vault(tmp_path / "desk", "admin")
++    lab = desk.create_node("Lab")
++    desk.create_entry(lab, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++    cli._server_connect_flow(url, desk, PASSWORD)
++    people = {name: _logged_member(url, tmp_path, desk, name, keep=True) for name in ("bob", "carol", "dave")}
++    for user, _vault_of in people.values():
++        grant_member(desk, _client(desk, url), user, lab, "write", confirm_fingerprint=lambda _fp: True)
++    (bob_id, bob), (carol_id, carol), (_dave_id, dave) = people.values()
++    carol.lock()
++    hand_over_admin(desk, _client(desk, url), bob_id, lambda _fp: True)
++    for device in (bob, desk, dave):
++        _in_step(device, url)
++    _client(bob, url).change_password(bob, PASSWORD, PASSWORD, rotate_identity=True)
++    revoke_member(bob, _client(bob, url), carol_id)  # Lab gets its next key
++    _in_step(bob, url)
++    return url, desk, bob, dave
++
++
++def test_the_admins_new_keys_wait_for_a_folder_key_that_waits_to_be_confirmed(server, tmp_path):  # noqa: F811
++    """His only envelope of it opens with the keys he would leave behind, and no
++    other admin could seal him another."""
++    url, desk, bob, dave = _key_from_unconfirmed_hands(server, tmp_path)
++    hand_over_admin(bob, _client(bob, url), desk.db.get_meta("user_id"), lambda _fp: True)
++    before = desk.keypair.fingerprint
++    with pytest.raises(NotChanged, match="key of the team folder Lab waits on this device.*'sezam pull'"):
++        _client(desk, url).change_password(desk, PASSWORD, PASSWORD, rotate_identity=True)
++    assert desk.keypair.fingerprint == before
++
++    _in_step(desk, url)  # it shows Bob's new fingerprint, which is confirmed
++    assert _client(desk, url).change_password(desk, PASSWORD, PASSWORD, rotate_identity=True).unopened == []
++    assert _reads(desk, "db01") == "s3cret"
++    assert _new_device_reads(url, tmp_path / "new", "admin", PASSWORD, "db01") == "s3cret"
++    for vault in (desk, bob, dave):
++        vault.lock()
++
++
++def test_a_members_new_keys_name_the_folder_that_waits_to_be_confirmed(server, tmp_path):  # noqa: F811
++    """Nothing waits for him: the admin's next sync seals the key to his new keys."""
++    url, desk, bob, dave = _key_from_unconfirmed_hands(server, tmp_path)
++    shared = next(node["name"] for node in dave.list_nodes() if any(
++        entry["name"] == "db01" for entry in dave.list_entries(node["id"])))
++    done = _client(dave, url).change_password(dave, PASSWORD, PASSWORD, rotate_identity=True)
++    assert done.unopened == [shared]
++    for device in (dave, bob, dave):
++        _in_step(device, url)
++    assert _reads(dave, "db01") == "s3cret"
++    assert _new_device_reads(url, tmp_path / "new", "dave", PASSWORD, "db01") == "s3cret"
++    for vault in (desk, bob, dave):
++        vault.lock()
++
++
++def test_a_folder_the_server_has_nothing_of_stops_no_new_keys(server, tmp_path):  # noqa: F811
++    """The log names it still (its database was lost, or its rows never came):
++    there is nothing to lose with the old keys, and no pull would bring it. It is named."""
++    url, _db = server
++    desk = _vault(tmp_path / "desk", "admin")
++    desk.create_entry(desk.create_node("Lab"), "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++    cli._server_connect_flow(url, desk, PASSWORD)
++    _bob_id, bob = _logged_member(url, tmp_path, desk, "bob", keep=True)
++    gone = new_ulid()
++    _client(desk, url).append_team_log(
++        [("folder.key", {"folder": gone, "gen": 0, "dek_id": new_ulid(), "prev_dek_id": None})])
++    done = _client(desk, url).change_password(desk, PASSWORD, PASSWORD, rotate_identity=True)
++    assert done.unopened == [gone] and _reads(desk, "db01") == "s3cret"
++    for vault in (desk, bob):
++        vault.lock()
 diff --git a/tests/test_lost_rotation_sent_again_sm23b.py b/tests/test_lost_rotation_sent_again_sm23b.py
 index ef6e026..3e6dd46 100644
 --- a/tests/test_lost_rotation_sent_again_sm23b.py
@@ -2421,10 +4032,10 @@ index ef6e026..3e6dd46 100644
      desktop.lock()
 diff --git a/tests/test_page_dead_own_key.py b/tests/test_page_dead_own_key.py
 new file mode 100644
-index 0000000..8e645ca
+index 0000000..9b78c09
 --- /dev/null
 +++ b/tests/test_page_dead_own_key.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,156 @@
 +"""SPEC G4 on the web page: an own key the server holds in a copy no password
 +of this account opens. The folder is named with a sentence a person
 +understands, everything else is read and typed (below a root whose own key is
@@ -2442,6 +4053,7 @@ index 0000000..8e645ca
 +from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 +from tests.test_key_change_cut_everywhere import _learns, _syncs
 +from tests.test_page_password_change import NEW
++from tests.test_r13_i13_folder_in_a_removed_members_tree import _as_before, story  # noqa: F401
 +
 +# The rows of the tree as they are drawn, in order.
 +SHOWN = """
@@ -2455,6 +4067,13 @@ index 0000000..8e645ca
 +  async edit_offered(step) {
 +    page('renderEntry')(page('state').entries[step.id]);
 +    stepData = { edit: !document.getElementById('edit-entry-btn').classList.contains('hidden') };
++    return null;
++  },
++  // The folders the window for a new item offers.
++  async offered() {
++    const from = created.length;
++    page('populateParentSelect')(null);
++    stepData = created.slice(from).map(e => e.value).filter(Boolean);
 +    return null;
 +  },
 +"""
@@ -2519,6 +4138,36 @@ index 0000000..8e645ca
 +    assert _all_read(laptop) == {*SECRETS, "meanwhile"}
 +
 +
++@pytest.mark.parametrize("which", ["folder", "root"])
++def test_a_folder_that_does_not_open_is_not_offered(account, which):
++    """Every other one is, also below a top folder that does not open: there
++    only their names cannot be read."""
++    _url, _db, laptop, dead = account
++    ids = {name: _folder(laptop, name) for name in ("Old lab", "Servers", "Mine")}
++    offered = dead(which).do("offered")["data"]
++    assert (laptop.db.get_meta("root_node_id") in offered, ids["Old lab"] in offered) == (
++        which == "folder", which == "root"), offered
++    assert {ids["Servers"], ids["Mine"]} <= set(offered)
++
++
++def test_no_second_root_is_made_beside_one_that_does_not_open(story):  # noqa: F811
++    """A page whose account had no root makes one, to bring home the shared
++    folders of a removed member. An account whose root does not open here has one."""
++    _as_before(story)
++    root = story.own_root(story.dave)
++    key = story.dave.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (root,))["dek_id"]
++    _send_dead(story.db, story.dave, story.url, key)
++    before = story.place()
++    page = story.page("p", "dave")
++    page.do("refresh", confirm=True)
++    roots = {o["id"] for o in story.db._storage["vault_objects"]
++             if o["object_type"] == "node" and o["owner_id"] == story.dave_id and not o["parent_ref"]}
++    assert roots == {root} and story.place() == before
++    story.sync(story.dave)
++    assert story.shown(page) == {name: name for name in story.items}
++    assert story.place() == (root, 2, story.dave_id)
++
++
 +def test_an_item_that_does_not_open_is_not_typed_over(account):
 +    """The admin's page offered an empty form for it; saved, the item was gone."""
 +    _url, _db, laptop, dead = account
@@ -2545,10 +4194,10 @@ index 0000000..8e645ca
 +    assert _all_read(laptop) == set(SECRETS)
 diff --git a/tests/test_phone_dead_own_key.py b/tests/test_phone_dead_own_key.py
 new file mode 100644
-index 0000000..7961d7d
+index 0000000..2b55239
 --- /dev/null
 +++ b/tests/test_phone_dead_own_key.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,123 @@
 +"""SPEC G4 on the phone (the unmodified app services, tests/phone_device.py):
 +an own key that opens nowhere on it. The folder is named "does not open",
 +everything else is read and typed (below a root whose own key is the dead one
@@ -2568,7 +4217,7 @@ index 0000000..7961d7d
 +from tests.phone_device import PhoneDevice, flutter
 +from tests.test_dead_own_key_shuts_nothing import LOCKED, SECRETS, _all_read, _filled, _folder, _key, _send_dead
 +from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
-+from tests.test_key_change_cut_everywhere import _syncs
++from tests.test_key_change_cut_everywhere import NEW, _learns, _syncs
 +
 +pytestmark = pytest.mark.skipif(
 +    flutter() is None and os.environ.get("SEZAM_REQUIRE_FLUTTER") != "1", reason="flutter is not installed")
@@ -2617,6 +4266,9 @@ index 0000000..7961d7d
 +        assert "does not open on this phone" in refused["error"] and len(refused["view"]["dirty"]) == 1, refused
 +    sent = phone.do("sync")
 +    assert sent["error"] is None and sent["view"]["dirty"] == []
++    # It asked the server for the key once, not at every sync until it comes.
++    asked = sent["from_zero"]
++    assert asked >= 1 and phone.do("sync")["from_zero"] == asked
 +
 +    # The laptop still has the key: its next sync sends a copy that opens.
 +    _syncs(laptop, url)
@@ -2625,6 +4277,22 @@ index 0000000..7961d7d
 +    assert {n["name"] for n in view["nodes"]} == {"Old lab", "Servers", "Mine", "Rack"}
 +    _client(laptop, url).pull()
 +    assert _all_read(laptop) == {*SECRETS, "meanwhile"}
++
++
++@pytest.mark.parametrize("which", ["folder", "root"])
++def test_a_new_password_beside_a_key_that_does_not_open(account, which):
++    """The phone changes it, names the key and keeps the rest; what the phone
++    could not seal again the laptop still has and sends under the new one."""
++    url, db, laptop, connect = account
++    _send_dead(db, laptop, url, _key(laptop, which))
++    phone, _view = connect()
++    changed = phone.do("change_password", password=PASSWORD, new_password=NEW)
++    assert changed["error"] is None and changed["told"]["unopened"] == 1, changed
++    assert _read(changed["view"]) == {t: v for t, v in SECRETS.items() if t not in LOCKED[which]}
++    _learns(laptop, url, NEW)
++    _syncs(laptop, url)
++    view = phone.do("sync")["view"]
++    assert _read(view) == SECRETS and view["closed"] == []
 +
 +
 +@pytest.mark.parametrize("which", ["folder", "root"])
@@ -2689,7 +4357,7 @@ index 4dcf3d1..bd3320b 100644
  .tree-children { padding-left: 1.2rem; }
  
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index a20ded0..ec5d47d 100644
+index a20ded0..c3e2b4e 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -1264,7 +1264,7 @@ function setupEventListeners() {
@@ -2701,7 +4369,32 @@ index a20ded0..ec5d47d 100644
      });
      document.getElementById('delete-entry-btn')?.addEventListener('click', () => {
          if (state.selectedEntry && canEditObject(state.selectedEntry)) openDeleteModal(state.selectedEntry);
-@@ -5729,12 +5729,13 @@ function renderTree(tree) {
+@@ -4235,7 +4235,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+     state.outbox = reconciledDirtyState.outbox;
+     state.syncConflicts = reconciledDirtyState.conflicts;
+     renderWebSyncConflicts();
+-    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
++    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal), teamLog?.team, _sodium);
+     state.heldForRetiredKey = heldForRetiredKey;
+     renderWebRetiredKeyHeld(heldForRetiredKey);
+ 
+@@ -4429,6 +4429,7 @@ async function sealToRotatedMembers(_sodium, session) {
+         const sealKey = `${dekId} ${pkHex} ${level}`;
+         if (state.teamKeysSent.has(sealKey)) continue;
+         const recipientPk = hexToBytes(pkHex);
++        if (!takesAKey(recipientPk, _sodium)) continue;
+         const sealed = Object.values(state.syncObjects || {}).some(env => {
+             if (env.object_type !== 'envelope' || env.is_deleted || env.parent_ref !== dekId ||
+                     env.target_user_id !== userId || env.access_level !== level ||
+@@ -5211,6 +5212,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
+                 }, base64ToBytes(envelope.payload)));
+             }
+             for (const [remainingUserId, recipientPk, accessLevel] of await recipients(oldEnvelopes)) {
++                if (!takesAKey(recipientPk, _sodium)) continue;
+                 const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
+                 const ciphertext = _sodium.crypto_box_easy(
+                     newDek, nonce, recipientPk, state.keypair.encryptionSk
+@@ -5729,12 +5731,13 @@ function renderTree(tree) {
          return;
      }
      container.innerHTML = '';
@@ -2717,7 +4410,7 @@ index a20ded0..ec5d47d 100644
      const fragment = document.createDocumentFragment();
  
      // Render folder
-@@ -5763,6 +5764,7 @@ function renderTreeNode(node, depth) {
+@@ -5763,6 +5766,7 @@ function renderTreeNode(node, depth) {
              : (node.name || t('tree.folder'));
          displayName = escapeHtml(nodeName);
      }
@@ -2725,7 +4418,7 @@ index a20ded0..ec5d47d 100644
  
      folderEl.innerHTML = `<span class="icon">${folderIcon}</span>${displayName}`;
      folderEl.addEventListener('click', () => {
-@@ -5773,6 +5775,12 @@ function renderTreeNode(node, depth) {
+@@ -5773,6 +5777,12 @@ function renderTreeNode(node, depth) {
          folderEl.classList.add('folder-selected');
      });
      fragment.appendChild(folderEl);
@@ -2738,7 +4431,7 @@ index a20ded0..ec5d47d 100644
  
      // Render entries under this node
      if (node.entries) {
-@@ -5795,7 +5803,7 @@ function renderTreeNode(node, depth) {
+@@ -5795,7 +5805,7 @@ function renderTreeNode(node, depth) {
      // Render child folders
      if (node.children) {
          for (const child of node.children) {
@@ -2747,7 +4440,7 @@ index a20ded0..ec5d47d 100644
          }
      }
  
-@@ -5945,7 +5953,7 @@ function renderEntry(entry) {
+@@ -5945,7 +5955,7 @@ function renderEntry(entry) {
  
      // Ownership ACL: hide edit/delete for non-editable entries, show badge.
      const canEdit = canEditObject(entry);
@@ -2756,7 +4449,7 @@ index a20ded0..ec5d47d 100644
      document.getElementById('delete-entry-btn')?.classList.toggle('hidden', !canEdit);
      document.getElementById('entry-readonly-badge')?.classList.toggle('hidden', canEdit);
  
-@@ -8181,17 +8189,20 @@ async function ownDeksUnder(kek, _sodium) {
+@@ -8181,17 +8191,20 @@ async function ownDeksUnder(kek, _sodium) {
      const unopened = [];
      for (const obj of Object.values(state.syncObjects || {})) {
          if (obj.object_type !== 'dek' || obj.is_deleted) continue;
@@ -2783,7 +4476,7 @@ index a20ded0..ec5d47d 100644
      try {
          return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
      } finally {
-@@ -9818,6 +9829,8 @@ async function bringWebFoldersOfRemovedHome(_sodium, left) {
+@@ -9818,6 +9831,8 @@ async function bringWebFoldersOfRemovedHome(_sodium, left) {
      const root = state.allNodes.find(node => !node.parent_ref && !node.personal && !node._undecryptable &&
          node.signer === state.userId && state.kekDekIds.includes(node.dekId));
      if (!root) {
@@ -2792,7 +4485,51 @@ index a20ded0..ec5d47d 100644
          if (state.ownRootMade) return 0;  // once, whatever the server shows after it
          state.ownRootMade = true;
          await createRootFolderLocked();
-@@ -12742,14 +12755,50 @@ function closeEntryModal() {
+@@ -11647,15 +11662,31 @@ function webTeamLogRefusedAnswer(err) {
+     return err?.status === 400 && err?.code === 'team_log_refused';
+ }
+ 
++/**
++ * Whether anything can be sealed to a member's public key (sezam.teamlog.takes_a_key):
++ * one that takes nothing is left out and named (renderWebNoTeamLog), it stops nobody's sync.
++ */
++function takesAKey(encryptionPk, _sodium) {
++    let taken = false;
++    try {
++        _sodium.crypto_box_beforenm(encryptionPk, new Uint8Array(32).fill(1));
++        taken = true;
++    } catch (err) {
++        console.warn('A public key nothing can be sealed to', err);
++    }
++    return taken;
++}
++
+ /**
+  * Review f474fc4 R18-M2: an organisation an older server made has members and
+  * no team log. The page kept the folders other accounts shared with this one
+  * out of view (S6.4: their writes count only through the log) and showed the
+  * admin, whom the server takes as admin only once the log exists, nothing
+  * either. Both are told why and how out: the admin founds the log on the
+- * desktop, the members confirm the founder here and sync.
++ * desktop, the members confirm the founder here and sync. The admin of a log
++ * is told here whose public key takes no folder key.
+  */
+-function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
++function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog, team, _sodium) {
+     let banner = document.getElementById('team-no-log-banner');
+     const own = state.userId;
+     const signer = obj => obj.signer || obj.owner_id || null;
+@@ -11674,6 +11705,9 @@ function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
+     const lines = [];
+     if (others && state.isAdmin === true) lines.push(t('team.no_log_admin'));
+     if (held) lines.push(t('team.no_log_held', { count: held }));
++    const unusable = team && globalThis.SezamTeamLog.isAdmin(team, own) ? Object.keys(team.members).filter(id =>
++        team.members[id].active && !takesAKey(hexToBytes(team.members[id].encryptionPk), _sodium)) : [];
++    if (unusable.length) lines.push(t('team.unusable_key', { users: unusable.sort().join(', ') }));
+     state.noTeamLog = lines;
+     if (!lines.length) {
+         if (banner) banner.remove();
+@@ -12742,14 +12776,50 @@ function closeEntryModal() {
  function webFolderTakesItems(node) {
      const team = state.teamLog?.team || null;
      const shared = team ? webTeamFolderAbove(state.syncObjects, team, node.id) : null;
@@ -2846,7 +4583,7 @@ index a20ded0..ec5d47d 100644
  }
  
  /** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
-@@ -12860,6 +12909,9 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12860,6 +12930,9 @@ function resolveInheritedPersonalDekId(parentRef) {
      if (state.teamLogRefusal && parentRef && !webPersonalTree(state.nodes || {}, state.syncObjects || {}).tree.includes(parentRef)) {
          throw state.teamLogRefusal;
      }
@@ -2856,7 +4593,7 @@ index a20ded0..ec5d47d 100644
      const visited = new Set();
      let nodeId = parentRef;
  
-@@ -12875,12 +12927,12 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12875,12 +12948,12 @@ function resolveInheritedPersonalDekId(parentRef) {
          if (node._undecryptable) {
              // Review 2052248 #8: a team member cannot read the admin's folders
              // above a shared one. Another user's folder is never OUR personal
@@ -2874,10 +4611,18 @@ index a20ded0..ec5d47d 100644
              continue;
          }
 diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
-index bd3e89b..7af97fa 100644
+index bd3e89b..7e06955 100644
 --- a/web/static/js/i18n.js
 +++ b/web/static/js/i18n.js
-@@ -165,6 +165,9 @@
+@@ -13,6 +13,7 @@
+             'team.log_required': 'Organizácia ešte nemá tímový denník. Admin ho založí v desktopovej aplikácii (Tím → Start Team Log alebo „sezam team-log init“), členovia potom potvrdia jeho odtlačok (Tím → Confirm Founder, v prehliadači „Potvrdiť zakladateľa“) a synchronizujú trezor.',
+             'team.no_log_admin': 'Organizácia ešte nemá tímový denník. Kým má aj iné účty, server bez neho nikoho neberie ako admina (pozvánky, schválenia, odobratia, organizačná obnova, nové zdieľané priečinky). Založte ho v desktopovej aplikácii: Tím → Start Team Log alebo „sezam team-log init“ (potvrdíte odtlačky členov). Dáta ostávajú, nič netreba zdieľať znova.',
+             'team.no_log_held': 'Priečinky zdieľané s vami pred tímovým denníkom ({count}) čakajú na denník: tento prehliadač berie kľúče iných účtov len cez neho. Admin ho založí v desktopovej aplikácii (Tím → Start Team Log alebo „sezam team-log init“); potom potvrďte jeho odtlačok tu (Potvrdiť zakladateľa) a synchronizujte. Admin ich nemusí zdieľať znova.',
++            'team.unusable_key': 'Verejný kľúč týchto členov sa nedá použiť, nič sa ním nedá zamknúť: {users}. Nedostanú kľúč žiadneho priečinka a neotvoria žiadny tímový priečinok; ostatní pracujú ďalej. Musia si urobiť nové kľúče (na počítači „sezam rotate-identity“), alebo ich odoberte a pozvite znova.',
+             'team.stale': 'Účet alebo denník sa zmenil. Otvorte potvrdenie znova.',
+             'team.mismatch': 'Odtlačok nezodpovedá overenej línii zakladateľa. Nič nebolo potvrdené.',
+             'team.saved_refresh_failed': 'Kotva je uložená, ale načítanie zlyhalo. Môžete zopakovať potvrdenie: {error}',
+@@ -165,6 +166,9 @@
              'tree.personal': 'Osobné',
              'tree.other_personal': '(osobné — iného používateľa)',
              'tree.shared_folder': '(zdieľaný priečinok {id})',
@@ -2887,7 +4632,15 @@ index bd3e89b..7af97fa 100644
              'tree.entry': 'Záznam',
              'tree.encrypted_entry': '(zašifrovaný záznam)',
              'search.no_results': 'Nenašli sa žiadne výsledky',
-@@ -578,6 +581,9 @@
+@@ -426,6 +430,7 @@
+             'team.log_required': 'The organisation has no team log yet. The admin starts it in the desktop app (Team → Start Team Log, or "sezam team-log init"); members then confirm the admin\'s fingerprint (Team → Confirm Founder; in the browser "Confirm founder") and sync the vault.',
+             'team.no_log_admin': 'The organisation has no team log yet. While it has other accounts, the server takes nobody as the admin without one (invitations, approvals, removals, org recovery, new shared folders). Start it in the desktop app: Team → Start Team Log, or "sezam team-log init" (you confirm the members\' fingerprints). The data stays; nothing has to be shared again.',
+             'team.no_log_held': 'Folders shared with you before the team log ({count}) wait for it: this browser takes other accounts\' keys only through the log. The admin starts it in the desktop app (Team → Start Team Log, or "sezam team-log init"); then confirm their fingerprint here (Confirm founder) and sync. The admin does not need to share them again.',
++            'team.unusable_key': 'The public key of these members cannot be used, nothing can be sealed to it: {users}. They get no folder key and open no team folder; everybody else works on. They have to make new keys (on a computer: "sezam rotate-identity"), or remove them and invite them again.',
+             'team.stale': 'The account or log changed. Open confirmation again.',
+             'team.mismatch': 'The fingerprint does not match the verified founder lineage. Nothing was confirmed.',
+             'team.saved_refresh_failed': 'The anchor was saved, but loading failed. You can retry confirmation: {error}',
+@@ -578,6 +583,9 @@
              'tree.personal': 'Personal',
              'tree.other_personal': "(personal — another user's)",
              'tree.shared_folder': '(shared folder {id})',

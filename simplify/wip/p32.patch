@@ -442,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..5a1d558 100644
+index 50008bb..db8b596 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -679,7 +679,7 @@ index 50008bb..5a1d558 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,940 @@ MUTANTS += (
+@@ -14094,10 +14094,946 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1332,10 +1332,9 @@ index 50008bb..5a1d558 100644
 +    ),
 +    Mutant(
 +        "SG4", "open", "src/sezam/vault/sync_send.py",
-+        "                if mine is None:  # no kept key opens it: whoever has its key is named\n"
-+        '                    keys.opened(header_key(row["encrypted_meta"]))\n'
-+        "                    raise CryptoError(NOT_READABLE)\n",
-+        "",
++        '                    lies, dek = keys.opened(header_key(row["encrypted_meta"]))\n'
++        '                    mine = OwnText(lies, dek, open_row(row["id"], unsent_row(self._db, row["id"]), dek))\n',
++        "                    pass\n",
 +        (SGT + "test_nothing_goes_out_under_the_key_a_removed_member_holds[text_does_not_open]",),
 +        "an edit that does not open here goes out under a key it is not sealed with",
 +    ),
@@ -1507,6 +1506,13 @@ index 50008bb..5a1d558 100644
 +         "tests/test_inv7_personal_push_while_refused.py",
 +         "tests/test_inv7_admin_while_refused.py"),
 +        "while the log is refused a folder key it cannot judge seals an edit",
++    ),
++    Mutant(
++        "SG25", "revert", "src/sezam/vault/sync_send.py",
++        '                    mine = OwnText(lies, dek, open_row(row["id"], unsent_row(self._db, row["id"]), dek))\n',
++        "                    raise CryptoError(NOT_READABLE)\n",
++        ("tests/test_key_store_survives_full_resync.py::test_full_resync_keeps_first_what_no_pull_kept",),
++        "what was typed in a vault that kept no keys yet is not sent",
 +    ),
 +    Mutant(
 +        "DC1", "revert", "src/sezam/vault/sync_collect.py",
@@ -3999,7 +4005,7 @@ index 4fe4187..0bc9e73 100644
                      ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..569b94d
+index 0000000..14e2fa4
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
 @@ -0,0 +1,322 @@
@@ -4030,7 +4036,7 @@ index 0000000..569b94d
 +from .bring_home import bring_home
 +from .dek import KeyUnavailable
 +from .misplaced import SEALED_FOR_OTHERS, OtherReaders, header_key
-+from .own_text import NOT_OPENED, OwnText, typed
++from .own_text import NOT_OPENED, OwnText, open_row, typed, unsent_row
 +from .queued_base import carried_by_delete, leave_the_queue
 +from .rekey_trash import refused_server_copy
 +from .reseal_plan import confirmed_team
@@ -4173,9 +4179,9 @@ index 0000000..569b94d
 +                continue
 +            try:
 +                key = keys.of(row)
-+                if mine is None:  # no kept key opens it: whoever has its key is named
-+                    keys.opened(header_key(row["encrypted_meta"]))
-+                    raise CryptoError(NOT_READABLE)
++                if mine is None:  # no kept key opens it: the usual way does, or whoever has its key is named
++                    lies, dek = keys.opened(header_key(row["encrypted_meta"]))
++                    mine = OwnText(lies, dek, open_row(row["id"], unsent_row(self._db, row["id"]), dek))
 +            except NOT_OPENED as exc:
 +                key = exc
 +            yield row, mine, key
@@ -4483,24 +4489,39 @@ index 2107ef0..103b334 100644
              "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = 0 "
              "WHERE id = ?",
 diff --git a/tests/model/telling.py b/tests/model/telling.py
-index 3239fd8..9f630d2 100644
+index 3239fd8..74c63d9 100644
 --- a/tests/model/telling.py
 +++ b/tests/model/telling.py
-@@ -241,11 +241,13 @@ class Telling:
-         return new
+@@ -191,6 +191,8 @@ class Telling:
+         try:
+             if self.lose and self.lose[0] == number:
+                 first, self.lose = self.lose[1:] == (1, "request"), None
++                if label[0] == "push":                      # what can go only after a pull goes out in the same push
++                    after.append(self._sent(self._contact(new, d), d))
+                 self._program(label, new, self.lost)
+                 if self.line.pulled:                        # it asked at once whether the server has it, and knows more now
+                     s, sent, *after = [self._contact(M.type_password(x, d) or x, d) for x in (s, sent, *after)]
+@@ -201,6 +203,7 @@ class Telling:
+             self.requests[number] = self.line.sent
+             if label[0] in MESSAGES:
+                 after = [self._contact(label[0] == "password" and M.type_password(x, d) or x, d) for x in after]
++                after = [self._send_all(x, d) for x in after] if label[0] == "push" else after
+                 self.program.contact(d)
+         except P.NotYet as lacking:
+             return new, Difference(number, sentence, str(lacking), "", "", lacking.package)
+@@ -242,10 +245,14 @@ class Telling:
  
      def _send_all(self, s, d: int):
--        """What waits on this device goes out, and it pulls."""
+         """What waits on this device goes out, and it pulls."""
 -        waited = s
--        for i in range(len(self.world.items)):
--            s = M.push(s, d, i) or s
++        sent = self._sent(s, d)
++        return s if sent is s else self._contact(sent, d)
++
++    def _sent(self, s, d: int):
++        """What can go goes out; no reply is heard."""
+         for i in range(len(self.world.items)):
+             s = M.push(s, d, i) or s
 -        return s if s is waited else self._contact(s, d)
-+        """What waits on this device goes out, and it pulls; what can go only then goes out too (package 3.2)."""
-+        for _round in range(2):
-+            if any(s.devs[d].unsent):
-+                for i in range(len(self.world.items)):
-+                    s = M.push(s, d, i) or s
-+                s = self._contact(s, d)
 +        return s
  
      def _contact(self, s, d: int):
@@ -5594,6 +5615,41 @@ index 2541e32..4b49b78 100644
  
  
  @pytest.mark.parametrize("state", STATES)
+diff --git a/tests/test_keep_local_retired_dek_n9.py b/tests/test_keep_local_retired_dek_n9.py
+index fa68125..91a4f3e 100644
+--- a/tests/test_keep_local_retired_dek_n9.py
++++ b/tests/test_keep_local_retired_dek_n9.py
+@@ -3,7 +3,8 @@
+ A held edit (re-key rebase) and 'keep local' on a conflict were resealed
+ under the DEK the local copy was written with. When that is the folder DEK a
+ member re-key retired, the kept copy went to the server under the revoked
+-member's key. Both now reseal under the folder's current DEK.
++member's key. Both go out under the folder's current DEK: a held edit is
++sealed again when it comes back, a kept copy when it is sent (package 3.2).
+ """
+ 
+ from __future__ import annotations
+@@ -97,7 +98,7 @@ def test_a_held_edit_under_the_retired_dek_comes_back_under_the_new_one(
+     phone.lock()
+ 
+ 
+-def test_keep_local_of_a_copy_under_the_retired_dek_seals_it_with_the_new_one(
++def test_keep_local_of_a_copy_under_the_retired_dek_sends_it_with_the_new_one(
+     server, tmp_path  # noqa: F811
+ ):
+     url, db = server
+@@ -106,9 +107,9 @@ def test_keep_local_of_a_copy_under_the_retired_dek_seals_it_with_the_new_one(
+     )
+     _seal_local_under(laptop, entry, old_dek_id)
+ 
+-    client.resolve_conflict(entry, "local")
+-    assert _local_entry_deks(laptop, entry) == {new_dek_id}
++    client.resolve_conflict(entry, "local")  # seals nothing: the sender gives the key
+     assert client.push()["conflicts"] == []
++    assert _local_entry_deks(laptop, entry) == {new_dek_id}
+     assert _server_entry_dek(db, entry) == new_dek_id
+     _client(phone, url).pull()
+     assert _entry_value(phone, "Ops", "vpn", "password") == "v2-laptop"
 diff --git a/tests/test_only_a_pull_ends_an_unsent_edit.py b/tests/test_only_a_pull_ends_an_unsent_edit.py
 new file mode 100644
 index 0000000..9216a19
@@ -5926,10 +5982,10 @@ index 0000000..9216a19
 +               for warning, line in push_report(laptop, result) if warning)
 diff --git a/tests/test_only_the_sender_gives_the_key.py b/tests/test_only_the_sender_gives_the_key.py
 new file mode 100644
-index 0000000..6daa162
+index 0000000..33ad973
 --- /dev/null
 +++ b/tests/test_only_the_sender_gives_the_key.py
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,336 @@
 +"""The sender alone gives an unsent edit its number, its key and its place
 +(package 3.2, part B2; vault/sync_send.py, vault/sync_collect.py).
 +
@@ -6124,23 +6180,25 @@ index 0000000..6daa162
 +    """As if this device had not got key ``key_id`` yet; the answer brings it."""
 +    db, named = vault.db, ulid_to_bytes(key_id)
 +    db.execute("DROP TRIGGER IF EXISTS key_store_no_delete")
-+    kept = [tuple(r) for r in db.fetchall("SELECT * FROM key_store WHERE id = ?", (key_id,))]
++    kept = {place: [tuple(r) for r in db.fetchall(f"SELECT * FROM {place}")]
++            for place in (f"key_store WHERE id = '{key_id}'", "dek_archive")}  # an archive has an id of its own
 +    foreign = db.get_meta_json("foreign_dek_ids") or []
 +    wraps = [(t, tuple(r)) for t in ("deks", "access_envelopes") for r in db.fetchall(
 +        f"SELECT encrypted_dek, id FROM {t} WHERE {'id' if t == 'deks' else 'dek_id'} = ?", (key_id,))]
-+    assert kept and wraps
++    assert next(iter(kept.values())) and wraps
 +
 +    def put(rows, wrapped, foreign_ids):
 +        with db.transaction(immediate=True):
 +            db.set_meta_json("foreign_dek_ids", foreign_ids)
-+            db.execute("DELETE FROM key_store WHERE id = ?", (key_id,))
-+            for row in rows:
-+                db.execute(f"INSERT INTO key_store VALUES ({','.join('?' * len(row))})", row)
++            for place in kept:
++                db.execute(f"DELETE FROM {place}")
++                for row in rows.get(place, []):
++                    db.execute(f"INSERT INTO {place.split()[0]} VALUES ({','.join('?' * len(row))})", row)
 +            for table, (wrap, row_id) in wraps:
 +                db.execute(f"UPDATE {table} SET encrypted_dek = ? WHERE id = ?", (wrapped or wrap, row_id))
 +        vault.dek_mgr._forget_cached(key_id)
 +
-+    put([], encrypt_dek_wrap(bytes(32), bytes(32), named, named), [*foreign, key_id])
++    put({}, encrypt_dek_wrap(bytes(32), bytes(32), named, named), [*foreign, key_id])
 +    return lambda: put(kept, None, foreign)
 +
 +

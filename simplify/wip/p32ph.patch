@@ -1872,7 +1872,7 @@ index fb9beb0..e4d99bd 100644
  }
  
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..0083ae1 100644
+index f283550..84eee04 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -14,8 +14,9 @@ import 'dart:convert';
@@ -3189,7 +3189,7 @@ index f283550..0083ae1 100644
        await _resealOwnSent();
        await _loadDecryptedData();
      } catch (_) {
-@@ -3451,19 +3595,398 @@ class VaultService {
+@@ -3451,19 +3595,396 @@ class VaultService {
      }
    });
  
@@ -3470,8 +3470,8 @@ index f283550..0083ae1 100644
 +  /// taken, mine has arrived. It says the same as the copy mine was made on
 +  /// (a colleague's new key, a new number): mine builds on it and goes out.
 +  /// It only ends questions, and never one
-+  /// * whose copy is not the newest one seen ([serverHoldsIt]), or is one the
-+  ///   change builds on already;
++  /// * whose copy is not the newest one seen ([serverHoldsIt]), or is the one
++  ///   the change builds on already (the core: my base says nothing new);
 +  /// * whose writer may not write there by today's log;
 +  /// * where the old and the new key are not of one shared folder, or both of
 +  ///   this account alone.
@@ -3491,8 +3491,6 @@ index f283550..0083ae1 100644
 +      if (theirs == null ||
 +          mine == null ||
 +          mine['queued'] != 1 ||
-+          (mine['base_version'] == theirs['version'] &&
-+              mine['base_hash'] == theirs['payload_hash']) ||
 +          !newest(theirs) ||
 +          !_mayWriteThere(theirs, rows)) {
 +        continue;
@@ -3596,7 +3594,7 @@ index f283550..0083ae1 100644
    /// [dekId] unwrapped from its key row under this account's KEK, or null.
    Future<Uint8List?> _ownWrappedDek(String dekId) async {
      final row = await _db.getObject(dekId);
-@@ -3482,9 +4005,10 @@ class VaultService {
+@@ -3482,9 +4003,10 @@ class VaultService {
      }
    }
  
@@ -3609,7 +3607,7 @@ index f283550..0083ae1 100644
  
    /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
    /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
-@@ -3542,7 +4066,9 @@ class VaultService {
+@@ -3542,7 +4064,9 @@ class VaultService {
        final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
        final dekId = _sealedUnder(row['object_type'] as String, payload);
        if (dekId == null || keys.containsKey(dekId)) continue;
@@ -3620,7 +3618,7 @@ index f283550..0083ae1 100644
        final key = _deks[dekId] ?? kept;
        if (key == null) continue;
        keys[dekId] = base64Encode(
-@@ -3553,256 +4079,6 @@ class VaultService {
+@@ -3553,256 +4077,6 @@ class VaultService {
      return keys;
    });
  
@@ -3877,7 +3875,7 @@ index f283550..0083ae1 100644
    /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
    /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
    /// team folder and the server took, live, on a key of that folder a re-key
-@@ -3830,7 +4106,8 @@ class VaultService {
+@@ -3830,7 +4104,8 @@ class VaultService {
      final serverHolds = await serverHoldsIt(db);
      var changed = false;
      final due = <String, String>{}; // id -> the team key it is under
@@ -3887,7 +3885,7 @@ index f283550..0083ae1 100644
        if (row['is_deleted'] == 1) continue;
        if (row['queued'] == 1) {
          if (!await isKeyOnly(db, row)) continue;
-@@ -3838,9 +4115,10 @@ class VaultService {
+@@ -3838,9 +4113,10 @@ class VaultService {
              teamLogWriteRefusal(team, _userId!, row, rows) == null) {
            continue;
          }
@@ -3899,7 +3897,7 @@ index f283550..0083ae1 100644
        }
        final sealed = _sealedUnder(
          row['object_type'] as String,
-@@ -3877,7 +4155,7 @@ class VaultService {
+@@ -3877,7 +4153,7 @@ class VaultService {
        )).any((f) => !serverHolds(rows[f.id]!))) {
          continue;
        }
@@ -3908,7 +3906,7 @@ index f283550..0083ae1 100644
        if (version > maxObjectVersion) continue;
        final old = await _replacedDek(sealed, team);
        if (old == null) continue;
-@@ -3928,7 +4206,10 @@ class VaultService {
+@@ -3928,7 +4204,10 @@ class VaultService {
            queued: true,
            writePolicy: row['write_policy'] as String?,
            accessLevel: row['access_level'] as String?,
@@ -3920,7 +3918,7 @@ index f283550..0083ae1 100644
            keyOnly: true,
          );
          changed = true;
-@@ -3944,22 +4225,7 @@ class VaultService {
+@@ -3944,22 +4223,7 @@ class VaultService {
    /// (the server's word).
    bool _accountSigned(Map<String, dynamic> row) {
      final signer = row['signer_id'] as String?;
@@ -3944,7 +3942,7 @@ index f283550..0083ae1 100644
    }
  
    /// [dekId], a replaced key of a team folder, from the key store: kept under
-@@ -3988,9 +4254,8 @@ class VaultService {
+@@ -3988,9 +4252,8 @@ class VaultService {
    }
  
    /// The folder or item [row], sealed with a key in [keys], as it is under
@@ -3956,7 +3954,7 @@ index f283550..0083ae1 100644
    Uint8List? _sealAgain(
      Map<String, dynamic> row,
      Map<String, Uint8List> keys,
-@@ -3998,45 +4263,36 @@ class VaultService {
+@@ -3998,45 +4261,36 @@ class VaultService {
      Uint8List dek,
      int version,
    ) {
@@ -4026,7 +4024,7 @@ index f283550..0083ae1 100644
    void _ensureUnlocked() {
      if (!isUnlocked) {
        throw StateError('Vault is locked. Call unlock() first.');
-@@ -4181,7 +4437,7 @@ class VaultService {
+@@ -4181,7 +4435,7 @@ class VaultService {
        queued: true,
      );
  
@@ -4820,10 +4818,10 @@ index 0d4853d..3970f0c 100644
          // Review 8595ec1 (R10-F): the team rows stay queued and are reported;
 diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
 new file mode 100644
-index 0000000..7db1b1a
+index 0000000..18c1f79
 --- /dev/null
 +++ b/mobile/test/phone_unsent_edit_test.dart
-@@ -0,0 +1,1062 @@
+@@ -0,0 +1,1072 @@
 +// Package 3.2, the phone: what is typed here and not sent yet. One place
 +// gives it number, key and signature (VaultService.rowsToSend), only a pull
 +// ends it or moves what it builds on, and a question about nothing the user
@@ -5443,6 +5441,9 @@ index 0000000..7db1b1a
 +    await sent();
 +    expect((await row(x))['version'], 3);
 +    expect([for (final s in await db.sentVersions(x)) s.version], [2, 3]);
++    // Kept over a colleague's copy of the number it was sent under: above that.
++    await db.buildOnNamedCopy(x, (version: 3, hash: 'aa' * 32));
++    expect((await goesOut(x))['version'], 4);
 +    // Typed on: above what was sent.
 +    await vault.updateEntry(entryId: x, name: 'x2');
 +    expect((await goesOut(x))['version'], 4);
@@ -5454,6 +5455,13 @@ index 0000000..7db1b1a
 +    await set(x, {'client_signature': Uint8List(64)});
 +    final signed = await goesOut(x);
 +    expect(signed['client_signature'], isNot(Uint8List(64)));
++    // What says what its base says (a server put back from a backup gets it
++    // again) goes as it lies.
++    await (await db.database).insert('outbox', {
++      'kind': 'write',
++      'object_id': y,
++    });
++    expect(await goesOut(y), await row(y));
 +    // The last number there is.
 +    await db.buildOnNamedCopy(x, (version: maxObjectVersion, hash: 'aa' * 32));
 +    expect(await goes(x), contains('no next number'));
@@ -7288,7 +7296,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..7d562c1 100644
+index de6b2e4..a439a6b 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -7773,7 +7781,7 @@ index de6b2e4..7d562c1 100644
      ),
  )
  
-@@ -14156,6 +14076,548 @@ MUTANTS += (
+@@ -14156,6 +14076,541 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -8022,7 +8030,7 @@ index de6b2e4..7d562c1 100644
 +        "US26", "open", "mobile/lib/services/sync_service.dart",
 +        "          } when (item['object'] as PullObject).version < base)\n",
 +        "          } when false)\n",
-+        (PHONE_REVIEW13,),
++        (UE + "test_the_first_copy_asked_about_stays",),
 +        "a server that shows a copy older than the base of an unsent change stops the pull: STATE MISMATCH",
 +    ),
 +    Mutant(
@@ -8185,13 +8193,6 @@ index de6b2e4..7d562c1 100644
 +        "",
 +        (PHONE_RULES,),
 +        "the second pass takes a copy under a key of other people: the next edit goes out under it",
-+    ),
-+    Mutant(
-+        "US50", "open", "mobile/lib/services/vault_service.dart",
-+        "          (mine['base_version'] == theirs['version'] &&\n              mine['base_hash'] == theirs['payload_hash']) ||\n",
-+        "",
-+        (PHONE_RULES,),
-+        "a question about the copy the change builds on already ends without the user",
 +    ),
 +    Mutant(
 +        "US51", "open", "mobile/lib/services/vault_service.dart",
@@ -11136,10 +11137,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..303a360
+index 0000000..1ff70f1
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,409 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -11501,10 +11502,11 @@ index 0000000..303a360
 +def test_the_first_copy_asked_about_stays(server, tmp_path):  # noqa: F811
 +    """The server shows another copy under the number I am asked about, then an
 +    older one: the question stays about the first, and the pull says that the
-+    server showed two versions."""
++    server showed two versions. Older than what a change was made on: no
++    question, and the next pull still agrees with this one."""
 +    with Phone(server, tmp_path, items=2) as p:
 +        y, z = p.items
-+        old = copy.deepcopy(p.row(y))
++        old, old_z = copy.deepcopy(p.row(y)), copy.deepcopy(p.row(z))
 +        backup = copy.deepcopy(p.db._storage)
 +        p.edits(y, "mine")
 +        p.colleague(y, "hers")
@@ -11520,12 +11522,12 @@ index 0000000..303a360
 +        other = copy.deepcopy(p.row(y))
 +        assert other["version"] == 2 and other["payload_hash"] != first
 +
-+        def shows(copy_of_y):
++        def shows(shown):
 +            [counter] = p.db._storage["commit_counter"]
 +            for obj in p.db._storage["vault_objects"]:
-+                if obj["id"] == y:
++                if obj["id"] == shown["id"]:
 +                    obj.clear()
-+                    obj.update({**copy_of_y, "commit_seq": counter["next_seq"]})
++                    obj.update({**shown, "commit_seq": counter["next_seq"]})
 +            counter["next_seq"] += 1
 +
 +        for shown in (other, old):
@@ -11542,6 +11544,12 @@ index 0000000..303a360
 +        answer = p.tries("push")
 +        assert [o["id"] for request in answer["pushed"] for o in request] == [z]
 +        assert answer["equivocations"] and p.view["asked_about"] == asked, answer
++        # An older copy than the one a change was made on: nothing of it counts.
++        p.edits(z, "typed on")
++        shows(old_z)
++        for _ in range(2):
++            p.do("pull")
++            assert p.view["asked_about"] == asked and p.shows(z) == "typed on"
 diff --git a/tests/test_r13_edit_vs_move.py b/tests/test_r13_edit_vs_move.py
 index 39cb42e..0dc955a 100644
 --- a/tests/test_r13_edit_vs_move.py
