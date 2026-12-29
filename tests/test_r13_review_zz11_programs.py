@@ -10,7 +10,7 @@ finds the devices behind it itself, not only through the decryption check.
 
 zz11-1 (TeamLogMachine): the withheld-archive check compares live folders
 only; this test checks the program deletes a folder on the server (its
-tombstone, or the copy GC collected) and that the run passes the check.
+tombstone) and that the run passes the check.
 """
 
 from __future__ import annotations
@@ -89,9 +89,7 @@ def test_a_folder_deleted_on_the_server_is_left_out_of_the_withheld_archive_chec
 
     def check(machine):
         deleted = {line.rsplit(" ", 1)[1] for line in machine.log if ": delete folder " in line}
-        storage = machine.db._storage
-        on_server = {o["id"] for o in storage["vault_objects"] if o.get("is_deleted")}
-        on_server |= {str(o.get("object_id") or o.get("id")) for o in storage["collected_objects"]}
+        on_server = {o["id"] for o in machine.db._storage["vault_objects"] if o.get("is_deleted")}
         assert deleted & on_server, "the program no longer deletes a folder on the server"
 
     _run(TeamLogMachine, _program("TeamLogMachine-r13-review-zz11-1"), check)

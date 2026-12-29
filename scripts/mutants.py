@@ -110,9 +110,7 @@ RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 WOT = "tests/test_r13_waiting_rotation_over_a_restored_server.py"
 PWL = "tests/test_r13_phone_sign_in_waits_for_the_log.py"
 PWR = "tests/test_r13_phone_sign_in_waits_for_a_rotation.py"
-HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
 TWR = "tests/test_r13_passed_rotations_rule.py"
-CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
 EK = "tests/test_r13_i22_envelope_of_a_replaced_key.py::"
 STORY = "tests/model/replay.py::test_the_program_follows_the_rules"
 PLANTED = "tests/model/replay.py::test_a_planted_mistake_turns_the_replay_red"
@@ -909,8 +907,7 @@ MUTANTS = (
         "RG8", "revert", "src/sezam/vault/sync_pull.py",
         '                if not server_error(e, 410) or since == 0 or gate_of({}, False, gone=True) != "from_zero":\n',
         "                if True:\n",
-        ("tests/test_r11_rollback_one_reply.py", "tests/test_r12_410_pull_learns_the_server.py",
-         "tests/test_sync_state_machine.py::test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant"),
+        ("tests/test_r11_rollback_one_reply.py", "tests/test_r12_410_pull_learns_the_server.py"),
         "R11-P0-4: a 410 from tombstone GC sets the unsent work aside",
     ),
     Mutant(
@@ -2675,165 +2672,6 @@ MUTANTS = (
         "            True)\n",
         (PWR + "::test_a_refusal_while_the_servers_log_retired_nothing_is_reported",),
         "R13 i19: the account's own current key counts as one the server's log retired",
-    ),
-    Mutant(
-        "HD1", "revert", "src/sezam/vault/sync_pull.py",
-        "            if since == 0:\n                held_for_retired_key = sync_reask",
-        "            if False:\n                held_for_retired_key = sync_reask",
-        (HDC + "::test_a_member_does_not_wait_for_deletes_the_server_collected",),
-        "R13 i19: a desktop waits for good for deletes the server collected",
-    ),
-    Mutant(
-        "HD2", "open", "src/sezam/vault/sync_reask.py",
-        "        return object_id not in ids and bool(obj.get(\"is_deleted\")) and table",
-        "        return bool(obj.get(\"is_deleted\")) and table",
-        (HDC + "::test_deletes_the_server_still_holds_come_in",),
-        "R13 i19: a held delete the server still holds is forgotten",
-    ),
-    Mutant(
-        "HD3", "open", "src/sezam/vault/sync_reask.py",
-        "        return object_id not in ids and bool(obj.get(\"is_deleted\")) and table",
-        "        return object_id not in ids and table",
-        (HDC + "::test_only_a_collected_delete_ends",),
-        "R13 i19: a server that leaves a held change out of one list takes it from the device for good",
-    ),
-    Mutant(
-        "HD4", "open", "src/sezam/vault/sync_reask.py",
-        "            f\"SELECT 1 FROM {table} WHERE id = ? AND is_deleted = 0\", (object_id,)) is None\n",
-        "            f\"SELECT 1 FROM {table} WHERE id = ? AND is_deleted = 0\", (\"\",)) is None\n",
-        (HDC + "::test_a_delete_of_what_the_member_holds_waits_on",),
-        "R13 i19: a server that leaves a held delete out of one list keeps the item on this device, not waiting",
-    ),
-    Mutant(
-        "HD5", "open", "src/sezam/vault/sync_reask.py",
-        "    tables = {\"node\": \"nodes\", \"entry\": \"entries\"}\n",
-        "    tables = {\"node\": \"nodes\", \"entry\": \"entries\", \"envelope\": \"nodes\"}\n",
-        (HDC + "::test_only_a_collected_delete_ends",),
-        "R13 i19: a withheld withdrawal of access is forgotten, though the server collects none",
-    ),
-    Mutant(
-        "HD6", "revert", "src/sezam/vault/sync_reask.py",
-        "    reached = bool(obj.get(\"is_deleted\")) and isinstance(seq, int) and seq <= gc_floor\n",
-        "    reached = False\n",
-        (HDC + "::test_a_member_does_not_wait_for_deletes_the_server_collected[2]",),
-        "R13 i19: a desktop that synced before the tombstone GC waits for good for the deletes it collected",
-    ),
-    Mutant(
-        "HD7", "branch", "src/sezam/vault/sync_reask.py",
-        "    return f\"{_signature(obj)}:gc{gc_floor}\" if reached else _signature(obj)\n",
-        "    return f\"{_signature(obj)}:gc\" if reached else _signature(obj)\n",
-        (HDC + "::test_a_folder_collected_after_its_last_item_is_not_waited_for",),
-        "R13 i19: a deleted folder the server kept for an item under it, collected later, is waited for for good",
-    ),
-    Mutant(
-        "HD8", "open", "src/sezam/vault/sync_pull.py",
-        "sync_reask.after_pull(self._db, since == 0, asked_for, self._gc_floor)\n",
-        "sync_reask.after_pull(self._db, since == 0, asked_for, 0)\n",
-        (HDC + "::test_a_delete_that_waits_on_is_asked_for_once_per_floor",),
-        "R13 i19: a held delete the GC floor has reached has every pull ask the server's list from 0",
-    ),
-    # R13 i25: a member's desktop has the item whose held delete the server
-    # collected: what 'sezam status' says, and the settle that follows it.
-    Mutant(
-        "CD1", "open", "tests/test_sync_state_machine.py",
-        "            if not (copy.get(\"is_deleted\") and obj not in on_server and retired_signer(copy)\n",
-        "            if not (obj not in on_server and retired_signer(copy)\n",
-        (CDT + "::test_any_other_wait_is_reported[a held change]",),
-        "R13 i25: a held change the server withholds passes as a delete it collected",
-    ),
-    Mutant(
-        "CD2", "open", "tests/test_sync_state_machine.py",
-        "            if not (copy.get(\"is_deleted\") and obj not in on_server and retired_signer(copy)\n",
-        "            if not (copy.get(\"is_deleted\") and retired_signer(copy)\n",
-        (CDT + "::test_any_other_wait_is_reported[the server has a delete again]",),
-        "R13 i25: a held delete the server still has, which has to come in, passes as collected",
-    ),
-    Mutant(
-        "CD3", "open", "tests/test_sync_state_machine.py",
-        "            if not (copy.get(\"is_deleted\") and obj not in on_server and retired_signer(copy)\n",
-        "            if not (copy.get(\"is_deleted\") and obj not in on_server and True\n",
-        (CDT + "::test_any_other_wait_is_reported[the server's log retired no key]",),
-        "R13 i25: a delete held back though the server's log retired no key passes as the wait",
-    ),
-    Mutant(
-        "CD4", "open", "tests/test_sync_state_machine.py",
-        "                    and self._has_live(vault, obj)):\n",
-        "                    ):\n",
-        (CDT + "::test_any_other_wait_is_reported[the desktop does not have the item]",),
-        "R13 i25: a delete of an item the desktop does not have waits on, unnoticed (i19)",
-    ),
-    Mutant(
-        "CD5", "branch", "tests/test_sync_state_machine.py",
-        "                    and self._has_live(vault, obj)):\n"
-        "                return set()\n",
-        "                    and self._has_live(vault, obj)):\n"
-        "                continue\n",
-        (CDT + "::test_any_other_wait_is_reported[a held change among the deletes]",),
-        "R13 i25: one collected delete excuses every other held change",
-    ),
-    Mutant(
-        "CD6", "open", "tests/test_sync_state_machine.py",
-        "                and client._signed_by(copy, bytes.fromhex(data[\"signing_pk\"]))\n",
-        "",
-        (CDT + "::test_a_copy_no_retired_key_signed_is_not_one",),
-        "R13 i25: a held copy counts as signed by a retired key because its signer has one",
-    ),
-    Mutant(
-        "CD7", "open", "tests/test_sync_state_machine.py",
-        "        assert (f\"No pull brings {len(deletes)} of them in\" in told.resolve\n"
-        "                and \"'sezam push', then 'sezam pull --full-resync'\" in told.resolve), (\n"
-        "            f\"{member.name}: holds deletes",
-        "        assert True, (\n"
-        "            f\"{member.name}: holds deletes",
-        (CDT + "::test_a_user_not_told_the_way_out_is_reported",),
-        "R13 i25: the settle takes a way out the user is not told of",
-    ),
-    Mutant(
-        "CD8", "open", "tests/test_sync_state_machine.py",
-        "        left = sorted(obj for obj in deletes if self._has_live(member.vault, obj))\n",
-        "        left = []\n",
-        (CDT + "::test_a_way_out_that_leaves_the_folder_is_reported",),
-        "R13 i25: a way out that leaves the deleted folder on the desktop passes",
-    ),
-    Mutant(
-        "CD9", "revert", "src/sezam/vault/pending_states.py",
-        "            if gone:\n"
-        "                comes = (",
-        "            if False:\n"
-        "                comes = (",
-        (CDT + "::test_the_user_is_told_the_way_out_and_it_works",),
-        "R13 i25: a member waits for a collected delete for good and is told that it comes in",
-    ),
-    Mutant(
-        "CD10", "open", "src/sezam/vault/pending_states.py",
-        "            gone = [i for i in missing if (retired.get(i) or {}).get(\"is_deleted\")]\n",
-        "            gone = [i for i in missing if i in retired]\n",
-        (CDT + "::test_a_held_change_the_list_lacks_is_not_called_a_delete",),
-        "R13 i25: a held change the server withholds is called a delete, and the full resync is advised",
-    ),
-    # Review 1 B1: the full resync the settle takes ends any other fault of that
-    # desktop, so what the settle demands of it is demanded before.
-    Mutant(
-        "CD11", "open", "tests/test_sync_state_machine.py",
-        "        assert not others, f\"member {member.name}'s desktop keeps waiting: {others}",
-        "        assert True, f\"member {member.name}'s desktop keeps waiting: {others}",
-        (CDT + "::test_another_fault_of_the_desktop_is_not_ended_with_it[a copy held for a key change is never let go]",),
-        "R13 i25: the way out of the collected deletes ends another wait of the desktop, unreported",
-    ),
-    Mutant(
-        "CD12", "open", "tests/test_sync_state_machine.py",
-        "        self._check_member_holds_its_envelopes(user_id)\n"
-        "        for device in sorted(self.devices):\n",
-        "        for device in sorted(self.devices):\n",
-        (CDT + "::test_another_fault_of_the_desktop_is_not_ended_with_it[a pull leaves out an envelope]",),
-        "R13 i25: the way out brings back an envelope a pull left out, unreported",
-    ),
-    Mutant(
-        "CD13", "open", "tests/test_sync_state_machine.py",
-        "        self._check_nothing_lost(only=member.name)\n",
-        "",
-        (CDT + "::test_an_item_of_theirs_the_desktop_lost_is_not_brought_back_unseen",),
-        "R13 i25: the way out brings back an item of the member's own the desktop had lost, unreported",
     ),
     # R13 i14: a DEK wrap that does not open, after the server went back.
     Mutant(
@@ -11892,7 +11730,7 @@ MUTANTS += (
         "            if folders[pair[0]] not in moves:\n",
         "            if True:\n",
         ("tests/test_r13_d15_sa_lost_rekey_record.py::"
-         "test_the_admin_puts_back_its_re_key_the_lost_log_took_and_every_device_syncs",),
+         "test_the_key_that_re_key_replaced_is_sealed_to_nobody_again",),
         "the key a lost re-key replaced is sealed again just before that re-key is put back",
     ),
     Mutant(

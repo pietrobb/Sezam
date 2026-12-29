@@ -1,6 +1,6 @@
 """R13 deep run d15-sa: the re-key the server took while its team log records were lost.
 
-Program (SecondAdminMachine, 11 steps, deep run on 8d7f1a7): A shares team
+Program (SecondAdminMachine, from a deep run on 8d7f1a7): A shares team
 folder F1 with m7 (write) and m6 (read). B, the admin's second desktop,
 removes m7; the server takes the removal and the re-key of F1 (K1 -> K2,
 m6's envelope of K1 withdrawn, one of K2 sealed for m6), but the reply is
@@ -53,10 +53,7 @@ STEPS = [
     {"rule": "operator_loses_the_log", "args": {"path": "restore", "race": "grant self"},
      "draws": [["forger", "index", 0]]},
     {"rule": "ai_on", "args": {}, "draws": [["device", "index", 1]]},
-    {"rule": "server_lies_into_full_resync", "args": {"old_wraps": True, "trigger": "gone"},
-     "draws": [["device", "index", 0]]},
-    {"rule": "server_lies_into_full_resync", "args": {"old_wraps": True, "trigger": "gone"},
-     "draws": [["device", "index", 0]]},
+    {"rule": "pull", "args": {"failure": None}, "draws": [["device", "index", 0]]},
     {"rule": "member_write", "args": {"op": "add folder"}, "draws": [["member", "index", 1]]},
     {"rule": "second_admin_revokes", "args": {"failure": "before"},
      "draws": [["admin", "index", 0], ["member", "index", 0]]},
@@ -124,6 +121,28 @@ def test_the_admin_puts_back_its_re_key_the_lost_log_took_and_every_device_syncs
             confirmed_team(machine.members[m6].vault.db), folder))
 
     _run(SecondAdminMachine, check)
+
+
+def test_the_key_that_re_key_replaced_is_sealed_to_nobody_again(loopback_server):  # noqa: F811
+    """After A's download, before its next push: the log lets m6 and m7 read F1
+    under K1 again and their envelopes of K1 are withdrawn. A holds the re-key
+    and will put it back, so it makes no new envelope of K1 for them."""
+    SecondAdminMachine.server = loopback_server
+    pull = next(i for i, step in enumerate(STEPS) if step["rule"] == "pull")
+
+    def check(machine):
+        admin = machine._admin_user_id()
+        db = machine.devices["A"].vault.db
+        state = teamlog.replay(machine._server_log())
+        readers = {(teamlog.current_key(state, folder), user) for folder in state.folders
+                   for user, _pk, _level in teamlog.key_recipients(state, folder) if user != admin}
+        replaced = {key for key, _user in readers}
+        assert len(readers) == 2 and len(replaced) == 1, readers
+        assert db.fetchone("SELECT 1 FROM deks WHERE id = ?", (*replaced,))
+        assert not [row["user_id"] for row in db.fetchall(
+            "SELECT user_id FROM access_envelopes WHERE dek_id = ? AND user_id != ?", (*replaced, admin))]
+
+    _run(SecondAdminMachine, check, {**PROGRAM, "name": "d15-sa-pulled", "steps": STEPS[:pull + 1]})
 
 
 def test_only_this_accounts_own_re_key_of_the_current_key_goes_back(loopback_server, monkeypatch):  # noqa: F811

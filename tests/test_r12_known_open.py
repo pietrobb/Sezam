@@ -1,6 +1,8 @@
 """R12 known open (stop rule, #553): counterexamples R12 did not fix, each
 present already on d70aba5 (review 12), so R12 did not cause them.
-docs/ZNAME_OBMEDZENIA.md lists them for review 13.
+docs/ZNAME_OBMEDZENIA.md lists them for review 13. A program named below that is
+no longer in property_programs.json went when the old recovery did
+(tests/test_the_old_recovery_is_gone.py); the story stays readable in git.
 
 Seed 120504, the deciding run (bisect for capability finding 1063: the same
 failure on d70aba5 and on every R12 commit):

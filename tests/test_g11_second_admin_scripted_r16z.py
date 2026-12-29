@@ -1,15 +1,14 @@
 """R16-Z SM16 (capability finding 539): the deep run's G11 failure, step by step.
 
-The saved blob (property_seeds.txt, SecondAdminMachine@20) picks rules by
-index among the enabled ones: on the fixed server it leaves the G11 path at
-draw 25 and still passes. Here SecondAdminMachine runs the G11 rules from the
-deep run on 07487c3 in that order, every draw fixed by role (folder, entry and
-member names), so the path cannot change silently: a rule whose precondition
-is false, or a draw whose role is not on offer, fails the test.
+A saved seed picks rules by index among the enabled ones and leaves this path
+without a word. Here SecondAdminMachine runs the G11 rules from the deep run on
+07487c3 in that order, every draw fixed by role (folder, entry and member
+names), so the path cannot change silently: a rule whose precondition is false,
+or a draw whose role is not on offer, fails the test.
 
 INV-7: after a revocation every member who still has access to a shared folder
-decrypts all of its nodes, through tombstone GC, a server backup restore and
-a restore from trash (teardown checks it after the settle). Teardown skips
+decrypts all of its nodes, through a server backup restore and a restore from
+trash (teardown checks it after the settle). Teardown skips
 revoked or inactive members and folders that are not live without a word
 (finding 540), so the test also requires that it checked m6, that F1 was
 live, and that a node and an entry under F1 opened with m6's keys.
@@ -38,7 +37,9 @@ def _dev(name):
 # (rule, arguments, draws): r16_G11_sm.log, the trace of the deep run on 07487c3.
 # Without its step 10, A's password change while the re-key of step 7 waits:
 # a change of the keys waits for the re-key now (ROOT_CAUSE_PLAN step 3.1) and
-# the push after it sends it, so no re-key was left for the steps below.
+# the push after it sends it, so no re-key was left for the steps below. And
+# without its two steps in which the server cleared its delete marks: it
+# clears none since 50f5213.
 G11 = [
     ("server_lies_about_users", {"lie": "revoked_active"}, [_dev("B")]),
     ("restore_from_trash", {}, [_dev("A")]),
@@ -53,26 +54,24 @@ G11 = [
     ("server_swaps_a_member_key", {"access": "read"},
      [_dev("A"), ["member", ["member", "m6"]], ["folder", ["node", "F9"]]]),
     ("delete_during_rekey", {}, [_dev("A"), ["item", ["item", "entry", ["entry", "E8"]]]]),
-    ("gc_tombstones", None, []),
     ("grant", {"access": "write"}, [_dev("A"), ["member", ["member", "m6"]], ["folder", ["node", "F1"]]]),
     ("second_admin_revokes", {"failure": "after"}, [["admin", ["member", "m6"]]]),
     ("push", {"failure": None}, [_dev("A")]),
     ("server_backup", None, []),
     ("restore_from_trash", {}, [_dev("B"), ["trash item", ["trash", "folder", "F1"]]]),
     ("change_password", {"failure": None}, [_dev("B")]),
-    ("server_lies_into_full_resync", {"old_wraps": True, "trigger": "gone"}, [_dev("A")]),
-    ("gc_tombstones", None, []),
+    ("server_lies_into_full_resync", {"old_wraps": True}, [_dev("A")]),
     ("server_restore", None, []),
     ("open_web_tab", None, []),
-    # On the fixed server A's held re-key is refused at the grant (step 14),
+    # On the fixed server A's held re-key is refused at the grant (step 13),
     # A drops it before its full resync, and the restored server holds no
     # folder the page can see yet: the page draws none.
     ("web_create_entry", {"failure": None}, [["folder", ["node", "F9"]]]),
 ]
 # Steps whose rule may return before its last draws (see above).
-MAY_DRAW_LESS = {24}
+MAY_DRAW_LESS = {22}
 # What the G11 steps must have done (machine log), whichever way the fix went.
-G11_EFFECTS = ("server: tombstone GC collected", "server: backup", "B: restore folder",
+G11_EFFECTS = ("server: backup", "B: restore folder",
                "server: restored from backup", "W: open the web client")
 
 

@@ -188,8 +188,7 @@ FIELDS: dict[str, Field] = {
     "PullResponse.objects": Field(
         HINT, "each object is checked on its own; which ones come and in what order is the server's; "
         "one left out of a list from 0 is never deleted (R12-N1: kept and named)",
-        (), ("server_withholds", "server_lies:replay", "server_lies:dek_order",
-             "zeroed_list_after_a_410_leaves_out_held_objects")),
+        (), ("server_withholds", "server_lies:replay", "server_lies:dek_order", "server_lies:old_over_a_delete")),
     "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused, except in the list from 0 a pull asks by itself after a delta that brought nothing (R13 x2, vault/sync_reask.py: the device's unsent work is what moved its state; each copy is judged by its signature and the log, and a lower seq still refuses the list)", (), ("server_withholds",)),
     "PullResponse.key_epoch": Field(
         HINT, "a higher epoch makes the client ask for the account password; its keys stay",
@@ -198,7 +197,7 @@ FIELDS: dict[str, Field] = {
     "PullResponse.has_more": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.next_cursor": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.head_commit_seq": Field(HINT, "a lower head reports a rollback and asks for a full resync; a higher one hides one, which is withholding", (), ("server_lies_into_full_resync:check_token",)),
-    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged; one that reaches a held-back delete costs one more list from 0, whose word is judged as any (sync_reask)", (), ("server_lies:gc_floor",)),
+    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged; one that reaches a held-back delete costs one more list from 0, whose word is judged as any (sync_reask)"),
     "PullResponse.check_token": Field(
         HINT, "a made-up one forces a full resync, which may only refuse or keep every key",
         (), ("server_lies_into_full_resync:check_token",)),

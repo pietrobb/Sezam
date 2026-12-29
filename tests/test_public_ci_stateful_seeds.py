@@ -24,11 +24,11 @@ def _outside_hypothesis(monkeypatch):
 
 
 def test_a_full_resync_tells_another_write_at_the_base_version(loopback_server):  # noqa: F811
-    """C edited an entry at version 2 (A's move). A deleted it and tombstone
-    GC collected it; B's older edit came back as a new version 2. C's push
-    conflicted, its full resync then took B's copy for the very one C's edit
-    was made on (same version), and C's next push overwrote B's change without
-    a conflict."""
+    """C edited an entry at version 2 (A's move). A deleted it; when B's older
+    edit came back as another version 2, C's push conflicted, its full resync
+    took B's copy for the very one C's edit was made on (same version), and
+    C's next push overwrote B's change without a conflict. The delete stays on
+    the server, so B's edit is a conflict too and nothing is overwritten."""
     SyncMachine.server = loopback_server
     machine = SyncMachine()
     try:
@@ -42,7 +42,6 @@ def test_a_full_resync_tells_another_write_at_the_base_version(loopback_server):
         machine.connect_another_device()  # C takes version 2
         machine.delete_entry(_Scripted(device="A", entry=entry))
         machine.push(_Scripted(device="A"), None)
-        machine.gc_tombstones()
         machine.edit_entry(_Scripted(device="C", entry=entry))  # on version 2
         machine._settle(lambda _obj: "server")
     finally:

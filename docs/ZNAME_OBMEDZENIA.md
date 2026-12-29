@@ -178,7 +178,7 @@ Známe pády hĺbkového testu v tejto oblasti:
 | nočný beh 47257938954 (de4a889), TeamLogMachine, blob `AXiclZDdSoJREEX39jPRUEJE…` | Dve straty databázy servera a reseedy z rôznych zariadení, medzi nimi prevzatie rotovaných kľúčov a zmazanie zdieľaného priečinka. Člen m6 nemá živú obálku k zdieľanému priečinku; admin ho zdieľa znova (krok 4). |
 | review 11, SecondAdminMachine seed 424243 (2 bloby) | Strata tímového denníka a obnova zo zálohy počas odovzdávania admin roly cez dvoch členov, k tomu server, ktorý podpisuje objekty uniknutým (retired) kľúčom. Člen m7 príde o obálku zdieľaného priečinka, alebo sa sync neustáli (zmena čaká ako `held_for_retired_key`). |
 | review 11, SecondAdminMachine seed 31415 | Rotácia identity, AI „off“ offline, odovzdanie roly členovi so starým kľúčom admina a konflikt „keep server“ po podpise uniknutým kľúčom. Člen m6 nemá obálky priečinka („Dropped the pending re-key for member None“). |
-| `test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant` (R16-Z SM24a), SecondAdminMachine | Zdieľaný priečinok zmaže iné zariadenie a GC jeho tombstone zozbiera; zariadenie, ktoré ho medzitým premenovalo, ho po plnom resyncu podľa (b) nevráti. Tímový denník ho však stále vedie: keď druhý admin potom odoberie člena, ktorý ho mal, re-key nemá čo prekľúčovať a odovzdanie roly admina hlási „1 team folder(s) wait for a re-key“. Do RC1 to blokovalo len automatické vrátenie priečinka. |
+| `test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant` (R16-Z SM24a), SecondAdminMachine | Zdieľaný priečinok zmaže iné zariadenie a server (pred krokom 4.1) jeho tombstone zozbiera; zariadenie, ktoré ho medzitým premenovalo, ho po plnom resyncu podľa (b) nevráti. Tímový denník ho však stále vedie: keď druhý admin potom odoberie člena, ktorý ho mal, re-key nemá čo prekľúčovať a odovzdanie roly admina hlási „1 team folder(s) wait for a re-key“. Do RC1 to blokovalo len automatické vrátenie priečinka. |
 
 ### Prihlásenie, kým server nemá rotáciu identity (R13 d26-tl)
 
@@ -236,17 +236,13 @@ stojí najviac jeden zoznam navyše, čakanie sama neukončí. Ostáva:
   --full-resync`. Ten vezme stav servera (bez položky) a predtým uloží kópiu
   trezora aj s neodoslanou prácou. Zmazať položku u seba člen spravidla nesmie
   (nie je jej autor). `sezam pull --drop-held` ukončí len čakanie, položka
-  ostane. Testy: `tests/test_r13_i25_member_holds_a_collected_delete.py`,
-  program
-  `TeamLogMachine-r13-i25-member-holds-the-folder-whose-delete-was-collected`,
-  mutanty CD1 až CD10. Telefón člena túto radu ešte nemá: hovorí ako predtým.
+  ostane. Telefón člena túto radu ešte nemá: hovorí ako predtým.
 - Telefón člena si zoznam od 0 sám nevypýta (ako pri x2 nižšie), takže na
   zozbierané zmazanie upozorňuje pri každej synchronizácii, kým nedostane plný
   resync alebo sa nepripojí znova. Dáta má všetky a posiela ďalej.
 
-Testy: `tests/test_r13_i19_held_delete_the_server_collected.py`, programy
-`TeamLogMachine-r13-i19-held-delete-the-server-collected` a `...-after-a-sync`,
-mutanty HD1 až HD8.
+Testy tohto čakania odišli v kroku L1-3 zjednodušenia (server od kroku 4.1 nič
+nezozbiera, stav si vyrábali ručne); kód odíde v kroku L1-6.
 
 ### Nový telefón, kým server nemá tímový denník (R13 i17)
 
@@ -489,9 +485,7 @@ ktorý sa vrátil, zmena hesla bola odmietnutá a hláška posielala používate
 na plný resync.) Každá kópia v zozname sa posudzuje podpisom a team logom ako
 pri každom pulle; delta, ktorá prinesie objekty a neposunie kurzor, je
 odmietnutá ako doteraz. Test:
-`tests/test_r13_x2_push_conflict_no_pull_explains.py`, program
-`SecondAdminMachine-r13-x2-held-copy-behind-the-cursor` v
-`tests/property_programs.json`.
+`tests/test_r13_x2_push_conflict_no_pull_explains.py`.
 
 Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
 nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu

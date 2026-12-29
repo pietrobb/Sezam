@@ -65,8 +65,8 @@ def _lost_rotation(machine, rotations: int = 1) -> dict[str, tuple[int, bool]]:
     return held
 
 
-def _full_resync(machine, trigger: str = "gone", old_wraps: bool = True) -> None:
-    machine.server_lies_into_full_resync(_Scripted(device="B"), trigger, old_wraps)
+def _full_resync(machine, old_wraps: bool = True) -> None:
+    machine.server_lies_into_full_resync(_Scripted(device="B"), old_wraps)
 
 
 @requires_node
@@ -126,7 +126,7 @@ def test_a_lower_wrap_on_a_server_that_only_lies_is_reported(machine, monkeypatc
     assert set(held.values()) == {(2, True)} == {(v, True) for v in _served(machine, held).values()}, machine._trace()
     _wrap_after_the_resync(machine, monkeypatch, 1, runs=False)
     with pytest.raises(AssertionError, match=LOWER):
-        _full_resync(machine, "check_token")
+        _full_resync(machine)
 
 
 def test_a_lower_wrap_on_a_restored_server_is_reported(machine, monkeypatch):
