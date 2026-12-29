@@ -14374,7 +14374,9 @@ def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True, 
     # The tree's own code first; then the caller's path (a core binding built
     # outside site-packages).
     paths = [*filter(None, [binding]), str(work / "src"), str(work), *filter(None, [os.environ.get("PYTHONPATH")])]
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
+    # No stored bytecode: Python takes it for a file of the same size and second,
+    # so a mutant could be judged by the code of the one before it.
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
 
 

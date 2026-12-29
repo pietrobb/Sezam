@@ -6,6 +6,8 @@ mutant whose tests were merely slow was reported caught.
 
 from __future__ import annotations
 
+import os
+
 from scripts import mutants as mutants_module
 from scripts.mutants import MUTANTS, ROOT, Mutant, check
 
@@ -109,3 +111,16 @@ def test_the_pull_request_subset_has_what_review_10_asked_for():
     job = workflow.split("\n  mutants-pr:\n", 1)[-1].split("\n\n  ", 1)[0]
     assert "if: github.event_name == 'pull_request'" in job
     assert "python scripts/mutants.py --here --pr" in job
+
+
+def test_a_mutant_is_never_judged_by_the_code_of_the_one_before_it(tmp_path):
+    """Two mutants of one file, of the same length and written in the same second."""
+    (tmp_path / "src").mkdir()
+    code, check = tmp_path / "src" / "judged_module.py", tmp_path / "check_it.py"
+    check.write_text("import judged_module\n\n\ndef test_it():\n    assert judged_module.VALUE == 1\n")
+    codes = []
+    for value in (1, 2):
+        code.write_text(f"VALUE = {value}\n")
+        os.utime(code, (1_700_000_000, 1_700_000_000))
+        codes.append(mutants_module._run_tests(tmp_path, ["check_it.py"], False).returncode)
+    assert codes == [0, 1]
