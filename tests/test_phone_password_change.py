@@ -144,6 +144,99 @@ def test_refused_or_unanswered_changes_nothing(account):  # noqa: F811
         phone.only(PASSWORD, NEW)
 
 
+NO_SIGN_IN = {"fault": {"down": ["/api/auth/challenge"]}}  # the network comes back later
+FINGER = "unlock_fingerprint"
+WAYS = {  # to open this phone; the first is what the button of the lock screen does
+    "password": ("unlock_offline", {}),
+    "password, no network yet": ("unlock_offline", NO_SIGN_IN),
+    "password the server is asked for": ("unlock", {"username": "admin"}),
+    "fingerprint": (FINGER, {}),
+    "fingerprint, no network yet": (FINGER, NO_SIGN_IN),
+}
+
+
+def opened(phone: Phone, way: str, password: str, closed_by: str = "lock") -> dict:
+    action, step = WAYS[way]
+    phone.ok(closed_by)
+    return phone.ok(action, **step, **({} if action == FINGER else {"password": password}))
+
+
+def test_the_password_changes_after_every_way_to_open_the_phone(account):  # noqa: F811
+    """After a lock and an unlock the phone answered "Take over the password
+    change made on another device first", and nobody had changed anything."""
+    now, other, said = PASSWORD, NEW, {}
+    with Phone(account) as phone:
+        phone.ok("enable_fingerprint")
+        for closed_by in ("lock", "restart"):
+            for way in WAYS:
+                assert shown(opened(phone, way, now, closed_by)) == SECRETS
+                result = phone.change(now, other)
+                said[closed_by, way] = result["error"]
+                if result["error"] is None:
+                    now, other = other, now
+                    assert result["told"] == DONE and shown(result) == SECRETS
+        assert {way: error for way, error in said.items() if error} == {}
+        assert account.epoch() == len(said)
+        opened(phone, "fingerprint, no network yet", now)
+        offline = phone.change(now, other, fault={"down": ["/api/auth/challenge", CHANGE]})
+        assert offline["error"] == OFFLINE and account.epoch() == len(said)
+        phone.only(now, other)
+
+
+def test_a_password_changed_elsewhere_stops_the_change_after_every_way(account):  # noqa: F811
+    """Changed on the desktop while this phone was closed, or since it was
+    opened: this phone sends nothing built on the old password, and says what
+    to do next. That is done here, and works."""
+    now, other, client = PASSWORD, NEW, _client(account.desktop, account.url)
+    with Phone(account) as phone:
+        phone.ok("enable_fingerprint")
+        for way in ("open all the time", *WAYS):
+            if way == "password the server is asked for":
+                continue  # the server does not take the old password, so this way does not open the phone
+            change_keys(account.desktop, now, other)
+            if way in WAYS:
+                assert shown(opened(phone, way, now)) == SECRETS
+            result = phone.change(now, "Third-Password-2026!")
+            assert "changed on another device" in result["error"] and "Sync now" in result["error"], (way, result)
+            assert result["told"] is None and account.server_takes(other), way
+            assert "changed on another device" in phone.do("sync")["error"]  # Sync asks for the password
+            assert shown(phone.ok("adopt", password=other)) == SECRETS
+            now, other = other, now
+        client.pull()
+        phone.only(now, other)
+
+
+def test_another_password_at_the_same_number_stops_the_change(account):  # noqa: F811
+    """A server put back from a backup took another change than this phone's:
+    the same key epoch, another password. The server refuses, the phone says
+    the way out, and it works."""
+    with Phone(account) as phone:
+        change_keys(account.desktop, PASSWORD, NEW)
+        next(s for s in account.db._storage["sync_state"] if s["user_id"] == account.user_id)["key_epoch"] = 0
+        opened(phone, "password", PASSWORD)
+        result = phone.change(PASSWORD, "Third-Password-2026!")
+        assert "another password" in result["error"] and "Lock Sezam" in result["error"], result
+        assert account.server_takes(NEW) and account.epoch() == 0
+        phone.only(NEW, PASSWORD)
+
+
+def test_a_password_taken_over_is_not_asked_for_again(account):  # noqa: F811
+    """The phone took the change over, and the network went before the pull.
+    Opened again it has the keys the server has: Sync goes on, also with
+    something to send, and does not ask for the password once more."""
+    with Phone(account) as phone:
+        change_keys(account.desktop, PASSWORD, NEW)
+        assert "changed on another device" in phone.do("sync")["error"]
+        phone.do("adopt", password=NEW, fault={"refuse": {"path": CHANGE, "method": "GET", "status": 503}})
+        held = opened(phone, "password, no network yet", NEW)
+        assert shown(held) == SECRETS
+        phone.ok("create_personal", name="Made on the phone")
+        opened(phone, "password", NEW)
+        assert phone.ok("sync")["view"]["dirty"] == []
+        assert phone.change(NEW, PASSWORD)["error"] is None
+        phone.only(PASSWORD, NEW)
+
+
 def test_an_answer_that_does_not_come_is_asked_for(account):  # noqa: F811
     """The server took it, its reply was lost, and once more its answer to
     'which password have you': the phone finds out and goes on under the new

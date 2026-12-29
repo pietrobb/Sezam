@@ -276,7 +276,11 @@ void main() {
         final persist = body.indexOf('_persistKeypairState(');
         expect(rekey, greaterThan(0));
         expect(persist, greaterThan(rekey));
-        expect(body, contains('_vault.markKekMatchesServer()'));
+        // The pull takes the new epoch over with the keypair stored here.
+        expect(
+          File(sync).readAsStringSync(),
+          contains("!await _holdsServerKeyMaterial(data['key_material_hash'])"),
+        );
         expect(body, contains('_refreshBiometricKek(newKek)'));
       },
     );

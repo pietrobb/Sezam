@@ -25,7 +25,7 @@ void main() {
       import = _body(_auth, 'importSezamKey({', '// ── Create Local Vault');
       move = _body(
         _auth,
-        'Future<bool> _moveVaultToBackupKek(',
+        'Future<void> _moveVaultToBackupKek(',
         '/// Biometric unlock stores the KEK itself',
       );
     });

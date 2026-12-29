@@ -706,9 +706,6 @@ class AuthService {
         userId: userId,
         isAdmin: isAdmin,
       );
-      // The KEK was derived from the server's CURRENT salt/params, so a newer
-      // server key_epoch (password changed elsewhere) can be adopted on pull.
-      if (serverAuthenticated) _vault.markKekMatchesServer();
 
       // Save session info
       await prefs.setString(_usernameKey, _sync.accountNameFor(username));
@@ -1259,7 +1256,6 @@ class AuthService {
         isAdmin: isAdmin,
         unlessLockedSince: lockGeneration,
       );
-      _vault.markKekMatchesServer();
 
       // 7. Save session
       final prefs = await SharedPreferences.getInstance();
@@ -1440,7 +1436,7 @@ class AuthService {
         memoryCost: backup.memoryCost,
         parallelism: backup.parallelism,
       );
-      final kekStillMatchesServer = await _moveVaultToBackupKek(
+      await _moveVaultToBackupKek(
         backup,
         kek,
         normalized,
@@ -1469,7 +1465,6 @@ class AuthService {
         userId: userId,
         isAdmin: isAdmin,
       );
-      if (kekStillMatchesServer) _vault.markKekMatchesServer();
     } catch (_) {
       _crypto.zeroize(derived);
       if (normalized != null) _crypto.zeroize(normalized);
@@ -1905,7 +1900,6 @@ class AuthService {
               isAdmin: authData['is_admin'] as bool? ?? false,
               unlessLockedSince: lockGeneration,
             );
-            _vault.markKekMatchesServer();
           } on VaultLockedMeanwhile {
             lockedMeanwhile = true;
           }
@@ -2297,7 +2291,6 @@ class AuthService {
         userId: userObjectId,
         isAdmin: isAdmin,
       );
-      _vault.markKekMatchesServer();
       onProgress?.call('Synchronizujem...');
       await _sync.pull();
       await _vault.reloadData();
@@ -3112,8 +3105,7 @@ class AuthService {
   /// vault must be unlocked, the backup must hold this vault's account and
   /// keypair, and own DEKs the backup KEK cannot open are moved to it from
   /// the current KEK (throws, nothing changed, when that is impossible).
-  /// Returns whether the vault KEK still matches the server afterwards.
-  Future<bool> _moveVaultToBackupKek(
+  Future<void> _moveVaultToBackupKek(
     SezamKeyBackup backup,
     Uint8List backupKek,
     Uint8List keypair, {
@@ -3163,7 +3155,7 @@ class AuthService {
       // holds it) moved nothing here before: its store stayed under the old
       // KEK, inert under the new one, and the next keep quarantined the very
       // keys it held (x1 once the server lost the envelope).
-      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;
+      if (_bytesEqual(currentKek, backupKek)) return;
       await _sync.rekeyLocalVault(
         oldKek: currentKek,
         newKek: backupKek,
@@ -3174,7 +3166,6 @@ class AuthService {
     } finally {
       _crypto.zeroize(currentKek);
     }
-    return false;
   }
 
   /// Biometric unlock stores the KEK itself; keep it in step with a KEK
@@ -3361,7 +3352,6 @@ class AuthService {
           // Review a159e97: an auto-lock during the network steps stays.
           unlessLockedSince: lockGeneration,
         );
-        _vault.markKekMatchesServer();
       } on VaultLockedMeanwhile {
         lockedMeanwhile = true;
         adopted = false;
@@ -3443,11 +3433,6 @@ class AuthService {
         encryptionSk == null ||
         !_canonicalUserObjectIdPattern.hasMatch(userId)) {
       return AuthResult.failure('Unlock the vault first');
-    }
-    if (!_vault.kekMatchesServer) {
-      return AuthResult.failure(
-        'Take over the password change made on another device first',
-      );
     }
     if (newPassword.length < newPasswordMinLength) {
       return AuthResult.failure(
@@ -3553,9 +3538,18 @@ class AuthService {
       return AuthResult.failure('$e');
     } on KeyEpochStaleException {
       return AuthResult.failure(
-        'The password was changed on another device; nothing was changed here',
+        'The password was changed on another device; nothing was changed here. '
+        'Sync now: it asks for the new password.',
       );
     } catch (e) {
+      // The same key epoch, so no sync tells: a server put back from a backup
+      // took another change, or this phone's keys came from an old .sezam-key.
+      if (e is SyncException && e.code == 'wrong_current_password') {
+        return AuthResult.failure(
+          'The server has another password for this account; nothing was '
+          'changed here. Lock Sezam and unlock it with that password.',
+        );
+      }
       if (isNoAnswer(e)) {
         return AuthResult.failure(
           'You are offline. Nothing was changed; the current password stays.',

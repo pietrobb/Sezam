@@ -71,17 +71,11 @@ void main() {
         r = await auth.unlockOffline(password: newPassword);
         expect(r.success, isTrue, reason: r.error);
         await net.settle();
-        expect(passwords(vault), {'db01': 's3cret'});
-        // Offline, the phone cannot know the salt is still the server's: the
-        // app's sync asks for the current password once more, as before.
-        await expectLater(sync.sync(), throwsA(isA<KeyEpochStaleException>()));
-        r = await auth.adoptPasswordChangedElsewhere(
-          currentPassword: newPassword,
-        );
-        expect(r.success, isTrue, reason: r.error);
-        await net.settle();
+        // It holds the keys the server has, and the server says which those
+        // are: the sync that follows the unlock goes on, and so does the next.
+        // Neither asks for the password once more.
+        expect(passwords(vault), {'db01': 's3cret', 'desk': 'after'});
         await sync.sync();
-        await vault.reloadData();
         expect(passwords(vault), {'db01': 's3cret', 'desk': 'after'});
         await auth.lock();
         await net.settle();

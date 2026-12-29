@@ -2371,30 +2371,16 @@ class SyncService {
     if (serverKeyEpoch is! int || serverKeyEpoch < 0) {
       throw const SyncIntegrityException('Invalid key_epoch in sync response');
     }
-    var adoptKeyEpoch = false;
-    // Review d615826: a server restored from a backup from before a password
-    // change has the older epoch and key material. This was refused on every
-    // pull, a dead end. It is the server's current key material: taken over
-    // with the password the server has (adoptPasswordChangedElsewhere), as
-    // desktop does (stateful test SM12). A session KEK from a login before
-    // the restore no longer matches it, so the older epoch is taken only
-    // when this phone holds exactly the server's keypair.
-    if (serverKeyEpoch < localKeyEpoch &&
+    // Another epoch (a newer one, or the older one of a server restored from a
+    // backup, d615826, SM12) is taken over only with the key material it
+    // belongs to: the server says which it has, and this phone opened its own
+    // with the KEK it runs on. Else its new keys would go out under a KEK no
+    // other device opens (review 7c10379 H9), so the app asks for the
+    // server's password (adoptPasswordChangedElsewhere).
+    final adoptKeyEpoch = serverKeyEpoch != localKeyEpoch;
+    if (adoptKeyEpoch &&
         !await _holdsServerKeyMaterial(data['key_material_hash'])) {
       throw KeyEpochStaleException(serverKeyEpoch);
-    }
-    if (serverKeyEpoch != localKeyEpoch) {
-      // Adopt only when this session's KEK was derived from the server's
-      // current salt (password login), otherwise the user must re-login.
-      // Review 7c10379 H9: and only for the key material that login stored.
-      // The flag outlived a password change made elsewhere after the login:
-      // the sign-in again on the 401 took the newer epoch over and pushed
-      // new keys under the old KEK, which no other device opens.
-      if (!_vault.kekMatchesServer ||
-          !await _holdsServerKeyMaterial(data['key_material_hash'])) {
-        throw KeyEpochStaleException(serverKeyEpoch);
-      }
-      adoptKeyEpoch = true;
     }
     final objects = data['objects'] as List? ?? [];
     final maxSeq = data['max_commit_seq'];
@@ -3840,9 +3826,8 @@ class SyncService {
     } on KeyEpochStaleException {
       // Review d615826: the push still carries the epoch this phone had; the
       // server's moved (a change taken over, or a restore took it back).
-      // With the KEK from the server's current salt the pull takes the
-      // server's epoch over first, and the unsent changes go out under it.
-      if (!_vault.kekMatchesServer) rethrow;
+      // With the server's key material here the pull takes its epoch over
+      // first, and the unsent changes go out under it; without it, it throws.
       await pull();
       pushResult = await push();
     }

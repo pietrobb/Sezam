@@ -4723,10 +4723,8 @@ MUTANTS = (
     # Review 2 of the phone package (B1): every KEK move takes the store along.
     Mutant(
         "KP17", "revert", "mobile/lib/services/auth_service.dart",
-        "      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;\n",
-        "      if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
-        "        return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n"
-        "      }\n",
+        "      if (_bytesEqual(currentKek, backupKek)) return;\n",
+        "      if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) return;\n",
         (PHONE_KEY_STORE_KEK_MOVE + "[import]",),
         "D2: a .sezam-key import with another KEK, on a phone without an own key row, leaves the kept keys "
         "under the old KEK; the next keep quarantines the keys it holds (x1 once the envelope is lost)",
@@ -14221,6 +14219,38 @@ MUTANTS += (
         (KCD + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
         "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
         "password and nothing was changed here",
+    ),
+    # A lock and an unlock are no password change on another device.
+    Mutant(
+        "UL1", "revert", KCDS,
+        "    if (adoptKeyEpoch &&\n"
+        "        !await _holdsServerKeyMaterial(data['key_material_hash'])) {\n",
+        "    if (adoptKeyEpoch) {\n",
+        (KCD + "test_a_password_taken_over_is_not_asked_for_again",),
+        "a phone that holds the server's keys asks for the password it was opened with, and sends nothing until then",
+    ),
+    Mutant(
+        "UL2", "open", KCDS,
+        "    if (adoptKeyEpoch &&\n"
+        "        !await _holdsServerKeyMaterial(data['key_material_hash'])) {\n",
+        "    if (serverKeyEpoch < 0) {\n",
+        (KCD + "test_a_password_changed_elsewhere_stops_the_change_after_every_way",),
+        "a phone takes the number of a password changed elsewhere without its keys, and goes on under the old one",
+    ),
+    Mutant(
+        "UL3", "revert", KCDS,
+        "      await pull();\n"
+        "      pushResult = await push();\n",
+        "      rethrow;\n",
+        (KCD + "test_a_password_taken_over_is_not_asked_for_again",),
+        "a phone that took a password over and has something to send asks for that password again on every sync",
+    ),
+    Mutant(
+        "UL4", "open", KCDA,
+        "      if (e is SyncException && e.code == 'wrong_current_password') {\n",
+        "      if (e is! Exception) {\n",
+        (KCD + "test_another_password_at_the_same_number_stops_the_change",),
+        "a phone whose server has another password says 'wrong password' to the right one, and names no way out",
     ),
     Mutant(
         "LK7", "revert", "src/sezam/cli.py",

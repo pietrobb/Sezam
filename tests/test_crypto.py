@@ -2942,9 +2942,9 @@ class TestPasswordChangeRecovery:
         assert "responseKeyEpoch < state.keyEpoch" in web
         assert "'key_epoch': keyEpoch" in mobile
         # A lower epoch (server restored from a backup) is taken over too, but
-        # only with the server's exact keypair (review d615826).
-        assert "serverKeyEpoch != localKeyEpoch" in mobile
-        assert "serverKeyEpoch < localKeyEpoch &&" in mobile
+        # either only with the server's exact keypair (review d615826).
+        assert "final adoptKeyEpoch = serverKeyEpoch != localKeyEpoch;" in mobile
+        assert "if (adoptKeyEpoch &&\n        !await _holdsServerKeyMaterial(data['key_material_hash'])) {" in mobile
         assert "throw KeyEpochStaleException(serverKeyEpoch);" in mobile
 
     def test_web_org_recovery_uses_single_option_b_derivation(self):

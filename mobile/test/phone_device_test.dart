@@ -10,6 +10,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:biometric_storage/biometric_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:sezam_mobile/models/vault_models.dart';
@@ -21,6 +22,37 @@ import 'package:sezam_mobile/services/vault_service.dart';
 
 import 'support/real_server_phone.dart';
 
+/// The phone's fingerprint sensor: the right finger, every time.
+class _Fingerprint extends MethodChannelBiometricStorage {
+  final _held = <String, String>{};
+
+  @override
+  Future<CanAuthenticateResponse> canAuthenticate() async =>
+      CanAuthenticateResponse.success;
+
+  @override
+  Future<BiometricStorageFile> getStorage(
+    String name, {
+    StorageFileInitOptions? options,
+    bool forceInit = false,
+    PromptInfo promptInfo = PromptInfo.defaultValues,
+  }) async => BiometricStorageFile(this, name, promptInfo);
+
+  @override
+  Future<String?> read(String name, PromptInfo promptInfo) async => _held[name];
+
+  @override
+  Future<void> write(
+    String name,
+    String content,
+    PromptInfo promptInfo,
+  ) async => _held[name] = content;
+
+  @override
+  Future<bool?> delete(String name, PromptInfo promptInfo) async =>
+      _held.remove(name) != null;
+}
+
 void main() {
   final serverUrl = env['SEZAM_X3_SERVER'];
   final dir = env['SEZAM_X3_DIR'];
@@ -29,6 +61,7 @@ void main() {
     'the phone takes commands',
     () async {
       await setUpPhone('$dir/app');
+      BiometricStorage.instance = _Fingerprint();
       final net = Net();
       await http.runWithClient(() async {
         final auth = AuthService();
@@ -88,6 +121,15 @@ void main() {
               await DatabaseService().getSetting(notServedSetting) ?? '[]',
             ),
           };
+        }
+
+        Future<void> restart() async {
+          sync.forgetRunningSyncsForTesting();
+          sync.clearToken();
+          vault.lock();
+          unlocked = false;
+          await DatabaseService().close();
+          await vault.init();
         }
 
         Future<String?> run(Map<String, dynamic> cmd) async {
@@ -169,6 +211,18 @@ void main() {
               );
               unlocked = r.success;
               return r.success ? null : 'unlock: ${r.error}';
+            // Settings: Biometric Unlock, then the lock screen's finger.
+            case 'enable_fingerprint':
+              await auth.enableBiometrics(vault.currentKek!);
+              return null;
+            case 'unlock_fingerprint':
+              final r = await auth.unlockWithBiometrics();
+              unlocked = r.success;
+              return r.success ? null : 'unlock: ${r.error}';
+            // The system ended the app; the person starts it again.
+            case 'restart':
+              await restart();
+              return null;
             // Settings: Zmeniť heslo účtu (password_change_dialog.dart).
             case 'change_password':
               // dynamic: this file also runs on the code before the change.
@@ -357,13 +411,8 @@ void main() {
                     appKill!.done.future.then((_) => 'killed'),
                   ]));
             if (appKill?.done.isCompleted ?? false) {
-              // The app starts again.
               appKill = null;
-              sync.forgetRunningSyncsForTesting();
-              vault.lock();
-              unlocked = false;
-              await DatabaseService().close();
-              await vault.init();
+              await restart();
             }
             await net.settle();
           } on Error catch (e, stack) {

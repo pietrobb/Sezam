@@ -414,7 +414,6 @@ class VaultService {
     if (unlessLockedSince != null && unlessLockedSince != _lockGeneration) {
       throw const VaultLockedMeanwhile();
     }
-    _kekMatchesServer = false;
     _kek = kek;
     _signingSecretKey = signingSecretKey;
     _signingPublicKey = signingPublicKey;
@@ -478,7 +477,6 @@ class VaultService {
     _userId = null;
     _serverAdmin = false;
     _rootNodeId = null;
-    _kekMatchesServer = false;
     teamLog = null;
     teamLogRefusal = null;
     noTeamLogNotice = const [];
@@ -488,14 +486,6 @@ class VaultService {
     _nodes.clear();
     _entries.clear();
   }
-
-  bool _kekMatchesServer = false;
-
-  /// True when the KEK was derived from the server's current salt/params in
-  /// this session, so a newer server key_epoch can be adopted on pull.
-  bool get kekMatchesServer => _kekMatchesServer;
-
-  void markKekMatchesServer() => _kekMatchesServer = true;
 
   // Registration keeps this device's keys; pulls must use the canonical
   // account's trust and envelope recipient, not the temporary 'local' identity.
