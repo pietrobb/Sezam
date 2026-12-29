@@ -310,18 +310,10 @@ index 15c8329..4ad43ce 100644
  | `snapshots:discard_staged` | drops a staged restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
  | `snapshots:drop_restored_unsent_copy` | deletes a full resync's copy once restored | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:restore_backup` |
 diff --git a/docs/CORE_CALLS.json b/docs/CORE_CALLS.json
-index db63e90..5c2058b 100644
+index db63e90..f209f16 100644
 --- a/docs/CORE_CALLS.json
 +++ b/docs/CORE_CALLS.json
-@@ -29,6 +29,7 @@
-     "desktop may_open_superseded": 1,
-     "desktop missing_successor": 1,
-     "desktop next_cursor": 2,
-+    "desktop next_number": 1,
-     "desktop normalize_username": 1,
-     "desktop not_served": 1,
-     "desktop order_pulled": 1,
-@@ -146,7 +147,7 @@
+@@ -146,7 +146,7 @@
      "web authority_unauthorized_writes": 1,
      "web authority_write_refusal": 1,
      "web check_state": 1,
@@ -330,7 +322,7 @@ index db63e90..5c2058b 100644
      "web equivocation_warning": 1,
      "web folder_key": 1,
      "web folder_key_authors": 1,
-@@ -200,6 +201,10 @@
+@@ -200,6 +200,10 @@
      {
        "where": "desktop team_log_rotated_seals",
        "reason": "simplification step 3.1: a member who changes the own keys seals the shared folders to them in the same request (key_change.py), so no admin device seals to rotated members any more; the page's call and the core rule go with the page's change"
@@ -8975,7 +8967,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index e6ac452..d2c57b9 100644
+index e6ac452..77d53c1 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -61,10 +61,17 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -28453,7 +28445,7 @@ index e6ac452..d2c57b9 100644
 -        (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[the second]", EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
 -        "the envelope of a lost and replaced folder key waits for good, and with it a grant",
 +        "PE21", "revert", "src/sezam/vault/crud.py",
-+        "                    new_version = queued_base.next_number(self._db, entry_id)\n",
++        "                    new_version = queued_base.number_above_all(self._db, entry_id)\n",
 +        "                    new_version = version + 1\n",
 +        (SGT + "test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over",),
 +        "after 'keep mine' the key change gives an item the number the server's copy has",
@@ -28465,7 +28457,7 @@ index e6ac452..d2c57b9 100644
 -        (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[a third one]",),
 -        "the same envelope waits when this device had pulled it",
 +        "PE22", "revert", "src/sezam/vault/crud.py",
-+        "                    new_version = queued_base.next_number(self._db, meta_node_id)\n",
++        "                    new_version = queued_base.number_above_all(self._db, meta_node_id)\n",
 +        "                    new_version = meta_version + 1\n",
 +        (SGT + "test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over",),
 +        "after 'keep mine' the key change gives a folder the number the server's copy has",
@@ -28831,7 +28823,7 @@ index e6ac452..d2c57b9 100644
 -        "what a cut leaves behind for good counts as something that waits for the next synchronisation",
 +        "SG6", "revert", "src/sezam/vault/sync_send.py",
 +        "                key_id != lies):\n"
-+        "            number = queued_base.next_number(self._db, object_id)\n",
++        "            number = queued_base.number_above_all(self._db, object_id)\n",
 +        "                key_id != lies):\n"
 +        '            number = row["version"] + 1\n',
 +        (OPT + "test_keep_mine_seals_nothing_and_the_push_numbers_it",),
@@ -29188,8 +29180,8 @@ index e6ac452..d2c57b9 100644
 -        "SPEC G3: an envelope of a lower right counts, and the member has none he can use",
 +        "SG34", "open", "src/sezam/vault/queued_base.py",
 +        ' UNION ALL "\n'
-+        '        "SELECT NULL, version FROM object_sent_version WHERE object_id = ?)", (object_id,) * 3)\n',
-+        ')", (object_id,) * 2)\n',
++        '        "SELECT MAX(version) FROM object_sent_version WHERE object_id = ?", (object_id,) * 3))\n',
++        '", (object_id,) * 2))\n',
 +        ("tests/test_the_sender_two_more_guards.py::test_a_number_that_left_this_device_carries_one_text",),
 +        "a number that went out and got lost goes out again with another text",
      ),
@@ -31097,7 +31089,7 @@ index 6c80aad..8db64dd 100644
  
  def may_hold_key(state: TeamState, user_id: str, dek_id: str) -> bool:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..cfe0bac 100644
+index b0b7171..6530e98 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -10,7 +10,7 @@ import json
@@ -31839,7 +31831,7 @@ index b0b7171..cfe0bac 100644
                      entry_id = entry_row["id"]
                      version = entry_row["version"]
 -                    new_version = version + 1
-+                    new_version = queued_base.next_number(self._db, entry_id)
++                    new_version = queued_base.number_above_all(self._db, entry_id)
  
                      # Decrypt with old DEK
                      deleted = bool(entry_row["is_deleted"])
@@ -31847,7 +31839,7 @@ index b0b7171..cfe0bac 100644
                          continue
                      meta_node_id = meta_row["id"]
                      meta_version = meta_row["version"]
-+                    new_version = queued_base.next_number(self._db, meta_node_id)
++                    new_version = queued_base.number_above_all(self._db, meta_node_id)
                      why = stays_because(
 -                        ((blob, BlobKind.NODE_META),), meta_node_id, meta_version, meta_version + 1, old_dek,
 +                        ((blob, BlobKind.NODE_META),), meta_node_id, meta_version, new_version, old_dek,
@@ -32437,7 +32429,7 @@ index 7c498bd..26dfd56 100644
  
  def take_strays_along(db, dek_mgr, team, node_id: str, moved_from: Optional[str]) -> None:
 diff --git a/src/sezam/vault/move_back.py b/src/sezam/vault/move_back.py
-index 6979236..73a046c 100644
+index 6979236..e6a0670 100644
 --- a/src/sezam/vault/move_back.py
 +++ b/src/sezam/vault/move_back.py
 @@ -14,7 +14,7 @@ from typing import Optional
@@ -32455,7 +32447,7 @@ index 6979236..73a046c 100644
          )
 -    sent = db.fetchone("SELECT MAX(version) AS v FROM object_sent_version WHERE object_id = ?", (node_id,))
 -    new_version = max(row["version"], (sent["v"] or 0) if sent else 0) + 1
-+    new_version = queued_base.next_number(db, node_id)
++    new_version = queued_base.number_above_all(db, node_id)
      outbox.queue_write(db, node_id)
      db.execute(
          "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
@@ -32816,20 +32808,18 @@ index 247c1bc..f9ccbef 100644
                  if put_home(db, dek_mgr, team, "node", child, own_root):
                      resealed.append(child["id"])
 diff --git a/src/sezam/vault/queued_base.py b/src/sezam/vault/queued_base.py
-index 4053703..e44cee0 100644
+index 4053703..597a973 100644
 --- a/src/sezam/vault/queued_base.py
 +++ b/src/sezam/vault/queued_base.py
-@@ -32,7 +32,8 @@ from __future__ import annotations
- import json
+@@ -33,6 +33,7 @@ import json
  from typing import Any, Optional
  
--from . import outbox
-+from . import outbox, sync_core
+ from . import outbox
 +from .schema import row_payload_hash
  
  PREFIX = "queued_base_copy:"
  
-@@ -79,10 +80,120 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
+@@ -79,10 +80,119 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
      return held
  
  
@@ -32930,16 +32920,15 @@ index 4053703..e44cee0 100644
 +                outbox.drop_write(db, row["id"])
 +
 +
-+def next_number(db: Any, object_id: str) -> int:
-+    """The number a new seal of this folder or item takes, by the core's rule (SPEC G6): above the copy it
-+    builds on ("keep mine" leaves that one above it), the one it lies under and every one this device ever
-+    sent it under. By the time from step 4.1 on; until then one more than the last."""
-+    row = db.fetchone(
-+        "SELECT MAX(b) AS base, MAX(v) AS highest FROM ("
-+        "SELECT base_version AS b, version AS v FROM nodes WHERE id = ? UNION ALL "
-+        "SELECT base_version, version FROM entries WHERE id = ? UNION ALL "
-+        "SELECT NULL, version FROM object_sent_version WHERE object_id = ?)", (object_id,) * 3)
-+    return sync_core.call("next_number", base=row["base"] or 0, highest=row["highest"] or 0, now=None)
++def number_above_all(db: Any, object_id: str) -> int:
++    """The number a new seal of this folder or item takes: above the one it lies under, the copy
++    it builds on ("keep mine" leaves that one above it) and every one this device ever sent it
++    under. One more than the last, as everything here counts until step 4.1 numbers by the time
++    and asks the core (SPEC G6)."""
++    return 1 + max(row["n"] or 0 for row in db.fetchall(
++        "SELECT MAX(version, COALESCE(base_version, 0)) AS n FROM nodes WHERE id = ? UNION ALL "
++        "SELECT MAX(version, COALESCE(base_version, 0)) FROM entries WHERE id = ? UNION ALL "
++        "SELECT MAX(version) FROM object_sent_version WHERE object_id = ?", (object_id,) * 3))
 +
 +
  def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,
@@ -34447,7 +34436,7 @@ index 4fe4187..a8347bb 100644
                      ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..10357fc
+index 0000000..de7f0c5
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
 @@ -0,0 +1,337 @@
@@ -34688,11 +34677,11 @@ index 0000000..10357fc
 +        key_id, dek = key or (lies, None)
 +        if self._same_as_a_refused_delete(row):
 +            self._set_base(object_id, number, self._carried_hash(row))
-+            number = queued_base.next_number(self._db, object_id)
++            number = queued_base.number_above_all(self._db, object_id)
 +        elif not (number > max(row["base_version"] or 0, sent) or number == sent > (row["base_version"] or 0)
 +                and self._own_sent_version(object_id, sent, self._carried_hash(row))) or (
 +                key_id != lies):
-+            number = queued_base.next_number(self._db, object_id)
++            number = queued_base.number_above_all(self._db, object_id)
 +        if number == row["version"]:
 +            return
 +        self._push_cache.pop(object_id, None)
@@ -45416,7 +45405,7 @@ index 0000000..5ad7260
 +    assert base()[:2] == (3, 0)
 diff --git a/tests/test_the_sender_two_more_guards.py b/tests/test_the_sender_two_more_guards.py
 new file mode 100644
-index 0000000..db5f581
+index 0000000..713828e
 --- /dev/null
 +++ b/tests/test_the_sender_two_more_guards.py
 @@ -0,0 +1,57 @@
@@ -45430,7 +45419,7 @@ index 0000000..db5f581
 +
 +def test_a_number_that_left_this_device_carries_one_text(team, monkeypatch):  # noqa: F811
 +    """Three texts are signed and lost on the way, a colleague's is taken instead. The next
-+    text gets a number above all of them. Kills: queued_base.next_number without the
++    text gets a number above all of them. Kills: queued_base.number_above_all without the
 +    numbers in object_sent_version."""
 +    t, seen, lost = team, {}, [True]
 +    real = t.client._request
