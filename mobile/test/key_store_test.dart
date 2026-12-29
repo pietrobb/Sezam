@@ -266,6 +266,59 @@ void main() {
     );
   });
 
+  test('the key of a text typed here is kept with the text, or neither is '
+      'stored', () async {
+    final db = await freshDb();
+    final vault = VaultService();
+    await vault.createVault('correct horse battery');
+    final own = await vault.createPersonalFolder(name: 'own');
+    final item = await vault.createEntry(
+      parentRef: own.id,
+      name: 'typed',
+      fields: const [],
+    );
+    await vault.reloadData();
+    expect(await keptIds(db), {
+      vault.nodes[vault.rootNodeId]!.dekId,
+      own.dekId,
+    });
+    final [row] = await keptRows(db, item.dekId!);
+    expect(openKept(crypto, vault.currentKek!, row), isNotNull);
+
+    await db.execute(
+      'CREATE TRIGGER killed BEFORE INSERT ON key_store '
+      "BEGIN SELECT RAISE(ABORT, 'killed'); END",
+    );
+    final before = await db.query('vault_objects', columns: ['id']);
+    await expectLater(
+      vault.createPersonalFolder(name: 'other'),
+      throwsA(isA<DatabaseException>()),
+    );
+    final made = [
+      for (final row in await db.query('vault_objects'))
+        if (!before.any((b) => b['id'] == row['id'])) row['object_type'],
+    ];
+    expect(made, ['dek'], reason: 'no folder without its key');
+  });
+
+  test('a text stored without its key (the phone locked itself meanwhile) has '
+      'it kept at the next unlock', () async {
+    final db = await freshDb();
+    final vault = VaultService();
+    await vault.createVault('correct horse battery');
+    final own = await vault.createPersonalFolder(name: 'own');
+    for (final row in await db.query(
+      'sqlite_master',
+      columns: ['name'],
+      where: "type = 'trigger' AND tbl_name = 'key_store'",
+    )) {
+      await db.execute('DROP TRIGGER ${row['name']}');
+    }
+    await db.delete('key_store', where: 'id = ?', whereArgs: [own.dekId]);
+    await vault.reloadData();
+    expect(await keptIds(db), contains(own.dekId));
+  });
+
   test('a full resync keeps the keys the mirror opened; the vault reads '
       'through them', () async {
     await freshDb();
@@ -277,7 +330,8 @@ void main() {
       name: 'kept',
       fields: const [EntryField(key: 'password', value: 'k1', sensitive: true)],
     );
-    expect(await vault.keepAllOpenable(), greaterThanOrEqualTo(2));
+    // A key made and not used yet (the vault's audit key): kept here.
+    expect(await vault.keepAllOpenable(), greaterThanOrEqualTo(1));
     expect(await vault.keepAllOpenable(), 0, reason: 'nothing kept twice');
 
     // The server's state, without the key rows (it lost them): the mirror

@@ -372,7 +372,7 @@ def _mobile_build_lock_file():
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TEST) -> str:
+def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TEST, *options: str) -> str:
     """Phone B: ``test_file`` (a test under mobile/) run by ``flutter test``
     against ``url``. When B reaches a step it waits until ``steps[name]()``
     (A's part) has run. Returns its output."""
@@ -389,7 +389,7 @@ def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TE
     with _mobile_build_lock(), open(log, "w", encoding="utf-8") as out:
         proc = subprocess.Popen(
             # expanded: under GITHUB_ACTIONS flutter defaults to the github reporter
-            [flutter, "test", "--reporter", "expanded", test_file], cwd=MOBILE, env=env,
+            [flutter, "test", "--reporter", "expanded", *options, test_file], cwd=MOBILE, env=env,
             stdout=out, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
         )
         try:

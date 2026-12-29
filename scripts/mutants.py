@@ -582,7 +582,7 @@ MUTANTS = (
     ),
     Mutant(
         "KX3", "revert", "mobile/lib/services/vault_service.dart",
-        "      await _openKeptKeys(team, contested, load);\n",
+        "          await _keepKey(await _db.database, dekId, dek, 'import', team);\n",
         "",
         ("tests/test_r11_phone_export_keys.py",),
         "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
@@ -849,13 +849,6 @@ MUTANTS = (
         "leak: \"keep my changes\" sends the phone's delete, with the unsent edit in it, under the key a removed member holds",
     ),
     Mutant(
-        "UD2", "revert", "mobile/lib/services/vault_service.dart",
-        "          if (type != 'node' && type != 'entry') continue;\n          final payload",
-        "          if (type != 'node' && type != 'entry' || row['is_deleted'] == 1) continue;\n          final payload",
-        (f"{UNSENT_DELETE}::test_nor_does_a_members_phone",),
-        "leak: the same on a member's phone, which no longer opens the key of its unsent delete after the pull",
-    ),
-    Mutant(
         "UD3", "revert", "mobile/lib/services/vault_service.dart",
         "      final newest = deleted && to['send'] == 'wait'\n",
         '      final newest = false\n',
@@ -1107,8 +1100,8 @@ MUTANTS = (
     ),
     Mutant(
         "N7c", "revert", "mobile/lib/services/vault_service.dart",
-        "        for (final kek in former) {\n          if (dek != null) break;\n",
-        "        for (final kek in const <Uint8List>[]) {\n          if (dek != null) break;\n",
+        "        for (final kek in former) {\n          dek ??=",
+        "        for (final kek in const <Uint8List>[]) {\n          dek ??=",
         ("tests/test_r11_phone_export_keys.py",),
         "R12-N7: the phone's import does not try the KEKs before a password change",
     ),
@@ -4685,13 +4678,13 @@ MUTANTS = (
     ),
     Mutant(
         "KP13", "open", "mobile/lib/services/vault_service.dart",
-        "        final binding =\n"
-        "            record != null &&\n"
-        "                (source == 'kek' || source == 'created') &&\n"
-        "                record.author != user\n"
-        "            ? null\n"
-        "            : record;\n",
-        "        final binding = record;\n",
+        "    final binding =\n"
+        "        record != null &&\n"
+        "            (source == 'kek' || source == 'created') &&\n"
+        "            record.author != user\n"
+        "        ? null\n"
+        "        : record;\n",
+        "    final binding = record;\n",
         (PHONE_KEY_STORE_GUARDS,),
         "Review C5a: an own-KEK copy of another author's key is kept under that author's record and opens as theirs",
     ),
@@ -14455,6 +14448,21 @@ MUTANTS += (
         "        {...field.toJson()},\n",
         (UKT + "test_an_edit_on_the_phone_keeps_what_the_desktop_wrote",),
         "an edit on the phone forgets that a field is a TOTP seed",
+    ),
+    # Package 3.2, part C1: the key of unsent text is kept with it on the phone.
+    Mutant(
+        "KT1", "revert", "mobile/lib/services/database_service.dart",
+        "      if (queued) await keepKeyOfText?.call(txn, objectType, payload);\n",
+        "",
+        (PHONE_KEY_STORE_RULES,),
+        "a text typed on the phone is stored without its key: a pull that takes the key leaves it shut for good",
+    ),
+    Mutant(
+        "KT3", "revert", "mobile/lib/services/vault_service.dart",
+        "    await _keepKeysOfUnsent(load);\n",
+        "",
+        (PHONE_KEY_STORE_RULES,),
+        "a text the phone stored while it locked itself stays without its key",
     ),
     # Package 3.2, part 0: what a pulled copy does to an unsent change (tests/vectors/decide_pulled.json).
     Mutant(

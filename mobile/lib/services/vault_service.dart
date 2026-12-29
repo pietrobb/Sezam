@@ -14,8 +14,9 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException, DatabaseExecutor;
 
 import '../models/vault_models.dart';
 import 'below_refused.dart';
@@ -281,9 +282,8 @@ String resolveWriteDekId({
 class _KeyLoad {
   final deks = <String, Uint8List>{};
 
-  /// How each key of [deks] was opened: kek, envelope, archive or import.
+  /// How each key of [deks] was opened: kek, envelope or archive.
   final openedBy = <String, String>{};
-  final keptOnly = <String>{};
   final contested = <String>{};
   String? firstKek;
   bool trusted = false;
@@ -299,7 +299,9 @@ const maxFoldersAbove = 64;
 class VaultService {
   static final VaultService _instance = VaultService._();
   factory VaultService() => _instance;
-  VaultService._();
+  VaultService._() {
+    _db.keepKeyOfText = _keepKeyOfText;
+  }
 
   final _crypto = CryptoService();
   final _db = DatabaseService();
@@ -531,19 +533,19 @@ class VaultService {
       _crypto.zeroize(key);
     }
     _deks.clear();
-    _keptOnly.clear();
+    _openedBy.clear();
     _fromKeyStore.clear();
 
     final load = await _openMirrorKeys(teamLog, teamLogRefusal != null);
     _deks.addAll(load.deks);
-    _keptOnly.addAll(load.keptOnly);
+    _openedBy.addAll(load.openedBy);
     _rootDekId ??= load.firstKek;
     if (load.contested.contains(_rootDekId)) _rootDekId = null;
+    await _keepKeysOfUnsent(load);
     await _openFromKeyStore(load);
   }
 
-  /// What the mirror (key rows, envelopes, own archives, keys kept for
-  /// unsent rows) opens under [log] ([refused]: the log is refused, INV-7),
+  /// What the mirror (key rows, envelopes, own archives) opens under [log] ([refused]: the log is refused, INV-7),
   /// into a load of its own: [_loadDEKs] takes it as the phone's keys,
   /// [keepAllOpenable] keeps it.
   Future<_KeyLoad> _openMirrorKeys(LocalTeamLog? log, bool refused) async {
@@ -669,14 +671,13 @@ class VaultService {
     }
     if (team != null && trusted && !refused) {
       await _openThroughOwnArchive(team, kekOpened, contested, load);
-      await _openKeptKeys(team, contested, load);
     }
     return load;
   }
 
-  /// Team keys held only through [unsentKeysSetting] (no key row or envelope
-  /// gave them this load). [keepKeysOfUnsent] keeps them until one does.
-  final Set<String> _keptOnly = {};
+  /// How each key of [_deks] was opened ([_KeyLoad.openedBy]), or 'created'
+  /// here; none for one the key store itself gave ([_fromKeyStore]).
+  final Map<String, String> _openedBy = {};
 
   /// R1 (review C11): keys of [_deks] the key store gave this load (the
   /// mirror no longer opens them).
@@ -685,37 +686,6 @@ class VaultService {
   /// The keys this load took from the key store, not from the mirror.
   @visibleForTesting
   Set<String> get keysFromKeyStore => Set.unmodifiable(_fromKeyStore);
-
-  /// R11-P0-3 (review 11 of de4a8891): a team key the restored server lost
-  /// (row and envelope) that an imported file brought back sealed the items
-  /// sent with it; dropped from the phone at the next load, they were sent
-  /// but unreadable here. A kept key opens only as an envelope would: the
-  /// trusted log names it and lets this account hold it, and no other copy
-  /// of it disagrees.
-  Future<void> _openKeptKeys(
-    TeamState team,
-    Set<String> contested,
-    _KeyLoad load,
-  ) async {
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    if (raw == null) return;
-    for (final MapEntry(key: dekId, value: wrapped)
-        in (jsonDecode(raw) as Map<String, dynamic>).entries) {
-      if (wrapped is! String ||
-          load.deks.containsKey(dekId) ||
-          contested.contains(dekId) ||
-          !team.dekIndex.containsKey(dekId) ||
-          !TeamLog.mayHoldKey(team, _userId!, dekId)) {
-        continue;
-      }
-      // Null: wrapped under a KEK before a password change this phone missed.
-      final dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
-      if (dek == null) continue;
-      load.deks[dekId] = dek;
-      load.openedBy[dekId] = 'import';
-      load.keptOnly.add(dekId);
-    }
-  }
 
   /// R19 #523 (capability run 823), as the desktop's _open_through_own_archive
   /// and the web's Step 1c: this account's re-key withdrew the envelope
@@ -894,54 +864,134 @@ class VaultService {
   });
 
   Future<int> _keep(_KeyLoad load, TeamState? team) async {
-    final db = await _db.database;
-    final user = _userId!;
-    final kek = _kek!;
-    final kekId = keyStoreKekId(_kekDekId!, kek);
     var added = 0;
-    await db.transaction((txn) async {
+    await (await _db.database).transaction((txn) async {
       for (final MapEntry(key: dekId, value: source) in load.openedBy.entries) {
         final raw = load.deks[dekId];
         if (raw == null) continue;
-        // Only a trusted log's record: under an untrusted log [load] holds
-        // no key the log names (the key rows it names are skipped, the
-        // envelopes need the pinned genesis, which the core's trust rule
-        // takes as trust (core/src/trust.rs log_trusted), and the archive
-        // and import paths need a trusted log), so the record is null there.
-        final record = _namedRecord(team, dekId);
-        // Review C5a: an own key (its KEK opened it) is bound only to a
-        // record of this account.
-        final binding =
-            record != null &&
-                (source == 'kek' || source == 'created') &&
-                record.author != user
-            ? null
-            : record;
-        final named = record == null
-            ? null
-            : {
-                'genesis': record.genesis,
-                'folder': record.folder,
-                'author': record.author,
-                'may_use': true,
-              };
-        final outcome = await keepKey(
-          txn,
-          crypto: _crypto,
-          kek: kek,
-          kekId: kekId,
-          dekId: dekId,
-          raw: raw,
-          source: source,
-          binding: binding,
-          matchesLog: (entry) =>
-              heldKeyUse(entry, named, user)['use'] == 'open',
-        );
+        final outcome = await _keepKey(txn, dekId, raw, source, team);
         if (outcome == 'kept' || outcome == 'conflict') added++;
       }
     });
     return added;
   }
+
+  /// Keeps [raw], opened by way of [source], under the record [team] has of
+  /// it ([keepKey]).
+  Future<String> _keepKey(
+    DatabaseExecutor txn,
+    String dekId,
+    Uint8List raw,
+    String source,
+    TeamState? team,
+  ) {
+    final user = _userId!;
+    // Only a trusted log's record: under an untrusted log no key it names is
+    // opened (the key rows it names are skipped, the envelopes need the
+    // pinned genesis, which the core's trust rule takes as trust
+    // (core/src/trust.rs log_trusted), and the archive and import paths need
+    // a trusted log), so the record is null there.
+    final record = _namedRecord(team, dekId);
+    // Review C5a: an own key (its KEK opened it) is bound only to a record of
+    // this account.
+    final binding =
+        record != null &&
+            (source == 'kek' || source == 'created') &&
+            record.author != user
+        ? null
+        : record;
+    final named = record == null
+        ? null
+        : {
+            'genesis': record.genesis,
+            'folder': record.folder,
+            'author': record.author,
+            'may_use': true,
+          };
+    return keepKey(
+      txn,
+      crypto: _crypto,
+      kek: _kek!,
+      kekId: keyStoreKekId(_kekDekId!, _kek!),
+      dekId: dekId,
+      raw: raw,
+      source: source,
+      binding: binding,
+      matchesLog: (entry) => heldKeyUse(entry, named, user)['use'] == 'open',
+    );
+  }
+
+  /// The key a text typed here is sealed under is kept in the transaction
+  /// that stores the text ([DatabaseService.keepKeyOfText]). Whatever a pull
+  /// brings later (another key for the folder, a right taken away, a full
+  /// resync), the text opens on this phone.
+  Future<void> _keepKeyOfText(
+    DatabaseExecutor txn,
+    String objectType,
+    Uint8List payload,
+  ) async {
+    final dekId = _sealedUnder(objectType, payload);
+    final raw = _deks[dekId];
+    final source = _openedBy[dekId];
+    // The store gave it (kept already), or the vault was locked meanwhile:
+    // the next unlock keeps it ([_keepKeysOfUnsent]).
+    if (dekId == null || raw == null || source == null) return;
+    await _keepKey(txn, dekId, raw, source, teamLog?.team);
+  }
+
+  /// A key made here, usable from now on.
+  void _holdNewKey(String dekId, Uint8List dek) {
+    _deks[dekId] = dek;
+    _openedBy[dekId] = 'created';
+  }
+
+  /// A phone that locks itself between the typing and the storing stores the
+  /// text without its key ([_keepKeyOfText]): the next unlock keeps it. Not
+  /// while the log is refused or not trusted yet: a key kept without the
+  /// record the log has of it would not open again as the folder's key.
+  Future<void> _keepKeysOfUnsent(_KeyLoad load) async {
+    final log = teamLog;
+    if (load.refused || (log != null && !load.trusted)) return;
+    final db = await _db.database;
+    final kept = await keptIds(db);
+    final keys = <(String, Uint8List, String)>[];
+    for (final row in await _db.getDirtyObjects()) {
+      final dekId = _sealedUnder(
+        row['object_type'] as String,
+        row['payload'] as Uint8List,
+      );
+      if (dekId == null || !kept.add(dekId)) continue;
+      final held = _deks[dekId];
+      final raw = held == null
+          ? await _ownWrappedDek(dekId)
+          : Uint8List.fromList(held);
+      if (raw != null) keys.add((dekId, raw, _openedBy[dekId] ?? 'kek'));
+    }
+    if (keys.isEmpty) return;
+    try {
+      await db.transaction((txn) async {
+        for (final (dekId, raw, source) in keys) {
+          await _keepKey(txn, dekId, raw, source, log?.team);
+        }
+      });
+    } on DatabaseException catch (e) {
+      // A full disk keeps nobody out of his vault (INV-7).
+      debugPrint('Keys of unsent text not kept yet: ${e.runtimeType}');
+    } finally {
+      for (final (_, raw, _) in keys) {
+        _crypto.zeroize(raw);
+      }
+    }
+  }
+
+  /// Every key this phone kept as [dekId], whatever the log says of it today:
+  /// only to read this phone's own unsent text and the copy it was made on.
+  /// What leaves the phone is sealed with a key of [_deks].
+  Future<List<Uint8List>> _keptKeys(String dekId) async => [
+    if (_kek != null)
+      for (final row in await keptRows(await _db.database, dekId))
+        ?openKept(_crypto, _kek!, row),
+  ];
 
   /// Review f474fc4 R18-M2: an organisation an older server made has members
   /// and no team log. The phone keeps the folders other accounts shared with
@@ -1832,7 +1882,7 @@ class VaultService {
       ),
       queued: true,
     );
-    _deks[dekId] = dek;
+    if (dekId != named) _holdNewKey(dekId, dek);
     _folderDekIds[folderId] = dekId;
   }
 
@@ -1879,7 +1929,7 @@ class VaultService {
       queued: true,
     );
 
-    _deks[personalDekId] = personalDekBytes;
+    _holdNewKey(personalDekId, personalDekBytes);
 
     // 2. Create the personal folder node, encrypted with the personal DEK
     final id = _generateId();
@@ -2613,37 +2663,28 @@ class VaultService {
     // A team key the verified log lets this account hold is held again (the
     // restored server lost its envelope, a full resync put the log's record
     // back): the item is written under the folder's current key, which the
-    // file alone still has. It is kept until no unsent row needs it.
+    // file alone still has. It goes among the kept keys.
     final team = teamLog?.team;
-    final adopted = <String, String>{};
     // R12-N7: a file saved before a password change is sealed under a
     // former KEK; what it opens is kept under the current one.
     final former = await _formerKeks();
     try {
       for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
         if (readDeks.containsKey(dekId)) continue;
-        var current = wrapped;
         var dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
         for (final kek in former) {
-          if (dek != null) break;
-          dek = _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
-          if (dek != null) {
-            current = base64Encode(
-              _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!),
-            );
-          }
+          dek ??= _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
         }
         if (dek == null) continue; // another account's file
         readDeks[dekId] = dek;
         if (team != null &&
             teamLogRefusal == null &&
             TeamLog.mayHoldKey(team, _userId!, dekId)) {
-          _deks[dekId] = readDeks[dekId]!;
-          _keptOnly.add(dekId);
-          adopted[dekId] = current;
+          _deks[dekId] = dek;
+          _openedBy[dekId] = 'import';
+          await _keepKey(await _db.database, dekId, dek, 'import', team);
         }
       }
-      if (adopted.isNotEmpty) await _keepAdoptedKeys(adopted);
       for (final object in objects) {
         if (object['object_type'] != 'dek' ||
             readDeks.containsKey(object['id'])) {
@@ -2670,7 +2711,7 @@ class VaultService {
       }
     }
     // A key the resync no longer holds (a retired one the server lost),
-    // kept for the unsent rows by keepKeysOfUnsent.
+    // kept with the text.
     for (final object in objects) {
       final type = object['object_type'];
       if ((type != 'node' && type != 'entry') || object['is_deleted'] == 1) {
@@ -3160,7 +3201,7 @@ class VaultService {
           ),
           queued: true,
         );
-        _deks[ownKeyId] = ownKey;
+        _holdNewKey(ownKeyId, ownKey);
       };
     } else {
       dekId = _writeDekId(parentRef);
@@ -3547,7 +3588,7 @@ class VaultService {
       queued: true,
     );
 
-    _deks[dekId] = dekBytes;
+    _holdNewKey(dekId, dekBytes);
     _rootDekId = dekId;
   }
 
@@ -3623,10 +3664,6 @@ class VaultService {
     }
   }
 
-  /// Keys kept for unsent rows ([keepKeysOfUnsent]); a KEK move re-wraps them.
-  static const unsentKeysSetting = 'unsent_team_keys';
-  static const _unsentKeysSetting = unsentKeysSetting;
-
   /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
   /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
   /// export file saved outside the app before a change is still sealed
@@ -3694,81 +3731,9 @@ class VaultService {
     return keys;
   });
 
-  /// Review c78fd19 (medium): a member holds a team folder's key only through
-  /// the admin's access envelope, never under its own KEK (the admin's case),
-  /// and the pull that brings a re-key drops that envelope. Its unsent rows
-  /// under the replaced key could then not be sealed again and stayed on the
-  /// phone for good. So each key sealing an unsent row that this account does
-  /// not wrap itself is kept here, under the KEK, until no unsent row needs it.
-  ///
-  /// Manual stateful-phone 46855934415 (R19): [evenOwn] before a full resync.
-  /// The resync takes the server's key rows; a key of this account a
-  /// handover re-key retired and the restored server lost went with them,
-  /// and the unsent folder sealed with it could not be put back (the export
-  /// had no key to read it): lost on every device.
-  Future<void> keepKeysOfUnsent({bool evenOwn = false}) =>
-      whileKekFixed(() async {
-        if (!isUnlocked || _kekDekId == null) return;
-        final needed = <String>{};
-        for (final row in await _db.getDirtyObjects()) {
-          final type = row['object_type'] as String;
-          if (type != 'node' && type != 'entry') continue;
-          final payload = row['payload'] as Uint8List;
-          if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
-            needed.add(_crypto.entryPayloadDekId(payload));
-          } else if (type == 'node' && _crypto.isEncryptedEnvelope(payload)) {
-            needed.add(_crypto.envelopeDekId(payload));
-          }
-        }
-        final raw = await _db.getSetting(_unsentKeysSetting);
-        final kept = raw == null
-            ? <String, dynamic>{}
-            : jsonDecode(raw) as Map<String, dynamic>;
-        final before = jsonEncode(kept);
-        kept.removeWhere(
-          (dekId, _) => !needed.contains(dekId) && !_keptOnly.contains(dekId),
-        );
-        for (final dekId in needed) {
-          final key = _deks[dekId];
-          if (key == null || kept.containsKey(dekId)) continue;
-          // The key row of the folder is its admin's: this account's KEK opens
-          // it only when this account is that admin.
-          final own = evenOwn ? null : await _ownWrappedDek(dekId);
-          if (own != null) {
-            _crypto.zeroize(own);
-            continue;
-          }
-          kept[dekId] = base64Encode(
-            _crypto.wrapDEK(key, dekId, _kek!, _kekDekId!),
-          );
-        }
-        final after = jsonEncode(kept);
-        if (after != before) await _db.setSetting(_unsentKeysSetting, after);
-      });
-
-  /// R11-P0-3: team keys an imported file brought back ([adopted], dek id ->
-  /// wrap under the current KEK), kept like [keepKeysOfUnsent]'s until no
-  /// unsent row needs them.
-  Future<void> _keepAdoptedKeys(Map<String, String> adopted) async {
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    final kept = raw == null
-        ? <String, dynamic>{}
-        : jsonDecode(raw) as Map<String, dynamic>;
-    kept.addAll(adopted);
-    await _db.setSetting(_unsentKeysSetting, jsonEncode(kept));
-  }
-
-  /// [dekId] kept by [keepKeysOfUnsent], or null (a KEK changed since).
-  Future<Uint8List?> _keptUnsentDek(String dekId) async {
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    final wrapped = raw == null ? null : (jsonDecode(raw) as Map)[dekId];
-    if (wrapped is! String || _kek == null) return null;
-    try {
-      return _crypto.unwrapDEK(base64Decode(wrapped), _kek!, dekId);
-    } catch (_) {
-      return null;
-    }
-  }
+  /// The first of [_keptKeys].
+  Future<Uint8List?> _keptUnsentDek(String dekId) async =>
+      (await _keptKeys(dekId)).firstOrNull;
 
   /// [dekId] opened from an access envelope addressed to this account, while
   /// the phone still holds it (the log moved on before the objects were
@@ -4322,7 +4287,7 @@ class VaultService {
       queued: true,
     );
 
-    _deks[dekId] = dekBytes;
+    _holdNewKey(dekId, dekBytes);
   }
 
   /// Create the root node (top-level folder that contains all other folders).

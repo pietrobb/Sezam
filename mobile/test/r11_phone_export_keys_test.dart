@@ -104,10 +104,9 @@ void main() {
         }
 
         // The file stands alone: a phone that kept no key for it (a reinstall
-        // of the same account) reads it with the keys it carries.
-        await DatabaseService().deleteSetting(VaultService.unsentKeysSetting);
-        // Nor any key in its key store (R1, review C11): a reinstall starts
-        // with an empty one, as a phone that came to version 11 after it.
+        // of the same account) reads it with the keys it carries. Its key
+        // store (R1, review C11) is empty, as on a phone that came to version
+        // 11 after it.
         await DatabaseService().close();
         final file = await databaseFactory.openDatabase(
           await DatabaseService.vaultDbPath(),

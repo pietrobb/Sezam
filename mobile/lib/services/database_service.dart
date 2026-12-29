@@ -410,6 +410,15 @@ class DatabaseService {
     _db = null;
   }
 
+  /// Keeps the key a text typed here is sealed under, in the transaction that
+  /// stores the text (VaultService); every write that queues one calls it.
+  Future<void> Function(
+    DatabaseExecutor txn,
+    String objectType,
+    Uint8List payload,
+  )?
+  keepKeyOfText;
+
   // ── CRUD for vault_objects ──
 
   /// Insert or replace a vault object. [queued]: a local change, its write
@@ -496,6 +505,7 @@ class DatabaseService {
         'base_hash': base.hash,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await (queued ? _queueWrite(txn, id) : _dropWrite(txn, id));
+      if (queued) await keepKeyOfText?.call(txn, objectType, payload);
     });
   }
 
@@ -732,6 +742,7 @@ class DatabaseService {
       );
       if (revived == 0) return;
       await _queueWrite(txn, id);
+      await keepKeyOfText?.call(txn, 'node', payload);
       final below = await txn.rawQuery(
         'SELECT o.object_id FROM outbox o JOIN vault_objects c '
         "ON o.kind = 'write' AND o.object_id = c.id "

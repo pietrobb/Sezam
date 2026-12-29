@@ -10,7 +10,9 @@
 // * a row is written only for bytes VaultService opened through its
 //   authority checks (the trusted team log lets this account hold the key);
 //   it is written on write paths only (end of a pull, before a full resync,
-//   before the KEK or the identity changes), never by unlock or a read;
+//   before the KEK or the identity changes, and in the transaction that
+//   stores a text typed here), never by a read; an unlock writes one only
+//   when the phone locked itself before that text was stored;
 // * nothing deletes or replaces a row (the triggers below); a second key
 //   under a held id is a new row: quarantined when a held row matches the
 //   confirmed log, held but inert otherwise (review C7);

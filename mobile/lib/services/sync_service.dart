@@ -1652,21 +1652,14 @@ class SyncService {
         );
       }
     }
-    // R11-P0-3 (review 11 of de4a8891): the keys kept for unsent rows and
-    // those in the export files move with the KEK; under the old one a
-    // password change left them unreadable. The files go first: after a
-    // crash before the transaction a resume finds them under either KEK.
+    // R11-P0-3 (review 11 of de4a8891): the keys in the export files move with
+    // the KEK; under the old one a password change left them unreadable. The
+    // files go first: after a crash before the transaction a resume finds them
+    // under either KEK.
     final kekDekId = await _db.getSetting('kek_dek_id');
-    final kept = await _db.getSetting(VaultService.unsentKeysSetting);
     var moved = settings;
     if (kekDekId != null) {
       await _rewrapExportKeys(oldKek, newKek, kekDekId);
-      final keys = kept == null
-          ? null
-          : _rewrapKeys(jsonDecode(kept) as Map, oldKek, newKek, kekDekId);
-      if (keys != null) {
-        moved = {...settings, VaultService.unsentKeysSetting: jsonEncode(keys)};
-      }
       // R12-N7 (review 12 of d70aba5): a file saved outside the app is not
       // among those re-wrapped above; the old KEK is kept under the new one,
       // so its import still opens it.
@@ -2072,7 +2065,6 @@ class SyncService {
     await _finishInterruptedResyncExports();
     final dirty = await _db.getDirtyObjects();
     final dirtyCount = dirty.length;
-    if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
     // R1 (review C11): what the mirror opens is kept before the server's
     // rows replace it.
     await _vault.keepAllOpenable();
@@ -2199,9 +2191,6 @@ class SyncService {
     _ensureAuthenticated();
     // A full resync finished those before it wrote its own.
     if (!fullResync) await _finishInterruptedResyncExports();
-    // Review c78fd19 (medium): a re-key this pull brings drops the envelope
-    // a member's unsent rows were sealed with; their key is kept first.
-    if (_vault.isUnlocked) await _vault.keepKeysOfUnsent();
 
     final checkpoint = await _loadSyncCheckpoint();
     final storedSeq = await _db.getLastCommitSeq();
