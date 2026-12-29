@@ -14,6 +14,8 @@ No new authority:
   mirror paths; each use asks the core (held_key_use) against the confirmed
   log and the record the key was kept under - a fork's binding, a key the log
   no longer lets this account hold and a quarantined row open nothing;
+* the one reader that does not ask is own_text.py: what this account typed
+  itself and has not sent yet opens with the key it was typed under;
 * sealing never reads it: the key a write goes out under is the folder's
   bound key (nodes.dek_id, the log's current one), and the server and every
   client refuse an old generation (item_refusal) - a removed member who keeps
@@ -175,6 +177,14 @@ def _usable(db: "VaultDB", dek_id: str, named: Optional[dict], user: str) -> lis
     rows = _rows(db, dek_id)
     usable = [row for row in rows if held_key_use(_entry(row), named, user)["use"] == "open"]
     return usable
+
+
+def kept_keys(dek_mgr: "DEKManager", dek_id: str) -> list[bytearray]:
+    """Every key kept as ``dek_id``, whatever the log says of it today: for
+    this account's own unsent text alone (own_text.py)."""
+    if not has_store(dek_mgr._db):
+        return []
+    return [raw for raw in (_open_row(dek_mgr._kek, row) for row in _rows(dek_mgr._db, dek_id)) if raw is not None]
 
 
 def may_open_held(db: "VaultDB", dek_id: str, team, user: str) -> bool:

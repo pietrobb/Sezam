@@ -63,6 +63,7 @@ KCPS = "tests/test_page_printed_shares.py::"
 KCJ = "web/static/js/app.js"
 UKT = "tests/test_unknown_fields_are_kept.py::"
 DPT = "tests/test_decide_pulled_vectors.py::"
+OTT = "tests/test_own_unsent_text_opens.py::"
 KCD = "tests/test_phone_password_change.py::"
 KCDS = "mobile/lib/services/sync_service.dart"
 KCDA = "mobile/lib/services/auth_service.dart"
@@ -10357,8 +10358,8 @@ MUTANTS += (
     ),
     Mutant(
         "RL99", "revert", "src/sezam/vault/crud.py",
-        '        if self._key_in_place(row["encrypted_meta"], parent_dek_id, row["parent_id"]) is None:\n',
-        '        if False:\n',
+        '            if self._key_in_place(row["encrypted_meta"], held[0], row["parent_id"]) is None:\n',
+        '            if False:\n',
         (f'{RL_R2}::test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew',),
         "a member's folder in the admin's own tree keeps Fin's key with a new name; the server refuses it on every push",
     ),
@@ -14563,17 +14564,161 @@ MUTANTS += (
     ),
     Mutant(
         "DP13", "open", "src/sezam/vault/queued_base.py",
-        '    if "server" in held or held["parent"] != db.get_meta("root_node_id"):\n',
-        "    if True:\n",
+        '        held["hung"] = held["parent"] == db.get_meta("root_node_id")\n',
+        "",
         (DPT + "test_the_desktop_gives_each_case[the_folder_is_not_known_the_delete_mark_is]",),
         "an item a pull hung below the root is a question about nothing",
     ),
     Mutant(
         "DP14", "open", "src/sezam/vault/queued_base.py",
-        '    if (held["version"], name) != tuple(base):\n',
-        "    if False:\n",
+        '    return held if (held["version"], name) == tuple(base) else None\n',
+        "    return held\n",
         (DPT + "test_a_made_from_copy_that_is_not_the_base_says_nothing",),
         "the folder of an older copy counts as the base's",
+    ),
+    Mutant(
+        "OT1", "open", "src/sezam/vault/own_text.py",
+        "        if theirs is not None and theirs.text == mine.text:\n",
+        "        if False:\n",
+        (OTT + "test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
+        "an item that was only sealed again opens with a kept key though nothing was typed in it",
+    ),
+    Mutant(
+        "OT2", "open", "src/sezam/vault/own_text.py",
+        """    if row is None or (row["version"], row_payload_hash(row["meta"], row["data"])) == (
+            row["base_version"], row["base_hash"]):
+""",
+        "    if row is None:\n",
+        (OTT + "test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
+        "an unchanged item that is queued to carry something counts as typed and opens with a kept key",
+    ),
+    Mutant(
+        "OT3", "revert", "src/sezam/vault/own_text.py",
+        'for k in ("parent", "is_deleted")):\n',
+        'for k in ("is_deleted",)):\n',
+        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
+        "a folder I moved and did not rename is not shown while its new folder's key is not here",
+    ),
+    Mutant(
+        "OT4", "revert", "src/sezam/vault/own_text.py",
+        'for k in ("parent", "is_deleted")):\n',
+        'for k in ("parent",)):\n',
+        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
+        "an item I took out of the trash is not shown while its folder's key is not here",
+    ),
+    Mutant(
+        "OT5", "revert", "src/sezam/vault/own_text.py",
+        "        except CryptoError:\n            continue\n",
+        "        except CryptoError:\n            return None\n",
+        (OTT + "test_of_several_kept_keys_of_one_name_each_is_tried",),
+        "of two keys kept under one name only the first is tried on my text",
+    ),
+    Mutant(
+        "OT6", "revert", "src/sezam/vault/crud.py",
+        """            mine = own_text(self.dek_mgr, row["id"])
+""",
+        "            mine = None\n",
+        (OTT + "test_every_reader_shows_my_unsent_text[log_refused]",),
+        "no reader shows my unsent text once its key is not the folder's or the log is refused",
+    ),
+    Mutant(
+        "OT7", "revert", "src/sezam/vault/crud.py",
+        "            mine = own_text(self.dek_mgr, object_id)\n",
+        "            mine = None\n",
+        (OTT + "test_i_type_on_my_unsent_text[new_key_not_here]",),
+        "typing on my unsent text is refused while the folder's new key is not here",
+    ),
+    Mutant(
+        "OT8", "revert", "src/sezam/vault/crud.py",
+        """        if own and dek_id_str == row["dek_id"]:
+            stored_dek_id = dek_id_str""",
+        """        if False:
+            stored_dek_id = dek_id_str""",
+        (OTT + "test_an_item_that_leaves_tier_2_waits_under_its_own_key",),
+        "an item that leaves tier 2 while its folder's key is not here lies under a key its row does not name",
+    ),
+    Mutant(
+        "OT9", "revert", "src/sezam/vault/crud.py",
+        "        except NOT_OPENED as exc:  # SPEC G4: why_closed says it\n",
+        "        except ArithmeticError as exc:\n",
+        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
+        "a folder whose key is not here lists nothing, not even what I typed there",
+    ),
+    Mutant(
+        "OT10", "revert", "src/sezam/vault/crud.py",
+        "        except NOT_OPENED:\n            return \"This folder does not open: its key has not reached this device",
+        "        except NOT_OPENED:\n            return None and \"This folder does not open: its key has not reached this device",
+        (OTT + "test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
+        "a folder that does not open looks empty",
+    ),
+    Mutant(
+        "OT11", "open", "src/sezam/mcp/broker.py",
+        """            not self._vault._opens_node(node["id"])
+            or _policy_tier(node) is not None and""",
+        """            _policy_tier(node) is not None and""",
+        (OTT + "test_an_agent_sees_nothing_below_a_folder_that_does_not_open",),
+        "an agent sees what I typed in a folder the log closed to this device",
+    ),
+    Mutant(
+        "OT12", "revert", "src/sezam/mcp/broker.py",
+        "        if self._hidden_by_folder(node_id):\n",
+        "        if self._get_effective_node_tier(self._vault.read_node(node_id)) >= 2:\n",
+        ("tests/test_dead_own_key_shuts_nothing.py::test_ai_access_sees_the_rest_and_nothing_it_may_not",),
+        "an agent's list of a folder that does not open is an error, not an empty list",
+    ),
+    Mutant(
+        "OT13", "revert", "src/sezam/vault/crud.py",
+        "            key_store.keep_opened(self.dek_mgr, dek_id)  # the key is stored with the text (own_text.py)\n",
+        "",
+        (OTT + "test_the_key_is_stored_with_the_text[create_node]",),
+        "create_node: the text is written, but its key only by the next pull",
+    ),
+    Mutant(
+        "OT14", "revert", "src/sezam/vault/crud.py",
+        """                (entry_id, node_id, encrypted_meta, encrypted_data, entry_dek_id_str),
+            )
+            key_store.keep_opened(self.dek_mgr, dek_id)
+""",
+        """                (entry_id, node_id, encrypted_meta, encrypted_data, entry_dek_id_str),
+            )
+""",
+        (OTT + "test_the_key_is_stored_with_the_text[create_entry]",),
+        "create_entry: the text is written, but its key only by the next pull",
+    ),
+    Mutant(
+        "OT15", "revert", "src/sezam/vault/crud.py",
+        "            key_store.keep_opened(self.dek_mgr, dek_id_str)\n",
+        "",
+        (OTT + "test_the_key_is_stored_with_the_text[update_entry]",),
+        "update_entry: the text is written, but its key only by the next pull",
+    ),
+    Mutant(
+        "OT16", "revert", "src/sezam/vault/crud.py",
+        "            key_store.keep_opened(self.dek_mgr, parent_dek_id)\n",
+        "",
+        (OTT + "test_the_key_is_stored_with_the_text[rename_node]",),
+        "rename_node: the text is written, but its key only by the next pull",
+    ),
+    Mutant(
+        "OT17", "revert", "src/sezam/vault/crud.py",
+        "            key_store.keep_opened(self.dek_mgr, new_dek_id)\n",
+        "",
+        (OTT + "test_the_key_is_stored_with_the_text[move_entry]",),
+        "move_entry: the text is written, but its key only by the next pull",
+    ),
+    Mutant(
+        "OT18", "revert", "src/sezam/vault/crud.py",
+        "            key_store.keep_opened(self.dek_mgr, new_parent_dek_id)\n",
+        "",
+        (OTT + "test_the_key_is_stored_with_the_text[move_node]",),
+        "move_node: the text is written, but its key only by the next pull",
+    ),
+    Mutant(
+        "OT19", "revert", "src/sezam/vault/trash.py",
+        "            key_store.keep_opened(vault.dek_mgr, dek_id)  # the key is stored with the text (own_text.py)\n",
+        "            pass\n",
+        (OTT + "test_the_key_is_stored_with_the_text[restore_node]",),
+        "restore_node: the text is written, but its key only by the next pull",
     ),
 )
 
@@ -14760,8 +14905,8 @@ MUTANTS += (
     ),
     Mutant(
         "DK23", "revert", "src/sezam/vault/crud.py",
-        '            dek = None  # SPEC G4',
-        '            raise  # SPEC G4',
+        "SPEC G4: why_closed says it\n            missing = exc  #",
+        "SPEC G4: why_closed says it\n            raise  #",
         (DOKF + "test_the_right_password_opens_everything_else[folder-another password]",),
         "the list of a folder that does not open is an error, not what still opens in it",
     ),

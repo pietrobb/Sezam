@@ -445,9 +445,13 @@ class MCPBroker:
 
     def _hidden_by_folder(self, node_id: Optional[str]) -> bool:
         """Tier 2 on any folder is a ceiling: nothing below it is visible,
-        whatever lower tier an entry or subfolder sets for itself."""
+        whatever lower tier an entry or subfolder sets for itself. Nor is
+        anything below a folder whose key is not here: what the owner typed
+        there and has not sent yet opens for the owner (vault/own_text.py),
+        never for an agent."""
         return any(
-            _policy_tier(node) is not None and _policy_tier(node) >= 2
+            not self._vault._opens_node(node["id"])
+            or _policy_tier(node) is not None and _policy_tier(node) >= 2
             for node in self._iter_node_policy(node_id)
         )
 
@@ -649,8 +653,7 @@ class MCPBroker:
         else:
             node_id = self._vault.db.get_meta("root_node_id")
 
-        current_node = self._node_policy(node_id)
-        if self._get_effective_node_tier(current_node) >= 2:
+        if self._hidden_by_folder(node_id):
             return {"nodes": [], "entries": []}
 
         nodes = self._vault.list_nodes(node_id)

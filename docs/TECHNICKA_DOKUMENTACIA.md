@@ -561,6 +561,15 @@ preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_S
 - použitie: `DEKManager.unlock_dek` po kontrole autority (`_team_key_state`) a po zrkadle, ako
   posledná možnosť; jadro `held_key_use` (`core/src/key_store.rs`) rozhodne Open / Inert /
   Quarantined podľa potvrdeného denníka; výsledok sa necachuje;
+- výnimka, ktorá sa denníka nepýta (balík 3.2, `src/sezam/vault/own_text.py`): vlastný neodoslaný
+  text a kópiu, z ktorej vznikol, otvorí na čítanie kľúč menovaný v jeho hlavičke, keď ho bežný
+  kľúč priečinka neotvorí (priečinok medzitým dostal nový kľúč, denník je odmietnutý). Skúsi sa
+  každý kľúč uložený pod tým id. Položka, ktorá vo fronte čaká, ale nič napísané nenesie (obsah,
+  priečinok a značka zmazania sú ako v kópii, z ktorej vznikla), ostáva zatvorená. Všetky čítania
+  desktopu idú cez `Vault._opened`. Kto zapíše neodoslaný text, uloží v tej istej transakcii aj
+  jeho kľúč. Kým nový kľúč priečinka nie je tu, ďalšie písanie ide pod kľúč, pod ktorým text už
+  leží; inak sa uloženým kľúčom nikdy nepečatí. AI agent nevidí nič v priečinku, ktorého kľúč tu
+  nie je (`MCPBroker._hidden_by_folder`). Testy `tests/test_own_unsent_text_opens.py`;
 - zmena hesla, org recovery a prevzatie KEK účtu prebalia tabuľku v tej istej transakcii (D2);
   obnova staršej kópie do nej prenesie riadky živého trezoru pod tým istým KEK, aj s karanténou;
 - povýšenie schémy 3 → 4 (`VaultDB._upgrade_3_to_4`) je jediné povýšenie: len DDL, pod výhradným

@@ -48,6 +48,7 @@ from .key_rotation import (
     org_recovery_signing_key,
 )
 from .misplaced import OtherReaders, header_key, sealed_for_readers_here, take_strays_along
+from .own_text import NOT_OPENED, OwnText, own_text
 from .personal_root import (
     fold_personal_tree_keys,
     in_personal_tree,
@@ -966,6 +967,7 @@ class Vault:
                 "VALUES (?, ?, ?, ?, 1, 0)",
                 (node_id, parent_id, encrypted_meta, dek_id),
             )
+            key_store.keep_opened(self.dek_mgr, dek_id)  # the key is stored with the text (own_text.py)
 
             if create_dek:
                 # Now create folder DEK (node exists, FK satisfied)
@@ -1061,10 +1063,7 @@ class Vault:
         if row is None:
             raise KeyError(f"Node not found: {node_id}")
 
-        meta_dek_id, meta_dek = self._node_meta_dek(row)
-        meta = self._decrypt_node_meta(
-            row["encrypted_meta"], meta_dek, meta_dek_id, row["id"], row["version"]
-        )
+        meta = self._open_node(row)
         return {
             "id": row["id"],
             "parent_id": row["parent_id"],
@@ -1107,10 +1106,7 @@ class Vault:
         results = []
         for row in rows:
             try:
-                meta_dek_id, meta_dek = self._node_meta_dek(row)
-                meta = self._decrypt_node_meta(
-                    row["encrypted_meta"], meta_dek, meta_dek_id, row["id"], row["version"]
-                )
+                meta = self._open_node(row)
                 results.append({
                     "id": row["id"],
                     "name": meta.name,
@@ -1143,15 +1139,17 @@ class Vault:
         if row is None:
             raise KeyError(f"Node not found: {node_id}")
 
-        parent_dek_id, parent_dek = self._node_meta_dek(row)
+        def key_of_the_name() -> tuple[str, bytearray]:
+            held = self._node_meta_dek(row)
+            if self._key_in_place(row["encrypted_meta"], held[0], row["parent_id"]) is None:
+                return self.dek_mgr.get_dek_for_node(row["parent_id"])
+            return held
+
+        parent_dek_id, parent_dek = self._key_to_type_on(node_id, key_of_the_name)
         try:
-            meta = self._decrypt_node_meta(
-                row["encrypted_meta"], parent_dek, parent_dek_id, row["id"], row["version"]
-            )
+            meta = self._open_node(row)
         except (CryptoError, ValueError):
             meta = NodeMeta(name=new_name)  # rekey_net: the way out for a name that does not open
-        if self._key_in_place(row["encrypted_meta"], parent_dek_id, row["parent_id"]) is None:
-            parent_dek_id, parent_dek = self.dek_mgr.get_dek_for_node(row["parent_id"])
         meta.name = new_name
         new_version = row["version"] + 1
 
@@ -1170,6 +1168,7 @@ class Vault:
                 "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
                 (encrypted_meta, new_version, node_id),
             )
+            key_store.keep_opened(self.dek_mgr, parent_dek_id)
         self._rebuild_search_index()
 
     def delete_node(self, node_id: str) -> None:
@@ -1318,6 +1317,7 @@ class Vault:
                 "VALUES (?, ?, ?, ?, ?, 1, 0)",
                 (entry_id, node_id, encrypted_meta, encrypted_data, entry_dek_id_str),
             )
+            key_store.keep_opened(self.dek_mgr, dek_id)
 
         # Update search index
         node_path = self._build_node_path(node_id)
@@ -1372,15 +1372,43 @@ class Vault:
         """An item's row opened whole, also what another program wrote into it
         and this one has no name for (models ``others``): a change starts from
         it, so that stays (the phone's notes were lost by an edit here)."""
+        text = self._opened(row, self._entry_key, BlobKind.ENTRY_META, BlobKind.ENTRY_DATA).text
+        return EntryMeta.from_json(text[BlobKind.ENTRY_META]), EntryData.from_json(text[BlobKind.ENTRY_DATA])
+
+    def _entry_key(self, row) -> tuple[str, bytearray]:
+        """The usual key of an item: its own, or its folder's."""
         if row["dek_id"] is None:
-            _, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-        else:
-            dek = self.dek_mgr.unlock_dek(row["dek_id"])
-        meta, data = (
-            decrypt(row[column], dek, ulid_to_bytes(row["id"]), row["version"], expected_blob_kind=kind)
-            for column, kind in (
-                ("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA)))
-        return EntryMeta.from_json(meta), EntryData.from_json(data)
+            return self.dek_mgr.get_dek_for_node(row["node_id"])
+        return row["dek_id"], self.dek_mgr.unlock_dek(row["dek_id"])
+
+    def _opened(self, row, usual_key: Callable, *kinds: BlobKind) -> OwnText:
+        """The blobs ``kinds`` of a folder or item, as every reader opens them:
+        with the usual key; where that one is not here or does not open them,
+        my own unsent text with the key it was typed under (own_text)."""
+        try:
+            dek_id, dek = usual_key(row)
+            return OwnText(dek_id, dek, {
+                kind: decrypt(
+                    row["encrypted_data" if kind == BlobKind.ENTRY_DATA else "encrypted_meta"], dek,
+                    ulid_to_bytes(row["id"]), row["version"], expected_blob_kind=kind)
+                for kind in kinds})
+        except NOT_OPENED:
+            mine = own_text(self.dek_mgr, row["id"])
+            if mine is None:
+                raise
+            return mine
+
+    def _key_to_type_on(self, object_id: str, usual_key: Callable) -> tuple[str, bytearray]:
+        """The key a change is sealed with: the usual one. While that one is
+        not here, what I type on goes under the key my unsent text lies under;
+        typing is not refused for a key somebody else has to send."""
+        try:
+            return usual_key()
+        except NOT_OPENED:
+            mine = own_text(self.dek_mgr, object_id)
+            if mine is None:
+                raise
+            return mine.dek_id, mine.dek
 
     @staticmethod
     def _changed_fields(typed: list[dict], held: list[EntryField]) -> list[EntryField]:
@@ -1408,16 +1436,8 @@ class Vault:
         )
         if row is None:
             return None
-        if row["dek_id"] is None:
-            _, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-        else:
-            dek = self.dek_mgr.unlock_dek(row["dek_id"])
         meta = EntryMeta.from_json(
-            decrypt(
-                row["encrypted_meta"], dek, ulid_to_bytes(row["id"]), row["version"],
-                expected_blob_kind=BlobKind.ENTRY_META,
-            )
-        )
+            self._opened(row, self._entry_key, BlobKind.ENTRY_META).text[BlobKind.ENTRY_META])
         return {
             "id": row["id"],
             "node_id": row["node_id"],
@@ -1500,11 +1520,10 @@ class Vault:
         own = self._own_entry_dek(row["dek_id"], held.tier, node_id)
         stored_dek_id = entry_dek_id or self._key_in_place(
             row["encrypted_meta"], None if own else row["dek_id"], node_id)
-        dek_id_str = stored_dek_id
-        if dek_id_str is None:
-            dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
-        else:
-            dek = self.dek_mgr.unlock_dek(dek_id_str)
+        dek_id_str, dek = self._key_to_type_on(
+            entry_id, lambda: self._entry_key({"dek_id": stored_dek_id, "node_id": node_id}))
+        if own and dek_id_str == row["dek_id"]:
+            stored_dek_id = dek_id_str  # leaves tier 2 once the folder's key is here
 
         encrypted_meta = encrypt(
             plaintext=entry_meta.to_json(),
@@ -1531,6 +1550,7 @@ class Vault:
                 (encrypted_meta, encrypted_data, stored_dek_id,
                  new_version, entry_id),
             )
+            key_store.keep_opened(self.dek_mgr, dek_id_str)
 
         # Keep the in-memory index in step: a renamed entry must not stay
         # findable (and listed) under its old name or field keys.
@@ -1678,6 +1698,7 @@ class Vault:
                 (new_node_id, encrypted_meta, encrypted_data, entry_dek_id,
                  new_version, entry_id),
             )
+            key_store.keep_opened(self.dek_mgr, new_dek_id)
 
             self._db.commit()
         except BaseException:
@@ -1734,10 +1755,7 @@ class Vault:
 
         # Decrypt meta with old parent's DEK (a personal root: its own)
         meta_dek_id, meta_dek = self._node_meta_dek({**dict(row), "id": node_id})
-        meta = self._decrypt_node_meta(
-            row["encrypted_meta"], meta_dek, meta_dek_id,
-            node_id, row["version"],
-        )
+        meta = self._open_node({**dict(row), "id": node_id})
 
         # Re-encrypt meta with new parent's DEK; a personal root keeps its own.
         # (a personal root is top-level since TL7: no old parent)
@@ -1779,6 +1797,7 @@ class Vault:
                 "version = ? WHERE id = ?",
                 (new_parent_id, encrypted_meta, new_version, node_id),
             )
+            key_store.keep_opened(self.dek_mgr, new_parent_dek_id)
             reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes)
             take_strays_along(self._db, self.dek_mgr, confirmed_team(self._db), node_id, old_parent_id)
         # Every item below has a new path and maybe a new key (R11-P2-6m).
@@ -1897,23 +1916,22 @@ class Vault:
             (node_id,),
         )
 
+        folder, missing = None, None
         try:
-            _, dek = self.dek_mgr.get_dek_for_node(node_id)
-        except (CryptoError, KeyError):
-            dek = None  # SPEC G4: what has a key of its own in there still opens (why_closed says the rest)
+            folder = self.dek_mgr.get_dek_for_node(node_id)
+        except NOT_OPENED as exc:  # SPEC G4: why_closed says it
+            missing = exc  # what has a key of its own in there still opens, and what I typed and did not send yet
+
+        def usual_key(row) -> tuple[str, bytearray]:
+            if row["dek_id"] is None and missing is not None:
+                raise missing
+            return folder if row["dek_id"] is None else self._entry_key(row)
+
         results = []
         for row in rows:
             try:
-                entry_dek = dek if row["dek_id"] is None else self.dek_mgr.unlock_dek(row["dek_id"])
                 meta = EntryMeta.from_json(
-                    decrypt(
-                        row["encrypted_meta"],
-                        entry_dek,
-                        ulid_to_bytes(row["id"]),
-                        row["version"],
-                        expected_blob_kind=BlobKind.ENTRY_META,
-                    )
-                )
+                    self._opened(row, usual_key, BlobKind.ENTRY_META).text[BlobKind.ENTRY_META])
                 results.append({
                     "id": row["id"],
                     "node_id": row["node_id"],
@@ -1924,7 +1942,6 @@ class Vault:
                 })
             except Exception:
                 continue
-
         return results
 
     def _same_place(self, folder_id: str) -> list[str]:
@@ -1997,30 +2014,7 @@ class Vault:
                     continue
 
                 try:
-                    dek_id_str = row["dek_id"]
-                    if dek_id_str is None:
-                        dek_id_str, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-                    else:
-                        dek = self.dek_mgr.unlock_dek(dek_id_str)
-
-                    meta = EntryMeta.from_json(
-                        decrypt(
-                            row["encrypted_meta"],
-                            dek,
-                            ulid_to_bytes(row["id"]),
-                            row["version"],
-                            expected_blob_kind=BlobKind.ENTRY_META,
-                        )
-                    )
-                    data = EntryData.from_json(
-                        decrypt(
-                            row["encrypted_data"],
-                            dek,
-                            ulid_to_bytes(row["id"]),
-                            row["version"],
-                            expected_blob_kind=BlobKind.ENTRY_DATA,
-                        )
-                    )
+                    meta, data = self._open_entry(row)
 
                     # Check if any field value matches all query tokens
                     matched_field = None
@@ -3569,14 +3563,8 @@ class Vault:
 
     # ── Internal helpers ──
 
-    def _decrypt_node_meta(
-        self, blob: bytes, dek: bytearray, dek_id: str, node_id: str, version: int
-    ) -> NodeMeta:
-        plaintext = decrypt(
-            blob, dek, ulid_to_bytes(node_id), version,
-            expected_blob_kind=BlobKind.NODE_META,
-        )
-        return NodeMeta.from_json(plaintext)
+    def _open_node(self, row) -> NodeMeta:
+        return NodeMeta.from_json(self._opened(row, self._node_meta_dek, BlobKind.NODE_META).text[BlobKind.NODE_META])
 
     def _sealed_elsewhere(self, key: Optional[str], folder_id: Optional[str]) -> bool:
         """Whether something in ``folder_id`` is sealed with ``key`` for others
@@ -3636,14 +3624,12 @@ class Vault:
 
     def why_closed(self, node_id: Optional[str]) -> Optional[str]:
         """What to tell a person about a folder that does not open; None: it opens."""
-        from .team_log_state import TeamLogMismatch
-
         self._require_unlocked()
         try:
             self.dek_mgr.get_dek_for_node(node_id)
         except KeyDoesNotOpen as exc:
             return str(exc)
-        except (KeyError, CryptoError, ValueError, TeamLogMismatch, teamlog.TeamLogError):
+        except NOT_OPENED:
             return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
         return None
 
@@ -3709,13 +3695,7 @@ class Vault:
             # A personal root (top-level, TL7) is named like a folder of the root.
             if parent_id or is_personal_root(self._db, self.dek_mgr, current) or self.does_not_open(current):
                 try:
-                    meta_dek_id, meta_dek = self._node_meta_dek(
-                        {**dict(row), "id": current}
-                    )
-                    meta = self._decrypt_node_meta(
-                        row["encrypted_meta"], meta_dek, meta_dek_id, current, row["version"]
-                    )
-                    parts.append(meta.name)
+                    parts.append(self._open_node({**dict(row), "id": current}).name)
                 except Exception:
                     if self.does_not_open(parent_id or current):
                         parts.append(_sealed_folder_name(current, shared=False))
@@ -3745,33 +3725,8 @@ class Vault:
 
         for row in rows:
             try:
-                dek_id_str = row["dek_id"]
-                if dek_id_str is None:
-                    dek_id_str, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-                else:
-                    dek = self.dek_mgr.unlock_dek(dek_id_str)
-
-                meta = EntryMeta.from_json(
-                    decrypt(
-                        row["encrypted_meta"],
-                        dek,
-                        ulid_to_bytes(row["id"]),
-                        row["version"],
-                        expected_blob_kind=BlobKind.ENTRY_META,
-                    )
-                )
-
-                # Decrypt data for field keys (not values — standard search)
-                data = EntryData.from_json(
-                    decrypt(
-                        row["encrypted_data"],
-                        dek,
-                        ulid_to_bytes(row["id"]),
-                        row["version"],
-                        expected_blob_kind=BlobKind.ENTRY_DATA,
-                    )
-                )
-
+                # The data for field keys (not values — standard search)
+                meta, data = self._open_entry(row)
                 node_path = self._build_node_path(row["node_id"])
                 self._search.add_entry(
                     entry_id=row["id"],
@@ -3785,51 +3740,24 @@ class Vault:
                 continue
 
     def _create_history_snapshot(self, entry_id: str) -> None:
-        """Create a history snapshot of an entry before update."""
+        """Create a history snapshot of an entry before update: its data under
+        the key it lies under, as HISTORY_SNAPSHOT (blob_kind=4)."""
         row = self._db.fetchone(
-            "SELECT encrypted_data, dek_id, node_id, version FROM entries WHERE id = ?",
+            "SELECT id, encrypted_data, dek_id, node_id, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         if row is None:
             return
 
-        dek_id = row["dek_id"]
-        if dek_id is None:
-            node_row = self._db.fetchone(
-                "SELECT dek_id FROM nodes WHERE id = ?", (row["node_id"],)
-            )
-            dek_id = node_row["dek_id"]
-
+        dek_id, dek, text = self._opened(row, self._entry_key, BlobKind.ENTRY_DATA)
         snapshot_id = new_ulid()
-        now_ms = int(time.time() * 1000)
-
-        # Re-encrypt as HISTORY_SNAPSHOT (blob_kind=4) instead of copying ENTRY_DATA (blob_kind=3)
-        from ..crypto.aead import BlobKind, decrypt, encrypt
-        from ..models import ulid_to_bytes
-
-        dek_raw = self._dek_mgr.unlock_dek(dek_id) if self._dek_mgr else None
-        if dek_raw:
-            # Decrypt the existing entry_data blob
-            plaintext = decrypt(
-                row["encrypted_data"], dek_raw,
-                ulid_to_bytes(entry_id), row["version"],
-                enable_padding=True,
-                expected_blob_kind=BlobKind.ENTRY_DATA,
-            )
-            # Re-encrypt as history_snapshot (blob_kind=4)
-            snapshot_blob = encrypt(
-                plaintext, dek_raw,
-                ulid_to_bytes(dek_id), ulid_to_bytes(snapshot_id),
-                version=1,
-                blob_kind=BlobKind.HISTORY_SNAPSHOT,
-                enable_padding=True,
-            )
-        else:
-            # Fallback: store raw (should not happen with unlocked vault)
-            snapshot_blob = row["encrypted_data"]
-
         self._db.execute(
             "INSERT INTO entry_history (id, entry_id, encrypted_snapshot, dek_id, changed_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (snapshot_id, entry_id, snapshot_blob, dek_id, now_ms),
+            (
+                snapshot_id, entry_id,
+                encrypt(text[BlobKind.ENTRY_DATA], dek, ulid_to_bytes(dek_id), ulid_to_bytes(snapshot_id),
+                        version=1, blob_kind=BlobKind.HISTORY_SNAPSHOT, enable_padding=True),
+                dek_id, int(time.time() * 1000),
+            ),
         )

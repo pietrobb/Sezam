@@ -80,22 +80,34 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
     return held
 
 
-def place(db: Any, object_id: str, base: tuple) -> dict:
-    """The folder and the delete mark of the copy the queued change was made
-    on, as the core's ``Base`` names them; {} when the copy held is not the
-    one ``base`` (version, hash) names. No folder for a row that hung below the
-    root: a pull hangs there what it holds no folder of (_reattach_orphans)."""
+def made_from(db: Any, object_id: str, base: tuple) -> Optional[dict]:
+    """The copy the queued change was made on as a row (version, parent,
+    is_deleted, meta, data), or None: a copy of another version or hash than
+    ``base`` (version, hash) is not the one the change builds on."""
     held = copy_of(db, object_id)
     if held is None:
+        return None
+    if "server" in held:
+        payload, name = held["server"]["payload"], held["hash"]
+        cut = 4 + int.from_bytes(payload[:4], "big")
+        meta, data = (payload, None) if held["object_type"] == "node" else (payload[4:cut], payload[cut:])
+        held = {"version": held["version"], "parent": held["server"]["parent_ref"],
+                "is_deleted": held["server"]["is_deleted"], "meta": meta, "data": data}
+    else:
+        name = row_payload_hash(held["meta"], held["data"])
+        # A pull hangs below the root what it holds no folder of (_reattach_orphans).
+        held["hung"] = held["parent"] == db.get_meta("root_node_id")
+    return held if (held["version"], name) == tuple(base) else None
+
+
+def place(db: Any, object_id: str, base: tuple) -> dict:
+    """The folder and the delete mark of that copy, as the core's ``Base``
+    names them; no folder for one that perhaps only hung below the root."""
+    held = made_from(db, object_id, base)
+    if held is None:
         return {}
-    server = held.get("server") or {"parent_ref": held["parent"], "is_deleted": held["is_deleted"]}
-    name = held["hash"] if "server" in held else row_payload_hash(held["meta"], held["data"])
-    if (held["version"], name) != tuple(base):
-        return {}
-    known = {"is_deleted": bool(server["is_deleted"])}
-    if "server" in held or held["parent"] != db.get_meta("root_node_id"):
-        known["parent_ref"] = server["parent_ref"] or None
-    return known
+    folder = {} if held.get("hung") else {"parent_ref": held["parent"] or None}
+    return {"is_deleted": bool(held["is_deleted"]), **folder}
 
 
 def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,
