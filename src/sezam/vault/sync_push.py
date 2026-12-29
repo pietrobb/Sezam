@@ -217,10 +217,13 @@ class PushMixin:
             copy for copy in lost_by_server(counted(confirmed_copies(self, known, served)), served) if not copy["conflict"]
         ] + [copy for copy in lost_by_server(made_on, served) if copy["base"]]
         with self._db.transaction():
-            # The pull asks every question again: the server can have lost the copy one is about, and nobody would
-            # take a "keep mine" built on that.
-            for row in self._db.fetchall("SELECT object_id FROM sync_conflicts"):
-                self._question_ends(row["object_id"])
+            # A question about a copy the server has no more goes, for nobody would take a "keep mine" built on that; the
+            # pull asks about what is there. One about a copy it still has stays: a re-key can have asked it about the
+            # very copy my change is built on (sync_held_edits.py), and no pull asks that one again.
+            there = {obj["id"]: (obj.get("version"), obj.get("payload_hash")) for obj in served}
+            for row in self._db.fetchall("SELECT object_id, server_version, server_payload_hash FROM sync_conflicts"):
+                if there.get(row["object_id"]) != (row["server_version"], row["server_payload_hash"]):
+                    self._question_ends(row["object_id"])
             for copy in lost:
                 object_id, base = copy["id"], copy.get("base") or {}
                 theirs = base.get("version"), base.get("hash")

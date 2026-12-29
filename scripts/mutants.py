@@ -16541,6 +16541,44 @@ MUTANTS += (
         'lost: what my other desktop types in a folder that waits here is refused, then replaced by what I type next',
     ),
     Mutant(
+        "SG53", "revert", "src/sezam/vault/sync_pull.py",
+        "        if is_node and not question[\"server_is_deleted\"] and object_id not in self._pulled_moves:\n",
+        "        if False:\n",
+        ("tests/test_a_folder_in_a_waiting_one_stays_in_sight.py",),
+        "a folder that waits no more keeps its old keys: what is typed in it afterwards never goes out",
+    ),
+    Mutant(
+        "SG54", "revert", "src/sezam/vault/crud.py",
+        "            if team is not None and header_dek_id in of and of[header_dek_id] != of.get(usual[0]) and not replaced_in_log(\n"
+        "                    team, batch_replaced(self._db), header_dek_id):\n",
+        "            if False:\n",
+        ("tests/test_a_folder_in_a_waiting_one_stays_in_sight.py",),
+        "what is below a folder that waits on my other device is missing from the list, without a word",
+    ),
+    Mutant(
+        "SG55", "open", "src/sezam/vault/crud.py",
+        "header_dek_id in of and of[header_dek_id] != of.get(usual[0]) and not replaced_in_log(\n"
+        "                    team, batch_replaced(self._db), header_dek_id):\n",
+        "header_dek_id in of:\n",
+        ("tests/test_own_unsent_text_opens.py",),
+        "a folder's name under an older key of the same folder is opened, which somebody removed still holds",
+    ),
+    Mutant(
+        "RL141", "open", "src/sezam/vault/sync_push.py",
+        "                if there.get(row[\"object_id\"]) != (row[\"server_version\"], row[\"server_payload_hash\"]):\n",
+        "                if True:\n",
+        ("tests/test_the_saved_copy_goes_up_after_a_restore.py::"
+         "test_a_question_about_the_copy_my_change_is_built_on_stays_after_a_loss",),
+        "after a loss a question nobody asks again is gone, and my text goes over a colleague's unasked",
+    ),
+    Mutant(
+        "RL142", "revert", "src/sezam/vault/sync_push.py",
+        "                if there.get(row[\"object_id\"]) != (row[\"server_version\"], row[\"server_payload_hash\"]):\n",
+        "                if False:\n",
+        ("tests/test_the_saved_copy_goes_up_after_a_restore.py",),
+        "a question about a copy the server lost stays, and nobody takes the 'keep mine' built on it",
+    ),
+    Mutant(
         "SG52", "branch", "src/sezam/vault/sync_writers.py",
         " if node_id in rekeyed else\n",
         " if False else\n",

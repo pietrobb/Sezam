@@ -258,3 +258,39 @@ def test_a_delete_sent_without_a_pull_does_not_wait_for_good(team, server, monke
     client.push()
     assert client.push()["conflicts"] == [] and _unsent(vault) == set()
     vault.lock()
+
+
+@pytest.mark.parametrize("keep", ["local", "server"])
+@pytest.mark.parametrize("how", ["as it was", "with a newer text"])
+def test_a_question_about_the_copy_my_change_is_built_on_stays_after_a_loss(team, server, how, keep):  # noqa: F811
+    """I typed over Bob's text while I removed Carol. The new key goes onto Bob's copy and asks me about it, so my
+    change is built on the very copy the question is about (until 3.3). No pull asks that again: ended after a loss,
+    my text went over Bob's, and nobody was asked."""
+    t, storage = team, server[1]._storage
+    t.bob.update_entry(t.x, fields=_typed("Bob's"))
+    assert t.bobs.push()["conflicts"] == []
+    t.admin.update_entry(t.x, fields=_typed("mine"))
+    assert t.admin.rekey_after_revocation(t.carol_id) == 1
+    t.client.push()
+    assert _asked(t.client) == [t.x]
+    copy_asked = tuple(t.admin.db.fetchone("SELECT server_version, server_payload_hash FROM sync_conflicts"))
+    assert copy_asked == tuple(t.admin.db.fetchone("SELECT base_version, base_hash FROM entries WHERE id = ?", (t.x,)))
+    backup = copy.deepcopy(storage)
+    t.admin.update_entry(t.own, fields=_typed("later"))
+    t.client.push()
+    _went_back(storage, backup)
+    if how != "as it was":
+        t.second_client.full_resync(confirmed=True)
+        t.second.update_entry(t.x, fields=_typed("newer"))
+        assert t.second_client.push()["conflicts"] == []
+
+    vault, client = _opened_from_the_saved_copy(t)
+    client.pull()
+    assert _asked(client) == [t.x] and _value(vault, t.x) == "mine"
+    client.resolve_conflict(t.x, keep)
+    client.push()
+    assert client.push()["conflicts"] == [] and _unsent(vault) == set()
+    t.second_client.full_resync(confirmed=True)
+    theirs = "Bob's" if how == "as it was" else "newer"
+    assert _value(vault, t.x) == _value(t.second, t.x) == ("mine" if keep == "local" else theirs)
+    vault.lock()

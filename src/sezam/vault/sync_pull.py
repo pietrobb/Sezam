@@ -659,6 +659,9 @@ class PullMixin:
         (self._apply_node if is_node else self._apply_entry)(
             object_id, question["server_parent_ref"], bytes(question["server_payload"]),
             question["server_version"], question["server_is_deleted"])
+        if is_node and not question["server_is_deleted"] and object_id not in self._pulled_moves:
+            # It waits no more: it and what is below it take the keys of where it is, also when it lay here already.
+            self._pulled_moves.append(object_id)
         self._resolve_entry_deks()
         self._detach_orphan_deks()
         self._reattach_orphans()

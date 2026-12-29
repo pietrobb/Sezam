@@ -48,6 +48,7 @@ PLACES = {
                                                "read before goes home instead, and what waits stays"),
     "personal_root._fold_key": (ME, "one key for my own tree"),
     "misplaced.put_home": (SAME, "back into the folder its key is of"),
+    "misplaced.take_strays_along": (MOVED, "what lies in the folder he moves under the key of another shared folder"),
     "misplaced.undo_foreign_move": (ME, "my own folder back where it was"),
     "misplaced._under_the_queued_change": (SAME, "a colleague's newer text under my move, under the key it lies under"),
     "move_back.move_back_refused": (SAME, "a move the server refused, back to where the server has the folder"),
@@ -80,7 +81,7 @@ def test_every_place_that_seals_something_again_says_who_reads_it():
     def walk(node, function, module):
         for child in ast.iter_child_nodes(node):
             inside = function or (child.name if isinstance(child, ast.FunctionDef) else None)
-            if isinstance(child, ast.Call) and getattr(child.func, "attr", getattr(child.func, "id", None)) == "encrypt":
+            if isinstance(child, ast.Call) and getattr(child.func, "attr", getattr(child.func, "id", None)) in ("encrypt", "_resealer"):
                 found.add(f"{module}.{function}")
             walk(child, inside, module)
 

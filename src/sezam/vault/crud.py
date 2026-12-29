@@ -60,7 +60,7 @@ from .personal_root import (
 )
 from .lost_rekey_record import refuse_if_removed_is_back
 from .rekey_net import stays_because
-from .reseal_plan import confirmed_team
+from .reseal_plan import batch_replaced, confirmed_team, replaced_in_log
 from .sealed import open_sealed
 from .search import SearchIndex
 from .snapshots import (
@@ -3626,6 +3626,15 @@ class Vault:
                 return own_dek_id, self.dek_mgr.unlock_dek(own_dek_id)
             if self._sealed_elsewhere(header_dek_id, row["parent_id"]):  # another team folder's (misplaced.py)
                 return header_dek_id, self.dek_mgr.unlock_dek(header_dek_id)
+            usual, team = self.dek_mgr.get_dek_for_node(row["parent_id"]), confirmed_team(self._db)
+            of = {key["id"]: key["node_id"] for key in self._db.fetchall(
+                "SELECT id, node_id FROM deks WHERE id IN (?, ?)", (header_dek_id, usual[0]))}
+            if team is not None and header_dek_id in of and of[header_dek_id] != of.get(usual[0]) and not replaced_in_log(
+                    team, batch_replaced(self._db), header_dek_id):
+                # It lies in a folder that waits, on this or another device of mine: sealed as it is there. An older
+                # key of the same folder stays shut.
+                return header_dek_id, self.dek_mgr.unlock_dek(header_dek_id)
+            return usual
         return self.dek_mgr.get_dek_for_node(row["parent_id"] or row["id"])
 
     def _opens_node(self, node_id: Optional[str]) -> bool:
