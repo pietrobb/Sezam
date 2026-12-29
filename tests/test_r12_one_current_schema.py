@@ -28,6 +28,12 @@ def _today() -> Maria:
     return maria
 
 
+def _not_finished(maria: Maria) -> None:
+    """Its last two rows were not written yet: they come together."""
+    for table in ("commit_counter", "server_instance"):
+        maria.storage[table][:] = []
+
+
 def _refused(maria: Maria, named: str) -> None:
     db = maria.server()
     with pytest.raises(HTTPException) as refused:
@@ -91,7 +97,7 @@ def test_a_schema_a_stopped_server_left_unfinished_is_completed(tables):
     first schema creation was then refused for good as an older version's
     database; the operator had to drop it."""
     maria = _today()
-    maria.storage["server_instance"][:] = []
+    _not_finished(maria)
     for table in tables:
         maria.lose_table(table)
     db = maria.server()
@@ -108,14 +114,18 @@ def test_a_finished_database_lacking_a_whole_table_is_still_refused():
     assert "team_log" not in maria.tables()
 
 
-def test_an_unfinished_schema_with_a_changed_column_is_refused():
+@pytest.mark.parametrize("table, column", [("users", "token_epoch"), ("server_instance", "schema_version")])
+def test_an_unfinished_schema_with_a_changed_column_is_refused(table, column):
     """Without the marker a missing table is made; a column of another shape
-    was not made by this version and is not patched."""
+    was not made by this version and is not patched. Such a database holds
+    nothing, so it is not told to have lost data, and it stays unfinished."""
     maria = _today()
-    maria.storage["server_instance"][:] = []
+    _not_finished(maria)
     maria.lose_table("team_log")
-    maria.columns = [c for c in maria.columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != ("users", "token_epoch")]
+    maria.columns = [c for c in maria.columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != (table, column)]
     db = maria.server()
     with pytest.raises(HTTPException) as refused:
         asyncio.run(db.create_schema())
-    assert "users.token_epoch" in refused.value.reason
+    assert "never finished it; it holds nothing" in refused.value.reason
+    assert "new, empty database" in refused.value.way_out
+    assert not maria.storage["commit_counter"] and not maria.storage["server_instance"]

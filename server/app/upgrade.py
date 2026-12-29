@@ -1,6 +1,6 @@
 """The numbered steps that bring an older database up to this program.
 
-``server_instance.schema_version`` says how many of them a database has had.
+``server_instance.schema_version`` is FIRST and one more for each a database has had.
 At its start (``Database.create_schema``) the server compares that with its own
 number: equal, it goes on; lower, it takes a backup and runs the missing steps
 in order; higher, a newer Sezam already ran on it and this one refuses.
@@ -15,6 +15,10 @@ To change the tables: change ``database.SCHEMA_SQL`` (a new column goes last)
 and append one step here that does the same to the database before it. A new
 database runs the steps too, right after its tables are made, where they change
 nothing. tests/test_s1_upgrade_mariadb.py holds the shape of both together.
+
+Before the first release nobody has a database to keep: a package that changes
+the tables raises ``FIRST`` and writes no step. A database with a lower number,
+or without one, was made by a trial version. It is refused and left as it is.
 """
 
 from __future__ import annotations
@@ -25,52 +29,21 @@ from typing import Optional
 
 import pymysql
 
+from . import whole
 from .config import ServerConfig
 
-STEPS: tuple[tuple[str, ...], ...] = (
-    # 1: from every database without a number (the public release of November
-    # 2026 up to 9a7b17a). A step keeps the text of its tables as they were
-    # then, whatever SCHEMA_SQL says later.
-    (
-        """CREATE TABLE IF NOT EXISTS key_vouchers (
-    id              VARCHAR(26) PRIMARY KEY,
-    user_id         VARCHAR(26) NOT NULL,
-    signing_pk      BINARY(32) NOT NULL,
-    entries         LONGTEXT NOT NULL,
-    signature       BINARY(64) NOT NULL,
-    created_at      BIGINT NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    INDEX idx_kv_user_key (user_id, signing_pk),
-    UNIQUE KEY uq_kv_list (user_id, signing_pk, signature)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci""",
-        """CREATE TABLE IF NOT EXISTS ai_anchors (
-    anchor_key      CHAR(64) PRIMARY KEY,
-    user_id         VARCHAR(26) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    epoch           BIGINT NOT NULL,
-    mac             CHAR(64) NOT NULL,
-    updated_at      BIGINT NOT NULL,
-    INDEX idx_ai_anchors_user (user_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci""",
-        "ALTER TABLE server_instance ADD COLUMN IF NOT EXISTS schema_version INTEGER NOT NULL DEFAULT 0",
-        # The end of the team log (app/whole.py). Nothing recorded yet: the
-        # start takes the log the database has.
-        "ALTER TABLE commit_counter ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT -1, "
-        "ADD COLUMN IF NOT EXISTS log_hash VARCHAR(64) NOT NULL DEFAULT ''",
-        # The second copy of the log 9a7b17a kept to repair a lost one.
-        "DROP TABLE IF EXISTS vault_team_log_copy",
-    ),
-)
-
-SCHEMA_VERSION = len(STEPS)
+STEPS: tuple[tuple[str, ...], ...] = ()
+FIRST = 2  # the number of the tables before the first of STEPS
+SCHEMA_VERSION = FIRST + len(STEPS)
 
 # What MariaDB, a file or a program run for the backup fails with.
 FAILURES = (pymysql.err.MySQLError, OSError, RuntimeError, subprocess.SubprocessError)
 
 
 async def version_of(cur, tables: dict[str, dict]) -> Optional[int]:
-    """How many steps the database has had; None when it was never finished:
-    ``server_instance`` gets its row after everything else of a new database."""
+    """The number of the database; None when it was never finished:
+    ``server_instance`` gets its row after everything else of a new database.
+    NotWhole when a trial version made it."""
     if "server_instance" not in tables:
         return None
     numbered = "schema_version" in tables["server_instance"]
@@ -79,17 +52,20 @@ async def version_of(cur, tables: dict[str, dict]) -> Optional[int]:
     row = await cur.fetchone()
     if row is None:
         return None
-    return int(row[0]) if numbered else 0
+    if not numbered or int(row[0]) < FIRST:
+        raise whole.NotWhole(whole.TRIAL, whole.START_NEW)
+    return int(row[0])
 
 
 def new_tables(version: int) -> set[str]:
     """The tables a database of this version does not have yet."""
-    return set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", "\n".join(sum(STEPS[version:], ()))))
+    missing = "\n".join(sum(STEPS[version - FIRST:], ()))
+    return set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", missing))
 
 
 async def run_steps(cur, version: int) -> None:
     """Every step after ``version``, each with its number behind it."""
-    for number, step in enumerate(STEPS[version:], version + 1):
+    for number, step in enumerate(STEPS[version - FIRST:], version + 1):
         for statement in step:
             await cur.execute(statement)
         await cur.execute("UPDATE server_instance SET schema_version = %s WHERE id = 1", (number,))

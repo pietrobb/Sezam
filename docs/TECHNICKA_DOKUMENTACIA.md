@@ -2556,7 +2556,7 @@ docker compose up -d --build --wait                           # vedľa je .env a
 docker compose run --rm sezam-api python -m server.app.backup restore
 ```
 
-Ručný dump spred tejto verzie (`mariadb-dump … --databases sezam`) tento príkaz neotvorí. Vráti sa ako doteraz, do prázdnej databázy, a server si ho pri štarte prerobí:
+Ručný dump (`mariadb-dump … --databases sezam`) tento príkaz neotvorí. Vráti sa do prázdnej databázy a server ho pri štarte skontroluje:
 
 ```bash
 docker stop sezam-api
@@ -2589,7 +2589,7 @@ Po obnove zariadenia:
 
 JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
 
-**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`), od databázy prvého verejného vydania (6692bf3) po dnešnú. Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom.
+**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`). Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom. Prvé vydanie má číslo 2 a žiadny krok. Databázu a zálohu skúšobnej verzie spred neho (nižšie číslo alebo žiadne) server ani obnova neotvoria a nič v nich nezmenia.
 
 **Databáza je celá, alebo server neobsluhuje** (`server/app/whole.py`). Server si s každou zmenou tímu zapíše v tej istej transakcii, kde sa tímový denník končí. Pri štarte a na každom novom spojení s MariaDB porovná denník, zoznam pushov, objekty a účty. Keď niečo chýba, nič neopravuje: na všetko odpovedá 503, zariadeniam sa nič nestratí. Kontajner je `unhealthy` a `docker logs sezam-api` ukáže `SEZAM DOES NOT SERVE:` s dôvodom a príkazom:
 
@@ -2597,12 +2597,14 @@ JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zm
 |--------------|-------------|------------|
 | `the team log … lacks number N`, `… has lost its row`, `… are not in users`, `nothing of the last push …`, `the database lacks table …` a podobné | databáza prišla o tabuľku alebo jej časť | obnoviť **celú** zálohu (vyššie), nie jednu tabuľku |
 | `a newer Sezam made this database` | na databáze už bežala novšia verzia; nič sa nezmenilo | spustiť novšiu verziu, alebo obnoviť zálohu spred aktualizácie |
+| `a trial version of Sezam made this database` | databáza vznikla pred prvým vydaním; nič sa nezmenilo | začať s prázdnou databázou (príkazy pri novom stroji, bez posledného) |
+| `another version of Sezam began this database and never finished it` | inej verzii niečo zabilo prvé vytváranie; údaje v nej nie sú, server v nej len vytvoril chýbajúce tabuľky | to isté |
 | `the upgrade from version N stopped` | zlyhal krok alebo záloha pred ním (napr. plný disk) | odstrániť príčinu |
 | `the database was replaced` | databázu niekto vymenil za behu | nič |
 
 Server sa asi po troch minútach vždy pozrie znova, takže po náprave začne obsluhovať aj bez reštartu. Nezistí tabuľku, v ktorej nič nechýba, len je staršia (napr. samotná `users` zo zálohy s tými istými účtami): vracajte vždy celú databázu.
 
-**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu s inou koláciou, chýbajúcim stĺpcom či indexom alebo iným typom stĺpca (vznikla pred prvým verejným vydaním) server odmietne a povie, čo jej chýba (`tests/test_r12_one_current_schema.py`). Prvé vytváranie, ktoré niečo zabilo, dokončí: riadok `server_instance` sa zapisuje posledný, a kým chýba, musia byť ostatné tabuľky prázdne. MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`).
+**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu s inou koláciou, chýbajúcim stĺpcom či indexom alebo iným typom stĺpca server odmietne a povie, čo jej chýba (`tests/test_r12_one_current_schema.py`). Prvé vytváranie, ktoré niečo zabilo, dokončí: riadok `server_instance` sa zapisuje posledný, a kým chýba, musia byť ostatné tabuľky prázdne. MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`).
 
 ---
 

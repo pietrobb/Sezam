@@ -48,8 +48,8 @@ RESTORE = ("The database lost data. No table is repaired or restored alone: the 
            + _RESTORE)
 NEWER = ("Nothing was changed. Start the newer Sezam again, or go back to the backup made before its upgrade.\n"
          + _RESTORE)
-SHAPE = ("Either it lost a table: restore the backup. Or a Sezam from before the first public release (November 2026) "
-         "made it: this one has no upgrade from there, that one still runs on it.\n" + _RESTORE)
+TRIAL = "a trial version of Sezam made this database; nothing was changed"
+START_NEW = "Start with a new, empty database (docs/TECHNICKA_DOKUMENTACIA.md, 16.7)."
 STOPPED = ("Nothing is lost: a step that stopped half-way is run again from its beginning. Remove the cause; "
            "the server tries again by itself every few minutes, or at once with 'docker restart sezam-api'.")
 REPLACED = "The server starts again by itself in a few minutes, or at once with 'docker restart sezam-api'."

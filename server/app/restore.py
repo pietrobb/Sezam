@@ -1,6 +1,7 @@
 """Puts a backup in the place of the whole database (``backup.py restore``).
 
-1. The backup is read through: complete, unchanged, whole, not of a newer Sezam.
+1. The backup is read through: complete, unchanged, whole, not of a newer Sezam
+   nor of a trial version.
 2. The service stops serving: its connections are ended, and ``Database._look``
    refuses every new one while this command holds RESTORE_LOCK_NAME.
 3. The present database becomes one more backup, ``…-before-restore``.
@@ -73,6 +74,8 @@ def check(b: Backup) -> None:
     if head["whole"].startswith("no:"):
         raise BackupError(f"{b.path.name} holds a database that was not whole ({head['whole']}): "
                           "the server would not serve it. Choose another one")
+    if head["version"] < upgrade.FIRST:
+        raise BackupError(f"{b.path.name}: {whole.TRIAL}. {whole.START_NEW}")
     if head["version"] > upgrade.SCHEMA_VERSION:
         raise BackupError(f"{b.path.name} was made by a newer Sezam (version {head['version']}, this one knows "
                           f"up to {upgrade.SCHEMA_VERSION}). Start the newer Sezam and restore with it")

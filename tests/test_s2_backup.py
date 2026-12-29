@@ -26,8 +26,8 @@ pytest.importorskip("aiomysql")
 from fastapi import HTTPException  # noqa: E402
 
 from server.app import dependencies, team_log  # noqa: E402
-from tests.schema_double import Maria  # noqa: E402
-from tests.test_s1_upgrade import _old, _start  # noqa: E402
+from tests.schema_double import Maria, next_sezam  # noqa: E402
+from tests.test_s1_upgrade import _of_a_trial, _old, _start, the_next_one  # noqa: E402,F401
 from tests.test_s1_whole_database import ITEMS, _cut_log, running  # noqa: E402,F401
 from tests.test_server_spec import app_client, mock_db  # noqa: E402,F401  (fixtures)
 from tests.test_team_log_server import ADMIN, BOB, CAROL, FOLDER, _append, tl  # noqa: E402
@@ -78,9 +78,10 @@ def _restore(maria: Maria, name: str | None = None, said: list | None = None, **
 
 # -- A backup by itself -------------------------------------------------------
 
+@pytest.mark.usefixtures("the_next_one")
 def test_an_upgrade_leaves_the_database_of_before_it_in_a_file():
     """7092c14 asked the operator to have made one himself."""
-    maria = _old("9a7b17a")
+    maria = _old()
     before = _data(maria)
     _start(maria)
     files = _files(maria)
@@ -98,8 +99,9 @@ def test_an_upgrade_leaves_the_database_of_before_it_in_a_file():
     assert _data(other) == before  # by hand too: 'gunzip -c FILE | mariadb sezam'
 
 
+@pytest.mark.usefixtures("the_next_one")
 def test_a_step_that_stopped_half_way_keeps_the_backup_of_before_it():
-    maria = _old("9a7b17a")
+    maria = _old()
     maria.dies_before = "UPDATE server_instance SET schema_version"
     with pytest.raises(Exception):
         asyncio.run(maria.server().create_schema())
@@ -109,9 +111,10 @@ def test_a_step_that_stopped_half_way_keeps_the_backup_of_before_it():
     assert _files(maria) == first and len(first) == 1
 
 
+@pytest.mark.usefixtures("the_next_one")
 def test_an_upgrade_tried_again_after_the_old_sezam_went_on_makes_another_backup():
     """The upgrade stopped, and the operator went back to the old Sezam for a week."""
-    maria = _old("9a7b17a")
+    maria = _old()
     maria.dies_before = "UPDATE server_instance SET schema_version"
     with pytest.raises(Exception):
         asyncio.run(maria.server().create_schema())
@@ -124,16 +127,18 @@ def test_an_upgrade_tried_again_after_the_old_sezam_went_on_makes_another_backup
     assert len(first) == 1 and len(_files(maria)) == 2
 
 
+@pytest.mark.usefixtures("the_next_one")
 def test_an_old_database_without_its_counter_is_refused_with_a_reason():
-    maria = _old("9a7b17a")
+    maria = _old()
     maria.storage["commit_counter"].clear()
     with pytest.raises(HTTPException) as refused:
         asyncio.run(maria.server().create_schema())
     assert "commit_counter has lost its row" in str(refused.value) and _files(maria) == []
 
 
-def test_no_place_for_a_backup_no_upgrade(monkeypatch):
-    maria = _old("9a7b17a")
+@pytest.mark.usefixtures("the_next_one")
+def test_no_place_for_a_backup_no_upgrade():
+    maria = _old()
     (maria.backups / "file").write_text("")
     maria.config.backup_dir = str(maria.backups / "file")
     before = _data(maria)
@@ -411,7 +416,7 @@ async def test_an_old_backup_that_cannot_be_deleted_costs_no_new_one(running, ke
 
 
 @pytest.mark.asyncio
-async def test_a_restore_and_an_upgrade_beside_a_backup_from_the_future(running, keeper, clock):  # noqa: F811
+async def test_a_restore_and_an_upgrade_beside_a_backup_from_the_future(running, keeper, clock, monkeypatch):  # noqa: F811
     """Both keep the database of before first; it was deleted again at once, and
     the restore ended with a TypeError each time."""
     maria = running.maria
@@ -423,7 +428,8 @@ async def test_a_restore_and_an_upgrade_beside_a_backup_from_the_future(running,
     await _restore(maria, good, said)
     kept, = _files(maria, "*-before-restore.sql.gz")
     assert _data(maria) == then and kept in "\n".join(said)
-    older = _old("9a7b17a")
+    next_sezam(monkeypatch)
+    older = _old()
     _fake(older.backups, clock.now + 40 * 86_400)
     await asyncio.to_thread(_start, older)
     assert len(_files(older, "*-before-upgrade.sql.gz")) == 1
@@ -752,6 +758,36 @@ async def test_a_backup_the_server_could_not_serve_is_refused_at_once(running, k
     assert running.maria.sql == []
 
 
+@pytest.mark.parametrize("number", [0, 1])
+@pytest.mark.asyncio
+async def test_a_backup_of_a_trial_version_gets_one_sentence_and_nothing_is_touched(running, keeper, number):  # noqa: F811
+    """The same sentence as the database itself, before the service stops."""
+    from server.app import backup
+    maria = running.maria
+    await keeper.look()
+    path, = maria.backups.glob("sezam-*.sql.gz")
+    _rewrite(path, version=number)
+    data, text = _data(maria), path.read_bytes()
+    maria.sql.clear()
+    with pytest.raises(backup.BackupError, match="trial version.*nothing was changed.*new, empty database"):
+        await _restore(maria, path.name)
+    assert maria.sql == [] and _data(maria) == data
+    assert _files(maria) == [path.name] and path.read_bytes() == text
+    assert (await running.pull()).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_backup_onto_a_database_of_a_trial_version(running, keeper):  # noqa: F811
+    """The operator asks for it by name. What was there is kept in a file."""
+    maria, trial = running.maria, _of_a_trial(1)
+    await keeper.look()
+    good, = maria.backups.glob("sezam-*.sql.gz")
+    (trial.backups / good.name).write_bytes(good.read_bytes())
+    await _restore(trial, good.name)
+    assert _data(trial) == _data(maria)
+    assert len(_files(trial, "*-before-restore.sql.gz")) == 1
+
+
 STEPS = ("SHOW FULL TABLES", "SELECT * FROM `users`", "CREATE TABLE `restoring__users`", "INSERT INTO `restoring__users`",
          "RENAME TABLE", "SELECT IS_USED_LOCK", "DROP TABLE IF EXISTS `replaced__")
 
@@ -930,8 +966,9 @@ async def test_a_restore_onto_a_database_that_lost_a_table(running, keeper):  # 
         await _restore(maria, kept)
 
 
+@pytest.mark.usefixtures("the_next_one")
 def test_a_backup_of_an_older_sezam_is_upgraded():
-    maria, new = _old("6692bf3"), Maria()
+    maria, new = _old(), Maria()
     _start(new)
     _start(maria)
     upgraded = _data(maria)
@@ -976,8 +1013,9 @@ async def test_the_operators_command(running, command, capsys, monkeypatch):  # 
     assert "What to do now" in out and "before restore" in out
 
 
+@pytest.mark.usefixtures("the_next_one")
 def test_a_backup_is_for_nobody_elses_eyes():
-    maria = _old("9a7b17a")
+    maria = _old()
     maria.config.backup_dir = str(maria.backups / "new")
     _start(maria)
     assert os.stat(maria.config.backup_dir).st_mode & 0o777 == 0o700

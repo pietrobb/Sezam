@@ -6531,9 +6531,9 @@ MUTANTS = (
     ),
     Mutant(
         "UP3", "revert", DATABASE,
-        '            await upgrade.run_steps(cur, version or 0)\n',
+        '            await upgrade.run_steps(cur, version or upgrade.FIRST)\n',
         '            pass\n',
-        (f"{S1U}::test_the_database_of_every_public_sezam_is_upgraded_and_keeps_its_data",),
+        (f"{S1U}::test_an_upgraded_database_has_the_tables_of_a_new_one_and_keeps_its_data",),
         'R1: a database of an older Sezam is refused',
     ),
     Mutant(
@@ -6545,8 +6545,8 @@ MUTANTS = (
     ),
     Mutant(
         "UP5", "branch", "server/app/upgrade.py",
-        'enumerate(STEPS[version:], version + 1)',
-        'enumerate(STEPS, 1)',
+        'enumerate(STEPS[version - FIRST:], version + 1)',
+        'enumerate(STEPS, FIRST + 1)',
         (f"{S1U}::test_the_steps_run_in_order_and_only_the_missing_ones",),
         'every upgrade runs every step again',
     ),
@@ -6563,6 +6563,41 @@ MUTANTS = (
         '            pass\n',
         (f"{S1U}::test_a_database_that_lost_its_number_is_not_taken_for_a_new_one",),
         'a full database without its number gets a new id and goes on',
+    ),
+    Mutant(
+        "UP8", "revert", "server/app/upgrade.py",
+        '    if not numbered or int(row[0]) < FIRST:\n',
+        '    if False:\n',
+        (f"{S1U}::test_a_database_of_a_trial_version_gets_one_sentence_and_stays_as_it_was",),
+        'a database of a trial version is taken for one of this program, or changed',
+    ),
+    Mutant(
+        "UP9", "open", DATABASE,
+        '        version = await upgrade.version_of(cur, tables)\n',
+        '        await drop_leftovers(cur)\n        version = await upgrade.version_of(cur, tables)\n',
+        (f"{S1U}::test_a_database_of_a_trial_version_gets_one_sentence_and_stays_as_it_was",),
+        'a database that is refused loses the tables of a restore first',
+    ),
+    Mutant(
+        "UP10", "revert", "server/app/restore.py",
+        '    if head["version"] < upgrade.FIRST:\n',
+        '    if False:\n',
+        ("tests/test_s2_backup.py::test_a_backup_of_a_trial_version_gets_one_sentence_and_nothing_is_touched",),
+        'a backup of a trial version stops the service before it is refused, or is served',
+    ),
+    Mutant(
+        "UP11", "revert", "server/app/upgrade.py",
+        'STEPS[version - FIRST:], ()',
+        'STEPS[version:], ()',
+        (f"{S1U}::test_an_upgraded_database_has_the_tables_of_a_new_one_and_keeps_its_data",),
+        'the table an upgrade makes counts as a lost one: no database is ever upgraded',
+    ),
+    Mutant(
+        "UP12", "revert", DATABASE,
+        '            if await _lacking(cur):\n',
+        '            if False:\n',
+        ("tests/test_r12_one_current_schema.py::test_an_unfinished_schema_with_a_changed_column_is_refused",),
+        'an empty database another version began is numbered as finished, then said to have lost data',
     ),
 )
 
@@ -6923,8 +6958,8 @@ MUTANTS += (
     ),
     Mutant(
         "BR8", "open", DATABASE,
-        '                        await drop_leftovers(cur)\n',
-        '',
+        '            await drop_leftovers(cur)\n',
+        '            pass\n',
         (f"{S2}::test_a_restore_killed_anywhere_leaves_the_old_or_the_new_database[INSERT INTO `restoring__users`]",),
         'a killed restore holds the disk for good',
     ),

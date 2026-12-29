@@ -24,17 +24,46 @@ from types import SimpleNamespace
 import aiomysql
 import pymysql
 
-from server.app import database
+from server.app import database, upgrade
 from tests.test_server_spec import MockConnection, MockCursor, _Storage
 
 UCA = "utf8mb4_uca1400_ai_ci"
-OLD_SQL = (pathlib.Path(__file__).parent / "fixtures" / "schema_9a7b17a.sql").read_text(encoding="utf-8")
-# What the older public servers did not have yet, by the commit that made the database.
-OLDER = {
-    "6692bf3": {"vault_team_log_copy", "ai_anchors", "key_vouchers"},
-    "06c2adf": {"vault_team_log_copy"},
-    "9a7b17a": set(),
-}
+TODAY, VERSION = database.SCHEMA_SQL, upgrade.SCHEMA_VERSION
+
+# The first upgrade after the release, as it might be. No step exists yet, and
+# the engine that will run it (server/app/upgrade.py) must not wait for one to
+# be tried: STEP has each kind of statement a step can have.
+MADE_UP = """CREATE TABLE IF NOT EXISTS made_up (
+    id              VARCHAR(26) PRIMARY KEY,
+    user_id         VARCHAR(26) NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_made_up_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"""
+THROWN_AWAY = MADE_UP.replace("made_up", "thrown_away")
+STEP = (
+    MADE_UP,
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS later INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE commit_counter ADD COLUMN IF NOT EXISTS later BIGINT NOT NULL DEFAULT -1, "
+    "ADD COLUMN IF NOT EXISTS later_hash VARCHAR(64) NOT NULL DEFAULT ''",
+    "UPDATE users SET later = 1 WHERE later = 0",
+    "DROP TABLE IF EXISTS thrown_away",
+)
+
+
+def next_sezam(monkeypatch) -> None:
+    """From here on this program is the next one: it has STEP, and its tables."""
+    sql = TODAY + MADE_UP + ";"
+    for table, columns in {
+        "users": ["later INTEGER NOT NULL DEFAULT 0"],
+        "commit_counter": ["later BIGINT NOT NULL DEFAULT -1", "later_hash VARCHAR(64) NOT NULL DEFAULT ''"],
+    }.items():
+        start = sql.index(f"CREATE TABLE IF NOT EXISTS {table} (")
+        end = sql.index("\n) ENGINE", start)
+        sql = sql[:end] + "".join(f",\n    {column}" for column in columns) + sql[end:]
+    monkeypatch.setattr(database, "SCHEMA_SQL", sql)
+    monkeypatch.setattr(database, "SCHEMA_SHAPE", database._schema_shape(sql))
+    monkeypatch.setattr(upgrade, "STEPS", (*upgrade.STEPS, STEP))
+    monkeypatch.setattr(upgrade, "SCHEMA_VERSION", VERSION + 1)
 
 
 def read(sql: str) -> tuple[list[dict], list[tuple]]:

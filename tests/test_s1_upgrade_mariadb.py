@@ -1,6 +1,7 @@
-"""Rule R1 on a real MariaDB: the upgrade of the databases the older servers
-made, a server killed in the middle of it, workers starting at once, and a
-server whose MariaDB comes back with less in it.
+"""Rule R1 on a real MariaDB: a made-up upgrade (tests/schema_double.py, STEP), a
+server killed in the middle of it or of its first start, workers starting at
+once, a database of a trial version, and a server whose MariaDB comes back with
+less in it.
 
 Skipped without SEZAM_TEST_MARIADB (see tests/test_review2_server_mariadb.py).
 """
@@ -12,6 +13,7 @@ import tempfile
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 
 pytest.importorskip("aiomysql")
 
@@ -20,7 +22,7 @@ from fastapi import HTTPException  # noqa: E402
 
 from server.app import team_log, upgrade  # noqa: E402
 from server.app.database import Database  # noqa: E402
-from tests.schema_double import OLD_SQL, OLDER  # noqa: E402
+from tests.schema_double import STEP, THROWN_AWAY, TODAY, VERSION, next_sezam  # noqa: E402
 from tests.test_review2_server_mariadb import _DSN, _parse_dsn, _push, _signed, mariadb  # noqa: E402,F401
 from tests.test_review9_server_mariadb import _append, _founded, _scalar  # noqa: E402
 
@@ -47,16 +49,22 @@ async def _worker(name: str) -> Database:
     return db
 
 
+async def everything(db) -> dict:
+    """The text of every table and every row of it, past the look whether it is whole."""
+    found = {}
+    async with db._connection() as conn, conn.cursor() as cur:
+        await cur.execute("SHOW TABLES")
+        for (table,) in await cur.fetchall():
+            await cur.execute(f"SHOW CREATE TABLE `{table}`")
+            created = (await cur.fetchone())[1]
+            await cur.execute(f"SELECT * FROM `{table}`")
+            found[table] = (created, sorted(await cur.fetchall(), key=repr))
+    return found
+
+
 async def _shape(db) -> dict[str, str]:
     """SHOW CREATE TABLE of every table, word for word."""
-    async with db.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SHOW TABLES")
-            shape = {}
-            for (table,) in await cur.fetchall():
-                await cur.execute(f"SHOW CREATE TABLE {table}")
-                shape[table] = (await cur.fetchone())[1]
-    return shape
+    return {table: text for table, (text, _) in (await everything(db)).items()}
 
 
 @pytest.fixture
@@ -65,79 +73,121 @@ def name(mariadb):  # noqa: F811
     return mariadb._config.db_name
 
 
-async def _made_by(rev: str, name: str) -> None:
-    """The database becomes the one ``rev`` left, with an account and its items."""
-    tables = [s.strip() for s in OLD_SQL.split(";") if s.strip()]
+async def _empty(name: str) -> None:
+    await _run(name, f"DROP DATABASE `{name}`", f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4")
+
+
+async def _before_the_step(name: str) -> None:
+    """The database becomes one this program left, with an account and its items."""
+    await _empty(name)
     await _run(
-        name, f"DROP DATABASE `{name}`", f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4", f"USE `{name}`",
-        *(t for t in tables if not any(f"CREATE TABLE `{gone}`" in t for gone in OLDER[rev])),
-        f"INSERT INTO server_instance (id, instance_id) VALUES (1, 0x{INSTANCE.hex()})",
-        "INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 3, 0)",
+        name, *(s.strip() for s in (TODAY + THROWN_AWAY).split(";") if s.strip()),
+        f"INSERT INTO server_instance (id, instance_id, schema_version) VALUES (1, 0x{INSTANCE.hex()}, {VERSION})",
+        "INSERT INTO commit_counter (id, next_seq) VALUES (1, 3)",
         "INSERT INTO commit_log (last_seq, first_seq, token) VALUES (2, 1, REPEAT('t', 32))",
         "INSERT INTO users (id, username, signing_pk, encryption_pk, key_fingerprint, status, is_admin, created_at) "
         "VALUES ('U1', 'simon', 'k', 'k', 'f', 'active', 1, 1)",
-        "INSERT INTO sync_state (user_id, last_push_seq) VALUES ('U1', 2)",
-        *(f"INSERT INTO vault_objects (id, object_type, owner_id, payload, payload_hash, commit_seq, modified_at) "
-          f"VALUES ('O{n}', 'entry', 'U1', 'p', 'h', {n}, 1)" for n in (1, 2)))
+        "INSERT INTO sync_state (user_id) VALUES ('U1')",
+        *(f"INSERT INTO vault_objects (id, object_type, owner_id, payload, payload_hash, client_signature, "
+          f"signature_user_id, commit_seq, modified_at) VALUES ('O{n}', 'entry', 'U1', 'p', 'h', 's', 'U1', {n}, 1)"
+          for n in (1, 2)))
 
 
-@pytest.mark.parametrize("rev", sorted(OLDER))
-@pytest.mark.asyncio
-async def test_an_upgraded_database_is_word_for_word_a_new_one(mariadb, name, rev):  # noqa: F811
-    new = await _shape(mariadb)
-    await _made_by(rev, name)
+async def _started(name: str):
     db = await _worker(name)
+    await db.create_schema()
+    return db
+
+
+@pytest_asyncio.fixture
+async def new(mariadb, name, monkeypatch):  # noqa: F811
+    """This program is the next one from here on; the tables of a new database of it."""
+    next_sezam(monkeypatch)
+    await _empty(name)
+    db = await _started(name)
+    shape = await _shape(db)
+    await db.close()
+    return shape
+
+
+@pytest.mark.asyncio
+async def test_an_upgraded_database_is_word_for_word_a_new_one(name, new):
+    await _before_the_step(name)
+    db = await _started(name)
     try:
-        await db.create_schema()
-        assert await _shape(db) == new
+        assert await _shape(db) == new and "made_up" in new
         assert db.instance_id == INSTANCE
-        assert await _scalar(db, "SELECT schema_version FROM server_instance") == upgrade.SCHEMA_VERSION
+        assert await _scalar(db, "SELECT schema_version FROM server_instance") == VERSION + 1
         assert await _scalar(db, "SELECT COUNT(*) FROM vault_objects") == 2
         assert await _scalar(db, "SELECT next_seq FROM commit_counter") == 3
-        assert await _scalar(db, "SELECT username FROM users") == "simon"
+        assert await _scalar(db, "SELECT username FROM users WHERE later = 1") == "simon"
     finally:
         await db.close()
 
 
-@pytest.mark.asyncio
-async def test_a_server_killed_after_any_statement_finishes_at_its_next_start(mariadb, name, monkeypatch):  # noqa: F811
-    new = await _shape(mariadb)
-    execute = aiomysql.Cursor.execute
-    changing = ("CREATE", "ALTER", "DROP", "UPDATE server_instance")
-    for last in range(1, len(upgrade.STEPS[0]) + 2):
-        await _made_by("6692bf3", name)
-        done = 0
+async def _killed_after(monkeypatch, name: str, last: int, changing: tuple[str, ...]) -> bool:
+    """A server starts and is gone after its ``last`` statement of these. False:
+    it had fewer, and is ready."""
+    execute, done = aiomysql.Cursor.execute, 0
 
-        async def killed(self, query, args=None):
-            nonlocal done
-            answer = await execute(self, query, args)
-            if query.startswith(changing):
-                done += 1
-                if done == last:
-                    self.connection.close()  # as MariaDB sees a server that is gone
-                    raise RuntimeError("killed")
-            return answer
+    async def killed(self, query, args=None):
+        nonlocal done
+        answer = await execute(self, query, args)
+        if query.startswith(changing):
+            done += 1
+            if done == last:
+                self.connection.close()  # as MariaDB sees a server that is gone
+                raise RuntimeError("killed")
+        return answer
 
-        monkeypatch.setattr(aiomysql.Cursor, "execute", killed)
-        first = await _worker(name)
-        with pytest.raises(Exception):
-            await first.create_schema()
-        monkeypatch.setattr(aiomysql.Cursor, "execute", execute)
-        await first.close()
-        assert done == last
-        second = await _worker(name)
+    first = await _worker(name)
+    with monkeypatch.context() as patched:
+        patched.setattr(aiomysql.Cursor, "execute", killed)
         try:
-            await second.create_schema()
+            await first.create_schema()
+        except Exception:  # whatever a dead connection ends in
+            if done != last:
+                raise
+    await first.close()
+    return done == last
+
+
+@pytest.mark.asyncio
+async def test_a_server_killed_after_any_statement_finishes_at_its_next_start(name, new, monkeypatch):
+    changing = ("CREATE", "ALTER", "DROP", "UPDATE")
+    for last in range(1, len(STEP) + 2):
+        await _before_the_step(name)
+        assert await _killed_after(monkeypatch, name, last, changing)
+        second = await _started(name)
+        try:
             assert await _shape(second) == new, last
             assert await _scalar(second, "SELECT COUNT(*) FROM vault_objects") == 2
+            assert await _scalar(second, "SELECT later FROM users") == 1
         finally:
             await second.close()
 
 
 @pytest.mark.asyncio
-async def test_workers_starting_at_once_back_up_and_upgrade_once(mariadb, name, monkeypatch):  # noqa: F811
-    new = await _shape(mariadb)
-    await _made_by("06c2adf", name)
+async def test_a_new_database_is_finished_whatever_statement_killed_its_first_server(mariadb, name, monkeypatch):  # noqa: F811
+    today, last = await _shape(mariadb), 0
+    while True:
+        last += 1
+        await _empty(name)
+        if not await _killed_after(monkeypatch, name, last, ("CREATE", "--", "INSERT")):
+            break
+        second = await _started(name)
+        try:
+            assert await _shape(second) == today, last
+            assert await _scalar(second, "SELECT next_seq FROM commit_counter") == 1
+            assert await _scalar(second, "SELECT COUNT(*) FROM server_instance") == 1
+        finally:
+            await second.close()
+    assert last > len(today) + 2  # each table, and the two rows that say it is finished
+
+
+@pytest.mark.asyncio
+async def test_workers_starting_at_once_back_up_and_upgrade_once(name, new, monkeypatch):
+    await _before_the_step(name)
     backups = []
 
     async def backup(_config, version):
@@ -148,11 +198,29 @@ async def test_workers_starting_at_once_back_up_and_upgrade_once(mariadb, name, 
     workers = [await _worker(name) for _ in range(4)]
     try:
         await asyncio.gather(*(db.create_schema() for db in workers))
-        assert backups == [0]
+        assert backups == [VERSION]
         assert await _shape(workers[3]) == new
     finally:
         for db in workers:
             await db.close()
+
+
+@pytest.mark.parametrize("number", ["no number", 0, 1])
+@pytest.mark.asyncio
+async def test_a_database_of_a_trial_version_is_refused_and_stays_as_it_was(mariadb, name, number):  # noqa: F811
+    await _before_the_step(name)
+    await _run(name, "RENAME TABLE thrown_away TO replaced__users",
+               "ALTER TABLE server_instance DROP COLUMN schema_version" if number == "no number"
+               else f"UPDATE server_instance SET schema_version = {number}")
+    before = await everything(mariadb)
+    db = await _worker(name)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            await db.create_schema()
+        assert "trial version" in refused.value.reason
+        assert await everything(mariadb) == before and "replaced__users" in before
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio

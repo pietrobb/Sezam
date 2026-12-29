@@ -17,26 +17,15 @@ import aiomysql  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
 from server.app import backup, restore, team_log  # noqa: E402
-from tests.schema_double import OLDER  # noqa: E402
 from tests.test_review2_server_mariadb import _push, _signed, mariadb  # noqa: E402,F401
 from tests.test_review9_server_mariadb import _append, _scalar  # noqa: E402
-from tests.test_s1_upgrade_mariadb import _made_by, _run, _shape, _team, _worker, name  # noqa: E402,F401
+from tests.test_s1_upgrade_mariadb import _before_the_step, _run, _started, _team, _worker, everything as _all, name, new  # noqa: E402,F401
 
 
 @pytest.fixture
 def config(mariadb, tmp_path):  # noqa: F811
     mariadb._config.backup_dir = str(tmp_path)
     return mariadb._config
-
-
-async def _all(db) -> dict:
-    """The text of every table and every row of it."""
-    found = {}
-    async with db.acquire() as conn, conn.cursor() as cur:
-        for table, created in (await _shape(db)).items():
-            await cur.execute(f"SELECT * FROM `{table}`")
-            found[table] = (created, sorted(await cur.fetchall(), key=repr))
-    return found
 
 
 async def _restore(config, path=None, **options) -> list[str]:
@@ -75,10 +64,9 @@ async def test_a_restored_database_is_the_old_one_word_for_word(mariadb, name, c
         await again.close()
 
 
-@pytest.mark.parametrize("rev", sorted(OLDER))
 @pytest.mark.asyncio
-async def test_the_backup_of_before_an_upgrade_restores_and_is_upgraded_again(mariadb, name, config, rev):  # noqa: F811
-    await _made_by(rev, name)
+async def test_the_backup_of_before_an_upgrade_restores_and_is_upgraded_again(name, config, new):  # noqa: F811
+    await _before_the_step(name)
     db = await _worker(name)
     db._config.backup_dir = config.backup_dir
     try:
@@ -87,9 +75,8 @@ async def test_the_backup_of_before_an_upgrade_restores_and_is_upgraded_again(ma
         path, = pathlib.Path(config.backup_dir).glob("*-before-upgrade.sql.gz")
         await _run(name, "DELETE FROM vault_objects")
         await _restore(config, path)
-        again = await _worker(name)
-        await again.create_schema()
-        assert await _all(again) == upgraded
+        again = await _started(name)
+        assert await _all(again) == upgraded and {table: text for table, (text, _) in upgraded.items()} == new
         await again.close()
     finally:
         await db.close()

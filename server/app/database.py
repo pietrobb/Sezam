@@ -379,7 +379,7 @@ CREATE TABLE IF NOT EXISTS org_recovery_blobs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 -- What this database is. instance_id: a random id, the JWT key is derived
--- from it (review 7c10379). schema_version: the steps it has had (app/upgrade.py).
+-- from it (review 7c10379). schema_version: app/upgrade.py.
 CREATE TABLE IF NOT EXISTS server_instance (
     id              INTEGER PRIMARY KEY DEFAULT 1,
     instance_id     BINARY(32) NOT NULL,
@@ -492,7 +492,7 @@ async def look(cur) -> tuple[bytes, int, Optional[tuple]]:
     """Id and version of a whole database, in this transaction, and what
     whole.check found after the recorded end. NotWhole when it is not whole."""
     if lacking := await _lacking(cur):
-        raise NotWhole(f"the database lacks {', '.join(lacking)}", whole.SHAPE)
+        raise NotWhole(f"the database lacks {', '.join(lacking)}")
     await cur.execute("SELECT instance_id, schema_version FROM server_instance WHERE id = 1")
     row = await cur.fetchone()
     if row is None:
@@ -521,9 +521,7 @@ async def _create_tables(cur, tables: dict[str, dict]) -> None:
     Rows in one of them mean that ``server_instance`` was lost, not that it was
     never written."""
     for table in sorted(tables.keys() & SCHEMA_SHAPE.keys()):
-        # An older Sezam wrote the first row of commit_counter before the last table.
-        used = " WHERE next_seq > %s" if table == "commit_counter" else ""
-        await cur.execute(f"SELECT 1 FROM {table}{used} LIMIT 1", (1,) if used else ())
+        await cur.execute(f"SELECT 1 FROM {table} LIMIT 1")
         if await cur.fetchone():
             raise NotWhole(f"server_instance has lost its row, while {table} has data")
     await cur.execute("SHOW COLLATION LIKE %s", (SCHEMA_COLLATION,))
@@ -646,7 +644,6 @@ class Database:
                         logger.info("Waiting for the worker that prepares the database")
                         await cur.execute("SELECT GET_LOCK(%s, 60)", (SCHEMA_LOCK_NAME,))
                     try:
-                        await drop_leftovers(cur)
                         await self.prepare(conn, cur)
                     finally:
                         await cur.execute("SELECT RELEASE_LOCK(%s)", (SCHEMA_LOCK_NAME,))
@@ -685,19 +682,24 @@ class Database:
         if version is not None and version > upgrade.SCHEMA_VERSION:
             raise NotWhole(f"a newer Sezam made this database (version {version}, this one knows up to "
                            f"{upgrade.SCHEMA_VERSION})", whole.NEWER)
+        if not backed_up:  # a restore still needs them; a database that is refused stays as it is
+            await drop_leftovers(cur)
         if version == upgrade.SCHEMA_VERSION:
             return
         if version is None:
             await _create_tables(cur, tables)
         elif lost := sorted(SCHEMA_SHAPE.keys() - tables.keys() - upgrade.new_tables(version)):
-            raise NotWhole(f"the database lacks table {', '.join(lost)}", whole.SHAPE)
+            raise NotWhole(f"the database lacks table {', '.join(lost)}")
         try:
             if version is not None and not backed_up:
                 await upgrade.backup_before_upgrade(self._config, version)
-            await upgrade.run_steps(cur, version or 0)
+            await upgrade.run_steps(cur, version or upgrade.FIRST)
         except upgrade.FAILURES as exc:
-            raise NotWhole(f"the upgrade from version {version or 0} stopped: {exc}", whole.STOPPED) from exc
+            raise NotWhole(f"the upgrade from version {version or upgrade.FIRST} stopped: {exc}", whole.STOPPED) from exc
         if version is None:
+            if await _lacking(cur):
+                raise NotWhole("another version of Sezam began this database and never finished it; it holds nothing",
+                               whole.START_NEW)
             # Last, together: with this row the database is a finished one.
             await conn.begin()
             await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0)")
