@@ -160,18 +160,10 @@ ROUTES: dict[str, Route] = {
         "activates a pending account (status)", ADMIN, ("dependencies:require_admin",),
         ("tests/test_server_spec.py",),
     ),
-    "PATCH /api/users/{user_id}/rotate-keys": Route(
-        "", SESSION, ("dependencies:require_full_jwt",), ("tests/test_identity_rotation.py",),
-        "disabled: always refuses",
-    ),
     "DELETE /api/users/{user_id}": Route(
         "revokes an account: status, write_acl, re-key", ADMIN + ", never the last admin",
         ("dependencies:require_admin",),
         ("tests/test_revoke_admins_review12.py", "tests/test_team_log_server.py"),
-    ),
-    "PATCH /api/users/{user_id}/reactivate": Route(
-        "undoes a revocation (status only)", ADMIN, ("dependencies:require_admin",),
-        ("tests/test_revoke_admins_review12.py", "tests/test_review9_server_reactivate.py"),
     ),
     # ── Sync ────────────────────────────────────────────────────────────────
     "POST /api/sync/stage": Route(
@@ -226,10 +218,6 @@ ROUTES: dict[str, Route] = {
     "GET /api/share-notifications": Route(
         "claims the caller's pending view notifications", SESSION + " (own links only)",
         ("dependencies:get_current_user",), ("tests/test_server_spec.py",),
-    ),
-    "PATCH /api/share/{share_id}": Route(
-        "unlocks or deactivates a share link", ADMIN, ("dependencies:require_admin",),
-        ("tests/test_server_spec.py",),
     ),
     "DELETE /api/share/{share_id}": Route(
         "deletes a share link", SESSION + ": its creator, or " + ADMIN,

@@ -238,18 +238,7 @@ actual_data = padded_plaintext[2 + padding_len:]
 
 Ak je keypair kompromitovaný (napr. únik signing_sk):
 
-> **Zmena (lockout review #11, idea #11):** `PATCH /api/users/:id/rotate-keys` vracia 410 — menil verejné kľúče bez `encrypted_keypair`. Rotácia ide namiesto toho v `key_rotation.identity` pushu, ktorý posúva `key_epoch` (`sezam rotate-identity`); nové verejné kľúče, `encrypted_keypair`, prebalenie DEK-ov, archív starého kľúča s certifikátom (podpis nového kľúča) a autorizácia starým kľúčom sú v jednej transakcii. Podrobne: TECHNICKA_DOKUMENTACIA 10.2. Kroky nižšie sú pôvodný návrh.
-
-```
-1. User vygeneruje nový Ed25519 + X25519 keypair (na existujúcom zariadení alebo cez re-onboarding)
-2. Upload nových verejných kľúčov: PATCH /api/users/:id/rotate-keys {new_signing_pk, new_encryption_pk}
-   → Server aktualizuje signing_pk, encryption_pk, key_fingerprint IN-PLACE (rovnaký users.id, rovnaký username)
-   → Starý keypair sa archivuje server-side (pre overenie starých podpisov v audit logu)
-3. Admin overí nový fingerprint v GUI (TOFU varovanie: "Kľúče sa zmenili")
-4. Admin re-vytvorí obálky s novým encryption_pk → pushne
-5. Staré obálky (s kompromitovaným kľúčom) sú tombstone-ované → trigger re-key
-6. User upload novú encrypted_keypair zabalenú KEK-om
-```
+Rotácia ide v `key_rotation.identity` pushu, ktorý posúva `key_epoch` (`sezam rotate-identity`): nové verejné kľúče, `encrypted_keypair`, prebalenie DEK-ov, archív starého kľúča s certifikátom (podpis nového kľúča) a autorizácia starým kľúčom sú v jednej transakcii. Podrobne: TECHNICKA_DOKUMENTACIA 10.2.
 
 **Žiadne DELETE + re-CREATE** — `users.username` je UNIQUE, rotation je in-place update.
 Toto je manuálny incident response. Pre pravidelný rotation je rovnaký flow.
@@ -561,7 +550,7 @@ CREATE TABLE shared_links (
     view_count      INTEGER NOT NULL DEFAULT 0,
     pin_hash        VARCHAR(255),               -- Argon2id, len online brute-force ochrana
     pin_attempts    INTEGER NOT NULL DEFAULT 0,
-    is_locked       TINYINT(1) NOT NULL DEFAULT 0,  -- locked po 10 PIN zlyhaniach, admin môže odomknúť
+    is_locked       TINYINT(1) NOT NULL DEFAULT 0,  -- locked po 10 PIN zlyhaniach, natrvalo
     INDEX idx_shares_expiry (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- Po expirácii: riadok sa VYMAŽE. Cron job každú hodinu + endpoint VŽDY kontroluje expires_at
@@ -750,7 +739,7 @@ Link: https://sezam.firma.sk/s/Kx7mP9...qR2#share_key_base64
 |-----------|---------|----------|
 | `expires_at` | 24h | 1h / 24h / 7d / vlastný |
 | `max_views` | **1** | Security default. Používateľ môže zvýšiť na 3/10. |
-| `require_pin` | nie | Rate limit: max 3 pokusy / 15 min / IP (429). Po 10 celkových zlyhaniach: `is_locked=1` (admin môže odomknúť). PIN hash = online ochrana |
+| `require_pin` | nie | Rate limit: max 3 pokusy / 15 min / IP (429). Po 10 celkových zlyhaniach: `is_locked=1` natrvalo. PIN hash = online ochrana |
 | `notify_on_view` | áno | Desktop notifikácia |
 
 **Po expirácii:** Server **vymaže riadok** (nie deaktivuje). Cron job každú hodinu.
@@ -1029,9 +1018,7 @@ POST   /api/users/invite      (admin: vygeneruj invitation, 128-bit, 72h, one-ti
 POST   /api/users/register    (kolega: registrácia cez invitation token → vráti onboarding JWT, 15min, scope=keypair_upload)
 GET    /api/users             (admin: zoznam userov, vrátane pending)
 PATCH  /api/users/:id/approve (admin: schváliť pending usera → status='active')
-PATCH  /api/users/:id/rotate-keys (vypnuté — 410, lockout review #11)
 DELETE /api/users/:id         (admin: revokácia → status='revoked', trigger re-key; vždy ostane ≥1 admin)
-PATCH  /api/users/:id/reactivate (admin: revoked → active; práva a zdieľania znova)
 -- Zmena prístupov = dve operácie:
 -- 1. Obálky: Admin dešifruje DEK, vytvorí/zmaže obálky, pushne cez POST /api/sync (klientská operácia)
 -- 2. Write ACL: Server automaticky aktualizuje write_acl pri prijatí/zmazaní envelope objektov
@@ -1039,7 +1026,6 @@ PATCH  /api/users/:id/reactivate (admin: revoked → active; práva a zdieľania
 
 POST   /api/share             (vytvor share link)
 GET    /api/share/:id         (stiahni blob — atómová SELECT FOR UPDATE)
-PATCH  /api/share/:id         (admin: unlock is_locked, alebo manuálna deaktivácia)
 DELETE /api/share/:id         (zruš + vymaž blob)
 GET    /api/shares            (admin: aktívne zdieľania)
 ```
@@ -1162,7 +1148,7 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
 | Rollback detected | GUI varovanie | "Server vrátil staršie dáta. Možný útok." |
 | Corrupted vault.db | SQLite integrity check | "Vault je poškodený. Obnovte zo zálohy." |
 | Share link expirovaný | Blob vymazaný | "Odkaz vypršal. Požiadajte o nový." |
-| Share PIN vyčerpaný | Link ZABLOKOVANÝ (is_locked=1), admin PATCH odomkne | "Príliš veľa pokusov. Kontaktujte admina." |
+| Share PIN vyčerpaný | Link ZABLOKOVANÝ (is_locked=1); autor alebo admin ho zmaže, vytvorí sa nový | "Príliš veľa pokusov. Kontaktujte admina." |
 | Server nedostupný | — | "Server nie je dostupný." |
 | Vault zamknutý (MCP) | 60s timeout → deny | "Odomknite vault v desktop appke." |
 | JWT expirovaný počas práce | Auto-refresh / re-login | "Vaša session vypršala. Prihláste sa znova." |
@@ -1171,7 +1157,7 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
 | IndexedDB vymazaný | Re-onboarding | "Kľúč nenájdený. Importujte zálohu .sezam-key." |
 | Strata VŠETKÝCH zariadení bez .sezam-key | POST /api/auth/recover | "Zadajte heslo pre password-based recovery." (rate limited) |
 | Full resync (410 Gone) | GUI varovanie pred prepísaním | "Máte X nesynchronizovaných zmien. Full resync ich prepíše." |
-| Share link locked (10 PIN zlyhání) | Admin PATCH unlock | "Odkaz bol zablokovaný. Kontaktujte admina." |
+| Share link locked (10 PIN zlyhání) | Autor alebo admin ho zmaže, vytvorí sa nový | "Odkaz bol zablokovaný. Kontaktujte admina." |
 
 ---
 

@@ -1630,7 +1630,7 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
 
 ### 10.2 Identity key rotation (incident response)
 
-`PATCH /api/users/:id/rotate-keys` ostáva vypnuté (410): menil verejné kľúče na mieste, ale `encrypted_keypair` ostal so starými súkromnými kľúčmi. Nové kľúče idú ako zmena hesla — jednou požiadavkou, ktorá posúva `key_epoch` (idea #11, `sezam rotate-identity`; ako prebieha, je v „Zmena je na serveri, alebo sa nestala“ nižšie):
+Nové kľúče idú ako zmena hesla — jednou požiadavkou, ktorá posúva `key_epoch` (idea #11, `sezam rotate-identity`; ako prebieha, je v „Zmena je na serveri, alebo sa nestala“ nižšie):
 
 ```
 1. Desktop vygeneruje nový Ed25519 + X25519 keypair a v pamäti pripraví:
@@ -2254,10 +2254,8 @@ CREATE TABLE sync_state (
 | POST | `/api/users/register` | — | Registrácia cez invitation token --> onboarding JWT |
 | GET | `/api/users` | JWT (admin) | Zoznam userov |
 | PATCH | `/api/users/:id/approve` | JWT (admin) | Schválenie pending usera |
-| PATCH | `/api/users/:id/rotate-keys` | JWT | Vypnuté — 410 (lockout review #11); rotácia identity ide cez `POST /api/sync` `key_rotation.identity` (10.2) |
 | POST | `/api/users/:id/allow-key-reset` | Admin JWT | Jednorazovo (1 h) dovolí používateľovi zmeniť kľúčový materiál bez aktuálneho hesla (po desktop org recovery); nie sám sebe (10.2) |
-| DELETE | `/api/users/:id` | JWT (admin) | Revokácia --> status='revoked', token_epoch+1, trigger re-key; volajúci admin sa overí pod zámkom (vždy ostane ≥1 admin) |
-| PATCH | `/api/users/:id/reactivate` | JWT (admin) | Zruší revokáciu --> status='active'; write_acl a zdieľania treba udeliť znova |
+| DELETE | `/api/users/:id` | JWT (admin) | Revokácia --> status='revoked', token_epoch+1, trigger re-key; volajúci admin sa overí pod zámkom (vždy ostane ≥1 admin). Späť účet prijme záznam `member.add` |
 
 ### 15.3 Sync
 
@@ -2282,7 +2280,6 @@ CREATE TABLE sync_state (
 |--------|----------|------|-------|
 | POST | `/api/share` | JWT | Vytvorenie share linku |
 | GET | `/api/share/:id` | — | Stiahnutie blob (atómová SELECT FOR UPDATE) |
-| PATCH | `/api/share/:id` | JWT (admin) | Unlock is_locked / manuálna deaktivácia |
 | DELETE | `/api/share/:id` | JWT | Zrušenie + vymazanie blob |
 | GET | `/api/shares` | JWT (admin) | Zoznam aktívnych zdieľaní |
 
@@ -2881,7 +2878,7 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor�
 | Rollback detected | GUI varovanie | „Server vrátil staršie dáta. Možný útok." |
 | Corrupted vault.db | SQLite integrity check | „Vault je poškodený. Obnovte zo zálohy." |
 | Share expired | Blob vymazaný | „Odkaz vypršal." |
-| Share PIN vyčerpaný | is_locked=1, admin PATCH | „Príliš veľa pokusov. Kontaktujte admina." |
+| Share PIN vyčerpaný | is_locked=1; autor alebo admin odkaz zmaže, vytvorí sa nový | „Príliš veľa pokusov. Kontaktujte admina." |
 | JWT expired | Auto-refresh / re-login | „Session vypršala. Prihláste sa znova." |
 | Full resync (410) | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
 

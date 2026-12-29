@@ -53,7 +53,6 @@ async def test_a_second_account_without_a_log_leaves_no_admin(app_client, mock_d
     for resp in (
         await app_client.delete(f"/api/users/{BOB}", headers=admin),
         await app_client.post("/api/users/invite", headers=admin),
-        await app_client.patch(f"/api/users/{BOB}/reactivate", headers=admin),
     ):
         # R11-P1-9: the founder is told why (409 team_log_required), not a bare 403.
         assert resp.status_code == 409 and resp.json()["code"] == "team_log_required", resp.text

@@ -162,8 +162,6 @@ FIELDS: dict[str, Field] = {
     "PATCH /api/users/{user_id}/approve .status": Field(UNREAD),
     "DELETE /api/users/{user_id} .note": Field(UNREAD, _SHOWN),
     "DELETE /api/users/{user_id} .status": Field(UNREAD),
-    "PATCH /api/users/{user_id}/reactivate .note": Field(UNREAD, _SHOWN),
-    "PATCH /api/users/{user_id}/reactivate .status": Field(UNREAD),
     # ── Sync ────────────────────────────────────────────────────────────────
     "StageResponse.staged": Field(UNREAD, "the client counts what it staged itself"),
     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
@@ -279,7 +277,6 @@ FIELDS: dict[str, Field] = {
     "ShareInfo.notify_on_view": Field(UNREAD, _SHOWN),
     "POST /api/share .id": Field(HINT, "names the share in the link handed out; a wrong id only gives the recipient nothing, the key in the link opens no other blob (AEAD)"),
     "POST /api/share .status": Field(UNREAD),
-    "PATCH /api/share/{share_id} .status": Field(UNREAD),
     "DELETE /api/share/{share_id} .status": Field(UNREAD),
     # ── Audit ───────────────────────────────────────────────────────────────
     "AuditResponse.entries": Field(UNREAD, "not read by the desktop; see AuditEntry"),
@@ -463,7 +460,7 @@ def _held_asked(check: str) -> dict[str, Field]:
 # The only ``note`` read is the core's anchor-pin answer (team_log_anchor_pin:
 # note, pin, conflict), not this server's.
 _ANCHOR_NOTE = {key: Field(UNREAD, "the name is the core's anchor-pin answer, not the server's") for key in (
-    "DELETE /api/users/{user_id} .note", "PATCH /api/users/{user_id}/reactivate .note")}
+    "DELETE /api/users/{user_id} .note",)}
 
 # R13 int8-fix: the page reads no created_at of a server reply (its user list,
 # share list and org-recovery status show none). The one ``['created_at'`` in
@@ -525,8 +522,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             ("buildWebRekeyBatch",)),
         **{key: Field(UNREAD, _NO_JSON_STATUS) for key in (
             "DELETE /api/share/{share_id} .status", "DELETE /api/users/{user_id} .status", "GET /health .status",
-            "PATCH /api/share/{share_id} .status", "PATCH /api/users/{user_id}/approve .status",
-            "PATCH /api/users/{user_id}/reactivate .status", "POST /api/auth/logout .status",
+            "PATCH /api/users/{user_id}/approve .status", "POST /api/auth/logout .status",
             "POST /api/me/key-material-archive/purge .status",
             "POST /api/share .status", "POST /api/users/{user_id}/allow-key-reset .status",
             "POST /api/users/{user_id}/unlock-recovery .status", "PUT /api/me/kdf-params .status",
@@ -562,7 +558,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "in a conflict it is the base hash 'Keep my changes' "
             "builds on: a lie is a base the server's version check refuses (a conflict again); one that is "
             "no SHA-256 hex is none, and Keep builds on no base without a hash (the server refuses a base "
-            "by version only, 426): the conflict stays (N4 review 6 B1)",
+            "by version only): the conflict stays (N4 review 6 B1)",
             ("pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (

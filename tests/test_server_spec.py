@@ -2125,40 +2125,8 @@ class TestApproval:
         assert user["status"] == "active"
 
 
-class TestRotateKeys:
-    """PATCH /api/users/:id/rotate-keys is disabled; archived keys stay readable."""
-
-    @pytest.mark.asyncio
-    async def test_rotate_keys_is_disabled(self, app_client, mock_db):
-        """Lockout review #11: it swapped the public keys while encrypted_keypair
-        kept the old private keys, so the next device opened keys the server no
-        longer vouched for. Now 410 with nothing changed."""
-        from server.app.auth import key_rotation_message
-
-        sk, pk = _create_admin_user(mock_db._storage)
-        old_enc_pk = mock_db._storage["users"][0]["encryption_pk"]
-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        new_sk, new_pk = _make_ed25519_keypair()
-        _, new_enc_pk = _make_ed25519_keypair()
-        certificate = new_sk.sign(key_rotation_message(
-            "ADMIN000000000000000000001", pk, old_enc_pk, new_pk, new_enc_pk,
-        )).signature
-
-        resp = await app_client.patch(
-            "/api/users/ADMIN000000000000000000001/rotate-keys",
-            json={
-                "new_signing_pk": new_pk.hex(),
-                "new_encryption_pk": new_enc_pk.hex(),
-                **(await _signed_challenge_fields(app_client, sk, "admin")),
-                "rotation_signature": certificate.hex(),
-            },
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 410
-        user = mock_db._storage["users"][0]
-        assert user["signing_pk"] == pk
-        assert user.get("token_epoch", 0) == 0
-        assert not mock_db._storage.get("user_key_archives")
+class TestArchivedKeys:
+    """The keys an account had before stay readable."""
 
     @pytest.mark.asyncio
     async def test_certified_archives_are_served(self, app_client, mock_db):
@@ -4021,7 +3989,7 @@ class TestShareConsume:
 
 @pytest.mark.usefixtures("team_log_exists")
 class TestShareAdmin:
-    """Tests for PATCH /api/share/:id and DELETE /api/share/:id."""
+    """Tests for DELETE /api/share/:id."""
 
     def _insert_share(self, storage, share_id, user_id="ADMIN000000000000000000001",
                       is_locked=False):
@@ -4038,47 +4006,6 @@ class TestShareAdmin:
             "pin_attempts": 5,
             "is_locked": 1 if is_locked else 0,
         })
-
-    @pytest.mark.asyncio
-    async def test_admin_unlock_share(self, app_client, mock_db):
-        """Admin should be able to unlock a locked share."""
-        _create_admin_user(mock_db._storage)
-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        share_id = "ADMSH000000000000000000001"
-        self._insert_share(mock_db._storage, share_id, is_locked=True)
-
-        resp = await app_client.patch(
-            f"/api/share/{share_id}",
-            json={"action": "unlock"},
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
-
-        share = [s for s in mock_db._storage["shared_links"] if s["id"] == share_id][0]
-        assert share["is_locked"] == 0
-        assert share["pin_attempts"] == 0
-
-    @pytest.mark.asyncio
-    async def test_admin_deactivate_share(self, app_client, mock_db):
-        """Admin should be able to deactivate a share (set expires_at to now)."""
-        _create_admin_user(mock_db._storage)
-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        share_id = "ADMSH000000000000000000002"
-        self._insert_share(mock_db._storage, share_id)
-
-        resp = await app_client.patch(
-            f"/api/share/{share_id}",
-            json={"action": "deactivate"},
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
-
-        share = [s for s in mock_db._storage["shared_links"] if s["id"] == share_id][0]
-        now_ms = int(time.time() * 1000)
-        # expires_at should be approximately now
-        assert abs(share["expires_at"] - now_ms) < 5000
 
     @pytest.mark.asyncio
     async def test_owner_can_delete_share(self, app_client, mock_db):
@@ -4446,19 +4373,6 @@ class TestSecurityNegative:
             "signature": sig.hex(),
         })
         assert resp.status_code == 401
-
-    @pytest.mark.asyncio
-    async def test_non_admin_cannot_patch_share(self, app_client, mock_db):
-        """Non-admin users should not be able to unlock/deactivate shares."""
-        _create_regular_user(mock_db._storage)
-        user_token = _create_jwt("USER0000000000000000000001", "alice", False)
-
-        resp = await app_client.patch(
-            "/api/share/someid",
-            json={"action": "unlock"},
-            headers={"Authorization": f"Bearer {user_token}"},
-        )
-        assert resp.status_code == 403
 
     @pytest.mark.asyncio
     async def test_non_admin_top_level_node_push_denied(self, app_client, mock_db):

@@ -10146,7 +10146,7 @@ function webWriteRuleTakes(next) {
 async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null, sameKey = false) {
     // N4 review 6 B1: a base the server cannot hold (a refusal's unsigned
     // version lied) is none, and so is a base by version only (no hash: the
-    // server refuses it with 426 on every Retry): the conflict stays.
+    // server refuses it on every Retry): the conflict stays.
     const baseVersion = webObjectVersion(server.version);
     if (baseVersion === null) return null;
     if (!server.payload_hash) return null;

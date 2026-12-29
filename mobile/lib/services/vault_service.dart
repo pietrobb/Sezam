@@ -2156,9 +2156,8 @@ class VaultService {
       return true;
     }
     // web-p7 review 3 B1: never a rebase on a server copy this phone holds
-    // no hash of. The server refuses a base given by version only (426) for
-    // the whole request: two changes below one refused folder and one Keep
-    // locked every later push out. The change keeps its base, held aside.
+    // no hash of. The server takes no base given by version only.
+    // The change keeps its base, held aside.
     if (serverHash == null) return false;
     if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
       await updateEntry(

@@ -463,7 +463,7 @@ async def _check_against_users(
             return
         if row is not None and row[0] == "revoked":
             # Review 1141a20 (R9-F): a removed member comes back only through
-            # the log (reactivate refuses them); the signed re-add reactivates.
+            # the log: the signed re-add makes the account active.
             await cur.execute("SELECT encrypted_keypair FROM users WHERE id = %s", (data["user_id"],))
             material = await cur.fetchone()
             if not (material and material[0]):

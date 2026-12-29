@@ -661,9 +661,6 @@ class ShareViewRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-class ShareUpdateRequest(BaseModel):
-    action: Literal["unlock", "deactivate"]
-
 class ShareResponse(BaseModel):
     encrypted_blob: str  # base64
     view_count: int

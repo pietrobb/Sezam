@@ -102,12 +102,6 @@ def _builds_on(obj: SyncObject, stored_type: str, version: int, payload_hash: st
     )
 
 
-OUTDATED_CLIENT_BASE = (
-    "This app version sends changes in a form the server no longer accepts. "
-    "Update the Sezam app."
-)
-
-
 NAMED_TWICE = "This request names one thing twice; nothing was stored. Update the Sezam app."
 NUMBER_REFUSED = "The server takes no number this high; nothing was stored. Synchronise and try again."
 
@@ -117,21 +111,6 @@ def _number_allowed(number: int, last: int) -> bool:
     the one it has (0: none). The core's rule (core/src/number.rs): none so high
     that nothing could follow it, and nothing about the time."""
     return team_log.core_rule("number_allowed", n=number, last=last) is True
-
-
-def _refuse_base_by_version_only(objects) -> None:
-    """Review 18c300f R16-M2: a folder or entry change naming its base by
-    version only comes from an app before the base hash (d14d368, after
-    "keep mine"). _builds_on refuses it, so the old app got 'conflict' on
-    every push and showed nothing: 426, update the app. Current clients send
-    both or none (a new object)."""
-    for obj in objects:
-        if (
-            obj.object_type in ("node", "entry")
-            and obj.base_version is not None
-            and not obj.base_payload_hash
-        ):
-            raise HTTPException(status_code=426, detail=OUTDATED_CLIENT_BASE)
 
 
 def _verify_sync_signature(
@@ -560,7 +539,6 @@ async def _sync_push(
     if not name_row:
         raise HTTPException(status_code=401, detail="User not found")
     username = name_row[0]
-    _refuse_base_by_version_only(staged + list(req.objects))
 
     # Everything CPU-bound is checked before the global lock, off the event
     # loop, against the keys the locked pass will most likely use.

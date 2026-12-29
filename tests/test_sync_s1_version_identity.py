@@ -53,7 +53,7 @@ async def test_same_number_other_content_is_a_conflict(app_client, mock_db):  # 
     folder = _folders(mock_db._storage)
     assert (await _push(app_client, [_write(sk, folder, 1, b"v1")])).json()["accepted"]
 
-    for base in (None, (1, _h(b"another v1"))):
+    for base in (None, (1, _h(b"another v1")), (1, None)):
         reply = (await _push(app_client, [_write(sk, folder, 2, b"v2", base)])).json()
         assert not reply["accepted"], reply
         conflict = reply["conflicts"][0]

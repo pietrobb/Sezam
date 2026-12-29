@@ -714,14 +714,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 <h4><span class="method patch">PATCH</span> <span class="ep-path">/api/users/:id/approve</span></h4>
 <p>Admin only. Approve a pending user, setting their status to <code>active</code>.</p>
 
-<h4><span class="method patch">PATCH</span> <span class="ep-path">/api/users/:id/rotate-keys</span></h4>
-<p>Upload new public keys (in-place update). Used for key rotation after compromise.</p>
-<table>
-    <tr><th>Field</th><th>Type</th><th>Description</th></tr>
-    <tr><td><code>new_signing_pk</code></td><td>string (hex)</td><td>New Ed25519 public key</td></tr>
-    <tr><td><code>new_encryption_pk</code></td><td>string (hex)</td><td>New X25519 public key</td></tr>
-</table>
-
 <h4><span class="method delete">DELETE</span> <span class="ep-path">/api/users/:id</span></h4>
 <p>Admin only. Revoke a user (sets <code>status='revoked'</code>). Triggers re-key of all branches the user had access to.</p>
 
@@ -763,9 +755,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <h4><span class="method get">GET</span> <span class="ep-path">/api/share/:id</span></h4>
 <p>Consume a share link. Atomic <code>SELECT FOR UPDATE</code> ensures no race conditions. <strong>No auth required</strong> (public endpoint). Constant response time for all error states.</p>
-
-<h4><span class="method patch">PATCH</span> <span class="ep-path">/api/share/:id</span></h4>
-<p>Admin only. Unlock a locked share link or manually deactivate one.</p>
 
 <h4><span class="method delete">DELETE</span> <span class="ep-path">/api/share/:id</span></h4>
 <p>Revoke and permanently delete a share link and its encrypted blob.</p>

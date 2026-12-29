@@ -6599,6 +6599,13 @@ MUTANTS = (
         ("tests/test_r12_one_current_schema.py::test_an_unfinished_schema_with_a_changed_column_is_refused",),
         'an empty database another version began is numbered as finished, then said to have lost data',
     ),
+    Mutant(
+        "SB1", "open", "server/app/routers/sync.py",
+        'return obj.base_version == version and obj.base_payload_hash == payload_hash',
+        'return obj.base_version == version and obj.base_payload_hash in (None, payload_hash)',
+        ("tests/test_sync_s1_version_identity.py::test_same_number_other_content_is_a_conflict",),
+        'an edit that names its base by the number only goes over a copy it was not made on',
+    ),
 )
 
 # The server backs itself up and restores with one command (app/backup.py).

@@ -5,9 +5,7 @@ Spec 8.6:
   POST   /api/users/register
   GET    /api/users
   PATCH  /api/users/:id/approve
-  PATCH  /api/users/:id/rotate-keys   (disabled → 410)
   DELETE /api/users/:id
-  PATCH  /api/users/:id/reactivate
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ from ..config import JWTKeyManager, ServerConfig
 from ..errors import TEAM_LOG_REQUIRED, ApiError
 from ..database import Database
 from ..dependencies import (
-    get_config, get_db, get_jwt_manager, get_rotation_user, get_team_log_reader, require_admin, require_admin_or_founder, require_full_jwt,
+    get_config, get_db, get_jwt_manager, get_rotation_user, get_team_log_reader, require_admin, require_admin_or_founder,
 )
 from ..models.schemas import (
     InviteResponse,
@@ -443,21 +441,6 @@ async def approve_user(
     return {"status": "ok"}
 
 
-@router.patch("/{user_id}/rotate-keys")
-async def rotate_keys(user_id: str, user: dict = Depends(require_full_jwt)):
-    """Disabled (lockout review #11).
-
-    It replaced signing_pk/encryption_pk in place while encrypted_keypair kept
-    the OLD private keys, so the next device that opened the stored keypair
-    held keys the server no longer vouched for. No client calls it; public
-    key rotation needs to ship together with the matching key material.
-    """
-    raise HTTPException(
-        status_code=410,
-        detail="Public key rotation is disabled: it must replace the encrypted keypair too",
-    )
-
-
 @router.delete("/{user_id}")
 async def revoke_user(
     user_id: str,
@@ -471,7 +454,7 @@ async def revoke_user(
     organisation without an admin. The active admin rows are now locked and
     re-read inside the transaction (the same scan for every revoke, so the
     second one waits and then sees its caller revoked). The caller is never
-    the target, so it remains as an active admin. token_epoch is bumped so a later reactivation
+    the target, so it remains as an active admin. token_epoch is bumped so a later member.add
     does not revive tokens issued before the revocation.
     """
     if admin["sub"] == user_id:
@@ -517,50 +500,3 @@ async def revoke_user(
             await cur.execute("DELETE FROM shared_links WHERE created_by = %s", (user_id,))
 
     return {"status": "ok", "note": "Re-key required for affected folders"}
-
-
-@router.patch("/{user_id}/reactivate")
-async def reactivate_user(
-    user_id: str,
-    db: Database = Depends(get_db),
-    admin: dict = Depends(require_admin),
-):
-    """Admin: undo a revocation → status='active' (lockout review #12).
-
-    Revocation used to be final. The account keeps its identity and key
-    material, so it can sign in again; write access and folder shares are
-    NOT restored (revocation dropped write_acl and triggered re-keys) and
-    must be granted again. Tokens from before the revocation stay dead
-    (token_epoch was bumped by the revoke).
-    """
-    async with db.transaction() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT status, encrypted_keypair FROM users WHERE id = %s FOR UPDATE",
-                (user_id,),
-            )
-            row = await cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="User not found")
-            if row[0] != "revoked":
-                raise HTTPException(status_code=400, detail="User is not revoked")
-            if not row[1]:
-                raise HTTPException(
-                    status_code=400,
-                    detail="User has no key material; onboard the account again",
-                )
-            # Review 1141a20 (R9-F): a member the signed log removed came back
-            # here unsigned. Only a member.add record brings them back.
-            state = await team_log.load_state(cur)
-            if state is not None and user_id in state.members:
-                raise ApiError(
-                    409, TEAM_LOG_REQUIRED,
-                    "The team log removed this account: add it again with a member.add "
-                    "team log record.",
-                )
-            await cur.execute(
-                "UPDATE users SET status = 'active' WHERE id = %s AND status = 'revoked'",
-                (user_id,),
-            )
-
-    return {"status": "ok", "note": "Write access and shares must be granted again"}

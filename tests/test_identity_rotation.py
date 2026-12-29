@@ -1,8 +1,6 @@
 """Idea #11: a leaked identity key can be replaced (sezam rotate-identity).
 
-PATCH /rotate-keys is disabled (it swapped the public keys while the stored
-keypair kept the old private ones), so a leaked signing/encryption key had
-no way out. The rotation now rides the key-epoch advancing push: new public
+A leaked signing/encryption key had no way out. The rotation rides the key-epoch advancing push: new public
 keys, the new encrypted keypair, the DEK rewrap, the rotation certificate
 (new key) and its authorization (old key) are applied in one server
 transaction. The admin's own clients keep verifying what the old key signed
@@ -230,11 +228,3 @@ def test_offline_rotation_changes_nothing_and_works_later(team, monkeypatch):  #
     assert _client(admin, url).token
     web_admin = _web_login(url, "admin", PASSWORD, {})
     assert web_admin["error"] is None, web_admin
-
-
-def test_patch_rotate_keys_stays_disabled(team):  # noqa: F811
-    url, db, admin, admin_client, bob_id, folders = team
-    with pytest.raises(RuntimeError, match="410"):
-        admin_client._request(
-            "PATCH", f"/api/users/{admin.db.get_meta('user_id')}/rotate-keys", {}, auth=True
-        )

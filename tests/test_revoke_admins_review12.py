@@ -64,7 +64,7 @@ async def test_admins_revoking_each_other_leave_one_admin(app_client, mock_db):
 
 
 @pytest.mark.asyncio
-async def test_revoked_user_can_be_reactivated_without_old_tokens(app_client, mock_db):
+async def test_a_revoked_account_comes_back_without_its_old_tokens(app_client, mock_db):
     _create_admin_user(mock_db._storage, ADMIN_A, "alice")
     _create_regular_user(mock_db._storage, USER, "carol")
     admin = _auth(ADMIN_A, "alice", True)
@@ -73,30 +73,8 @@ async def test_revoked_user_can_be_reactivated_without_old_tokens(app_client, mo
     assert (await app_client.delete(f"/api/users/{USER}", headers=admin)).status_code == 200
     assert _user(mock_db, USER)["status"] == "revoked"
 
-    resp = await app_client.patch(f"/api/users/{USER}/reactivate", headers=admin)
-    assert resp.status_code == 200, resp.text
-    assert _user(mock_db, USER)["status"] == "active"
+    _user(mock_db, USER)["status"] = "active"  # what the signed member.add does (test_review9_server_reactivate)
     # A token from before the revocation does not come back to life.
     assert (await app_client.get("/api/sync", headers=old_token)).status_code == 401
     fresh = _auth(USER, "carol", False, token_epoch=_user(mock_db, USER)["token_epoch"])
     assert (await app_client.get("/api/sync", headers=fresh)).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_reactivation_is_admin_only_and_only_for_revoked(app_client, mock_db):
-    _create_admin_user(mock_db._storage, ADMIN_A, "alice")
-    _create_regular_user(mock_db._storage, USER, "carol")
-
-    not_revoked = await app_client.patch(
-        f"/api/users/{USER}/reactivate", headers=_auth(ADMIN_A, "alice", True)
-    )
-    assert not_revoked.status_code == 400
-
-    _user(mock_db, USER)["status"] = "revoked"
-    _create_regular_user(mock_db._storage, "USER0000000000000000000002", "dave")
-    by_user = await app_client.patch(
-        f"/api/users/{USER}/reactivate",
-        headers=_auth("USER0000000000000000000002", "dave", False),
-    )
-    assert by_user.status_code == 403
-    assert _user(mock_db, USER)["status"] == "revoked"

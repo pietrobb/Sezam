@@ -12,7 +12,7 @@ INV-9, S3, docs/CORE_UNIFICATION.md); the named checks gather inputs and act on 
 answer. `tests/test_core_ratchet.py` fails when a core rule is written again outside
 a thin wrapper on the desktop, the server, the page or the phone.
 
-Server: 56 routes, 34 of them change something.
+Server: 53 routes, 32 of them change something.
 
 ## Server routes
 
@@ -42,9 +42,7 @@ Server: 56 routes, 34 of them change something.
 | `GET /api/users/{user_id}/key-vouchers` | — (only the lists of the account's current key; clients check each signature) | a signed-in account, or any retired key's session | `dependencies:get_team_log_reader` | test_key_vouchers_server.py |
 | `GET /api/users/me/signed-objects` | — (the caller's own signatures only, without payloads) | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_key_vouchers_server.py |
 | `PATCH /api/users/{user_id}/approve` | activates a pending account (status) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
-| `PATCH /api/users/{user_id}/rotate-keys` | — (disabled: always refuses) | a signed-in account (full session) | `dependencies:require_full_jwt` | test_identity_rotation.py |
 | `DELETE /api/users/{user_id}` | revokes an account: status, write_acl, re-key | the team admin (authority:team_admin: the team log; users.is_admin only without a log), never the last admin | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_team_log_server.py |
-| `PATCH /api/users/{user_id}/reactivate` | undoes a revocation (status only) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_review9_server_reactivate.py |
 | `POST /api/sync/stage` | stages objects of the caller's next all-or-nothing push | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user`<br>`routers.sync:_check_objects` | test_review7_staged_push_memory_h7.py |
 | `POST /api/sync` | objects, key material (rotation, password change), team log records, the wrapped KEK of the organisation's recovery | a signed-in account, or a retired key's session that proved the log's current key; each object by its signer's write access (team folders: the log), team records by the log, key material by the account's current key or a reset grant; the recovery's KEK by the team admin with the current password (or, for the same recovery key, its signature), over another admin's only when asked to | `dependencies:get_rotation_user`<br>`routers.sync:_verify_sync_signature`<br>`routers.sync:_has_write_authority`<br>`routers.sync:_team_log_refusal`<br>`routers.sync:_authorize_key_material_change`<br>`team_log:append`<br>`routers.recovery:check_recovery_blob` | test_server_spec.py<br>test_sync_state_machine.py<br>test_lone_admin_org_recovery.py |
 | `GET /api/sync` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_server_spec.py |
@@ -56,7 +54,6 @@ Server: 56 routes, 34 of them change something.
 | `POST /api/share` | creates a share link | a signed-in account (full session) | `dependencies:get_current_user` | test_server_spec.py |
 | `POST /api/share/{share_id}` | consumes a view; PIN attempt counters | anyone holding the proof the checks verify (no session): the link's id (and PIN) | `routers.share:_reserve_pin_attempt`<br>`routers.share:_verify_pin_off_loop` | test_server_spec.py |
 | `GET /api/share-notifications` | claims the caller's pending view notifications | a signed-in account (full session) (own links only) | `dependencies:get_current_user` | test_server_spec.py |
-| `PATCH /api/share/{share_id}` | unlocks or deactivates a share link | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
 | `DELETE /api/share/{share_id}` | deletes a share link | a signed-in account (full session): its creator, or the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:get_current_user` | test_server_spec.py |
 | `GET /api/shares` | — | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
 | `POST /api/audit/log` | stores a client event | a signed-in account (full session), signed by the account key | `dependencies:require_full_jwt` | test_server_spec.py |
