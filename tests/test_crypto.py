@@ -3477,8 +3477,9 @@ class TestWebPersonalDekInheritance:
         )[1].split("// ── Auto-lock", 1)[0]
         bases = "\n".join(
             name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-            for name in ("function webBase(", "function webBaseNow(", "function webClosedFolders(")
-        )
+            for name in ("function webBase(", "function webBaseNow(", "function webClosedFolders(",
+                         "function storedPayload(")
+        ) + "const CLIENT_OBJECT_KEYS = " + src.split("const CLIENT_OBJECT_KEYS = ", 1)[1].split(");", 1)[0] + ");"
         script = f"""
 const assert = require('assert');
 let state = {{

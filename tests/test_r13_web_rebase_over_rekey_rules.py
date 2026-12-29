@@ -631,7 +631,7 @@ def test_keep_mine_never_goes_above_what_the_server_holds():
 def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
     """Review 2 B1: the page's own write held under a replaced folder key is
     sealed again under the successor as it is - the phone's notes in its data
-    stay (the merged view the page edits keeps only the fields)."""
+    stay (N4 review 2: they were lost on every re-key)."""
     again = _outcome()["successor_reseal"]
     assert again["key"] == "01JD00000000000000000000NW" and again["version"] == 4, again
     assert again["meta"] == {"name": "vpn"}, again

@@ -47,7 +47,7 @@ def test_the_bar_offers_to_drop_it_and_the_tombstone_fits():
     assert "discardWebConflictedChanges(oversized.map(" in banner
     delete = _function("handleDeleteConfirm")
     assert "entryPayload.length > MAX_OBJECT_PAYLOAD_BYTES" in delete
-    assert "{ ...entryData, fields: [] }" in delete
+    assert "{ name: entry.name, tags: entry.tags || [], fields: [] }" in delete
     i18n = (VENDOR.parent / "i18n.js").read_text(encoding="utf-8")
     for key in ("sync.queued_too_large", "sync.queued_object_too_large",
                 "sync.drop_too_large", "sync.drop_too_large_confirm"):
@@ -56,8 +56,9 @@ def test_the_bar_offers_to_drop_it_and_the_tombstone_fits():
 
 def test_deleting_an_oversized_entry_sends_a_tombstone_that_fits():
     result = _run(
-        ["handleDeleteConfirm", "webBaseNow", "webBase"],
+        ["handleDeleteConfirm", "webBaseNow", "webBase", "storedPayload"],
         """
+        globalThis.CLIENT_OBJECT_KEYS = new Set(['id', 'version']);
         globalThis.t = (key) => key;
         const el = () => ({ classList: { add() {}, remove() {} }, dataset: { entryId: 'E' } });
         const els = {};

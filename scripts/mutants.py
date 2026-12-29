@@ -61,6 +61,7 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
 KCP = "tests/test_page_password_change.py::"
 KCPS = "tests/test_page_printed_shares.py::"
 KCJ = "web/static/js/app.js"
+UKT = "tests/test_unknown_fields_are_kept.py::"
 KCD = "tests/test_phone_password_change.py::"
 KCDS = "mobile/lib/services/sync_service.dart"
 KCDA = "mobile/lib/services/auth_service.dart"
@@ -14388,6 +14389,65 @@ MUTANTS += (
         "[...activeObjects, ...lostRefused.values()]",
         (f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",),
         "a removal names an item twice and is refused on every try: the member stays",
+    ),
+    # An edit keeps what this program has no name for (the phone's notes).
+    Mutant(
+        "UF1", "revert", "src/sezam/models.py",
+        'fields=[EntryField.from_dict(f) for f in d["fields"]], others=_others(cls, d))',
+        'fields=[EntryField.from_dict(f) for f in d["fields"]])',
+        (UKT + "test_an_edit_on_the_desktop_keeps_the_notes_of_the_phone",
+         UKT + "test_a_move_on_the_desktop_keeps_the_notes_of_the_phone"),
+        "an edit or a move on the desktop deletes the notes typed on the phone",
+    ),
+    Mutant(
+        "UF2", "revert", "src/sezam/vault/crud.py",
+        "                f = {**same.others, **same.to_dict(), **f}\n",
+        "                pass\n",
+        (UKT + "test_an_edit_on_the_desktop_keeps_the_notes_of_the_phone",
+         UKT + "test_a_removed_field_takes_what_belonged_to_it_along"),
+        "an edit in the item window forgets that a field is a TOTP seed",
+    ),
+    Mutant(
+        "UF3", "open", "src/sezam/models.py",
+        "            \"sort_order\": self.sort_order,\n        }\n",
+        "            \"sort_order\": self.sort_order,\n            **self.others,\n        }\n",
+        (UKT + "test_what_the_desktop_does_not_know_is_not_read_out",),
+        "a secret another program put into a field is shown, exported and given to the AI",
+    ),
+    Mutant(
+        "UF4", "revert", "src/sezam/models.py",
+        '            personal=d.get("personal") is True,\n            others=_others(cls, d),\n',
+        '            personal=d.get("personal") is True,\n',
+        (UKT + "test_a_folder_changed_on_the_desktop_keeps_what_it_does_not_know",),
+        "a new name of a folder on the desktop deletes what another program noted with it",
+    ),
+    Mutant(
+        "UF5", "revert", KCJ,
+        "    const dataObj = { ...otherData, fields: fields || [] };\n",
+        "    const dataObj = { fields: fields || [] };\n",
+        (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
+        "an edit on the page deletes the notes typed on the phone",
+    ),
+    Mutant(
+        "UF6", "revert", KCJ,
+        "            payloadData: { ...(existingNode ? storedPayload(existingNode) : {}), name },\n",
+        "            payloadData: { ...(isPersonalRoot ? { personal: true } : {}), name },\n",
+        (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
+        "a new name of a folder on the page drops 'the AI may not read the secrets here'",
+    ),
+    Mutant(
+        "UF7", "revert", KCJ,
+        "                fields.push({ ...(at < 0 ? {} : heldFields.splice(at, 1)[0]), key, value, sensitive });\n",
+        "                fields.push({ key, value, sensitive });\n",
+        (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
+        "an edit on the page forgets that a field is a TOTP seed",
+    ),
+    Mutant(
+        "UF8", "revert", KCJ,
+        "        const entryData = storedPayload(entry);  // whole: another device can take it out of its trash\n",
+        "        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };\n",
+        (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
+        "an item deleted on the page comes back from another device's trash without its notes and AI settings",
     ),
 )
 

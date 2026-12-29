@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hmac import compare_digest
 from pathlib import Path
 from typing import Callable, Optional
@@ -1347,32 +1347,7 @@ class Vault:
         if row is None:
             raise KeyError(f"Entry not found: {entry_id}")
 
-        dek_id_str = row["dek_id"]
-        if dek_id_str is None:
-            dek_id_str, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-        else:
-            dek = self.dek_mgr.unlock_dek(dek_id_str)
-
-        meta = EntryMeta.from_json(
-            decrypt(
-                row["encrypted_meta"],
-                dek,
-                ulid_to_bytes(row["id"]),
-                row["version"],
-                expected_blob_kind=BlobKind.ENTRY_META,
-            )
-        )
-
-        data = EntryData.from_json(
-            decrypt(
-                row["encrypted_data"],
-                dek,
-                ulid_to_bytes(row["id"]),
-                row["version"],
-                expected_blob_kind=BlobKind.ENTRY_DATA,
-            )
-        )
-
+        meta, data = self._open_entry(row)
         result = {
             "id": row["id"],
             "node_id": row["node_id"],
@@ -1392,6 +1367,36 @@ class Vault:
         if audit:
             self._audit_log("read", json.dumps({"target": entry_id}).encode())
         return result
+
+    def _open_entry(self, row) -> tuple[EntryMeta, EntryData]:
+        """An item's row opened whole, also what another program wrote into it
+        and this one has no name for (models ``others``): a change starts from
+        it, so that stays (the phone's notes were lost by an edit here)."""
+        if row["dek_id"] is None:
+            _, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
+        else:
+            dek = self.dek_mgr.unlock_dek(row["dek_id"])
+        meta, data = (
+            decrypt(row[column], dek, ulid_to_bytes(row["id"]), row["version"], expected_blob_kind=kind)
+            for column, kind in (
+                ("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA)))
+        return EntryMeta.from_json(meta), EntryData.from_json(data)
+
+    @staticmethod
+    def _changed_fields(typed: list[dict], held: list[EntryField]) -> list[EntryField]:
+        """The fields as the user left them. What the caller does not name of
+        a field that was there under the same key stays as it was: the form
+        knows its value, not that it is a TOTP seed or what another program
+        noted with it."""
+        left = list(held)
+        fields = []
+        for f in typed:
+            same = next((h for h in left if h.key == f["key"]), None)
+            if same is not None:
+                left.remove(same)
+                f = {**same.others, **same.to_dict(), **f}
+            fields.append(EntryField.from_dict(f))
+        return fields
 
     def read_entry_policy(self, entry_id: str) -> Optional[dict]:
         """AI policy of an entry (no secret fields, not audited), or None."""
@@ -1457,60 +1462,32 @@ class Vault:
             raise ValueError("tier and inherit_tier are mutually exclusive")
         self._require_unlocked()
 
-        current = self.read_entry(entry_id)
+        self.read_entry(entry_id)
         row = self._db.fetchone(
-            "SELECT node_id, dek_id, encrypted_meta, version FROM entries WHERE id = ?",
+            "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         node_id = row["node_id"]
         self._require_trusted_node_write(node_id)
         self._require_owner_write(entry_id, node_id)
         new_version = row["version"] + 1
+        held, held_data = self._open_entry(row)
 
-        # Merge updates
-        updated_name = name if name is not None else current["name"]
-        updated_tags = tags if tags is not None else current["tags"]
-        if inherit_tier:
-            updated_tier = None
-        else:
-            updated_tier = tier if tier is not None else current["tier"]
-
-        updated_ai_read_secret = (
-            ai_read_secret if ai_read_secret is not None else current["ai_read_secret"]
-        )
-        updated_allowed_actions = (
-            allowed_actions if allowed_actions is not None else current["allowed_actions"]
-        )
-        updated_fields = fields if fields is not None else current["fields"]
-        if clear_local_root:
-            updated_local_root = None
-        else:
-            updated_local_root = local_root if local_root is not None else current["local_root"]
-        if clear_remote_root:
-            updated_remote_root = None
-        else:
-            updated_remote_root = remote_root if remote_root is not None else current["remote_root"]
-
-        now = int(time.time() * 1000)
-        entry_meta = EntryMeta(
-            name=updated_name,
-            tier=updated_tier,
-            tags=updated_tags,
-            ai_read_secret=updated_ai_read_secret,
-            allowed_actions=updated_allowed_actions,
-            local_root=updated_local_root,
-            max_session_minutes=(
-                max_session_minutes
-                if max_session_minutes is not None
-                else current["max_session_minutes"]
-            ),
-            remote_root=updated_remote_root,
-            created_at=current["created_at"],
-            modified_at=now,
-        )
-        entry_data = EntryData(
-            fields=[EntryField.from_dict(f) for f in updated_fields]
-        )
+        changes = {
+            key: value for key, value in (
+                ("name", name), ("tags", tags), ("tier", tier), ("ai_read_secret", ai_read_secret),
+                ("allowed_actions", allowed_actions), ("local_root", local_root),
+                ("max_session_minutes", max_session_minutes), ("remote_root", remote_root),
+            ) if value is not None
+        }
+        for cleared, key in (
+            (inherit_tier, "tier"), (clear_local_root, "local_root"), (clear_remote_root, "remote_root")
+        ):
+            if cleared:
+                changes[key] = None
+        entry_meta = replace(held, modified_at=int(time.time() * 1000), **changes)
+        entry_data = held_data if fields is None else replace(
+            held_data, fields=self._changed_fields(fields, held_data.fields))
         require_syncable_entry(entry_meta.to_json(), entry_data.to_json())
 
         # Create history snapshot before update
@@ -1519,8 +1496,8 @@ class Vault:
         # A tier-2 entry keeps its own DEK; becoming tier 2 creates one, and
         # leaving tier 2 goes back to the folder's (R11-P2-6n), unless that
         # gives it new readers (_key_in_place).
-        entry_dek_id = self._tier2_entry_dek(row["dek_id"], updated_tier, node_id)
-        own = self._own_entry_dek(row["dek_id"], current["tier"], node_id)
+        entry_dek_id = self._tier2_entry_dek(row["dek_id"], entry_meta.tier, node_id)
+        own = self._own_entry_dek(row["dek_id"], held.tier, node_id)
         stored_dek_id = entry_dek_id or self._key_in_place(
             row["encrypted_meta"], None if own else row["dek_id"], node_id)
         dek_id_str = stored_dek_id
@@ -1560,11 +1537,11 @@ class Vault:
         self._search.remove_entry(entry_id)
         self._search.add_entry(
             entry_id=entry_id,
-            node_id=current["node_id"],
-            node_path=self._build_node_path(current["node_id"]),
-            name=updated_name,
-            field_keys=[f["key"] for f in updated_fields],
-            tags=updated_tags,
+            node_id=node_id,
+            node_path=self._build_node_path(node_id),
+            name=entry_meta.name,
+            field_keys=[f.key for f in entry_data.fields],
+            tags=entry_meta.tags,
         )
 
         self._audit_log("write", json.dumps({"target": entry_id, "action": "update"}).encode())
@@ -1643,10 +1620,9 @@ class Vault:
         """
         self._require_unlocked()
 
-        # Read current entry (decrypted)
-        current = self.read_entry(entry_id)
+        self.read_entry(entry_id)
         row = self._db.fetchone(
-            "SELECT node_id, dek_id, version FROM entries WHERE id = ?",
+            "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         if row is None:
@@ -1661,12 +1637,14 @@ class Vault:
         self._require_within_depth(new_node_id)
 
         new_version = row["version"] + 1
+        held, entry_data = self._open_entry(row)
+        entry_meta = replace(held, modified_at=int(time.time() * 1000))
 
         self._db.begin()
         try:
             # A tier-2 entry keeps (or gets) its own DEK; the rest take the
             # new folder's DEK.
-            entry_dek_id = self._tier2_entry_dek(row["dek_id"], current["tier"], new_node_id)
+            entry_dek_id = self._tier2_entry_dek(row["dek_id"], entry_meta.tier, new_node_id)
             if entry_dek_id is not None:
                 new_dek_id, new_dek = entry_dek_id, self.dek_mgr.unlock_dek(entry_dek_id)
             else:
@@ -1674,24 +1652,6 @@ class Vault:
 
             # Create history snapshot before move
             self._create_history_snapshot(entry_id)
-
-            # Re-encrypt meta with new DEK
-            now = int(time.time() * 1000)
-            entry_meta = EntryMeta(
-                name=current["name"],
-                tier=current["tier"],
-                tags=current["tags"],
-                ai_read_secret=current["ai_read_secret"],
-                allowed_actions=current["allowed_actions"],
-                local_root=current["local_root"],
-                max_session_minutes=current["max_session_minutes"],
-                remote_root=current["remote_root"],
-                created_at=current["created_at"],
-                modified_at=now,
-            )
-            entry_data = EntryData(
-                fields=[EntryField.from_dict(f) for f in current["fields"]]
-            )
 
             encrypted_meta = encrypt(
                 plaintext=entry_meta.to_json(),
@@ -1731,9 +1691,9 @@ class Vault:
             entry_id=entry_id,
             node_id=new_node_id,
             node_path=node_path,
-            name=current["name"],
-            field_keys=[f["key"] for f in current["fields"]],
-            tags=current["tags"],
+            name=entry_meta.name,
+            field_keys=[f.key for f in entry_data.fields],
+            tags=entry_meta.tags,
         )
 
         self._audit_log(

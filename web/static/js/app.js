@@ -939,10 +939,11 @@ function isEncryptedEnvelope(bytes) {
  * Both envelopes share the same dek, dek_id, object_id (= entry id) and version.
  */
 function encryptEntryPayload(entryObj, dekId, objectId, version, dek, _sodium) {
-    // Every meta key the entry carries (desktop tier / AI-broker settings too).
-    const { fields, tags, ...metaObj } = entryObj;
+    // Every meta key the entry carries (desktop tier / AI-broker settings too),
+    // and what the data holds beside the fields (the phone's notes).
+    const { fields, tags, otherData, ...metaObj } = entryObj;
     if (tags && tags.length) metaObj.tags = tags;
-    const dataObj = { fields: fields || [] };
+    const dataObj = { ...otherData, fields: fields || [] };
     const metaEnv = encryptEnvelope(metaObj, BLOB_KIND.ENTRY_META, dekId, objectId, version, dek, _sodium);
     const dataEnv = encryptEnvelope(dataObj, BLOB_KIND.ENTRY_DATA, dekId, objectId, version, dek, _sodium);
     const payload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
@@ -954,7 +955,7 @@ function encryptEntryPayload(entryObj, dekId, objectId, version, dek, _sodium) {
 
 /**
  * Parse the canonical two-envelope entry payload and return the merged object
- * {name, tags, fields}. Mirrors desktop _apply_entry framing.
+ * {name, tags, fields, otherData}. Mirrors desktop _apply_entry framing.
  */
 function decryptEntryPayload(payloadBytes, objectId, version, dekMap, _sodium) {
     if (payloadBytes.length < 4) throw new Error('Entry payload too short');
@@ -968,7 +969,8 @@ function decryptEntryPayload(payloadBytes, objectId, version, dekMap, _sodium) {
     const dataEnv = payloadBytes.slice(4 + metaLen);
     const meta = decryptEnvelope(metaEnv, objectId, version, dekMap, _sodium, BLOB_KIND.ENTRY_META);
     const data = decryptEnvelope(dataEnv, objectId, version, dekMap, _sodium, BLOB_KIND.ENTRY_DATA);
-    return { ...meta, tags: meta.tags || [], fields: (data && data.fields) || [] };
+    const { fields, ...otherData } = data || {};
+    return { ...meta, tags: meta.tags || [], fields: fields || [], otherData };
 }
 
 /**
@@ -5171,9 +5173,8 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
                     );
                 } else {
                     // N4 review 2 B1: both envelopes sealed again as they
-                    // are, every key kept. decryptEntryPayload's merged view
-                    // keeps only the data's fields (the phone's notes were
-                    // lost on every re-key), and a re-key changes no content.
+                    // are, every key kept: a re-key changes no content (the
+                    // phone's notes were lost on every one).
                     // (A frame that does not fit leaves an envelope that does not open.)
                     const metaLen = oldPayload.length < 4 ? 0 : new DataView(
                         oldPayload.buffer, oldPayload.byteOffset, oldPayload.byteLength).getUint32(0, false);
@@ -9552,8 +9553,7 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version, 
         return sealVaultObject({ ...vaultObj, payloadData, dekId: successor, version });
     }
     // N4 review 2 B1: both envelopes as they are, every key kept, as the
-    // re-key seals them (decryptEntryPayload's view keeps only the fields of
-    // the data: another device's keys there, the phone's notes, were lost).
+    // re-key seals them (the phone's notes were lost).
     // (A frame that does not fit leaves an envelope that does not open.)
     const metaLen = bytes.length < 4 ? 0 : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
     const sealedNow = [[BLOB_KIND.ENTRY_META, bytes.slice(4, 4 + metaLen)], [BLOB_KIND.ENTRY_DATA, bytes.slice(4 + metaLen)]];
@@ -9997,7 +9997,7 @@ async function resealQueuedUnderSuccessors(_sodium) {
 /**
  * The decrypted content of a folder or item copy, sealed at its own version
  * (throws when `keys` do not open it). An item as the page edits it
- * (decryptEntryPayload's merged view, which keeps only the data's fields),
+ * (decryptEntryPayload's merged view),
  * or with `whole` every key of both its envelopes ({meta, data}; N4 review 2:
  * the phone's notes in the data are content too).
  */
@@ -13507,7 +13507,8 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null) 
         await pushVaultObject({
             id: id,
             object_type: 'node',
-            payloadData: isPersonalRoot ? { name: name, personal: true } : { name: name },
+            // Keep the desktop meta (tier, AI setting) the form doesn't show.
+            payloadData: { ...(existingNode ? storedPayload(existingNode) : {}), name },
             parent_ref: parentRef,
             version: version,
             dekId: folderDekId,
@@ -13519,18 +13520,22 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null) 
             .map(t => t.trim())
             .filter(t => t.length > 0);
 
+        const id = entryId || generateULID();
+        const existingEntry = entryId ? state.entries[entryId] : null;
+        // What the form does not show of a field under the same key stays (a
+        // TOTP seed's type), as on the desktop (_changed_fields).
+        const heldFields = [...(existingEntry?.fields || [])];
         const fields = [];
         document.querySelectorAll('#modal-fields-list .modal-field-row').forEach(row => {
             const key = row.querySelector('.field-key-input').value.trim();
             const value = row.querySelector('.field-value-input').value;
             const sensitive = row.querySelector('.field-sensitive-input').checked;
             if (key) {
-                fields.push({ key, value, sensitive });
+                const at = heldFields.findIndex(f => f.key === key);
+                fields.push({ ...(at < 0 ? {} : heldFields.splice(at, 1)[0]), key, value, sensitive });
             }
         });
 
-        const id = entryId || generateULID();
-        const existingEntry = entryId ? state.entries[entryId] : null;
         if (existingEntry && !canEditObject(existingEntry)) {
             throw new Error(t('entry.read_only_error'));
         }
@@ -13598,7 +13603,7 @@ async function handleDeleteConfirm() {
         // Push as deleted — preserve the entry's inherited encryption scope.
         const version = (entry.version || 1) + 1;
         const base = webBaseNow(entryId);  // R16-M1: the copy it was made on
-        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };
+        const entryData = storedPayload(entry);  // whole: another device can take it out of its trash
         const entryDekId = resolveWriteDekId(entry.parent_ref, entry);
         const entryDek = state.deks[entryDekId];
         if (!entryDek) throw new Error('No DEK for id: ' + entryDekId);
@@ -13612,7 +13617,8 @@ async function handleDeleteConfirm() {
             // limit was refused too, so it could not be deleted. It keeps the
             // name and tags only (the content never reached the server).
             entryPayload = encryptEntryPayload(
-                { ...entryData, fields: [] }, entryDekId, entryId, version, entryDek, _sodium
+                { name: entry.name, tags: entry.tags || [], fields: [] }, entryDekId, entryId, version,
+                entryDek, _sodium
             );
         }
         const payloadB64 = bytesToBase64(entryPayload);
