@@ -271,10 +271,10 @@ index 5c5a909..b38f06d 100644
          (), ("server_lies_into_full_resync:check_token",)),
 diff --git a/tests/cleared_marks_until_l1_6.py b/tests/cleared_marks_until_l1_6.py
 new file mode 100644
-index 0000000..2859eec
+index 0000000..c9a6675
 --- /dev/null
 +++ b/tests/cleared_marks_until_l1_6.py
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,24 @@
 +"""A server without its delete marks, made by hand. Commit L1-6 deletes this file.
 +
 +The server has cleared no mark since 50f5213. The programs still read what such
@@ -286,14 +286,17 @@ index 0000000..2859eec
 +from __future__ import annotations
 +
 +
-+def clear_marks(db) -> None:
++def clear_marks(db, remembered: bool = False) -> None:
++    """``remembered``: the server kept the number and hash of each item, as the
++    last servers that cleared marks did."""
 +    rows = db._storage["vault_objects"]
 +    marks = [o for o in rows if o.get("is_deleted")]
 +    assert marks, "nothing is deleted on this server"
 +    db._storage["vault_objects"] = [o for o in rows if not o.get("is_deleted")]
-+    db._storage["collected_objects"] += [
-+        {key: o[key] for key in ("id", "version", "payload_hash", "commit_seq")}
-+        for o in marks if o["object_type"] in ("node", "entry")]
++    if remembered:
++        db._storage["collected_objects"] += [
++            {key: o[key] for key in ("id", "version", "payload_hash", "commit_seq")}
++            for o in marks if o["object_type"] in ("node", "entry")]
 +    counter = db._storage["commit_counter"][0]
 +    counter["gc_floor_seq"] = max(counter.get("gc_floor_seq") or 0, *(o["commit_seq"] for o in marks))
 diff --git a/tests/conformance/gc_collected_tombstone.json b/tests/conformance/writes_after_a_delete_elsewhere.json
@@ -33646,21 +33649,29 @@ index ad6214b..dbf5772 100644
  Seed 120504, the deciding run (bisect for capability finding 1063: the same
  failure on d70aba5 and on every R12 commit):
 diff --git a/tests/test_r13_d15_sa_lost_rekey_record.py b/tests/test_r13_d15_sa_lost_rekey_record.py
-index eb06891..2aaba7d 100644
+index eb06891..ade0431 100644
 --- a/tests/test_r13_d15_sa_lost_rekey_record.py
 +++ b/tests/test_r13_d15_sa_lost_rekey_record.py
-@@ -53,9 +53,9 @@ STEPS = [
+@@ -1,6 +1,6 @@
+ """R13 deep run d15-sa: the re-key the server took while its team log records were lost.
+ 
+-Program (SecondAdminMachine, 11 steps, deep run on 8d7f1a7): A shares team
++Program (SecondAdminMachine, from a deep run on 8d7f1a7): A shares team
+ folder F1 with m7 (write) and m6 (read). B, the admin's second desktop,
+ removes m7; the server takes the removal and the re-key of F1 (K1 -> K2,
+ m6's envelope of K1 withdrawn, one of K2 sealed for m6), but the reply is
+@@ -53,10 +53,7 @@ STEPS = [
      {"rule": "operator_loses_the_log", "args": {"path": "restore", "race": "grant self"},
       "draws": [["forger", "index", 0]]},
      {"rule": "ai_on", "args": {}, "draws": [["device", "index", 1]]},
 -    {"rule": "server_lies_into_full_resync", "args": {"old_wraps": True, "trigger": "gone"},
-+    {"rule": "server_lies_into_full_resync", "args": {"old_wraps": True},
-      "draws": [["device", "index", 0]]},
+-     "draws": [["device", "index", 0]]},
 -    {"rule": "server_lies_into_full_resync", "args": {"old_wraps": True, "trigger": "gone"},
-+    {"rule": "server_lies_into_full_resync", "args": {"old_wraps": True},
-      "draws": [["device", "index", 0]]},
+-     "draws": [["device", "index", 0]]},
++    {"rule": "pull", "args": {"failure": None}, "draws": [["device", "index", 0]]},
      {"rule": "member_write", "args": {"op": "add folder"}, "draws": [["member", "index", 1]]},
      {"rule": "second_admin_revokes", "args": {"failure": "before"},
+      "draws": [["admin", "index", 0], ["member", "index", 0]]},
 diff --git a/tests/test_r13_i19_held_delete_the_server_collected.py b/tests/test_r13_i19_held_delete_the_server_collected.py
 deleted file mode 100644
 index 2d02e13..0000000
@@ -34189,7 +34200,7 @@ index 5a22ac9..0000000
 -    with pytest.raises(AssertionError, match=f"{waiting.own} .* written on m6 is gone everywhere"):
 -        waiting.machine._settle(lambda _obj: "server")
 diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
-index 3bd3649..d6e02e9 100644
+index 3bd3649..8e2e308 100644
 --- a/tests/test_r13_phone_edit_of_a_collected_item.py
 +++ b/tests/test_r13_phone_edit_of_a_collected_item.py
 @@ -11,13 +11,12 @@ conflict as before, and the choice stays the user's.
@@ -34218,7 +34229,7 @@ index 3bd3649..d6e02e9 100644
 -        if obj.get("is_deleted"):
 -            obj["modified_at"] = 0
 -    asyncio.run(_cleanup_tombstones(db, 0))
-+    clear_marks(db)
++    clear_marks(db, remembered=True)
      assert not {obj["id"] for obj in db._storage["vault_objects"]} & set(items)
  
  
@@ -35013,7 +35024,7 @@ index 9343912..70cb081 100644
      assert (_stored(mock_db)["version"], _stored(mock_db)["payload_hash"]) == (3, _h(b"back"))
 -    assert not mock_db._storage["collected_objects"]
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
-index 42a5a17..c2baeaa 100644
+index 42a5a17..c907155 100644
 --- a/tests/test_sync_state_machine.py
 +++ b/tests/test_sync_state_machine.py
 @@ -259,7 +259,7 @@ class Device:
@@ -35585,7 +35596,7 @@ index 42a5a17..c2baeaa 100644
              assert state.access.get(folder, {}).get(target), (
                  f"{self.members[target].name} has an envelope of {folder}'s current key "
                  f"({obj.get('parent_ref')}) the log gives them no access to (envelope {obj['id']} "
-@@ -6480,11 +6236,9 @@ def test_sync_state_machine_stale_second_process_pull(loopback_server, monkeypat
+@@ -6480,12 +6236,11 @@ def test_sync_state_machine_stale_second_process_pull(loopback_server, monkeypat
          machine.teardown()
  
  
@@ -35595,11 +35606,14 @@ index 42a5a17..c2baeaa 100644
      """Review 7c10379 H1: B sees the DEK wraps from before A's password change,
 -    takes the change over, then the server makes up a rollback (or 410) and
 -    answers B's full resync with those old wraps. Before the fix B's DEKs went
-+    takes the change over, then the server makes up a rollback and answers B's full resync with those old wraps. Before the fix B's DEKs went
-     back to them and its vault opened with neither password."""
+-    back to them and its vault opened with neither password."""
++    takes the change over, then the server makes up a rollback and answers B's
++    full resync with those old wraps. Before the fix B's DEKs went back to them
++    and its vault opened with neither password."""
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
      TeamLogMachine.server = loopback_server
-@@ -6494,20 +6248,18 @@ def test_sync_state_machine_full_resync_lies(loopback_server, monkeypatch, trigg
+     machine = TeamLogMachine()
+@@ -6494,20 +6249,18 @@ def test_sync_state_machine_full_resync_lies(loopback_server, monkeypatch, trigg
          machine.change_password(_Scripted(device="A"), None)
          machine.push(_Scripted(device="A"), None)
          machine.pull(_Scripted(device="B"), None)
@@ -35626,7 +35640,7 @@ index 42a5a17..c2baeaa 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
      SyncMachine.server = loopback_server
      machine = SyncMachine()
-@@ -6517,32 +6269,37 @@ def test_sync_state_machine_from_zero_list_leaves_out_held_objects(loopback_serv
+@@ -6517,32 +6270,37 @@ def test_sync_state_machine_from_zero_list_leaves_out_held_objects(loopback_serv
          (folder,) = set(machine._folders("A")) - had
          machine.create_entry(_Scripted(device="A", folder=folder))
          machine.create_entry(_Scripted(device="A", folder=folder))
@@ -35680,7 +35694,7 @@ index 42a5a17..c2baeaa 100644
      """Review 7c10379 R7-G (full suite run on d994f32): the old wrap is of a
      folder key B never held. A makes the folder, pushes, changes the password
      and pushes; the server makes B full-resync and answers with the key's copy
-@@ -6559,7 +6316,7 @@ def test_sync_state_machine_full_resync_lies_about_a_new_key(loopback_server, mo
+@@ -6559,7 +6317,7 @@ def test_sync_state_machine_full_resync_lies_about_a_new_key(loopback_server, mo
          machine.push(_Scripted(device="A"), None)
          machine.change_password(_Scripted(device="A"), None)
          machine.push(_Scripted(device="A"), None)
@@ -35689,7 +35703,7 @@ index 42a5a17..c2baeaa 100644
          assert any("old DEK wraps" in line for line in machine.log), (
              "the lie had no old wraps to send\n" + machine._trace())
          machine._settle(lambda _obj: "server")
-@@ -6583,7 +6340,7 @@ def test_sync_state_machine_password_change_after_a_lying_full_resync(loopback_s
+@@ -6583,7 +6341,7 @@ def test_sync_state_machine_password_change_after_a_lying_full_resync(loopback_s
      try:
          machine.change_password(_Scripted(device="B"), None)
          machine.push(_Scripted(device="B"), None)
@@ -35698,7 +35712,7 @@ index 42a5a17..c2baeaa 100644
          assert any("old DEK wraps" in line for line in machine.log), (
              "the lie had no old wraps to send\n" + machine._trace())
          machine.change_password(_Scripted(device="A"), None)
-@@ -6592,11 +6349,11 @@ def test_sync_state_machine_password_change_after_a_lying_full_resync(loopback_s
+@@ -6592,11 +6350,11 @@ def test_sync_state_machine_password_change_after_a_lying_full_resync(loopback_s
          machine.teardown()
  
  
@@ -35713,7 +35727,7 @@ index 42a5a17..c2baeaa 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -6610,7 +6367,7 @@ def test_sync_state_machine_gc_floor_lie_over_a_tombstone(loopback_server, monke
+@@ -6610,7 +6368,7 @@ def test_sync_state_machine_gc_floor_lie_over_a_tombstone(loopback_server, monke
          machine.delete_entry(_Scripted(device="A", entry=entry))
          machine.push(_Scripted(device="A"), None)
          machine.pull(_Scripted(device="A"), None)
@@ -35722,7 +35736,7 @@ index 42a5a17..c2baeaa 100644
          assert any("over its tombstone" in line for line in machine.log), machine._trace()
          assert entry in machine._entries("A", deleted=True), machine._trace()
      finally:
-@@ -6632,7 +6389,7 @@ def test_sync_state_machine_lying_full_resync_after_an_org_recovery_with_a_lost_
+@@ -6632,7 +6390,7 @@ def test_sync_state_machine_lying_full_resync_after_an_org_recovery_with_a_lost_
          machine.push(_Scripted(device="A"), None)
          machine.org_recovery("after")
          assert any("not confirmed (after)" in line for line in machine.log), machine._trace()
@@ -35731,7 +35745,7 @@ index 42a5a17..c2baeaa 100644
          machine._settle(lambda _obj: "server")
          unreadable = {obj: state for obj, state in snapshot(machine.devices["A"].vault).items()
                        if state[1].startswith("<unreadable")}
-@@ -7172,7 +6929,7 @@ def test_sync_state_machine_rekey_landed_with_its_reply_lost_is_not_abandoned(lo
+@@ -7172,7 +6930,7 @@ def test_sync_state_machine_rekey_landed_with_its_reply_lost_is_not_abandoned(lo
          assert new_deks, "no re-key pending\n" + machine._trace()
          assert {o["id"] for o in machine.db._storage["vault_objects"]} & new_deks, (
              "the batch did not reach the server\n" + machine._trace())
@@ -35740,7 +35754,7 @@ index 42a5a17..c2baeaa 100644
          machine.full_resync(_Scripted(device="A"))
          machine.rename_folder(_Scripted(device="A", folder=sub))
          machine._settle(lambda _obj: "server")
-@@ -7500,12 +7257,12 @@ def test_sync_state_machine_rekey_of_a_folder_deleted_here(loopback_server, monk
+@@ -7500,12 +7258,12 @@ def test_sync_state_machine_rekey_of_a_folder_deleted_here(loopback_server, monk
  
  def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback_server, monkeypatch):
      """R16-Z SM24a (gate 21 on f963cb2, second admin): B deletes a folder
@@ -35759,7 +35773,7 @@ index 42a5a17..c2baeaa 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
      SecondAdminMachine.server = loopback_server
      machine = SecondAdminMachine()
-@@ -7516,24 +7273,22 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
+@@ -7516,24 +7274,22 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
          folder = sorted(machine.granted[member])[0]
          machine.delete_folder(_Scripted(device="B", folder=folder))
          machine.push(_Scripted(device="B"), None)
@@ -35791,7 +35805,7 @@ index 42a5a17..c2baeaa 100644
      finally:
          machine.teardown()
  
-@@ -7613,7 +7368,7 @@ def test_sync_state_machine_withheld_keys_after_a_lost_rekey_reply(loopback_serv
+@@ -7613,7 +7369,7 @@ def test_sync_state_machine_withheld_keys_after_a_lost_rekey_reply(loopback_serv
          member = machine._active_members()[0]
          machine.grant(_Scripted(device="A", member=member, folder=top), "read")
          machine.rotate_identity(_Scripted(device="B"), None)
@@ -35800,7 +35814,7 @@ index 42a5a17..c2baeaa 100644
          machine.move_entry(_Scripted(device="A", entry=entry, target=sub))
          machine.server_makes_up_a_member(_Scripted(device="A", folder=top, eve_writes=None))
          machine.member_sync(_Scripted(member=member))
-@@ -8543,12 +8298,12 @@ def test_sync_state_machine_team_log_hands_the_role_over_and_back(loopback_serve
+@@ -8543,12 +8299,12 @@ def test_sync_state_machine_team_log_hands_the_role_over_and_back(loopback_serve
          machine.teardown()
  
  
@@ -35818,7 +35832,7 @@ index 42a5a17..c2baeaa 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8561,8 +8316,6 @@ def test_sync_state_machine_team_log_handover_sends_a_delete_that_ages_out(loopb
+@@ -8561,8 +8317,6 @@ def test_sync_state_machine_team_log_handover_sends_a_delete_that_ages_out(loopb
          machine._member_sync(member)
          machine.yield_the_admin_role_and_take_it_back(_Scripted(member=member, device="A"), False, False)
          assert any(line.endswith("hands the admin role back") for line in machine.log), machine._trace()
@@ -35827,7 +35841,7 @@ index 42a5a17..c2baeaa 100644
          machine.track_member_keys()
          machine._settle(lambda _obj: "server")
      finally:
-@@ -9279,81 +9032,3 @@ def test_sync_state_machine_saved_counterexample(loopback_server, seed):
+@@ -9279,81 +9033,3 @@ def test_sync_state_machine_saved_counterexample(loopback_server, seed):
          seed,
          settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
      )

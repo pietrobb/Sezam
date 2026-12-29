@@ -12159,10 +12159,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..1e9e78c
+index 0000000..ce832b2
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,611 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -12700,6 +12700,7 @@ index 0000000..1e9e78c
 +            row = p.row(obj_id)
 +            assert (row["version"], row["signature_user_id"]) == (took[obj_id] + 1, me), obj_id
 +        assert {item: p.shows(item) for item in shown} == shown
++        assert p.key(folder) == p.key(in_folder)  # a personal folder's name stays under its own key
 +        _client(p.writer, p.url).pull()
 +        del shown[arrived]  # (which nothing here sent again)
 +        assert {item: p.writer.get_field_value(item, "password") for item in shown} == shown
