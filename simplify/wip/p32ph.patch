@@ -11345,9 +11345,18 @@ index ed69a6d..7c90694 100644
          )
          try:
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
-index 2ca4a76..a1adc5a 100644
+index 2ca4a76..13750e7 100644
 --- a/tests/test_crypto.py
 +++ b/tests/test_crypto.py
+@@ -2020,7 +2020,7 @@ class TestCrossClientExplicitFullResync:
+ 
+         assert "Future<FullResyncResult> fullResync({required bool confirmed})" in sync_src
+         assert "since_commit_seq=0&full_resync=true" in sync_src
+-        assert "await _exportDirtyObjects()" in sync_src
++        assert "final written = await _exportDirtyObjects(" in sync_src
+         assert "replaceAll: fullResync" in sync_src
+         assert "await _db.replaceSnapshotAndCommitCheckpoint" in sync_src
+         assert "while (data['has_more'] == true)" in sync_src
 @@ -2506,9 +2506,13 @@ class TestMobileSignedTombstones:
              "/// Soft-delete an entry", 1
          )[0]

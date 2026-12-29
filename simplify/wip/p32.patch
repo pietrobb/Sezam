@@ -5120,10 +5120,10 @@ index 0000000..4a2bd46
 +    assert (_value(t.admin, item), _value(t.admin, new)) == ("typed", "typed new")
 diff --git a/tests/test_a_delete_carries_the_servers_text.py b/tests/test_a_delete_carries_the_servers_text.py
 new file mode 100644
-index 0000000..2dc1cca
+index 0000000..71a4468
 --- /dev/null
 +++ b/tests/test_a_delete_carries_the_servers_text.py
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,327 @@
 +"""The request for a delete carries the text and the folder of the copy it was
 +made on, never what was typed since (package 3.2, part B2;
 +vault/sync_collect.py ``_carries``).
@@ -5139,7 +5139,7 @@ index 0000000..2dc1cca
 +import pytest
 +
 +from sezam import key_vouchers
-+from sezam.vault import oplock, outbox, pending_states, trash
++from sezam.vault import oplock, outbox, pending_states, revocation, trash
 +from sezam.vault.schema import row_payload
 +from sezam.vault.sync_writers import REFUSED_COPIES_META
 +from tests.test_integration_client_server import _client, server  # noqa: F401  (server: fixture)
@@ -5151,6 +5151,7 @@ index 0000000..2dc1cca
 +    _unsent,
 +    _value,
 +    _without_key,
++    lose_the_new_key,
 +    requests,
 +    team,
 +)
@@ -5357,8 +5358,9 @@ index 0000000..2dc1cca
 +    folder = t.admin.create_node("New folder", parent_id=t.mine)
 +    inside = t.admin.create_entry(folder, "inside", _typed("in the new folder"))
 +    kept_folder = t.admin.create_entry(t.sub, "below ops", _typed("below ops"))
-+    t.admin.delete_entry(new)
 +    t.admin.delete_node(folder)
++    assert _unsent(t.admin) == {new, kept_folder}  # at once, not only with the next push
++    t.admin.delete_entry(new)
 +    t.admin.delete_entry(kept_folder)
 +    assert _unsent(t.admin) == set()
 +    t.client.push()
@@ -5372,6 +5374,23 @@ index 0000000..2dc1cca
 +    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
 +    t.second_client.pull()
 +    assert (_value(t.second, new), _value(t.second, inside)) == ("typed, never sent", "in the new folder")
++
++
++def test_never_sent_and_named_by_a_waiting_new_key_its_delete_goes_with_that_key(team, requests):  # noqa: F811
++    """That request is one unit and names every object in it (until package 3.3)."""
++    t = team
++    new = t.admin.create_entry(t.ops, "new", _typed("typed, never sent"))
++    with pytest.MonkeyPatch.context() as patch:
++        lose_the_new_key(patch)
++        with pytest.raises(revocation.RekeyPending):
++            revocation.revoke_member(t.admin, t.client, t.carol_id)
++    assert new in pending_states.rekey_batch(t.admin.db)["object_ids"]
++    t.admin.delete_entry(new)
++    requests.clear()
++    result = t.client.push()
++    assert [o["is_deleted"] for o in _sent(requests, new)] == [True]
++    assert result["conflicts"] == [] and _unsent(t.admin) == set() and not pending_states.rekey_batch(t.admin.db)
++    assert t.client.get_pull_conflicts() == [] and [i["name"] for i in trash.list_trash(t.admin)] == ["new"]
 +
 +
 +def test_sent_once_and_never_seen_again_it_is_deleted_on_the_server_too(team, requests, monkeypatch):  # noqa: F811
@@ -5904,6 +5923,21 @@ index b0f0bc5..16d25db 100644
          return {
              "accepted": [
                  {"id": o["id"], "commit_seq": 1} for o in body["objects"] if accept(o)
+diff --git a/tests/test_gui_e2e_flow.py b/tests/test_gui_e2e_flow.py
+index 2ee082f..e13763c 100644
+--- a/tests/test_gui_e2e_flow.py
++++ b/tests/test_gui_e2e_flow.py
+@@ -217,6 +217,10 @@ class TestFolderOps:
+             QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes
+         )
+ 
++        # The server has them: what never left the device is not sent when it is deleted (package 3.2).
++        for table in ("nodes", "entries"):
++            vault.db.execute("INSERT INTO object_server_seq (object_id, commit_seq) "
++                             f"SELECT id, 1 FROM {table} WHERE id <> ?", (root_id,))
+         window._delete_node(parent)
+ 
+         nodes = vault.db.fetchall(
 diff --git a/tests/test_inv6_every_writer_locked.py b/tests/test_inv6_every_writer_locked.py
 index 9bc106b..e62fd9d 100644
 --- a/tests/test_inv6_every_writer_locked.py
@@ -6350,10 +6384,10 @@ index 0000000..c5e4151
 +               for warning, line in push_report(laptop, result) if warning)
 diff --git a/tests/test_only_the_sender_gives_the_key.py b/tests/test_only_the_sender_gives_the_key.py
 new file mode 100644
-index 0000000..39ec05b
+index 0000000..cfeb482
 --- /dev/null
 +++ b/tests/test_only_the_sender_gives_the_key.py
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,462 @@
 +"""The sender alone gives an unsent edit its number, its key and its place
 +(package 3.2, part B2; vault/sync_send.py, vault/sync_collect.py).
 +
@@ -6370,12 +6404,14 @@ index 0000000..39ec05b
 +import pytest
 +from nacl.exceptions import CryptoError
 +
++from sezam import cli
 +from sezam.crypto.aead import BlobKind, decrypt, encrypt_dek_wrap
 +from sezam.models import ulid_to_bytes
-+from sezam.vault import outbox, revocation
++from sezam.vault import outbox, pending_states, revocation
 +from sezam.vault.misplaced import SEALED_FOR_OTHERS, header_key
 +from sezam.vault.sync_client import SyncClient
 +from sezam.vault.team_log_local import TeamLogMismatch
++from sezam.vault.team_migration import hand_over_admin
 +from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
 +    PASSWORD,
 +    _client,
@@ -6448,8 +6484,6 @@ index 0000000..39ec05b
 +    ``second`` is another desktop of the admin."""
 +
 +    def __init__(self, url, tmp_path):
-+        from sezam import cli
-+
 +        self.url, self.tmp_path = url, tmp_path
 +        self.admin = _vault(tmp_path / "admin", "admin")
 +        self.ops, self.mine = self.admin.create_node("Ops"), self.admin.create_node("Mine")
@@ -6700,14 +6734,22 @@ index 0000000..39ec05b
 +    assert _value(t.second, typed) == "in the new folder"
 +
 +
-+def test_while_the_log_is_refused_the_teams_text_lies_as_it_was_typed(team, requests):
++@pytest.mark.parametrize("number", ["free", "taken"])
++def test_while_the_log_is_refused_the_teams_text_lies_as_it_was_typed(team, requests, number):
 +    """Only my own tree goes out then; what I typed for others gets no key and no number."""
 +    t = team
 +    mine = t.bob.create_personal_folder("mine")
 +    assert t.bobs.push()["conflicts"] == []
 +    t.bob.update_entry(t.x, fields=_typed("for the team"))
-+    revocation.revoke_member(t.admin, t.client, t.carol_id)
-+    t.bobs.pull()
++    if number == "free":
++        revocation.revoke_member(t.admin, t.client, t.carol_id)
++        t.bobs.pull()
++    else:  # the admin wrote it too, and Bob kept his own: the next number is the sender's to give
++        t.admin.update_entry(t.x, fields=_typed("theirs"))
++        t.client.push()
++        t.bobs.pull()
++        t.bobs.resolve_conflict(t.x, "local")
++        assert _row(t.bob, t.x)["version"] == _row(t.bob, t.x)["base_version"]
 +    own = t.bob.create_entry(mine, "own", _typed("for me"))
 +    with t.bob.db.transaction(immediate=True):
 +        t.bob.db.execute("UPDATE team_log SET hash = ? WHERE seq = (SELECT MAX(seq) FROM team_log)", ("00" * 32,))
@@ -6717,6 +6759,73 @@ index 0000000..39ec05b
 +        t.bobs.push()
 +    assert {o["id"] for o in requests} == {own}
 +    assert _row(t.bob, t.x) == before and _value(t.bob, t.x) == "for the team"
++
++
++def test_while_the_log_is_refused_nothing_goes_out_under_a_key_that_was_replaced(team, requests):
++    """The admin role is Bob's now, and he shared a folder of his own tree with Carol. His other desktop
++    removed her. While no log says who may read there, what he typed under the key she has waits."""
++    t = team
++    hand_over_admin(t.admin, t.client, t.bob_id, lambda _fingerprint: True)
++    t.bobs.pull()
++    mine, shared = (t.bob.create_personal_folder(name) for name in ("mine", "shared"))
++    item = t.bob.create_entry(shared, "item", _typed("v1"))
++    assert t.bobs.push()["conflicts"] == []
++    revocation.grant_member(t.bob, t.bobs, t.carol_id, shared, "read", confirm_fingerprint=lambda _fingerprint: True)
++    other = _vault(t.tmp_path / "other", "bob")
++    cli._server_connect_flow(t.url, other, PASSWORD)
++    others = _client(other, t.url)
++    others.pull()
++    old = t.key(t.bob, shared)[1]
++    t.bob.update_entry(item, fields=_typed("typed in shared"))
++    own = t.bob.create_entry(mine, "own", _typed("typed in mine"))
++    revocation.revoke_member(other, others, t.carol_id)
++    other.lock()
++    t.bobs.pull()
++    assert t.key(t.bob, shared)[1] != old
++    with t.bob.db.transaction(immediate=True):
++        t.bob.db.execute("UPDATE team_log SET hash = ? WHERE seq = (SELECT MAX(seq) FROM team_log)", ("00" * 32,))
++    before = _row(t.bob, item)
++    requests.clear()
++    with pytest.raises(TeamLogMismatch):
++        t.bobs.push()
++    assert {o["id"] for o in requests} == {own}
++    assert _row(t.bob, item) == before and _value(t.bob, item) == "typed in shared"
++
++
++def lose_the_new_key(patch):
++    """Every request with a new folder key is lost: the re-key waits here."""
++    send = SyncClient._send_push
++
++    def lost(self, objects, *args, **kwargs):
++        if any(o["object_type"] == "dek" for o in objects):
++            raise ConnectionError("the request was lost")
++        return send(self, objects, *args, **kwargs)
++
++    patch.setattr(SyncClient, "_send_push", lost)
++
++
++def test_what_is_typed_beside_a_waiting_new_key_goes_with_that_key(team, requests):
++    """Carol is removed; the request with the folder's new key was lost. The log still names the old key, which
++    she has, as the folder's. What is typed into the folder now goes out with the new one."""
++    t = team
++    old_id, old = t.key(t.admin, t.ops)
++    with pytest.MonkeyPatch.context() as patch:
++        lose_the_new_key(patch)
++        with pytest.raises(revocation.RekeyPending):
++            revocation.revoke_member(t.admin, t.client, t.carol_id)
++        new_id, now = t.key(t.admin, t.ops)
++        assert new_id != old_id and pending_states.rekey_batch(t.admin.db)["object_ids"]
++        beside = t.admin.create_entry(t.ops, "beside", _typed("typed beside it"))
++        t.admin.update_entry(t.own, fields=_typed("typed on"))
++        before = _row(t.admin, beside)
++        with pytest.raises(ConnectionError):  # lost once more
++            t.client.push()
++        assert _row(t.admin, beside) == before and header_key(before["encrypted_meta"]) == new_id
++    requests.clear()
++    result = t.client.push()
++    assert result["conflicts"] == [] and "reseal_waits" not in result and _unsent(t.admin) == set()
++    assert not [o["id"] for o in requests if b"typed" in _opened(o, old)]
++    assert b"typed beside it" in _opened(_held(t.admin, t.url, beside), now)
 +
 +
 +def test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over(team, requests):
