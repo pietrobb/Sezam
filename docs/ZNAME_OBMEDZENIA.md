@@ -73,16 +73,6 @@ nestane nič; ako to beží, je v TECHNICKA_DOKUMENTACIA.md 10.2. Z toho ostáva
   ako pred krokom 3.1. Člen sa pripojí na novom trezore heslom, ktoré má teraz
   server. Doriešiť to má krok 4.
 
-## Neodoslané úpravy na desktope (balík 3.2, časť B1)
-
-Ako to funguje, je v `docs/TECHNICKA_DOKUMENTACIA.md` („Neodoslaná úprava na
-desktope“). Nič napísané sa v nižšie uvedených prípadoch nestratí:
-
-- **Otázka navyše.** Server úpravu prijal, záverečný pull zlyhal a medzitým
-  (a) kolega zmenil tú istú položku, alebo (b) admin zmenil kľúč priečinka
-  a ja som písal ďalej: opýta sa. Rovnako keď záverečný pull po mojom zmazaní
-  zlyhal a ja som položku vzal z koša: opýta sa na moje vlastné zmazanie.
-
 ## Obnova servera po strate dát
 
 Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
@@ -684,8 +674,19 @@ Odobratie člena a nový kľúč priečinka:
 
 Konflikty a neodoslané zmeny:
 
-- Po výmene kľúča sa desktop a telefón na neodoslanú úpravu opýtajú, aj keď
-  položku nikto iný nezmenil; stránka to vyrieši sama.
+- Po výmene kľúča sa telefón na neodoslanú úpravu opýta, aj keď položku nikto iný
+  nezmenil; desktop a stránka to vyriešia sami.
+- Keď server úpravu prijal, ale potvrdenie už neprišlo, a položku medzitým zmenil
+  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), desktop sa
+  opýta navyše; rovnako na vlastné zmazanie, ktoré ste vzali späť z koša.
+- V koši ostatných leží posledný text, ktorý mali; čo ste pred zmazaním napísali a
+  neodoslali, je len v koši vášho desktopu.
+- Text napísaný priamo v súkromnom priečinku, ktorý medzitým zdieľalo iné vaše
+  zariadenie, si prečítajú aj jeho noví čitatelia (zdieľanie nechá priečinku jeho kľúč).
+- Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, desktop neodošle a
+  pomenuje len po pushi; odíde, keď položku presuniete, aj do priečinka, v ktorom je.
+- Čakajúca výmena kľúča odošle aj úpravy a zmazania svojich položiek pod svojím
+  kľúčom.
 - „Ponechať moje zmeny“ na stránke platí naraz pre všetky konflikty a znenie zo
   servera, ktoré nahradí, neuloží.
 - „Skúsiť znova“ na stránke sa zastaví na prvej zmene, ktorú server odmietne z iného
@@ -694,6 +695,8 @@ Konflikty a neodoslané zmeny:
   „Skúsiť znova“.
 - Po zmene hesla na inom zariadení sa stránka opýta na predošlé heslo; bez neho
   zmaže kľúče, ktoré si prehliadač uchoval, a odložené neodoslané zmeny neotvorí.
+- Vzácne: keď sa v jednej karte stránky mení heslo a druhá karta práve ukladá ten
+  istý kľúč, ostane uložený len jeden z tých dvoch záznamov.
 - Desktop člena môže po úplnej resynchronizácii stále hlásiť jednu neodoslanú
   zmenu; ničomu neprekáža.
 - Položka, ktorú úplná resynchronizácia zadržala, ukazuje neodoslané znenie z tohto

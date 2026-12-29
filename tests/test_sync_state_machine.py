@@ -7361,9 +7361,8 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
     the server withholds that archive from B's pull that brings A's re-key
     and the withdrawal: without the held envelope B's unsent entry, still
     sealed with the old key, never opened again ('No authorized team
-    envelope opens this key'). Since R1 key_store keeps that key and plan
-    WP3 seals the unsent delete again on the current key; the held envelope
-    and R15 went (review 1 B2 of WP3)."""
+    envelope opens this key'). Since R1 key_store keeps that key; the held
+    envelope and R15 went (review 1 B2 of WP3)."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     SecondAdminMachine.server = loopback_server
     machine = SecondAdminMachine()
@@ -7387,16 +7386,18 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
         machine.track_member_keys()
         machine.push(_Scripted(device="A"), None)
         machine.server_withholds(_Scripted(device="B"), "dek_archive")
-        # Plan WP3: B's unsent delete of the entry goes out on the folder's
-        # current key (sealed again at the pull's end), and B still opens the
-        # key the withdrawal took (key_store, R1; the held own envelope that
-        # did this before is gone, review 1 B2).
+        # Package 3.2: B's unsent delete is sealed for nobody (it goes with the
+        # text the server has), what B had typed lies as it was typed, and B
+        # still opens the key the withdrawal took (key_store, R1; the held own
+        # envelope that did this before is gone, review 1 B2).
         b = machine.devices["B"]
         header = bytes(b.vault.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (entry,))[0])
-        state = b.client.team_state()
-        assert bytes_to_ulid(parse_envelope(header).dek_id) == teamlog.current_key(state, folder), machine._trace()
+        typed_under = bytes_to_ulid(parse_envelope(header).dek_id)
+        older = [key[0] for key in b.client.team_state().folders[folder][:-1]]
+        assert typed_under in older, machine._trace()
         b.vault.dek_mgr._dek_cache.clear()
-        b.vault.dek_mgr.unlock_dek(state.folders[folder][-2][0])
+        for key in (typed_under, older[-1]):
+            b.vault.dek_mgr.unlock_dek(key)
         machine.track_member_keys()
         machine._settle(lambda obj: keep if obj == entry else "server")
     finally:

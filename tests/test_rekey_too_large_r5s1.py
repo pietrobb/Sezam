@@ -64,8 +64,10 @@ def test_a_too_large_item_stops_no_re_key_and_the_queue_goes_on(
     assert finish_queued_revocations(admin, client) == {bob_id: 1, carol_id: 1}
     assert not _envelopes_live(db, carol_id) and not _envelopes_live(db, bob_id)
     assert queued_revocations(admin) == []
-    client.push()
-    assert [big in line and "1 MiB" in line for line in stay_lines(admin.db)] == [True]
+    # Never sent, so no removed member holds it: the sender names it (package 3.2), on every push.
+    assert [(c["id"], c["error"]) for c in client.push()["conflicts"]] == [
+        (big, "exceeds the server's 1 MiB limit per object")]
+    assert stay_lines(admin.db) == []
     assert admin.read_entry(big)["fields"][0]["key"] == "note"
 
 

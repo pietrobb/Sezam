@@ -15,6 +15,7 @@ new seal they go into the item's history (review 1 B1).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 
@@ -82,6 +83,16 @@ class _Case:
             assert self.client.push()["conflicts"] == []
         assert not self.lap.db.fetchall(
             "SELECT 1 FROM outbox WHERE kind = 'write' UNION ALL SELECT 1 FROM sync_conflicts")
+
+    def puts_y_where_it_is(self):
+        """Package 3.2 B2: the user typed y for the readers of Fin, and another
+        device took its folder into Ops. No program gives it to them by itself:
+        it stays here, unsent and named, until the user moves it to where it is."""
+        self.client.pull()
+        before = _server_object(self.db, self.y)
+        assert self.client.push()["reseal_waits"] == {self.y: misplaced.SEALED_FOR_OTHERS}
+        assert _server_object(self.db, self.y) == before
+        self.lap.move_entry(self.y, self.lap.db.fetchone("SELECT node_id FROM entries WHERE id = ?", (self.y,))[0])
 
     def removes(self, member):
         """The removal lands (D5 item 3): Fin has a new key."""
@@ -152,14 +163,17 @@ def test_the_users_own_unsent_edit_goes_and_hers_is_in_the_history(case, device,
     c.moves(device)
     if then != "push":
         c.removes(then)
+    if device == "second":
+        c.puts_y_where_it_is()
     c.syncs()
     assert c.read() == ["mine", "mine"]
-    assert sorted(c.history()) == ["new", "old"]
+    assert sorted(c.history()) == (["mine"] if device == "second" else []) + ["new", "old"]  # a move keeps one too
 
 
 @pytest.mark.parametrize("device", ["laptop", "second"])
-def test_an_unsent_delete_takes_her_edit_into_the_trash(case, device):
+def test_an_unsent_delete_takes_her_edit_into_the_trash(case, monkeypatch, device):
     c = case()
+    sent = _sent_by(c.client, monkeypatch)
     c.alice_edits()
     for delete, item in ((c.lap.delete_entry, c.y), (c.lap.delete_node, c.s)):
         delete(item)
@@ -169,6 +183,8 @@ def test_an_unsent_delete_takes_her_edit_into_the_trash(case, device):
     assert _server_object(c.db, c.y)["is_deleted"] and row["is_deleted"]
     key = c.lap.dek_mgr.unlock_dek(misplaced.header_key(row["encrypted_data"]))  # below the delete, as any client's
     assert open_sealed(row["encrypted_data"], key, c.y, row["version"] - 1, BlobKind.ENTRY_DATA, deleted=False)
+    [delete] = [obj for obj in sent if obj["id"] == c.y and obj.get("is_deleted")][-1:]
+    assert '"new"' in " ".join(_opened([delete], _keys(c, "laptop", "fin", "ops")))  # the others' trash has hers too
     trash.restore_node(c.lap, c.s)
     trash.restore_entry(c.lap, c.y)
     assert c.lap.read_node(c.s)["name"] == "Hers too"
@@ -249,6 +265,8 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
     c.syncs()
     assert _server_object(c.db, c.s if what == "folder" else c.y)["is_deleted"]
     assert _opened(sent, keys) == []
+    # And nobody, on whatever key: a delete carries the text the server had (package 3.2).
+    assert not [text for text in _opened(sent, _keys(c, "laptop", "fin", "ops")) if '"mine"' in text]
 
 
 def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch):
@@ -309,8 +327,10 @@ def test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held(case, mon
 def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, withheld):
     """Two removals: Alice holds the key the first one made. The newest one
     withheld by the server: the newest the laptop opens is still not Carol's.
-    That y is for the readers of Ops now is a question first (package 3.2); then
-    the delete goes, or waits, named, for the key that was withheld."""
+
+    Package 3.2 B2: the delete is not sealed again for that. It carries the copy
+    the server has, whatever its key, and the row here keeps what was typed.
+    That y is for the readers of Ops now is a question first."""
     c = case()
     c.lap.update_entry(c.y, fields=_pw("mine"))
     c.lap.delete_entry(c.y)
@@ -331,12 +351,15 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
 
         monkeypatch.setattr(c.lap.dek_mgr, "unlock_dek", unlock)
     c.client.pull()
+    there = _server_object(c.db, c.y)
     assert [one["id"] for one in c.client.push()["conflicts"]] == [c.y]
     assert c.y not in [obj["id"] for obj in sent]
     c.client.resolve_conflict(c.y, "local")
-    waits = c.client.push().get("reseal_waits") or {}
-    assert (c.y in waits, c.y in [obj["id"] for obj in sent]) == (withheld, not withheld)
+    c.client.push()
+    assert [obj["payload"] for obj in sent if obj["id"] == c.y] == [base64.b64encode(bytes(there["payload"])).decode()]
     assert _opened(sent, keys) == []
+    trash.restore_entry(c.lap, c.y)
+    assert c.lap.get_field_value(c.y, "password") == "mine"
 
 
 def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
@@ -369,6 +392,8 @@ def test_what_else_is_a_change_of_the_users_own(case, what):
         c.lap.update_entry(c.y, fields=_pw("mine"))
         c.lap.delete_entry(c.y)
     c.moves("second")
+    if what == "rename":
+        c.puts_y_where_it_is()
     c.syncs()
     if what == "rename":
         assert c.lap.read_entry(c.y)["name"] == "my name"
@@ -405,9 +430,11 @@ def test_an_item_whose_first_answer_was_lost(case, monkeypatch, mover):
     third.update_entry(c.y, fields=_pw("new"))
     assert c.y in {done["id"] for done in third_client.push()["accepted"]}
     c.moves(mover)
+    if mover == "second":
+        c.puts_y_where_it_is()
     c.syncs()
     assert c.read() == ["mine", "mine"]
-    assert c.history() == ["new"]
+    assert sorted(c.history()) == (["mine"] if mover == "second" else []) + ["new"]  # a move keeps one too
 
 
 @pytest.mark.parametrize("mover", ["laptop", "second"])
@@ -431,6 +458,8 @@ def test_an_item_taken_into_hers_whose_answer_was_lost(case, monkeypatch, own, m
     c.members.pull()
     c.alice_edits()
     c.moves(mover)
+    if mover == "second":
+        c.puts_y_where_it_is()
     c.syncs()
     assert c.read() == ["mine" if own else "old"] * 2
     assert c.history().count("new") == 1
@@ -603,6 +632,8 @@ def test_a_folder_moved_elsewhere_that_is_a_conflict_here(case, own, keep):
     assert [row["object_id"] for row in c.lap.db.fetchall("SELECT object_id FROM sync_conflicts")] == [c.hers]
     c.client.resolve_conflict(c.hers, keep)
     c.client.push()
+    if own == "edit" and keep == "server":
+        c.puts_y_where_it_is()
     c.syncs()
     if own == "delete":
         assert _server_object(c.db, c.y)["is_deleted"]

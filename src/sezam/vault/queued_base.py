@@ -80,10 +80,11 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
     return held
 
 
-def made_from(db: Any, object_id: str, base: tuple) -> Optional[dict]:
+def made_from(db: Any, object_id: str, base: Optional[tuple]) -> Optional[dict]:
     """The copy the queued change was made on as a row (version, parent,
     is_deleted, meta, data), or None: a copy of another version or hash than
-    ``base`` (version, hash) is not the one the change builds on."""
+    ``base`` (version, hash) is not the one the change builds on. ``base``
+    None: whichever is held."""
     held = copy_of(db, object_id)
     if held is None:
         return None
@@ -96,7 +97,7 @@ def made_from(db: Any, object_id: str, base: tuple) -> Optional[dict]:
         name = row_payload_hash(held["meta"], held["data"])
         # A pull hangs below the root what it holds no folder of (_reattach_orphans).
         held["hung"] = held["parent"] == db.get_meta("root_node_id")
-    return held if (held["version"], name) == tuple(base) else None
+    return held if base is None or (held["version"], name) == tuple(base) else None
 
 
 def blobs(object_type: str, payload: bytes) -> tuple[bytes, Optional[bytes]]:
@@ -115,6 +116,67 @@ def place(db: Any, object_id: str, base: tuple) -> dict:
     return {"is_deleted": bool(held["is_deleted"]), **folder}
 
 
+def carried_by_delete(db: Any, row) -> Optional[dict]:
+    """The copy whose text and folder the request for a deleted folder or item
+    carries: the one it was made on (package 3.2, section 5), also when it goes
+    above a copy the pulls refused. None: it is not deleted, or there is no
+    such copy, and it goes out like an edit."""
+    from .rekey_trash import refused_server_copy
+
+    if not row["is_deleted"]:
+        return None
+    base = (row["base_version"], row["base_hash"])
+    above_refused = refused_server_copy(db, row["id"], {"server_version": base[0], "server_payload_hash": base[1]})
+    return made_from(db, row["id"], None if above_refused else base)
+
+
+def served_hash(db: Any, object_id: str, row) -> str:
+    """The payload hash the server names a folder or item by that has no queued
+    write. A delete went out with the text it had before (carried_by_delete),
+    and what was typed stayed in the row: there it is the hash of the copy that
+    verified or that the server took (held_signed), not the row's own."""
+    held = row["is_deleted"] and db.fetchone(
+        "SELECT payload_hash FROM held_signed WHERE object_id = ? AND version = ?", (object_id, row["version"]))
+    return held["payload_hash"] if held else row_payload_hash(row["encrypted_meta"], row["encrypted_data"])
+
+
+def queue_from_trash(db: Any, object_id: str) -> None:
+    """Queue the write that brings a deleted folder or item back: it is made on
+    the delete as the server holds it, or on nothing when that never left this
+    device (leave_the_queue)."""
+    if outbox.has_write(db, object_id):
+        return
+    outbox.queue_write(db, object_id)
+    for table, data in (("nodes", "NULL"), ("entries", "encrypted_data")):
+        row = db.fetchone(f"SELECT version, is_deleted, encrypted_meta, {data} AS encrypted_data FROM {table} "
+                          "WHERE id = ?", (object_id,))
+        if row is None:
+            continue
+        db.execute(f"UPDATE {table} SET base_version = ?, base_hash = ? WHERE id = ?",
+                   (row["version"], served_hash(db, object_id, row), object_id) if _left_this_device(db, object_id)
+                   else (None, None, object_id))
+
+
+def _left_this_device(db: Any, object_id: str) -> bool:
+    """A server was sent this folder or item, or a pull brought it."""
+    return db.fetchone("SELECT 1 FROM object_server_seq WHERE object_id = ? UNION ALL "
+                       "SELECT 1 FROM object_sent_version WHERE object_id = ?", (object_id,) * 2) is not None
+
+
+def leave_the_queue(db: Any) -> None:
+    """A folder or item that never left this device is not sent when it is
+    deleted: it leaves the queue at once, and the trash here keeps it, whatever
+    queues it again (the move of its folder). (One a waiting re-key names goes
+    with that re-key.) In the caller's transaction."""
+    from . import pending_states
+
+    batch = pending_states.rekey_batch(db).get("object_ids") or []
+    for table in ("nodes", "entries"):
+        for row in db.fetchall(f"SELECT id FROM {table} t WHERE is_deleted = 1 AND {outbox.queued('t')}"):
+            if row["id"] not in batch and not _left_this_device(db, row["id"]):
+                outbox.drop_write(db, row["id"])
+
+
 def number_above_all(db: Any, object_id: str) -> int:
     """The number a new seal of this folder or item takes: above the one it lies under, the copy
     it builds on ("keep mine" leaves that one above it) and every one this device ever sent it
@@ -129,7 +191,8 @@ def number_above_all(db: Any, object_id: str) -> int:
 def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,
            parent_ref: Optional[str], is_deleted, payload_hash: Optional[str]) -> None:
     """Review 8 B1: the queued change of ``object_id`` now builds on this
-    verified server copy (the pull judged it; never a copy it refused): it
+    verified server copy (the pull judged it; of the ones it refused only a
+    member's last edit that goes along, misplaced._under_the_queued_change): it
     becomes the copy held, so a drop goes back to it. In the caller's
     transaction, after the rebase queued the write."""
     if not outbox.has_write(db, object_id):

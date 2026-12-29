@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from sezam.vault import oplock, outbox, pending_states, sync_collect, sync_core
+from sezam.vault import crud, oplock, outbox, pending_states, sync_core
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.trash import list_history, read_history, restore_entry
 from tests.node_support import node_problem
@@ -172,13 +172,14 @@ def test_a_deleted_text_that_does_not_open_here_is_asked_about(server, tmp_path,
 
 
 def test_a_delete_of_a_too_large_item_keeps_it_whole_after_a_lost_reply(server, tmp_path, monkeypatch):  # noqa: F811
-    """The delete goes out without the content (sync_collect); the copy that
-    comes back is that delete, and the trash here still has everything."""
+    """The delete goes out with the text the server has (sync_collect); the copy
+    that comes back is that delete, and the trash here still has everything."""
     url, _db = server
     laptop, phone, entry_id = _two_devices(url, tmp_path)
-    _set(laptop, entry_id, "too large to send")
+    text = "too large to send " * 60_000
+    monkeypatch.setattr(crud, "payload_too_large", lambda size: False)  # typed before the limit was known here
+    _set(laptop, entry_id, text)
     laptop.delete_entry(entry_id)
-    monkeypatch.setattr(sync_collect, "payload_too_large", lambda size: True)
     client = _client(laptop, url)
     real = client._request
 
@@ -195,6 +196,6 @@ def test_a_delete_of_a_too_large_item_keeps_it_whole_after_a_lost_reply(server, 
     client.pull()
     assert client.get_pull_conflicts() == [] and not outbox.has_write(laptop.db, entry_id)
     restore_entry(laptop, entry_id)
-    assert laptop.get_field_value(entry_id, "password") == "too large to send"
+    assert laptop.get_field_value(entry_id, "password") == text
     laptop.lock()
     phone.lock()

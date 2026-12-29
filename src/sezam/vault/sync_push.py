@@ -512,17 +512,12 @@ class PushMixin:
         roots = set(personal_root_ids(self._db, self._dek_mgr))
         key_nodes = {row["id"]: row["node_id"] for row in self._db.fetchall("SELECT id, node_id FROM deks")}
 
-        def personal(obj: dict) -> bool:
-            if obj["object_type"] == "node":
-                return in_personal_tree(self._db, obj["id"], roots)
-            if obj["object_type"] == "entry":
-                return in_personal_tree(self._db, obj["parent_ref"], roots)
-            if obj["object_type"] == "dek":
-                return bool(key_nodes.get(obj["id"])) and in_personal_tree(self._db, key_nodes[obj["id"]], roots)
-            return False
+        def personal(kind: str, object_id: str, parent: Optional[str]) -> bool:
+            folder = {"node": object_id, "entry": parent, "dek": key_nodes.get(object_id)}.get(kind)
+            return bool(folder) and in_personal_tree(self._db, folder, roots)
 
-        collected = self._to_send({})
-        objects = [obj for obj in collected if personal(obj)]
+        collected = self._to_send({}, only=lambda row: personal(row["type"], row["id"], row["parent"]))
+        objects = [obj for obj in collected if personal(obj["object_type"], obj["id"], obj["parent_ref"])]
         too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
         resp = {"accepted": [], "conflicts": [
             {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in too_large
@@ -540,6 +535,16 @@ class PushMixin:
             refusal.pushed = resp
             raise refusal
         return {**resp, "team_log_refused": str(refusal)}
+
+    def _goes_above(self, obj: dict, conflict: dict, in_batch: set) -> None:
+        """The change builds on the copy the server named, which no pull brings,
+        and goes again: the sender gives it number and key. In the caller's transaction."""
+        if obj["id"] in in_batch:
+            self._rebase_local(obj["id"], obj["object_type"], conflict["server_version"], conflict["server_payload_hash"])
+        else:
+            self._set_base(obj["id"], conflict["server_version"], conflict["server_payload_hash"])
+            self._push_cache.pop(obj["id"], None)
+        self._rebased_on_own_write = True
 
     def _put_back_log_for_push(self) -> bool:
         """Once per push: put back the log the server lost from this device's
@@ -830,11 +835,7 @@ class PushMixin:
                     # A delete tombstone GC collected: no server copy is left to
                     # pick, so this change builds on the collected (version,
                     # hash) and brings the object back, as before the delete.
-                    self._rebase_local(
-                        obj["id"], obj["object_type"],
-                        conflict["server_version"], conflict["server_payload_hash"],
-                    )
-                    self._rebased_on_own_write = True
+                    self._goes_above(obj, conflict, in_batch)
                 elif obj and obj["object_type"] in ("node", "entry") and refused_server_copy(
                     self._db, obj["id"], conflict
                 ):
@@ -845,11 +846,7 @@ class PushMixin:
                     # copy and supersedes it, as a re-key's copy does
                     # (sync_rekey onto_refused_copy).
                     take_newer_contents(self, confirmed_team(self._db), {obj["id"]})
-                    self._rebase_local(
-                        obj["id"], obj["object_type"],
-                        conflict["server_version"], conflict["server_payload_hash"],
-                    )
-                    self._rebased_on_own_write = True
+                    self._goes_above(obj, conflict, in_batch)
                 elif obj and obj["object_type"] in ("node", "entry"):
                     # Refused: this version is not a write the server has.
                     self._db.execute(

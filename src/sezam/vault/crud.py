@@ -1228,6 +1228,7 @@ class Vault:
                 "version = version + 1 WHERE id = ? AND is_deleted = 0",
                 [(item_id,) for item_id in node_ids],
             )
+            queued_base.leave_the_queue(self._db)
             self._db.commit()
         except BaseException:
             self._db.rollback()
@@ -1580,6 +1581,7 @@ class Vault:
                 "WHERE id = ? AND is_deleted = 0",
                 (entry_id,),
             )
+            queued_base.leave_the_queue(self._db)
         self._search.remove_entry(entry_id)
         self._audit_log("delete", json.dumps({"target": entry_id}).encode())
 
@@ -1652,7 +1654,7 @@ class Vault:
         self._require_trusted_node_write(old_node_id)
         self._require_trusted_node_write(new_node_id)
         self._require_owner_write(entry_id, old_node_id)
-        if old_node_id == new_node_id and not self._sealed_elsewhere(row["dek_id"], new_node_id):
+        if old_node_id == new_node_id and not self._sealed_elsewhere(header_key(row["encrypted_meta"]), new_node_id):
             return  # No-op
         self._require_within_depth(new_node_id)
 
@@ -1745,7 +1747,9 @@ class Vault:
         self._require_trusted_node_write(node_id)
         self._require_trusted_node_write(new_parent_id)
         self._require_owner_write(node_id, node_id)
-        if old_parent_id == new_parent_id:
+        name_key = header_key(row["encrypted_meta"])
+        if old_parent_id == new_parent_id and (
+                name_key == row["dek_id"] or not self._sealed_elsewhere(name_key, new_parent_id)):
             return  # No-op
 
         # Prevent moving a node into itself or a descendant
@@ -1798,7 +1802,7 @@ class Vault:
                 (new_parent_id, encrypted_meta, new_version, node_id),
             )
             key_store.keep_opened(self.dek_mgr, new_parent_dek_id)
-            reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes)
+            reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes, typed_too=True)
             take_strays_along(self._db, self.dek_mgr, confirmed_team(self._db), node_id, old_parent_id)
         # Every item below has a new path and maybe a new key (R11-P2-6m).
         self._rebuild_search_index()

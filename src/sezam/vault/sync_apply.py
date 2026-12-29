@@ -80,7 +80,8 @@ class ApplyMixin:
                 sent_by_me = self._own_sent_version(
                     obj_id, version, payload_hash) and self._signer_id(obj) == self._user_id
                 if sent_by_me and mine["is_deleted"] and version == mine["version"]:
-                    mine["hash"] = payload_hash  # a delete went without what is too large (sync_collect)
+                    # A delete went with the text and the folder it had before (sync_collect._carries).
+                    mine.update(hash=payload_hash, parent_ref=theirs["parent_ref"])
                 decision = sync_core.call(
                     "decide_pulled",
                     unsent={**mine, "base": None if found is None else {

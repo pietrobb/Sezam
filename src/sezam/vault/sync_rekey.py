@@ -16,6 +16,7 @@ from ..teamlog import takes_a_key
 from . import key_wait, oplock, outbox, pending_states, sync_core
 from .dek import KeyUnavailable
 from .misplaced import OtherReaders, newest_held, take_newer_contents
+from .own_text import for_the_sender
 from .rekey_abandon import abandon_pending_rekey, superseded_rekey
 from .rekey_net import items_go_alone, named_by_id, note_stay, only_items, stays_because
 from .rekey_log_wait import push_outside_waiting_rekey
@@ -706,7 +707,10 @@ class RekeyMixin:
         return changed
 
     def _reseal_under_successors(self) -> dict[str, str]:
-        """Seal unsent items again under the key their folder has now.
+        """Seal items again under the key their folder has now: this device's own
+        writes that carry nothing typed any more, and what the folder's owner
+        finishes. What was typed and is unsent gets its key from the sender
+        alone (sync_send.py); it is only named here when it waits.
 
         Stateful test SM26: the laptop created a folder in a shared folder,
         then pulled the phone's re-key after a member was removed. The unsent
@@ -728,6 +732,7 @@ class RekeyMixin:
         self._reseal_waits: dict[str, str] = {}
         if self._dek_mgr is None:
             return self._reseal_waits
+        left_to_the_sender: set[str] = set()
         # R13 d12-sa1 (plan WP3): a team key is replaced when the confirmed
         # log (with this device's unsent re-key batch) says so, whatever the
         # mirror a full resync prunes still holds; the mirror's rule stays for
@@ -838,6 +843,8 @@ class RekeyMixin:
         not_served = set(self._db.get_meta_json(pending_states.NOT_SERVED_META) or [])
 
         def waits_or_due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
+            if row["id"] in left_to_the_sender:
+                return None
             if not row["queued"] and (held_newer.get(row["id"], 0) > row["version"] or row["id"] in not_served):
                 return None
             try:
@@ -885,6 +892,7 @@ class RekeyMixin:
             with log_read_once(self._db):
                 cand = Candidates(self._db, confirmed_team(self._db))
                 take_newer_contents(self, confirmed_team(self._db))
+                left_to_the_sender |= for_the_sender(self._db, self._dek_mgr)
                 nodes = [] if cand.idle() else self._db.fetchall(
                     f"SELECT id, parent_id, encrypted_meta, version, base_version, is_deleted, "
                     f"{outbox.queued('nodes')} AS queued, "
@@ -955,6 +963,7 @@ class RekeyMixin:
                     # elsewhere was refused ('parent folder is deleted') on every
                     # push; the pull had revived such folders before this ran.
                     self._revive_folders_of_unsent()
+                self._name_waits(key_waits)
                 key_wait.note(self._db, "reseal", key_waits)
                 note_stay(self._db, stay)
                 self._db.commit()

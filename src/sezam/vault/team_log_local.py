@@ -785,6 +785,8 @@ class TeamLogMixin:
                     # folder of the admin's own that a member's forged move put
                     # here, and sealed what he had deleted in it for the readers
                     # of the team folder (r2-launder review 2).
+                    # Nor what was typed and is unsent: whoever reads the team
+                    # folder is not who it was typed for (sync_send.SendKeys).
                     reseal_moved_subtree(self._db, self._dek_mgr, folder, changes, trash=False)
             except CryptoError:
                 # #513 (stateful-deep 46519984300): the key is a former

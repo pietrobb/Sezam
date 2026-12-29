@@ -32,7 +32,7 @@ import pytest
 from sezam import cli, key_vouchers
 from sezam.crypto.aead import BlobKind, encrypt
 from sezam.models import ulid_to_bytes
-from sezam.vault import revocation, trash
+from sezam.vault import misplaced, revocation, trash
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     PASSWORD,
     _client,
@@ -213,7 +213,9 @@ def test_two_laptops_put_the_item_back_without_a_conflict(server, tmp_path):  # 
 def test_an_unsent_edit_stays_with_the_readers_of_fin(server, tmp_path):  # noqa: F811
     """The laptop edited x and had not sent it; Carol, a Fin reader, sealed x
     under Ops's key as well and the new device signed both. The edit is a
-    conflict; kept, it goes into Fin, never to Ops's readers."""
+    conflict; kept, it stays on the laptop and is named (package 3.2: it does
+    not go home by itself any more), never sent to Ops's readers. The user
+    puts it into Fin."""
     url, db = server
     t = _team(url, tmp_path)
     t["laptop"].update_entry(t["x"], fields=EDIT)
@@ -226,6 +228,12 @@ def test_an_unsent_edit_stays_with_the_readers_of_fin(server, tmp_path):  # noqa
     assert _reads(t["bob"], url, t["x"]) == "v1"  # what Carol gave away herself
     assert [r[0] for r in t["laptop"].db.fetchall("SELECT object_id FROM sync_conflicts")] == [t["x"]]
     client.resolve_conflict(t["x"], "local")
+    there = _server_object(db, t["x"])
+    sent = client.push()
+    assert sent["conflicts"] == [] and sent["reseal_waits"] == {t["x"]: misplaced.SEALED_FOR_OTHERS}
+    assert _server_object(db, t["x"]) == there and _reads(t["bob"], url, t["x"]) == "v1"
+    assert t["laptop"].get_field_value(t["x"], "password") == "v2"
+    t["laptop"].move_entry(t["x"], t["fin"])
     assert client.push()["conflicts"] == []
     assert _server_object(db, t["x"])["parent_ref"] == t["fin"]
     _fin_reads(t, url, tmp_path, "v2")

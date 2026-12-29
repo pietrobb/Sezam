@@ -189,7 +189,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
                                       expected_blob_kind=BlobKind.NODE_META))
     meta.name, meta.personal = PREJOIN_ROOT_NAME, True
     changes = moved_subtree_keys(db, root_id, key_id, into_personal=True)
-    reseal_moved_subtree(db, dek_mgr, root_id, changes)
+    reseal_moved_subtree(db, dek_mgr, root_id, changes, typed_too=True)
     outbox.queue_write(db, root_id)
     db.execute(
         "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
@@ -353,7 +353,9 @@ def moved_subtree_keys(
     return changes
 
 
-def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], trash: bool = True) -> None:
+def reseal_moved_subtree(
+    db, dek_mgr, node_id: str, changes: dict[str, tuple], trash: bool = True, typed_too: bool = False,
+) -> None:
     """Reseal what a moved subtree's folders hold under their new keys.
 
     Inside the caller's transaction. For each folder in ``changes``: its items
@@ -361,8 +363,14 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
     subfolders; the moved folder's own name the caller has resealed.
 
     ``trash`` False: a delete this device has not to send stays on its key.
+    So does what was typed and is unsent, for the sender alone gives that
+    another key (sync_send.py). ``typed_too``: the user moves the folder
+    himself, or all of it stays his alone.
     """
-    left = "" if trash else " AND (is_deleted = 0 OR id IN (SELECT object_id FROM outbox WHERE kind = 'write'))"
+    from .own_text import for_the_sender
+
+    left = () if typed_too else for_the_sender(db, dek_mgr)
+    live = "" if trash else " AND (is_deleted = 0 OR id IN (SELECT object_id FROM outbox WHERE kind = 'write'))"
     keys: dict[str, bytearray] = {}
 
     def key(dek_id):
@@ -379,9 +387,12 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
         # (_reseal_under_successors moves a live one onto the current key).
         for entry in db.fetchall(
             "SELECT id, encrypted_meta, encrypted_data, version, is_deleted FROM entries "
-            "WHERE node_id = ? AND dek_id IS NULL AND substr(encrypted_meta, 4, 26) = ?" + left,
+            "WHERE node_id = ? AND dek_id IS NULL AND substr(encrypted_meta, 4, 26) = ?" + live,
             (folder, ulid_to_bytes(old_id)),
         ):
+            if entry["id"] in left:
+                db.execute("UPDATE entries SET dek_id = ? WHERE id = ?", (old_id, entry["id"]))
+                continue
             deleted = bool(entry["is_deleted"])
             outbox.queue_write(db, entry["id"])
             db.execute(
@@ -404,9 +415,11 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
                 )
         for child in db.fetchall(
             "SELECT id, encrypted_meta, version, is_deleted FROM nodes "
-            "WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?" + left,
+            "WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?" + live,
             (folder, ulid_to_bytes(old_id))
         ):
+            if child["id"] in left:
+                continue
             outbox.queue_write(db, child["id"])
             db.execute(
                 "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
@@ -459,9 +472,12 @@ def follow_pulled_move(
     What a key of this account alone seals goes all, not only this device's
     own writes; such a folder moved by another account (``signer``) goes back
     into ``held_in`` itself (undo_foreign_move).
+    What was typed and is unsent stays as it is, where it is: the sender alone
+    says where it may go (package 3.2, sync_send.py).
     """
     from .. import teamlog
-    from .misplaced import key_line, put_home, undo_foreign_move, widens
+    from .own_text import for_the_sender
+    from .misplaced import put_home, undo_foreign_move, widens
     from .team_log_state import team_folder_at_or_above
 
     row = db.fetchone("SELECT parent_id, is_deleted FROM nodes WHERE id = ?", (node_id,))
@@ -481,6 +497,7 @@ def follow_pulled_move(
     own_root = db.get_meta("root_node_id") if team is None or teamlog.is_admin(team, me) else next(
         iter(personal_root_ids(db, dek_mgr)), None)
     gone_home: set[str] = set()
+    the_senders = for_the_sender(db, dek_mgr)
 
     for folder, (old_id, new_id) in changes.items():
         above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
@@ -497,10 +514,6 @@ def follow_pulled_move(
         if not seals:
             continue
         own = "" if alone else "AND " + _OWN_WRITE
-        # Going home, also what an earlier key of that folder still seals.
-        keys = key_line(team, old_id) if apart else [old_id]
-        sealed = [ulid_to_bytes(k) for k in keys]
-        marks = ",".join("?" * len(sealed))
         try:
             old_key, new_key = dek_mgr.unlock_dek(old_id), dek_mgr.unlock_dek(new_id)
         except (CryptoError, KeyError):
@@ -508,9 +521,11 @@ def follow_pulled_move(
         reseal = _resealer(old_key, new_key, new_id)
         for entry in db.fetchall(
             "SELECT id, encrypted_meta, encrypted_data, version FROM entries "
-            f"WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
-            + own.format(t="entries"), (folder, *sealed),
+            "WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
+            + own.format(t="entries"), (folder, ulid_to_bytes(old_id)),
         ):
+            if entry["id"] in the_senders:
+                continue
             if apart:
                 if put_home(db, dek_mgr, team, "entry", entry, own_root):
                     resealed.append(entry["id"])
@@ -542,9 +557,11 @@ def follow_pulled_move(
             f"AND {named} != ? AND {named} IN (SELECT id FROM deks)", (folder, new_id))
         for child in db.fetchall(
             "SELECT id, encrypted_meta, version FROM nodes "
-            f"WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
-            + own.format(t="nodes"), (folder, *sealed),
+            "WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
+            + own.format(t="nodes"), (folder, ulid_to_bytes(old_id)),
         ):
+            if child["id"] in the_senders:
+                continue
             if apart:
                 if put_home(db, dek_mgr, team, "node", child, own_root):
                     resealed.append(child["id"])

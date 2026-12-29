@@ -15,7 +15,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import EntryData, EntryMeta, NodeMeta, bytes_to_ulid, ulid_to_bytes
-from . import key_store, oplock, outbox
+from . import key_store, oplock, queued_base
 from .sealed import open_sealed
 
 if TYPE_CHECKING:
@@ -161,7 +161,7 @@ def _write(vault: Vault, nodes: list[tuple], entries: list[tuple]) -> None:
     db.begin()
     try:
         for row in nodes + entries:
-            outbox.queue_write(db, row[-1])
+            queued_base.queue_from_trash(db, row[-1])
         for dek_id in {bytes_to_ulid(parse_envelope(row[0]).dek_id) for row in nodes + entries}:
             key_store.keep_opened(vault.dek_mgr, dek_id)  # the key is stored with the text (own_text.py)
         db.executemany(

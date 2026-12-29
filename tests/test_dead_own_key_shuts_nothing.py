@@ -19,10 +19,11 @@ from click.testing import CliRunner
 from sezam import cli
 from sezam.crypto.aead import encrypt_dek_wrap
 from sezam.models import new_ulid, ulid_to_bytes
-from sezam.vault import oplock
+from sezam.vault import oplock, outbox
 from sezam.vault.crud import Vault
 from sezam.vault.pending_states import pending_states
 from sezam.vault.revocation import grant_member, push_with_queued_revocations
+from sezam.vault.sync_client import KeyEpochStale
 from tests.test_integration_client_server import (  # noqa: F401
     PASSWORD, _client, _logged_member, _vault, server,
 )
@@ -861,6 +862,61 @@ def _team_with_a_dead_key(server, tmp_path, which: str):  # noqa: F811
     _kill(laptop, key)
     laptop.unlock(PASSWORD)
     return url, laptop, other, bob_id, bob, folders, key
+
+
+def test_what_was_typed_waits_beside_a_next_key_that_does_not_open(server, tmp_path):  # noqa: F811
+    """Package 3.2 meets it: the folder's next key is here and opens nowhere.
+    What was typed under the key before stays readable and waits, for that key
+    is also the removed member's; it goes out once a copy comes that opens."""
+    from sezam.vault.revocation import push_report, revoke_member
+
+    url, db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    ops = laptop.create_node("Ops")
+    old = laptop.create_entry(ops, "vpn", _field("ops-pw"))
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    bob_id, bob = _logged_member(url, tmp_path, laptop, "bob", keep=True)
+    grant_member(laptop, _client(laptop, url), bob_id, ops, "write", confirm_fingerprint=lambda _fp: True)
+    _in_step(laptop, url)
+    laptop.lock()
+    shutil.copytree(tmp_path / "laptop", tmp_path / "other")
+    other = Vault(tmp_path / "other")
+    for vault in (laptop, other):
+        vault.unlock(PASSWORD)
+    laptop.update_entry(old, fields=_field("typed again"))
+    new = laptop.create_entry(ops, "meanwhile", _field("kept"))
+    before = _key_of(laptop, ops)
+    assert revoke_member(other, _client(other, url), bob_id) == 1
+    dead = _key_of(other, ops)
+    assert dead != before
+    _send_dead(db, other, url, dead)
+
+    client = _client(laptop, url)
+    client.pull()
+    assert laptop.dek_mgr.unopened() == {dead} and [c["id"] for c in client.get_pull_conflicts()] == [old]
+    sent, send = set(), client._send_push
+    client._send_push = lambda objects, *more: (sent.update(o["id"] for o in objects), send(objects, *more))[1]
+    client.resolve_conflict(old, "local")
+    for _ in range(2):
+        said = push_with_queued_revocations(laptop, client)
+        assert not sent & {old, new} and not said["conflicts"] and set(said["reseal_waits"]) == {old, new}
+        assert any("2 change(s) wait" in line for _warning, line in push_report(laptop, said))
+        assert (_reads(laptop, "vpn"), _reads(laptop, "meanwhile")) == ("typed again", "kept")
+
+    _change(other, url, "password")
+    with pytest.raises(KeyEpochStale):
+        client.pull()
+    client.adopt_rotated_key_material(laptop, NEW)
+    _in_step(laptop, url)
+    assert not outbox.queued_ids(laptop.db, "entries")
+    _in_step(other, url)
+    assert (_reads(other, "vpn"), _reads(other, "meanwhile")) == ("typed again", "kept")
+    for vault in (laptop, other, bob):
+        vault.lock()
+
+
+def _key_of(vault, folder: str) -> str:
+    return vault.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
 
 
 def test_a_member_is_removed_beside_a_team_folder_that_does_not_open(server, tmp_path):  # noqa: F811

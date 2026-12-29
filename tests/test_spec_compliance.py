@@ -980,6 +980,9 @@ class TestVaultCRUD:
         )
         assert initial["version"] == 1
         assert initial["is_deleted"] == 0
+        # The server has it: one that never left the device is not sent when it is deleted (package 3.2).
+        vault.db.execute("INSERT INTO object_sent_version (object_id, version, payload_hash) VALUES (?, 1, ?)",
+                         (entry_id, initial["payload_hash"]))
 
         vault.delete_entry(entry_id)
 

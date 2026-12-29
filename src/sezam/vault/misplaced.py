@@ -253,7 +253,7 @@ def put_home(db, dek_mgr, team, kind: str, row, own_root: Optional[str]) -> bool
 
 
 SEALED_FOR_OTHERS = (
-    "It is sealed for the readers of another folder than the one it is in (a folder above it was moved "
+    "It is sealed for the readers of another folder than the one it is in (a folder above it was moved or shared "
     "by another device). Move it into the folder it belongs to; an item moved into the folder it is in "
     "now is sealed for everyone who reads that one."
 )
@@ -406,6 +406,8 @@ def _under_the_queued_change(client, obj: dict, newer: dict, held, made_on: Opti
             encrypt(content, dek_mgr.unlock_dek(key), ulid_to_bytes(key), ulid_to_bytes(object_id),
                     version=version - held["is_deleted"], blob_kind=kind), version, object_id))
     client._set_base(object_id, obj["version"], obj["payload_hash"], parent=obj.get("parent_ref"))
+    queued_base.follow(db, object_id, obj["object_type"], obj["version"], base64.b64decode(obj["payload"]),
+                       obj.get("parent_ref"), obj.get("is_deleted"), obj["payload_hash"])
 
 
 def take_strays_along(db, dek_mgr, team, node_id: str, moved_from: Optional[str]) -> None:

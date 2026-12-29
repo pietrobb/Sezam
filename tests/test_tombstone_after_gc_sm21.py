@@ -11,7 +11,6 @@ collected tombstone's (version, hash) and the phone's push is a conflict.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 
 from sezam import cli
 from tests.legacy_gc import _cleanup_tombstones
@@ -23,9 +22,10 @@ from tests.test_integration_client_server import (
 )
 
 
-def _meta_hash(vault, node_id: str) -> str:
-    row = vault.db.fetchone("SELECT encrypted_meta FROM nodes WHERE id = ?", (node_id,))
-    return hashlib.sha256(bytes(row["encrypted_meta"])).hexdigest()
+def _sent_hash(vault, node_id: str) -> str:
+    """Of the newest copy sent: a delete carries the name the server had (package 3.2)."""
+    return vault.db.fetchone(
+        "SELECT payload_hash FROM object_sent_version WHERE object_id = ? ORDER BY version DESC", (node_id,))[0]
 
 
 def test_tombstone_sent_after_gc_replaces_the_collected_one(server, tmp_path):  # noqa: F811
@@ -40,7 +40,10 @@ def test_tombstone_sent_after_gc_replaces_the_collected_one(server, tmp_path):  
     laptop.delete_node(folder)
     laptop_client = _client(laptop, url)
     assert not laptop_client.push()["conflicts"]
+    # Twice, so that its delete has another number: a delete carries the name
+    # the server had (package 3.2), with the same number the two would be one.
     phone.rename_node(folder, "phone-name")
+    phone.rename_node(folder, "phone-name-2")
     phone.delete_node(folder)
 
     for obj in db._storage["vault_objects"]:
@@ -58,7 +61,7 @@ def test_tombstone_sent_after_gc_replaces_the_collected_one(server, tmp_path):  
     )["version"]
     collected = next(o for o in db._storage["collected_objects"] if o["id"] == folder)
     assert (collected["version"], collected["payload_hash"]) == (
-        laptop_version, _meta_hash(laptop, folder)
+        laptop_version, _sent_hash(laptop, folder)
     )
     result = _client(phone, url).push()
     assert folder not in {c["id"] for c in result["conflicts"]}, result

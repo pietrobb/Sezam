@@ -22,7 +22,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind
 from ..teamlog import TeamLogError
-from . import key_store, outbox, queued_base
+from . import key_store, outbox, pending_states, queued_base
 from .misplaced import header_key
 from .schema import row_payload_hash
 from .sealed import open_sealed
@@ -73,6 +73,17 @@ def _hung_here(db, row, made_from) -> bool:
     """A pull put it below the root, for the folder it was in is gone (_reattach_orphans): nobody moved it."""
     return (made_from["is_deleted"], row["parent"]) == (row["is_deleted"], db.get_meta("root_node_id")) and (
         db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (made_from["parent"],)) is None)
+
+
+def for_the_sender(db, dek_mgr) -> set[str]:
+    """The unsent folders and items that carry something typed (a delete goes
+    with the copy it was made on): no place but the sender gives them another
+    key or folder (sync_send.py). Without what a waiting re-key names, which
+    goes out with it."""
+    batch = pending_states.rekey_batch(db).get("object_ids") or []
+    return {row["id"] for table in ("nodes", "entries") for row in db.fetchall(
+        f"SELECT id FROM {table} t WHERE {outbox.queued('t')}")
+        if row["id"] not in batch and typed(dek_mgr, row["id"])[0]}
 
 
 def unsent_row(db, object_id: str):

@@ -21,12 +21,10 @@ object it signs may have), while the confirmed log lets it open the key;
 with the archive under it. Nothing is sealed again, no envelope is made, and
 the password change afterwards wraps it again with the rest.
 
-Until the reseal (plan WP3, 84a8b3d) this test reached the member's key
-through the first device's unsent delete; the reseal now seals that one
-again on the folder's current key at the pull (plan section 5: a removed
-member would otherwise read the deleted item's last content), which is
-asserted here too. The sent delete the re-key missed is what still reaches
-the reseed on the member's key. The reseed queues it again, so its push
+The unsent deletes of the first device stay here under the key they were
+deleted under, and reach the server with the copy it had last, on the folder's
+current key (package 3.2): a removed member reads nothing in them. The sent
+delete the re-key missed is what still reaches the reseed on the member's key. The reseed queues it again, so its push
 seals it again on the folder's current key too (this device's unsent delete
 now) whenever this device holds that key ('reseal-at-reseed': the member's
 key is sent all the same). Only where it does not, the reseal's fallback
@@ -160,11 +158,11 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
         own_key = teamlog.current_key(second_client.team_state(), folder)
         admin_client.pull()
         before = {i: _row(admin, i) for i in (item, earlier, kept, gone)}
-        # The sent delete stays on Bob's key (R18-H3), here and on the
-        # server; the unsent one went to the folder's current key (plan WP3).
+        # The sent delete stays on Bob's key (R18-H3), here and on the server;
+        # so does the unsent one here (package 3.2: the pull seals nothing of it).
         assert before[gone]["is_deleted"] and _sealed_with(before[gone]["encrypted_meta"]) == bobs_key
         assert _served_copies_keys(db)[gone] == bobs_key
-        assert before[item]["is_deleted"] and _sealed_with(before[item]["encrypted_meta"]) == own_key
+        assert before[item]["is_deleted"] and _sealed_with(before[item]["encrypted_meta"]) == bobs_key
         assert len({bobs_key, earlier_key, own_key}) == 3
         assert bobs_key in set(admin.db.get_meta_json("foreign_dek_ids") or [])
         assert _trash_names(admin) == {item: "db", earlier: "old", gone: "gone"}
@@ -189,15 +187,20 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
         assert not [o for o in db._storage["vault_objects"] if o["object_type"] == "envelope"
                     and o.get("target_user_id") == bob_id and not o["is_deleted"]]
         assert {o["owner_id"] for o in db._storage["vault_objects"]} == {admin_id}
-        # The trash is not sealed again: the tombstones went as they were;
-        # only the one the reseed queued again on a replaced key was sealed
-        # again by the reseal before the push (it is this device's unsent
-        # delete now: plan WP3, mutant RL9), unless the fallback kept it.
+        # The unsent deletes went with the copies the server had last, on the
+        # folder's current key, whatever the rows here lie under; the unsent
+        # edit got that key when it was sent (package 3.2). Only the delete the
+        # reseed queued again on a replaced key was sealed again by the reseal
+        # before the push (mutant RL9), unless the fallback kept it.
         after = {i: _row(admin, i) for i in (item, earlier, kept, gone)}
-        for untouched in (item, earlier, kept, gone) if not current_key_held else (item, earlier, kept):
-            assert bytes(after[untouched]["encrypted_meta"]) == bytes(before[untouched]["encrypted_meta"])
-            assert after[untouched]["version"] == before[untouched]["version"]
-        if current_key_held:
+        for deleted in (item, earlier):
+            assert _sealed_with(after[deleted]["encrypted_meta"]) == _sealed_with(before[deleted]["encrypted_meta"])
+            assert after[deleted]["is_deleted"] and _served_copies_keys(db)[deleted] == own_key
+        assert _served_copies_keys(db)[kept] == _sealed_with(after[kept]["encrypted_meta"]) == own_key
+        if not current_key_held:
+            assert bytes(after[gone]["encrypted_meta"]) == bytes(before[gone]["encrypted_meta"])
+            assert after[gone]["version"] == before[gone]["version"]
+        else:
             assert after[gone]["is_deleted"] and after[gone]["version"] == before[gone]["version"] + 1
             assert _sealed_with(after[gone]["encrypted_meta"]) == own_key
         assert _served_copies_keys(db)[gone] == (own_key if current_key_held else bobs_key)

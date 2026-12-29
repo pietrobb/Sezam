@@ -350,7 +350,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
         server, tmp_path, monkeypatch, edited, device):  # noqa: F811
     """bfc33ec left y under Fin's key in the admin's own folder. Edited there
     with this version it goes under the folder's key; left as it is, the re-key
-    of Fin does not take it back but seals it for the folder it is in."""
+    of Fin does not take it back but seals it for the folder it is in. What was
+    typed there with bfc33ec and is unsent waits, named, for the admin's own
+    move (package 3.2: only the sender gives it another key, never other
+    readers)."""
     url, db = server
     t = _team(url, tmp_path)
     hers, y, value = _moved_away(db, t, url, tmp_path, "honest")
@@ -365,6 +368,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
         assert client.push()["conflicts"] == []
     value = value if edited == "never" else "private-edit"
     _remove(t, url, tmp_path, device)
+    if edited == "before":
+        assert client.push()["reseal_waits"] == {y: misplaced.SEALED_FOR_OTHERS}
+        lap.move_entry(y, hers)
+        assert client.push()["conflicts"] == []
     assert lap.get_field_value(y, "password") == value
     assert _server_object(db, y)["parent_ref"] == hers
     assert _sealed_with(_server_object(db, y)) == _key_of(lap, t["mine"])
@@ -556,7 +563,8 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
     """B3 (D1, D2). The laptop wrote n (offline, or just sent) before a new
     device re-keyed Fin; its pull of the new key was cut off before n was sealed again. The
     next pull brings the signed forged move: n, under the key before, goes
-    into Fin on its key of now, as x does."""
+    into Fin on its key of now, as x does. Not yet sent it waits, named, for
+    the user, who puts it there (package 3.2)."""
     url, db = server
     t = _team(url, tmp_path)
     lap, client = t["laptop"], _client(t["laptop"], url)
@@ -582,6 +590,10 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
     _forge_folder(db, {**t, "laptop": vault}, t["sub"])
     _signed_by_a_new_device(db, t, url, tmp_path, t["sub"])
     client.pull()
+    if not landed:
+        assert client.push()["reseal_waits"] == {n: misplaced.SEALED_FOR_OTHERS}
+        assert n not in {o["id"] for o in db._storage["vault_objects"]}
+        lap.move_entry(n, t["fin"])
     for _ in range(2):
         assert client.push()["conflicts"] == []
         client.pull()

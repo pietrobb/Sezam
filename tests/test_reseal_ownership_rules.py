@@ -18,7 +18,8 @@ object at once (version conflicts, the d9 family). One test per rule:
 4. nothing is sealed into another account's folder that is not this
    device's own write;
 5. a tombstone is sealed again only while it is this device's own unsent
-   delete, and only when the folder's current key is held here; a delete
+   delete that a waiting re-key names (package 3.2: any other goes out with
+   the copy the server has), and only when the folder's current key is held here; a delete
    the server holds stays on its key, whoever holds it, and nothing waits
    for it (R18-H3).
 
@@ -42,8 +43,8 @@ import pytest
 from sezam import cli, teamlog
 from sezam.crypto.aead import parse_envelope
 from sezam.models import bytes_to_ulid
-from sezam.vault import revocation
-from sezam.vault.pending_states import pending_states
+from sezam.vault import oplock, revocation
+from sezam.vault.pending_states import pending_states, set_rekey_batch
 from sezam.vault.dek import DEKManager
 from sezam.vault.rekey_net import stay_lines
 from sezam.vault.sync_client import SyncClient
@@ -221,18 +222,40 @@ def test_nothing_is_sealed_into_another_accounts_folder_that_is_not_this_devices
     assert _served_key(db, second_item) == old_side
 
 
-def test_an_unsent_delete_goes_out_on_the_current_key(scene):
-    """Its writer seals it again before the push: sent on the replaced key, a
-    removed member would read the deleted item's last content."""
-    db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
+def _named_by_a_waiting_rekey(vault, *object_ids):
+    """What a waiting re-key names goes out with it, sealed again as ever (until package 3.3)."""
+    with oplock.exclusive(vault.db.path):
+        set_rekey_batch(vault.db, {"object_ids": list(object_ids)})
+
+
+def test_an_unsent_delete_a_waiting_rekey_names_goes_on_the_current_key(scene):
+    """Sent on the replaced key, a removed member would read the deleted item's last content."""
+    _db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
     late = items["late"]
     assert _queued(bob, late) and _header(bob, "entries", late) == old_side
+    _named_by_a_waiting_rekey(bob, late)
     bob_client.pull()
     assert _row(bob, "entries", late)["is_deleted"]
     assert _header(bob, "entries", late) == new_side
+
+
+def test_an_unsent_delete_goes_out_with_the_copy_the_server_has(scene):
+    """Package 3.2: nothing seals it again. Its request carries the copy the
+    server has, so a removed member finds nothing in it he did not have, and
+    the row here stays under the key it was deleted under."""
+    db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
+    late = items["late"]
+    assert _queued(bob, late) and _header(bob, "entries", late) == old_side
+
+    def served():
+        return next(o for o in db._storage["vault_objects"] if o["id"] == late)
+
+    there = bytes(served()["payload"])
+    bob_client.pull()
+    assert _row(bob, "entries", late)["is_deleted"]
+    assert _header(bob, "entries", late) == old_side
     assert late in _accepted(bob_client)
-    served = next(o for o in db._storage["vault_objects"] if o["id"] == late)
-    assert served["is_deleted"] and _served_key(db, late) == new_side
+    assert served()["is_deleted"] and bytes(served()["payload"]) == there
 
 
 def test_a_delete_the_server_holds_stays_on_its_key_for_its_writer_and_the_owner(scene):
@@ -260,6 +283,7 @@ def test_a_tombstone_this_device_cannot_open_stays_and_holds_nothing_back(scene)
     blob[-1] ^= 0xFF  # the tag: the header still names the key
     with bob.db.transaction():
         bob.db.execute("UPDATE entries SET encrypted_meta = ? WHERE id = ?", (bytes(blob), late))
+    _named_by_a_waiting_rekey(bob, late)
     bob_client.pull()
     assert _header(bob, "entries", late) == old_side
     assert _header(bob, "entries", items["bob_item"]) == new_side
@@ -276,6 +300,7 @@ def test_a_tombstone_waits_for_nothing_when_the_current_key_is_not_held(scene, m
         return {pair: FolderKeyNotHeld("not held here") for pair in wanted}
 
     monkeypatch.setattr(SyncClient, "_successor_targets", not_held)
+    _named_by_a_waiting_rekey(bob, items["late"])
     bob_client.pull()
     waits = bob_client._reseal_waits
     assert items["late"] not in waits and _header(bob, "entries", items["late"]) == old_side

@@ -5,7 +5,8 @@ this device last had. When another device edited the entry and then deleted
 it, this device's trash showed the entry before that edit, and restoring it
 there sent the old content back as the newest version: the edit was gone
 without a conflict. A pulled tombstone now carries its content into the
-local row, so every device's trash holds what was deleted.
+local row, so every device's trash holds what was deleted. (What was typed and
+deleted without being sent stays on the device it was typed on, package 3.2.)
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ def test_restore_on_another_device_keeps_the_last_edit_before_delete(server, tmp
     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
 
     _set(laptop, entry_id, "edited-before-delete")
+    assert laptop_client.push()["accepted"]
     laptop.delete_entry(entry_id)
     assert laptop_client.push()["accepted"]
 

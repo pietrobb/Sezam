@@ -16,7 +16,7 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 
-from . import outbox, pending_states, sync_core
+from . import outbox, pending_states, queued_base, sync_core
 from .schema import row_payload, row_payload_hash
 from .sealed import open_sealed
 from .sync_common import (
@@ -87,7 +87,7 @@ class SyncStateMixin:
         dead = self._dek_mgr.unopened() if self._dek_mgr is not None else ()
         out = set()
         local = set()
-        for obj_id, version, payload, *_signed in self._local_objects():
+        for obj_id, version, payload, _parent, is_deleted, *_signed in self._local_objects():
             if obj_id in dead:
                 continue  # SPEC G4: its row stayed as it was; what the server has is the copy that verified
             local.add(obj_id)
@@ -97,11 +97,11 @@ class SyncStateMixin:
                 if obj_id not in bases:
                     continue
                 version, payload_hash = bases[obj_id][0], str(bases[obj_id][1]).lower()
-            else:
-                payload_hash = hashlib.sha256(payload).hexdigest()
+            else:  # a deleted row can keep what was typed here (queued_base.served_hash)
+                payload_hash = None if is_deleted else hashlib.sha256(payload).hexdigest()
             out.update(
                 (obj_id, version, digest) for held_version, held_hash, digest in signed[obj_id]
-                if held_version == version and held_hash == payload_hash
+                if held_version == version and payload_hash in (None, held_hash)
             )
         # A copy with no such row here is held as the message it verified or
         # the server took: an envelope withdrawn here (that digest names the
@@ -438,18 +438,18 @@ class SyncStateMixin:
         the copy the write was made on. None: never on the server (or no such row).
         """
         row = self._db.fetchone(
-            f"SELECT version, {outbox.queued('nodes')} AS queued, base_version, base_hash, "
+            f"SELECT version, is_deleted, {outbox.queued('nodes')} AS queued, base_version, base_hash, "
             "encrypted_meta, NULL AS encrypted_data FROM nodes WHERE id = ?",
             (object_id,),
         ) or self._db.fetchone(
-            f"SELECT version, {outbox.queued('entries')} AS queued, base_version, base_hash, "
+            f"SELECT version, is_deleted, {outbox.queued('entries')} AS queued, base_version, base_hash, "
             "encrypted_meta, encrypted_data FROM entries WHERE id = ?",
             (object_id,),
         )
         if row is None:
             return None
         if not row["queued"]:
-            return row["version"], row_payload_hash(row["encrypted_meta"], row["encrypted_data"])
+            return row["version"], queued_base.served_hash(self._db, object_id, row)
         if row["base_version"] is None:
             return None
         return row["base_version"], row["base_hash"]

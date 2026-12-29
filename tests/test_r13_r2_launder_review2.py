@@ -184,8 +184,9 @@ def test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops(server, t
 
 def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers(server, tmp_path):  # noqa: F811
     """Honest: the laptop makes Q in Mine, with items it deletes again, while
-    the second device shares Mine with Bob. Q's key folds into Mine's; its own
-    unsent trash goes along, so a restore goes out."""
+    the second device shares Mine with Bob. Q's key folds into Mine's. What
+    never left the laptop stays in its trash, and restored it waits, named: it
+    was typed for the admin alone (package 3.2). Moved into Q by the user it goes out."""
     url, db = server
     t = _team(url, tmp_path)
     lap, client = t["laptop"], _client(t["laptop"], url)
@@ -199,7 +200,12 @@ def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_it
     client.pull()
     assert client.push()["conflicts"] == []
     trash.restore_entry(lap, a)
+    assert not {r, a} & {o["id"] for o in db._storage["vault_objects"]}
     trash.restore_node(lap, r)
+    assert client.push()["reseal_waits"] == dict.fromkeys((r, a), misplaced.SEALED_FOR_OTHERS)
+    assert not {r, a} & {o["id"] for o in db._storage["vault_objects"]}
+    lap.move_entry(a, q)
+    lap.move_node(r, q)
     assert client.push()["conflicts"] == []
     assert _reads(t["bob"], url, a) == "a"
     assert _header(db, r) == _header(db, a) == _key_of(second, t["mine"])

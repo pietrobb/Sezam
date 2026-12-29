@@ -176,11 +176,12 @@ def may_reseal(*, mine: bool, owner: bool, folder_deleted: bool, trashed: bool,
       as live (R15 #441: its re-seal revived the folder), unless this device
       deleted the folder and the item goes to the trash with it (``trashed``).
     - A foreign target (another account's folder) is never sealed here.
-    - A tombstone is sealed again only while it is this device's own unsent
-      delete (``unsent``: it goes out anyway, and goes out on the current key,
-      not readable with the key a removed member holds), and only when the
-      folder's current key is held here (``current_held``). Otherwise it
-      stays on its key (R18-H3) and nothing waits for it. A delete the server
+    - A tombstone is sealed again only while this device's own delete is
+      queued (``unsent``) because a waiting re-key names it or the server lost
+      it, and only when the folder's current key is held here
+      (``current_held``); else it stays on its key (R18-H3) and nothing waits
+      for it. A delete just made here never comes this far: it goes out with
+      the copy the server has (sync_collect._carries). A delete the server
       already holds is not written again by anyone: sealed again it was a new
       write that raced another device's revival of the folder, and the
       settle's 'keep local' deleted the folder over the revival (pinned
