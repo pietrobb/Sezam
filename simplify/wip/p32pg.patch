@@ -6678,10 +6678,10 @@ index 20e6223..fe53ed4 100644
      assert "state.kdf = null;" in _function("resetSession")
 diff --git a/tests/test_web_two_windows_model.py b/tests/test_web_two_windows_model.py
 new file mode 100644
-index 0000000..5eba664
+index 0000000..b10c583
 --- /dev/null
 +++ b/tests/test_web_two_windows_model.py
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,400 @@
 +"""Two windows of one browser share one record of unsent changes: no order of steps loses a text.
 +
 +Each story in ``test_web_two_windows_same_item.py`` and ``test_review3_page.py`` was found by hand.
@@ -6696,7 +6696,7 @@ index 0000000..5eba664
 +  text typed there goes over one that nobody saw.)
 +
 +The first letter of a text says who typed it: A2 is the second change of its item, typed in A.
-+A run is named by its seed, and a red one prints its steps. More runs: SEZAM_WINDOWS_RUNS=300.
++A run is named by its seed, and a red one prints its steps. More runs: SEZAM_WINDOWS_ROUNDS=20.
 +Not played: opening a file with unsent changes, moves, folders, more than one step in the middle.
 +"""
 +
@@ -6721,7 +6721,7 @@ index 0000000..5eba664
 +from tests.test_web_unsent_until_pulled import ANSWER_LOST, NO_PULL, REQUEST_LOST, Alone, _fields
 +from tests.web_tab import TAB, WebTab
 +
-+RUNS = int(os.environ.get("SEZAM_WINDOWS_RUNS", "0"))
++ROUNDS = int(os.environ.get("SEZAM_WINDOWS_ROUNDS", "1"))
 +
 +# What becomes of a step's requests: sent and read back; not sent; taken, but the answer or the pull after it is lost.
 +HOW = {"online": {}, "lost": {"fail": REQUEST_LOST}, "unanswered": {"fail": ANSWER_LOST}, "unread": {"fail": NO_PULL}}
@@ -7069,11 +7069,12 @@ index 0000000..5eba664
 +
 +
 +@pytest.mark.parametrize("password", [False, True], ids=["one password", "a new password"])
-+def test_no_order_of_steps_in_two_windows_loses_a_text(server, tmp_path, password):  # noqa: F811
++@pytest.mark.parametrize("round_", range(ROUNDS))
++def test_no_order_of_steps_in_two_windows_loses_a_text(server, tmp_path, password, round_):  # noqa: F811
 +    """A new password (made on another device) sets aside what waits; its runs play no step in the middle."""
-+    browser = Browser(*server, tmp_path)
++    browser, runs = Browser(*server, tmp_path), 4 if password else 14
 +    try:
-+        for seed in range(RUNS or (4 if password else 14)):
++        for seed in range(round_ * runs, (round_ + 1) * runs):
 +            steps = some_steps(random.Random(f"{seed}/{password}"), 9, 3, password)
 +            try:
 +                browser.play(steps, 3)
