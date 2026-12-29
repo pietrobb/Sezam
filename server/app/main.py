@@ -43,10 +43,6 @@ async def _cleanup_spent_challenges(db: Database, ttl_seconds: int) -> None:
                 "DELETE FROM spent_challenges WHERE used_at < %s", (cutoff_ms,)
             )
             await cur.execute(
-                "DELETE FROM auth_challenge_limits WHERE window_started_at < %s",
-                (cutoff_ms,),
-            )
-            await cur.execute(
                 "DELETE FROM org_recovery_rate_limits WHERE window_started_at < %s",
                 (int(time.time() * 1000) - 60 * 60 * 1000,),
             )

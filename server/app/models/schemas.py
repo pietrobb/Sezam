@@ -116,9 +116,6 @@ class RefreshRequest(BaseModel):
     challenge: str = Field(pattern=HEX_CHALLENGE)  # from /auth/challenge
     signature: str = Field(pattern=HEX_SIGNATURE)  # Ed25519 over challenge
 
-class LogoutRequest(BaseModel):
-    token: str
-
 class ProvisionRequest(BaseModel):
     token: str  # provisioning token (plain, will be hashed)
     username: Username
@@ -549,8 +546,8 @@ class PullObject(BaseModel):
     object_type: str
     payload: str  # base64
     owner_id: str
-    signature_user_id: Optional[str] = None
-    write_policy: str = "owner_only"
+    signature_user_id: str
+    write_policy: str
     access_level: Optional[str] = None
     scope: Optional[str] = None  # DEK type label, dek objects only
     parent_ref: Optional[str] = None
@@ -559,7 +556,7 @@ class PullObject(BaseModel):
     commit_seq: int
     is_deleted: int
     payload_hash: str
-    client_signature: Optional[str] = None
+    client_signature: str
     modified_at: int
 
 PushObjectResult.model_rebuild()
@@ -701,8 +698,7 @@ class AuditEntry(BaseModel):
     username: str
     action: str
     timestamp: int
-    request_hash: Optional[str] = None
-    commit_seq_range: Optional[str] = None
+    request_hash: str
     client_signature: str
     client_ip: Optional[str] = None
 

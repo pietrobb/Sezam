@@ -48,9 +48,6 @@ class ServerConfig:
     hmac_server_secret: str = ""  # For HMAC(server_secret, IP), user enumeration fake salts
     cors_origins: list[str] = field(default_factory=list)
 
-    # Share
-    share_expiry_cron_hours: int = 1
-
     # Recovery rate limiting
     # Wrong proofs per client address per hour (any name): beyond it they are
     # answered 429; a correct proof is never refused for its address.
@@ -88,9 +85,7 @@ class ServerConfig:
 
     # Cleanup intervals (seconds)
     spent_challenge_ttl_seconds: int = 300  # 5 min
-    challenge_max_per_ttl: int = 10
     cleanup_interval_seconds: int = 300
-    revoked_token_cleanup_seconds: int = 3600  # 1 hour
 
     @staticmethod
     def cors_origins_from_env() -> list[str]:
@@ -116,7 +111,6 @@ class ServerConfig:
             base_url=os.getenv("SEZAM_BASE_URL", "http://localhost:8000"),
             hmac_server_secret=hmac_server_secret,
             cors_origins=cls.cors_origins_from_env(),
-            share_expiry_cron_hours=int(os.getenv("SEZAM_SHARE_EXPIRY_CRON_HOURS", "1")),
             recovery_ip_max_failures_per_hour=int(
                 os.getenv("SEZAM_RECOVERY_IP_MAX_FAILURES_PER_HOUR", "10")
             ),

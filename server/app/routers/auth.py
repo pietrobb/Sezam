@@ -344,10 +344,8 @@ async def bootstrap(
                 # The local key material is at this epoch; the next push
                 # continues from it instead of having to "advance" from 0.
                 await cur.execute(
-                    "INSERT INTO sync_state "
-                    "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                    "VALUES (%s, 0, 0, %s, %s)",
-                    (user_id, now_ms, req.key_epoch),
+                    "INSERT INTO sync_state (user_id, key_epoch) VALUES (%s, %s)",
+                    (user_id, req.key_epoch),
                 )
                 await identity_archives.restore(cur, user_id, archives, now_ms)
 
@@ -470,10 +468,8 @@ async def rejoin(
                 )
                 # The device's key material is at this epoch (as for a reseed).
                 await cur.execute(
-                    "INSERT INTO sync_state "
-                    "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                    "VALUES (%s, 0, 0, %s, %s)",
-                    (req.user_id, now_ms, req.key_epoch),
+                    "INSERT INTO sync_state (user_id, key_epoch) VALUES (%s, %s)",
+                    (req.user_id, req.key_epoch),
                 )
                 await identity_archives.restore(cur, req.user_id, archives, now_ms)
     except HTTPException:
@@ -549,16 +545,14 @@ async def _signed_by_rotated_key(
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT signing_pk, successor_signing_pk, rotation_signature "
-                "FROM user_key_archives WHERE user_id = %s "
+                "SELECT signing_pk FROM user_key_archives WHERE user_id = %s "
                 "ORDER BY archived_at DESC LIMIT 64",
                 (user_id,),
             )
             rows = list(await cur.fetchall())
     return any(
-        successor and certificate
-        and verify_challenge_signature(challenge_bytes, signature_bytes, bytes(archived_pk))
-        for archived_pk, successor, certificate in rows
+        verify_challenge_signature(challenge_bytes, signature_bytes, bytes(archived_pk))
+        for (archived_pk,) in rows
     )
 
 
@@ -714,8 +708,6 @@ async def auth_verify(
 
 async def _issue_login(db, jwt_mgr, config, user_id, username, is_admin,
                        token_epoch, encrypted_keypair, current_key=None) -> VerifyResponse:
-    now_ms = int(time.time() * 1000)
-
     # Create JWT
     token = create_jwt(
         jwt_mgr.signing_key,
@@ -727,13 +719,12 @@ async def _issue_login(db, jwt_mgr, config, user_id, username, is_admin,
         current_key=current_key,
     )
 
-    # Update sync_state activity
+    # Who signs in once is missed when users loses his row (whole.py).
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "INSERT INTO sync_state (user_id, last_activity) VALUES (%s, %s) "
-                "ON DUPLICATE KEY UPDATE last_activity = VALUES(last_activity)",
-                (user_id, now_ms),
+                "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
+                (user_id,),
             )
         await conn.commit()
 

@@ -289,7 +289,6 @@ FIELDS: dict[str, Field] = {
     "AuditEntry.action": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
     "AuditEntry.timestamp": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
     "AuditEntry.request_hash": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
-    "AuditEntry.commit_seq_range": Field(UNREAD, "not read by the desktop; the web shows it, outside the signature"),
     "AuditEntry.client_signature": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
     "AuditEntry.client_ip": Field(UNREAD, _SHOWN),
     "POST /api/audit/log .ok": Field(UNREAD),
@@ -633,7 +632,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "AuditEntry.id", "AuditEntry.user_id", "AuditEntry.action", "AuditEntry.timestamp",
             "AuditEntry.request_hash", "AuditEntry.client_signature")},
         **{key: Field(UNREAD, _SHOWN + ", outside the signature") for key in (
-            "AuditEntry.username", "AuditEntry.client_ip", "AuditEntry.commit_seq_range")},
+            "AuditEntry.username", "AuditEntry.client_ip")},
         "POST /api/audit/log .ok": Field(UNREAD, "the ok read is the fetch Response's"),
         **_not_called("/api/ai-policy", "AIPolicy.signature", "AIPolicy.user_id"),
         # ── Org recovery ──

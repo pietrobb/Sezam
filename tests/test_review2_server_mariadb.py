@@ -241,22 +241,21 @@ async def test_pool_sessions_reject_truncation_instead_of_storing_it(mariadb):
 
 
 @pytest.mark.asyncio
-async def test_today_s_schema_restarts_and_a_pre_widen_column_is_refused(mariadb):
+async def test_today_s_schema_restarts_and_a_column_of_another_type_is_refused(mariadb):
     """Capability review 858 (review 12, part 3): the startup check compares
     each column's type, length and nullability with what the real server
-    reports, not only names. d70aba5 widened server_audit.commit_seq_range from
-    VARCHAR(100) to TEXT by MODIFY COLUMN; such a database is refused unaltered."""
+    reports, not only names. Such a database is refused unaltered."""
     await mariadb.create_schema()  # today's schema: no false refusal
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
-            await cur.execute("ALTER TABLE server_audit MODIFY COLUMN commit_seq_range VARCHAR(100)")
+            await cur.execute("ALTER TABLE users MODIFY COLUMN recovery_trusted_nets VARCHAR(100)")
     with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
-    assert "server_audit.commit_seq_range as text, not varchar(100)" in refused.value.reason
+    assert "users.recovery_trusted_nets as text, not varchar(100)" in refused.value.reason
     async with mariadb._connection() as conn:  # acquire() refuses from now on
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-                "AND TABLE_NAME = 'server_audit' AND COLUMN_NAME = 'commit_seq_range'"
+                "AND TABLE_NAME = 'users' AND COLUMN_NAME = 'recovery_trusted_nets'"
             )
             assert (await cur.fetchone())[0] == "varchar"  # nothing altered

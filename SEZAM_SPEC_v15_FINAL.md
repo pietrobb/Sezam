@@ -527,10 +527,10 @@ CREATE TABLE vault_objects (
     target_user_id  VARCHAR(26) REFERENCES users(id) ON DELETE CASCADE, -- pre envelope: komu patrí
     parent_ref      VARCHAR(26),
     version         INTEGER NOT NULL DEFAULT 1, -- per-object edit counter
-    commit_seq      BIGINT,                     -- SERVER-ASSIGNED monotónny counter (NULL = ešte nepushnuté)
+    commit_seq      BIGINT NOT NULL,            -- SERVER-ASSIGNED monotónny counter
     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
     payload_hash    VARCHAR(64) NOT NULL,       -- SHA-256(payload) pre idempotentný push a equivocation detection
-    client_signature BLOB,                     -- Ed25519_sign — kanonická forma viď sync protokol 8.2 (id + object_type + parent_ref + target_user_id + is_deleted + version + payload_hash)
+    client_signature BLOB NOT NULL,            -- Ed25519_sign — kanonická forma viď sync protokol 8.2 (id + object_type + parent_ref + target_user_id + is_deleted + version + payload_hash)
     modified_at     BIGINT NOT NULL,            -- sync timestamp (kedy pushnuté)
     INDEX idx_vo_type (object_type),
     INDEX idx_vo_owner (owner_id),
@@ -570,8 +570,7 @@ CREATE TABLE server_audit (
     user_id         VARCHAR(26) NOT NULL REFERENCES users(id),
     action          VARCHAR(50) NOT NULL,       -- 'sync_push' | 'sync_pull' | 'login' | 'share_create' | 'share_view'
     timestamp       BIGINT NOT NULL,
-    request_hash    VARCHAR(64),                -- SHA-256(request body) — čo presne klient poslal
-    commit_seq_range VARCHAR(100),              -- "from:to" commit_seq range (pre push audit)
+    request_hash    VARCHAR(64) NOT NULL,       -- SHA-256(request body) — čo presne klient poslal
     client_signature BLOB NOT NULL,             -- Ed25519_sign(user_signing_sk, id || user_id || action || timestamp_u64be || request_hash)
     INDEX idx_sa_time (timestamp),
     INDEX idx_sa_user (user_id)
@@ -635,13 +634,10 @@ CREATE TABLE commit_counter (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
 
--- Sync stav per-user (server-side záznam pre diagnostiku a rate limiting)
+-- Verzia kľúčov účtu; riadok má každý účet, ktorý sa prihlásil alebo niečo poslal
 -- Klient sa riadi svojím lokálnym last_known_commit_seq (vault_meta), nie touto tabuľkou
 CREATE TABLE sync_state (
     user_id         VARCHAR(26) PRIMARY KEY REFERENCES users(id),
-    last_push_seq   BIGINT NOT NULL DEFAULT 0,  -- posledný commit_seq priradený tomuto klientovi
-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,  -- posledný commit_seq stiahnutý týmto klientom
-    last_activity   BIGINT NOT NULL DEFAULT 0,  -- Unix ms posledného sync requestu
     key_epoch       INTEGER NOT NULL DEFAULT 0  -- posledný známy key_epoch klienta
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```

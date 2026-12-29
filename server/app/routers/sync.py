@@ -614,11 +614,8 @@ async def _sync_push(
                 raise HTTPException(status_code=401, detail="User not found")
             current_pk = bytes(key_row[0])
             await cur.execute(
-                "INSERT INTO sync_state "
-                "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                "VALUES (%s, 0, 0, %s, 0) "
-                "ON DUPLICATE KEY UPDATE user_id = user_id",
-                (user_id, now_ms),
+                "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
+                (user_id,),
             )
             await cur.execute(
                 "SELECT key_epoch FROM sync_state WHERE user_id = %s FOR UPDATE",
@@ -1338,9 +1335,7 @@ async def _sync_push(
                 )
 
             await cur.execute(
-                "UPDATE sync_state SET key_epoch = %s, last_activity = %s "
-                "WHERE user_id = %s",
-                (req.key_epoch, now_ms, user_id),
+                "UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (req.key_epoch, user_id)
             )
             if req.org_recovery is not None:
                 await write_recovery_blob(cur, req.org_recovery, user_id)
@@ -1587,9 +1582,7 @@ async def _readmission_rotation(cur, team_state, user_id: str, current_pk: bytes
     row = await cur.fetchone()
     if not row or row[0] is None or int(row[0]) <= int(time.time() * 1000):
         return False
-    await cur.execute(
-        "UPDATE users SET key_reset_until = %s, key_reset_by = %s WHERE id = %s", (None, None, user_id)
-    )
+    await cur.execute("UPDATE users SET key_reset_until = %s WHERE id = %s", (None, user_id))
     return True
 
 
@@ -1642,10 +1635,7 @@ async def _authorize_key_material_change(
             return
         recovery_refused = True
     if reset_until and int(reset_until) > now_ms:
-        await cur.execute(
-            "UPDATE users SET key_reset_until = %s, key_reset_by = %s WHERE id = %s",
-            (None, None, user_id),
-        )
+        await cur.execute("UPDATE users SET key_reset_until = %s WHERE id = %s", (None, user_id))
         return
     if wait_s:
         raise HTTPException(
@@ -1767,8 +1757,7 @@ async def sync_pull(
             )
 
             await cur.execute(
-                "SELECT MAX(commit_seq) FROM vault_objects "
-                "WHERE object_type != 'key_archive'"
+                "SELECT MAX(commit_seq) FROM vault_objects"
             )
             max_row = await cur.fetchone()
             current_max = max_row[0] if max_row and max_row[0] else 0
@@ -1780,8 +1769,7 @@ async def sync_pull(
             # payloads that fit, so the DB never hands over ~250 MiB per page.
             await cur.execute(
                 "SELECT commit_seq, LENGTH(payload) "
-                "FROM vault_objects WHERE commit_seq > %s "
-                "AND object_type != 'key_archive' ORDER BY commit_seq "
+                "FROM vault_objects WHERE commit_seq > %s ORDER BY commit_seq "
                 "LIMIT %s",
                 (page_after, _PULL_MAX_OBJECTS + 1),
             )
@@ -1809,8 +1797,7 @@ async def sync_pull(
                     "version, commit_seq, is_deleted, payload_hash, client_signature, modified_at, "
                     "write_policy, access_level, signature_user_id, dek_scope "
                     "FROM vault_objects WHERE commit_seq > %s AND commit_seq <= %s "
-                    "AND object_type != 'key_archive' ORDER BY commit_seq "
-                    "LIMIT %s",
+                    "ORDER BY commit_seq LIMIT %s",
                     (page_after, last_seq, selected),
                 )
                 rows = list(await cur.fetchall())
@@ -2175,16 +2162,16 @@ def _pull_object(r) -> PullObject:
         object_type=r[1],
         payload=base64.b64encode(r[2]).decode("ascii"),
         owner_id=r[3],
-        signature_user_id=r[14] or r[3],
+        signature_user_id=r[14],
         parent_ref=r[4],
         target_user_id=r[5],
         version=r[6],
         commit_seq=r[7],
         is_deleted=r[8],
         payload_hash=r[9],
-        client_signature=r[10].hex() if r[10] else None,
+        client_signature=r[10].hex(),
         modified_at=r[11],
-        write_policy=r[12] if r[12] else "owner_only",
+        write_policy=r[12],
         access_level=r[13],
         scope=r[15],
     )

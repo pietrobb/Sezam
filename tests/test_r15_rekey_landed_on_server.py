@@ -23,7 +23,6 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
 ALICE = "USER0000000000000000000001"
 DEK = "DEK00000000000000000000001"
 GONE = "DEK00000000000000000000002"
-ARCHIVE = "KEYARCHIVE0000000000000001"
 
 
 def _object(object_id: str, object_type: str, deleted: int = 0) -> dict:
@@ -45,10 +44,10 @@ def _auth() -> dict:
 async def test_the_server_says_which_objects_it_holds(app_client, mock_db):  # noqa: F811
     _create_regular_user(mock_db._storage, ALICE, "alice")
     mock_db._storage["vault_objects"] += [
-        _object(DEK, "dek"), _object(GONE, "dek", deleted=1), _object(ARCHIVE, "key_archive"),
+        _object(DEK, "dek"), _object(GONE, "dek", deleted=1),
     ]
     reply = await app_client.post(
-        "/api/objects/held", json={"ids": [DEK, GONE, ARCHIVE, "NOTHERE", DEK]}, headers=_auth(),
+        "/api/objects/held", json={"ids": [DEK, GONE, "NOTHERE", DEK]}, headers=_auth(),
     )
     assert reply.status_code == 200, reply.text
     assert reply.json()["objects"] == [

@@ -145,7 +145,7 @@ async def get_audit_log(
             # Fetch page
             data_query = (
                 f"SELECT sa.id, sa.user_id, u.username, sa.action, sa.timestamp, "
-                f"sa.request_hash, sa.commit_seq_range, sa.client_signature, sa.client_ip "
+                f"sa.request_hash, sa.client_signature, sa.client_ip "
                 f"FROM server_audit sa "
                 f"LEFT JOIN users u ON sa.user_id = u.id "
                 f"{where_clause} "
@@ -165,9 +165,8 @@ async def get_audit_log(
             action=r[3],
             timestamp=r[4],
             request_hash=r[5],
-            commit_seq_range=r[6],
-            client_signature=r[7].hex(),
-            client_ip=r[8],
+            client_signature=r[6].hex(),
+            client_ip=r[7],
         ))
 
     return AuditResponse(entries=entries, total=total, limit=limit, offset=offset)
@@ -213,7 +212,7 @@ async def get_audit_csv(
 
     data_query = (
         f"SELECT sa.id, sa.user_id, u.username, sa.action, sa.timestamp, "
-        f"sa.request_hash, sa.commit_seq_range, sa.client_ip "
+        f"sa.request_hash, sa.client_ip "
         f"FROM server_audit sa "
         f"LEFT JOIN users u ON sa.user_id = u.id "
         f"{where_clause} "
@@ -229,16 +228,15 @@ async def get_audit_csv(
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Timestamp", "Action", "Username", "IP", "Request Hash", "Commit Seq Range"])
+    writer.writerow(["Timestamp", "Action", "Username", "IP", "Request Hash"])
 
     for r in rows:
         writer.writerow([csv_safe(value) for value in (
             _csv_time(r[4]),
             r[3],               # action
             r[2] or r[1],       # username or user_id
-            r[7] or "",         # client_ip
-            r[5] or "",         # request_hash
-            r[6] or "",         # commit_seq_range
+            r[6] or "",         # client_ip
+            r[5],               # request_hash
         )])
 
     csv_content = output.getvalue()

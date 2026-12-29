@@ -6613,6 +6613,13 @@ MUTANTS = (
         ("tests/test_r17_server_hardening.py::test_a_short_hmac_secret_stops_the_server",),
         'a server starts with a secret so short that it can be guessed from what it answers',
     ),
+    Mutant(
+        "NN1", "open", "server/app/database.py",
+        '    client_signature BLOB NOT NULL,\n    signature_user_id',
+        '    client_signature BLOB,\n    signature_user_id',
+        ("tests/test_r12_one_current_schema.py::test_a_column_of_another_type_length_or_nullability_is_refused",),
+        'an object can be stored without its signature, and every pull of everybody then fails',
+    ),
 )
 
 # The server backs itself up and restores with one command (app/backup.py).

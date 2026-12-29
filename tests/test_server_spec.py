@@ -40,7 +40,7 @@ from nacl.signing import SigningKey, VerifyKey
 
 # NOT NULL DEFAULT columns from server/app/database.py that some INSERTs omit.
 _COLUMN_DEFAULTS = {
-    "sync_state": {"last_push_seq": 0, "last_pull_seq": 0, "key_epoch": 0},
+    "sync_state": {"key_epoch": 0},
     "commit_counter": {"log_seq": -1, "log_hash": ""},
 }
 
@@ -336,7 +336,6 @@ class MockCursor:
             "provisioning_tokens": "token_hash",
             "invitation_tokens": "token_hash",
             "spent_challenges": "challenge_hash",
-            "auth_challenge_limits": "user_id",
             "sync_push_claims": "user_id",
             "sync_staged_gate": "id",
             "sync_staged_queue": "user_id",
@@ -564,7 +563,7 @@ class MockDatabase:
             "users", "user_key_archives", "user_key_material_archive", "vault_objects",
             "shared_links", "share_views",
             "share_pin_rate_limits", "server_audit", "provisioning_tokens", "invitation_tokens",
-            "spent_challenges", "auth_challenge_limits", "org_recovery_rate_limits",
+            "spent_challenges", "org_recovery_rate_limits",
             "recovery_ip_limits", "recovery_probe_slots", "recovery_name_rations", "revoked_tokens", "write_acl", "commit_counter", "sync_state",
             "org_recovery_blobs", "key_vouchers",
         ]
@@ -965,7 +964,6 @@ class TestAuthChallenge:
             )
             assert response.status_code == 200
         assert mock_db._storage["spent_challenges"] == []
-        assert mock_db._storage["auth_challenge_limits"] == []
 
         token = await _do_challenge_verify(app_client, mock_db._storage, sk, "admin")
         assert token
@@ -1001,10 +999,6 @@ class TestAuthChallenge:
             {"challenge_hash": "old", "used_at": now_ms - 301_000},
             {"challenge_hash": "new", "used_at": now_ms},
         ])
-        mock_db._storage["auth_challenge_limits"].extend([
-            {"user_id": "old", "window_started_at": now_ms - 301_000, "issue_count": 10},
-            {"user_id": "new", "window_started_at": now_ms, "issue_count": 1},
-        ])
         mock_db._storage["org_recovery_rate_limits"].extend([
             {"ip_hmac": "old", "window_started_at": now_ms - 3_601_000, "attempt_count": 5},
             {"ip_hmac": "new", "window_started_at": now_ms, "attempt_count": 1},
@@ -1013,7 +1007,6 @@ class TestAuthChallenge:
         await _cleanup_spent_challenges(mock_db, 300)
 
         assert [row["challenge_hash"] for row in mock_db._storage["spent_challenges"]] == ["new"]
-        assert [row["user_id"] for row in mock_db._storage["auth_challenge_limits"]] == ["new"]
         assert [row["ip_hmac"] for row in mock_db._storage["org_recovery_rate_limits"]] == ["new"]
 
 
@@ -2134,18 +2127,17 @@ class TestArchivedKeys:
 
         sk, pk = _create_admin_user(mock_db._storage)
         enc_pk = mock_db._storage["users"][0]["encryption_pk"]
-        _, old_pk = _make_ed25519_keypair()
+        old_sk, old_pk = _make_ed25519_keypair()
         _, old_enc_pk = _make_ed25519_keypair()
-        certificate = sk.sign(key_rotation_message(
-            "ADMIN000000000000000000001", old_pk, old_enc_pk, pk, enc_pk,
-        )).signature
+        message = key_rotation_message("ADMIN000000000000000000001", old_pk, old_enc_pk, pk, enc_pk)
+        certificate, consent = sk.sign(message).signature, old_sk.sign(message).signature
         fingerprint = hashlib.sha256(old_pk + old_enc_pk).hexdigest()
         mock_db._storage.setdefault("user_key_archives", []).append({
             "id": "ARCHIVE0000000000000000002", "user_id": "ADMIN000000000000000000001",
             "signing_pk": old_pk, "encryption_pk": old_enc_pk,
             "key_fingerprint": fingerprint, "archived_at": 5,
             "successor_signing_pk": pk, "rotation_signature": certificate,
-            "authorization_signature": None, "retired_seq": 7,
+            "authorization_signature": consent, "retired_seq": 7,
         })
         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
         keys = await app_client.get(
@@ -2157,26 +2149,8 @@ class TestArchivedKeys:
             "signing_pk": old_pk.hex(), "encryption_pk": old_enc_pk.hex(),
             "key_fingerprint": fingerprint, "archived_at": 5,
             "successor_signing_pk": pk.hex(), "rotation_signature": certificate.hex(),
-            "authorization_signature": None, "retired_seq": 7,
+            "authorization_signature": consent.hex(), "retired_seq": 7,
         }]
-
-    @pytest.mark.asyncio
-    async def test_uncertified_legacy_archives_are_not_served(self, app_client, mock_db):
-        _create_admin_user(mock_db._storage)
-        _, legacy_pk = _make_ed25519_keypair()
-        mock_db._storage.setdefault("user_key_archives", []).append({
-            "id": "ARCHIVE0000000000000000001", "user_id": "ADMIN000000000000000000001",
-            "signing_pk": legacy_pk, "encryption_pk": legacy_pk,
-            "key_fingerprint": hashlib.sha256(legacy_pk + legacy_pk).hexdigest(),
-            "archived_at": 1, "successor_signing_pk": None, "rotation_signature": None,
-        })
-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        keys = await app_client.get(
-            "/api/users/ADMIN000000000000000000001/keys",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert keys.status_code == 200
-        assert keys.json()["archived_keys"] == []
 
 
 @pytest.mark.usefixtures("team_log_exists")
@@ -2322,7 +2296,6 @@ class TestServerAudit:
         row = mock_db._storage["server_audit"][0]
         assert row["id"] == audit_id
         assert row["request_hash"] == request_hash
-        assert row["commit_seq_range"] is None
         VerifyKey(pk).verify(
             audit_id.encode("ascii")
             + user_id.encode("ascii")
@@ -2401,6 +2374,7 @@ class TestSyncPush:
             "access_level": None, "target_user_id": None, "parent_ref": node_id,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(payload).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
 
@@ -2780,6 +2754,7 @@ class TestSyncPush:
             "owner_id": "ADMIN000000000000000000001",
             "target_user_id": None, "parent_ref": None,
             "version": 2, "commit_seq": 1, "is_deleted": 0,
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "payload_hash": p_hash, "client_signature": bytes.fromhex(sig),
             "modified_at": int(time.time() * 1000),
         })
@@ -2901,6 +2876,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 2, "commit_seq": 2, "is_deleted": 1,
             "payload_hash": hashlib.sha256(b"deleted").hexdigest(),
+            "signature_user_id": user_id,
             "client_signature": b"x" * 64, "modified_at": 2,
         })
         mock_db._storage["write_acl"].append({
@@ -2994,6 +2970,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(original).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         replacement = b"spoofed payload"
@@ -3031,6 +3008,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": old_parent, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(original).hexdigest(),
+            "signature_user_id": user_id,
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         mock_db._storage["write_acl"].append({
@@ -3070,6 +3048,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": old_parent, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(original).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         # Review d150605 K1: a live object needs a live parent on the server.
@@ -3079,6 +3058,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 2, "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"folder").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         replacement = b"moved"
@@ -3165,6 +3145,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None,
             "version": 2, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(payload1).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3248,6 +3229,7 @@ class TestSyncPull:
             "commit_seq": 5,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"data1").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3262,6 +3244,7 @@ class TestSyncPull:
             "commit_seq": 10,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"data2").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3296,6 +3279,7 @@ class TestSyncPull:
             "commit_seq": 42,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"data").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3345,6 +3329,7 @@ class TestSyncPull:
             "commit_seq": 120,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"snapshot").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3378,6 +3363,7 @@ class TestSyncPull:
                 "commit_seq": seq,
                 "is_deleted": 0,
                 "payload_hash": hashlib.sha256(payload).hexdigest(),
+                "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
                 "client_signature": b"\x00" * 64,
                 "modified_at": now_ms,
             })
@@ -3422,6 +3408,7 @@ class TestSyncPull:
                 "commit_seq": seq,
                 "is_deleted": 0,
                 "payload_hash": hashlib.sha256(payload).hexdigest(),
+                "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
                 "client_signature": b"\x00" * 64,
                 "modified_at": int(time.time() * 1000),
             })
@@ -4414,6 +4401,7 @@ class TestSecurityNegative:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"parent").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         # Grant write_acl
@@ -4465,6 +4453,7 @@ class TestOwnershipACL:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"folder").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000002",
             "client_signature": b"x" * 64, "modified_at": now_ms,
         })
         for uid in ("USER0000000000000000000001", "USER0000000000000000000002"):

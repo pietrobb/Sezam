@@ -34,7 +34,7 @@ def _newest_commits_collected(url, tmp_path, db):
     counter = db._storage["commit_counter"][0]
     counter["gc_floor_seq"] = counter["next_seq"] + 2
     counter["next_seq"] += 3
-    newest = max(o["commit_seq"] for o in db._storage["vault_objects"] if o["object_type"] != "key_archive")
+    newest = max(o["commit_seq"] for o in db._storage["vault_objects"])
     assert counter["gc_floor_seq"] > newest
     return laptop
 

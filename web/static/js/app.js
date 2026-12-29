@@ -13855,10 +13855,7 @@ function _formatAuditDetails(entry) {
         return t('audit.detail.login');
     }
     if (action === 'sync_push') {
-        const seqRange = entry.commit_seq_range || '';
-        return t('audit.detail.sync_push', {
-            range: seqRange ? ` (seq ${escapeHtml(seqRange)})` : '',
-        });
+        return t('audit.detail.sync_push');
     }
     if (action === 'sync_pull') {
         return t('audit.detail.sync_pull');
@@ -13871,14 +13868,7 @@ function _formatAuditDetails(entry) {
     }
 
     // Fallback
-    let fallback = '';
-    if (entry.commit_seq_range) {
-        fallback = 'seq: ' + escapeHtml(entry.commit_seq_range);
-    }
-    if (entry.request_hash) {
-        fallback += (fallback ? ', ' : '') + 'hash: ' + escapeHtml(entry.request_hash.slice(0, 12)) + '...';
-    }
-    return fallback || '\u2014';
+    return entry.request_hash ? 'hash: ' + escapeHtml(entry.request_hash.slice(0, 12)) + '...' : '\u2014';
 }
 
 async function exportAuditCSV() {

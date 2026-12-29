@@ -260,9 +260,8 @@ async def allow_key_reset(
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "UPDATE users SET key_reset_until = %s, key_reset_by = %s "
-                "WHERE id = %s AND status = 'active'",
-                (until, admin["sub"], user_id),
+                "UPDATE users SET key_reset_until = %s WHERE id = %s AND status = 'active'",
+                (until, user_id),
             )
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="User not found")
@@ -298,21 +297,13 @@ async def get_user_keys(
             archive_rows = list(await cur.fetchall())
 
     # Clients trust an archived key only through its rotation certificate
-    # (signed by the successor key), so uncertified legacy rows are omitted.
+    # (signed by the successor key).
     archived_keys = []
     seen_signing_keys = set()
     for (signing_pk, encryption_pk, fingerprint, archived_at,
          successor_pk, rotation_signature, authorization_signature,
          retired_seq) in archive_rows:
-        if (
-            not signing_pk
-            or not encryption_pk
-            or len(signing_pk) != 32
-            or len(encryption_pk) != 32
-            or not successor_pk
-            or not rotation_signature
-            or signing_pk in seen_signing_keys
-        ):
+        if signing_pk in seen_signing_keys:
             continue
         seen_signing_keys.add(signing_pk)
         archived_keys.append(
@@ -325,14 +316,10 @@ async def get_user_keys(
                 "rotation_signature": bytes(rotation_signature).hex(),
                 # Review 688edcb V4: the old key's own consent, and the last
                 # commit_seq clients accept its signatures for.
-                "authorization_signature": (
-                    bytes(authorization_signature).hex() if authorization_signature else None
-                ),
+                "authorization_signature": bytes(authorization_signature).hex(),
                 "retired_seq": retired_seq,
             }
         )
-        if len(archived_keys) == 64:
-            break
 
     return {
         "signing_pk": row[0].hex() if row[0] else None,

@@ -2138,10 +2138,11 @@ CREATE TABLE vault_objects (
     target_user_id  VARCHAR(26) REFERENCES users(id) ON DELETE CASCADE,
     parent_ref      VARCHAR(26),
     version         INTEGER NOT NULL DEFAULT 1,
-    commit_seq      BIGINT,             -- SERVER-ASSIGNED monotónny counter
+    commit_seq      BIGINT NOT NULL,    -- SERVER-ASSIGNED monotónny counter
     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
     payload_hash    VARCHAR(64) NOT NULL,
-    client_signature BLOB,
+    client_signature BLOB NOT NULL,
+    signature_user_id VARCHAR(26) NOT NULL REFERENCES users(id),
     modified_at     BIGINT NOT NULL
 );
 
@@ -2171,8 +2172,7 @@ CREATE TABLE server_audit (
     user_id         VARCHAR(26) NOT NULL REFERENCES users(id),
     action          VARCHAR(50) NOT NULL,
     timestamp       BIGINT NOT NULL,
-    request_hash    VARCHAR(64),
-    commit_seq_range VARCHAR(100),
+    request_hash    VARCHAR(64) NOT NULL,
     client_signature BLOB NOT NULL
 );
 
@@ -2218,9 +2218,6 @@ CREATE TABLE commit_counter (
 
 CREATE TABLE sync_state (
     user_id         VARCHAR(26) PRIMARY KEY REFERENCES users(id),
-    last_push_seq   BIGINT NOT NULL DEFAULT 0,
-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,
-    last_activity   BIGINT NOT NULL DEFAULT 0,
     key_epoch       INTEGER NOT NULL DEFAULT 0
 );
 ```

@@ -77,11 +77,12 @@ def test_a_missing_index_or_an_older_collation_is_refused():
 
 
 @pytest.mark.parametrize("table, column, fields, named", [
-    # d70aba5 widened it by MODIFY COLUMN: every name is there, the type is not.
-    ("server_audit", "commit_seq_range", {"DATA_TYPE": "varchar", "CHARACTER_MAXIMUM_LENGTH": 100},
-     "server_audit.commit_seq_range as text, not varchar(100)"),
+    # Every name is there, the type is not.
+    ("users", "recovery_trusted_nets", {"DATA_TYPE": "varchar", "CHARACTER_MAXIMUM_LENGTH": 100},
+     "users.recovery_trusted_nets as text, not varchar(100)"),
     ("users", "username", {"CHARACTER_MAXIMUM_LENGTH": 64}, "users.username as varchar("),
     ("users", "token_epoch", {"IS_NULLABLE": "YES"}, "users.token_epoch as "),
+    ("vault_objects", "client_signature", {"IS_NULLABLE": "YES"}, "vault_objects.client_signature as "),
 ])
 def test_a_column_of_another_type_length_or_nullability_is_refused(table, column, fields, named):
     """Capability review 858: the check compared names only."""

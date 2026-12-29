@@ -291,8 +291,9 @@ async def put_back(conn, lines: list[tuple[str, dict]]) -> list[str]:
                     bytes.fromhex(new.argon2_salt), bytes.fromhex(new.auth_salt), bytes.fromhex(new.verify_salt),
                     new.auth_proof_hash, new.argon2_params, token_epoch)
                 await cur.execute(
-                    "INSERT INTO sync_state (user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                    "VALUES (%s, 0, 0, %s, 0) ON DUPLICATE KEY UPDATE user_id = user_id", (user_id, now_ms))
+                    "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
+                    (user_id,),
+                )
                 await cur.execute("UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (epoch, user_id))
                 for version, key, written in keys:
                     await cur.execute(

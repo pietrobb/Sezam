@@ -57,6 +57,7 @@ async def test_pull_loads_only_payloads_that_fit(app_client, mock_db, monkeypatc
             "owner_id": ADMIN_ID, "parent_ref": None, "target_user_id": None,
             "version": 1, "commit_seq": seq, "is_deleted": 0,
             "payload_hash": hashlib.sha256(payload).hexdigest(),
+            "signature_user_id": ADMIN_ID, "write_policy": "owner_only",
             "client_signature": b"\x00" * 64, "modified_at": int(time.time() * 1000),
         })
     loaded_payload_bytes = []
@@ -174,7 +175,7 @@ async def test_audit_csv_export_escapes_usernames(app_client, mock_db):
     mock_db._storage.setdefault("server_audit", []).append({
         "id": "AUD00000000000000000000001", "user_id": ADMIN_ID,
         "action": "@SUM(1)", "timestamp": 1_700_000_000_000,
-        "request_hash": None, "commit_seq_range": None,
+        "request_hash": "ab" * 32,
         "client_signature": b"\x00" * 64, "client_ip": None,
     })
     original = MockCursor.execute
@@ -185,7 +186,7 @@ async def test_audit_csv_export_escapes_usernames(app_client, mock_db):
             # The mock has no JOIN; emulate the username column.
             self._results = [
                 (r["id"], r["user_id"], "=cmd|'/c calc'!A1", r["action"], r["timestamp"],
-                 r["request_hash"], r["commit_seq_range"], r["client_ip"])
+                 r["request_hash"], r["client_ip"])
                 for r in mock_db._storage["server_audit"]
             ]
 

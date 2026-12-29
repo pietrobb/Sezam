@@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS users (
     recovery_attempts_hour INTEGER NOT NULL DEFAULT 0,
     last_recovery_attempt BIGINT,
     key_reset_until BIGINT NULL,
-    key_reset_by    VARCHAR(26) NULL,
     recovery_trusted_nets TEXT NULL,
     recovery_unlock_hash VARCHAR(64) NULL,
     recovery_unlock_until BIGINT NULL,
@@ -63,10 +62,10 @@ CREATE TABLE IF NOT EXISTS user_key_archives (
     encryption_pk   BINARY(32) NOT NULL,
     key_fingerprint VARCHAR(64) NOT NULL,
     archived_at     BIGINT NOT NULL,
-    successor_signing_pk BINARY(32) NULL,
-    rotation_signature BINARY(64) NULL,
-    authorization_signature BINARY(64) NULL,
-    retired_seq     BIGINT NULL,
+    successor_signing_pk BINARY(32) NOT NULL,
+    rotation_signature BINARY(64) NOT NULL,
+    authorization_signature BINARY(64) NOT NULL,
+    retired_seq     BIGINT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_uka_user_time (user_id, archived_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
@@ -112,11 +111,11 @@ CREATE TABLE IF NOT EXISTS vault_objects (
     FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE,
     parent_ref      VARCHAR(26),
     version         INTEGER NOT NULL DEFAULT 1,
-    commit_seq      BIGINT,
+    commit_seq      BIGINT NOT NULL,
     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
     payload_hash    VARCHAR(64) NOT NULL,
-    client_signature BLOB,
-    signature_user_id VARCHAR(26),
+    client_signature BLOB NOT NULL,
+    signature_user_id VARCHAR(26) NOT NULL,
     FOREIGN KEY (signature_user_id) REFERENCES users(id),
     modified_at     BIGINT NOT NULL,
     INDEX idx_vo_type (object_type),
@@ -168,8 +167,7 @@ CREATE TABLE IF NOT EXISTS server_audit (
     FOREIGN KEY (user_id) REFERENCES users(id),
     action          VARCHAR(50) NOT NULL,
     timestamp       BIGINT NOT NULL,
-    request_hash    VARCHAR(64),
-    commit_seq_range TEXT,
+    request_hash    VARCHAR(64) NOT NULL,
     client_signature BLOB NOT NULL,
     client_ip       VARCHAR(45),
     INDEX idx_sa_time (timestamp),
@@ -198,13 +196,6 @@ CREATE TABLE IF NOT EXISTS invitation_tokens (
 CREATE TABLE IF NOT EXISTS spent_challenges (
     challenge_hash  VARCHAR(64) PRIMARY KEY,
     used_at         BIGINT NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
-
-CREATE TABLE IF NOT EXISTS auth_challenge_limits (
-    user_id         VARCHAR(26) PRIMARY KEY,
-    window_started_at BIGINT NOT NULL,
-    issue_count     INTEGER NOT NULL DEFAULT 0,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 CREATE TABLE IF NOT EXISTS org_recovery_rate_limits (
@@ -296,9 +287,6 @@ CREATE TABLE IF NOT EXISTS collected_objects (
 CREATE TABLE IF NOT EXISTS sync_state (
     user_id         VARCHAR(26) PRIMARY KEY,
     FOREIGN KEY (user_id) REFERENCES users(id),
-    last_push_seq   BIGINT NOT NULL DEFAULT 0,
-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,
-    last_activity   BIGINT NOT NULL DEFAULT 0,
     key_epoch       INTEGER NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
