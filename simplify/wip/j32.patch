@@ -43636,7 +43636,7 @@ index d97eba9..debf800 100644
  
  def test_the_page_retries_a_held_back_team_write_once_the_log_is_back(team, server, tmp_path):  # noqa: F811
 diff --git a/tests/test_r13_web_set_aside_held_not_lost.py b/tests/test_r13_web_set_aside_held_not_lost.py
-index 21e4f3a..e7d2f32 100644
+index 21e4f3a..f9bbdf4 100644
 --- a/tests/test_r13_web_set_aside_held_not_lost.py
 +++ b/tests/test_r13_web_set_aside_held_not_lost.py
 @@ -32,8 +32,7 @@ attack it:
@@ -43657,9 +43657,9 @@ index 21e4f3a..e7d2f32 100644
 -        "            const all = { ...Object.fromEntries(items), ...objects };\n"
 -        "            return { oldKek, items, objects: Object.fromEntries(Object.entries(all).filter(\n"
 -        "                ([, o]) => !['node', 'entry'].includes(o.object_type))) };\n",
-+        "                objects: { ...Object.fromEntries([...asked, ...items]), ...objects } };\n",
-+        "                objects: Object.fromEntries(Object.entries(\n"
-+        "                    { ...Object.fromEntries([...asked, ...items]), ...objects }).filter(\n"
++        "            return { oldKek, items, conflicts, sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
++        "            return { oldKek, items, conflicts, sent, objects: Object.fromEntries(Object.entries(\n"
++        "                    { ...Object.fromEntries(items), ...objects }).filter(\n"
 +        "                    ([, o]) => !['node', 'entry'].includes(o.object_type))) };\n",
      )
      TeamLogMachine.server = loopback_server
