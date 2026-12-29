@@ -12,6 +12,7 @@ out was not deleted, and stays or is in the saved copy.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from contextlib import closing
 
@@ -39,7 +40,12 @@ def _clean_up_once(db, monkeypatch) -> None:
     async def leader():
         return True
 
-    async def stop(_seconds):
+    wait, here = asyncio.sleep, threading.get_ident()
+
+    async def stop(seconds, *rest):
+        # The test's server runs in a thread of its own and waits with the same function.
+        if threading.get_ident() != here:
+            return await wait(seconds, *rest)
         raise asyncio.CancelledError
 
     monkeypatch.setattr(db, "hold_maintenance_lock", leader, raising=False)
