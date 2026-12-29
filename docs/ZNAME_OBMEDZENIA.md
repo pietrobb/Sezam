@@ -725,8 +725,9 @@ Vlastný kľúč, ktorý sa neotvára (poškodený riadok alebo kópia pod iným
 - Admin, ktorému sa neotvára kľúč tímového priečinka, nedostane nové vlastné kľúče,
   kým ho neotvorí; heslo si zmeniť môže a pri odobratí člena čaká na nový kľúč len
   tento priečinok.
-- Uložené kópie spred zmeny hesla sa nezmažú, kým sa v trezore niečo neotvára;
-  `sezam status` ich menuje a `sezam snapshot drop-old-passwords` ich zmaže.
+- Uložené kópie spred zmeny hesla sa nezmažú, kým sa v trezore neotvára priečinok,
+  položka alebo jej staršia verzia (kľúč denníka sa neráta); `sezam status`
+  ich menuje a `sezam snapshot drop-old-passwords` ich zmaže.
 - AI prístup skryje všetko pod priečinkom, ktorého AI pravidlo sa nedá prečítať.
 
 ### Po strate dát na serveri

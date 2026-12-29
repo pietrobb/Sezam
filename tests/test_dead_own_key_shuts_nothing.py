@@ -270,6 +270,31 @@ def test_a_new_password_keeps_the_saved_copy_that_still_opens_the_key(tmp_path, 
     assert set(SECRETS) in copies
 
 
+@pytest.mark.parametrize("change", ["before", "after"])
+def test_a_dead_key_of_the_log_keeps_no_copy_the_old_password_opens(tmp_path, change):
+    """The key of the log locks nothing anybody typed, and once it opens nowhere
+    it never does again: a copy kept for it would open with the first password
+    for good. It is named; every folder reads."""
+    from sezam.vault.snapshots import list_snapshots, snapshots_of_other_passwords, take_snapshot, vault_salt
+
+    path = tmp_path / "v"
+    vault = _filled(path)
+    key = _key(vault, "audit")
+    if change == "before":
+        take_snapshot(vault.db, "import")
+        _kill(vault, key)
+        vault.unlock(PASSWORD)
+        vault.change_password(PASSWORD, NEW)
+        vault.lock()
+    else:
+        vault.change_password(PASSWORD, NEW)
+        _kill(vault, key)
+    vault.unlock(NEW)
+    assert vault.closed() == {"the details of earlier log records"}
+    assert _all_read(vault) == set(SECRETS)
+    assert not snapshots_of_other_passwords(path, vault_salt(path)), list_snapshots(path)
+
+
 def test_a_colleagues_key_is_not_taken_for_a_dead_one_of_mine(team, server, tmp_path):  # noqa: F811
     """The server went back to before Bob's new keys. A full resync leaves the
     rows his old ones signed as they are, and so whose they are: his private

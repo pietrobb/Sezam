@@ -313,6 +313,7 @@ class RekeyBlockedByConflicts(RuntimeError):
         self.object_ids = object_ids
 
 
+LOG_DETAILS = "the details of earlier log records"  # what a dead key of the log locks
 DOES_NOT_OPEN = " (does not open)"  # after the name of such a folder, wherever folders are listed
 
 
@@ -2380,7 +2381,7 @@ class Vault:
         vault_dir = self._db.path.parent
         kept = spare or keep
         try:
-            if self.closed():
+            if self._content_is_closed():
                 return  # SPEC G4: such a copy may be the last one that opens what this vault does not
             drop_snapshots_of_other_passwords(
                 vault_dir, self._db.get_meta("argon2_salt"), kept.name if kept else None, unsent=False
@@ -2395,7 +2396,7 @@ class Vault:
         if not name:
             return
         try:
-            if self.closed():
+            if self._content_is_closed():
                 return  # as above
             drop_snapshot_of_other_password(
                 self._db.path.parent, name, self._db.get_meta("argon2_salt")
@@ -3708,12 +3709,18 @@ class Vault:
             row = self._db.fetchone(found, (dek_id,))
             if row is not None:
                 return what + (self._build_node_path(row[0]) or "the top folder")
-        return "the details of earlier log records" if self._db.fetchone(
+        return LOG_DETAILS if self._db.fetchone(
             "SELECT 1 FROM audit_log WHERE substr(encrypted_details, 4, 26) = ?", (ulid_to_bytes(dek_id),)) else None
 
     def closed(self) -> set[str]:
         """What in this vault does not open here (SPEC G4), as a person knows it."""
         return {what for key in self.dek_mgr.unopened() if (what := self.locked_by(key))}
+
+    def _content_is_closed(self) -> bool:
+        """Whether a saved copy may be the last that opens a folder, an item or an
+        earlier version. The log's own details are no reason to keep one: a log key
+        that opens nowhere stays so for good, and every copy would stay with it."""
+        return bool(self.closed() - {LOG_DETAILS})
 
     def does_not_open(self, node_id: Optional[str]) -> bool:
         """A folder of this account's own whose key opens nowhere here (SPEC G4)."""

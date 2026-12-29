@@ -14767,7 +14767,7 @@ MUTANTS += (
     ),
     Mutant(
         "DK50", "revert", "src/sezam/vault/crud.py",
-        '            if self.closed():\n'
+        '            if self._content_is_closed():\n'
         '                return  # SPEC G4: such a copy may be the last one that opens what this vault does not\n',
         '',
         (DOKF + "test_a_new_password_keeps_the_saved_copy_that_still_opens_the_key[before]",),
@@ -14775,7 +14775,7 @@ MUTANTS += (
     ),
     Mutant(
         "DK51", "revert", "src/sezam/vault/crud.py",
-        '            if self.closed():\n'
+        '            if self._content_is_closed():\n'
         '                return  # as above\n',
         '',
         (DOKF + "test_a_new_password_keeps_the_saved_copy_that_still_opens_the_key[after]",),
@@ -14803,6 +14803,13 @@ MUTANTS += (
         '            self._db.set_meta_json("foreign_dek_ids", [])\n',
         (DOKF + "test_a_colleagues_key_is_not_taken_for_a_dead_one_of_mine",),
         "a colleague's private folder is named as one of the admin's own that does not open, for good",
+    ),
+    Mutant(
+        "DK56", "revert", "src/sezam/vault/crud.py",
+        "        return bool(self.closed() - {LOG_DETAILS})\n",
+        "        return bool(self.closed())\n",
+        (DOKF + "test_a_dead_key_of_the_log_keeps_no_copy_the_old_password_opens",),
+        "with a dead key of the log every copy of an old password stays for good",
     ),
     Mutant(
         "DK55", "open", "src/sezam/vault/crud.py",
