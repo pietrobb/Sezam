@@ -480,7 +480,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..544c3e6 100644
+index 50008bb..7786cf0 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -859,7 +859,7 @@ index 50008bb..544c3e6 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14087,1237 @@ MUTANTS += (
+@@ -14094,10 +14087,1230 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1887,15 +1887,15 @@ index 50008bb..544c3e6 100644
 +    ),
 +    Mutant(
 +        "SG42", "open", "src/sezam/vault/personal_root.py",
-+        '        if folder in changes and folder in left and',
-+        '        if folder in left and',
++        'if folder in changes and folder in left\n',
++        'if folder in left\n',
 +        (WHO + "test_a_private_folder_in_a_shared_one_waits_whatever_is_moved_above_it",),
 +        'a folder put into a waiting one does not take its key, and stays behind when that one is given away',
 +    ),
 +    Mutant(
 +        "SG43", "open", "src/sezam/vault/personal_root.py",
-+        ' and (row["base_parent"] or None) != (row["parent"] or None):\n',
-+        ':\n',
++        'and (row["base_parent"] or None) != (row["parent"] or None) and keys.now(row)',
++        'and keys.now(row)',
 +        (WHO + "test_a_folder_renamed_here_and_moved_by_my_other_desktop_is_where_that_one_put_it",),
 +        'what is typed in a folder that is in Ops for everybody stays from the readers of Ops',
 +    ),
@@ -1905,13 +1905,6 @@ index 50008bb..544c3e6 100644
 +        'f not in waits',
 +        (WHO + "test_a_private_folder_in_a_shared_one_waits_whatever_is_moved_above_it",),
 +        'leak: what is below a waiting folder is sealed for the readers of the shared one above it',
-+    ),
-+    Mutant(
-+        "SG45", "open", "src/sezam/vault/personal_root.py",
-+        '            except NOT_OPENED:\n                continue\n    return {f:',
-+        '            except ZeroDivisionError:\n                continue\n    return {f:',
-+        ("tests/test_r13_i10_reseed_without_the_founder.py", "tests/test_typed_text_stays_in_its_area.py"),
-+        'NOTOPENED',
 +    ),
 +    Mutant(
 +        "SG46", "open", "src/sezam/vault/personal_root.py",
@@ -3289,7 +3282,7 @@ index 2c03858..2551eb0 100644
                      db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (row["id"],))
          db.set_meta_json(UNOPENED_DELETED_FOLDERS_META, [])
 diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
-index 247c1bc..1255c5e 100644
+index 247c1bc..fc9b8c3 100644
 --- a/src/sezam/vault/personal_root.py
 +++ b/src/sezam/vault/personal_root.py
 @@ -187,7 +187,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
@@ -3301,31 +3294,23 @@ index 247c1bc..1255c5e 100644
      outbox.queue_write(db, root_id)
      db.execute(
          "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
-@@ -340,7 +340,42 @@ def moved_subtree_keys(
+@@ -340,7 +340,34 @@ def moved_subtree_keys(
      return changes
  
  
 -def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], trash: bool = True) -> None:
 +def without_what_waits(db, dek_mgr, changes: dict, left) -> dict:
 +    """``changes`` without a folder of ``left`` that was put here or made here and waits, for it is sealed
-+    for other readers than those here (sync_send.SendKeys), nor what is below it: what it holds stays with it.
++    for other readers than those here (sync_send.SendKeys), and what is below it: what it holds stays with it.
 +    Only a move the user makes to other readers takes it along (crud.move_node). Nor one in the trash that the
 +    server has in the trash of another folder: it waited here when it was deleted (carried_by_delete)."""
-+    from .misplaced import OtherReaders
-+    from .own_text import NOT_OPENED
-+    from .sync_send import SendKeys, unsent_rows
 +    from .reseal_plan import confirmed_team
++    from .sync_send import SendKeys, unsent_rows
 +
 +    keys, waits = SendKeys(db, dek_mgr, confirmed_team(db)), {row["id"] for row in db.fetchall(
 +        "SELECT id FROM nodes WHERE is_deleted = 1 AND base_version = version AND NULLIF(base_parent, '') <> parent_id")}
-+    for folder, row in unsent_rows(db).items():
-+        if folder in changes and folder in left and (row["base_parent"] or None) != (row["parent"] or None):
-+            try:
-+                keys.of(row)
-+            except OtherReaders:
-+                waits.add(folder)
-+            except NOT_OPENED:
-+                continue
++    waits |= {folder for folder, row in unsent_rows(db).items() if folder in changes and folder in left
++              and (row["base_parent"] or None) != (row["parent"] or None) and keys.now(row) is None}
 +    return {f: keys_of for f, keys_of in changes.items() if not waits & set(_folders_above(db, f))} if waits else changes
 +
 +
@@ -3345,7 +3330,7 @@ index 247c1bc..1255c5e 100644
      """Reseal what a moved subtree's folders hold under their new keys.
  
      Inside the caller's transaction. For each folder in ``changes``: its items
-@@ -348,8 +383,16 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
+@@ -348,8 +375,16 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
      subfolders; the moved folder's own name the caller has resealed.
  
      ``trash`` False: a delete this device has not to send stays on its key.
@@ -3363,7 +3348,7 @@ index 247c1bc..1255c5e 100644
      keys: dict[str, bytearray] = {}
  
      def key(dek_id):
-@@ -366,9 +409,12 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
+@@ -366,9 +401,12 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
          # (_reseal_under_successors moves a live one onto the current key).
          for entry in db.fetchall(
              "SELECT id, encrypted_meta, encrypted_data, version, is_deleted FROM entries "
@@ -3377,7 +3362,7 @@ index 247c1bc..1255c5e 100644
              deleted = bool(entry["is_deleted"])
              outbox.queue_write(db, entry["id"])
              db.execute(
-@@ -391,9 +437,11 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
+@@ -391,9 +429,11 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], t
                  )
          for child in db.fetchall(
              "SELECT id, encrypted_meta, version, is_deleted FROM nodes "
@@ -3390,7 +3375,7 @@ index 247c1bc..1255c5e 100644
              outbox.queue_write(db, child["id"])
              db.execute(
                  "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
-@@ -446,9 +494,12 @@ def follow_pulled_move(
+@@ -446,9 +486,12 @@ def follow_pulled_move(
      What a key of this account alone seals goes all, not only this device's
      own writes; such a folder moved by another account (``signer``) goes back
      into ``held_in`` itself (undo_foreign_move).
@@ -3404,7 +3389,7 @@ index 247c1bc..1255c5e 100644
      from .team_log_state import team_folder_at_or_above
  
      row = db.fetchone("SELECT parent_id, is_deleted FROM nodes WHERE id = ?", (node_id,))
-@@ -468,6 +519,8 @@ def follow_pulled_move(
+@@ -468,6 +511,8 @@ def follow_pulled_move(
      own_root = db.get_meta("root_node_id") if team is None or teamlog.is_admin(team, me) else next(
          iter(personal_root_ids(db, dek_mgr)), None)
      gone_home: set[str] = set()
@@ -3413,7 +3398,7 @@ index 247c1bc..1255c5e 100644
  
      for folder, (old_id, new_id) in changes.items():
          above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
-@@ -484,10 +537,6 @@ def follow_pulled_move(
+@@ -484,10 +529,6 @@ def follow_pulled_move(
          if not seals:
              continue
          own = "" if alone else "AND " + _OWN_WRITE
@@ -3424,7 +3409,7 @@ index 247c1bc..1255c5e 100644
          try:
              old_key, new_key = dek_mgr.unlock_dek(old_id), dek_mgr.unlock_dek(new_id)
          except (CryptoError, KeyError):
-@@ -495,9 +544,11 @@ def follow_pulled_move(
+@@ -495,9 +536,11 @@ def follow_pulled_move(
          reseal = _resealer(old_key, new_key, new_id)
          for entry in db.fetchall(
              "SELECT id, encrypted_meta, encrypted_data, version FROM entries "
@@ -3438,7 +3423,7 @@ index 247c1bc..1255c5e 100644
              if apart:
                  if put_home(db, dek_mgr, team, "entry", entry, own_root):
                      resealed.append(entry["id"])
-@@ -529,9 +580,11 @@ def follow_pulled_move(
+@@ -529,9 +572,11 @@ def follow_pulled_move(
              f"AND {named} != ? AND {named} IN (SELECT id FROM deks)", (folder, new_id))
          for child in db.fetchall(
              "SELECT id, encrypted_meta, version FROM nodes "
