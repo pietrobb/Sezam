@@ -1,5 +1,121 @@
+diff --git a/SEZAM_SPEC_v15_FINAL.md b/SEZAM_SPEC_v15_FINAL.md
+index 7a072a1..fd6c5f0 100644
+--- a/SEZAM_SPEC_v15_FINAL.md
++++ b/SEZAM_SPEC_v15_FINAL.md
+@@ -238,18 +238,7 @@ actual_data = padded_plaintext[2 + padding_len:]
+ 
+ Ak je keypair kompromitovaný (napr. únik signing_sk):
+ 
+-> **Zmena (lockout review #11, idea #11):** `PATCH /api/users/:id/rotate-keys` vracia 410 — menil verejné kľúče bez `encrypted_keypair`. Rotácia ide namiesto toho v `key_rotation.identity` pushu, ktorý posúva `key_epoch` (`sezam rotate-identity`); nové verejné kľúče, `encrypted_keypair`, prebalenie DEK-ov, archív starého kľúča s certifikátom (podpis nového kľúča) a autorizácia starým kľúčom sú v jednej transakcii. Podrobne: TECHNICKA_DOKUMENTACIA 10.2. Kroky nižšie sú pôvodný návrh.
+-
+-```
+-1. User vygeneruje nový Ed25519 + X25519 keypair (na existujúcom zariadení alebo cez re-onboarding)
+-2. Upload nových verejných kľúčov: PATCH /api/users/:id/rotate-keys {new_signing_pk, new_encryption_pk}
+-   → Server aktualizuje signing_pk, encryption_pk, key_fingerprint IN-PLACE (rovnaký users.id, rovnaký username)
+-   → Starý keypair sa archivuje server-side (pre overenie starých podpisov v audit logu)
+-3. Admin overí nový fingerprint v GUI (TOFU varovanie: "Kľúče sa zmenili")
+-4. Admin re-vytvorí obálky s novým encryption_pk → pushne
+-5. Staré obálky (s kompromitovaným kľúčom) sú tombstone-ované → trigger re-key
+-6. User upload novú encrypted_keypair zabalenú KEK-om
+-```
++Rotácia ide v `key_rotation.identity` pushu, ktorý posúva `key_epoch` (`sezam rotate-identity`): nové verejné kľúče, `encrypted_keypair`, prebalenie DEK-ov, archív starého kľúča s certifikátom (podpis nového kľúča) a autorizácia starým kľúčom sú v jednej transakcii. Podrobne: TECHNICKA_DOKUMENTACIA 10.2.
+ 
+ **Žiadne DELETE + re-CREATE** — `users.username` je UNIQUE, rotation je in-place update.
+ Toto je manuálny incident response. Pre pravidelný rotation je rovnaký flow.
+@@ -538,10 +527,10 @@ CREATE TABLE vault_objects (
+     target_user_id  VARCHAR(26) REFERENCES users(id) ON DELETE CASCADE, -- pre envelope: komu patrí
+     parent_ref      VARCHAR(26),
+     version         INTEGER NOT NULL DEFAULT 1, -- per-object edit counter
+-    commit_seq      BIGINT,                     -- SERVER-ASSIGNED monotónny counter (NULL = ešte nepushnuté)
++    commit_seq      BIGINT NOT NULL,            -- SERVER-ASSIGNED monotónny counter
+     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
+     payload_hash    VARCHAR(64) NOT NULL,       -- SHA-256(payload) pre idempotentný push a equivocation detection
+-    client_signature BLOB,                     -- Ed25519_sign — kanonická forma viď sync protokol 8.2 (id + object_type + parent_ref + target_user_id + is_deleted + version + payload_hash)
++    client_signature BLOB NOT NULL,            -- Ed25519_sign — kanonická forma viď sync protokol 8.2 (id + object_type + parent_ref + target_user_id + is_deleted + version + payload_hash)
+     modified_at     BIGINT NOT NULL,            -- sync timestamp (kedy pushnuté)
+     INDEX idx_vo_type (object_type),
+     INDEX idx_vo_owner (owner_id),
+@@ -561,7 +550,7 @@ CREATE TABLE shared_links (
+     view_count      INTEGER NOT NULL DEFAULT 0,
+     pin_hash        VARCHAR(255),               -- Argon2id, len online brute-force ochrana
+     pin_attempts    INTEGER NOT NULL DEFAULT 0,
+-    is_locked       TINYINT(1) NOT NULL DEFAULT 0,  -- locked po 10 PIN zlyhaniach, admin môže odomknúť
++    is_locked       TINYINT(1) NOT NULL DEFAULT 0,  -- locked po 10 PIN zlyhaniach, natrvalo
+     INDEX idx_shares_expiry (expires_at)
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ -- Po expirácii: riadok sa VYMAŽE. Cron job každú hodinu + endpoint VŽDY kontroluje expires_at
+@@ -581,8 +570,7 @@ CREATE TABLE server_audit (
+     user_id         VARCHAR(26) NOT NULL REFERENCES users(id),
+     action          VARCHAR(50) NOT NULL,       -- 'sync_push' | 'sync_pull' | 'login' | 'share_create' | 'share_view'
+     timestamp       BIGINT NOT NULL,
+-    request_hash    VARCHAR(64),                -- SHA-256(request body) — čo presne klient poslal
+-    commit_seq_range VARCHAR(100),              -- "from:to" commit_seq range (pre push audit)
++    request_hash    VARCHAR(64) NOT NULL,       -- SHA-256(request body) — čo presne klient poslal
+     client_signature BLOB NOT NULL,             -- Ed25519_sign(user_signing_sk, id || user_id || action || timestamp_u64be || request_hash)
+     INDEX idx_sa_time (timestamp),
+     INDEX idx_sa_user (user_id)
+@@ -646,13 +634,10 @@ CREATE TABLE commit_counter (
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ -- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
+ 
+--- Sync stav per-user (server-side záznam pre diagnostiku a rate limiting)
++-- Verzia kľúčov účtu; riadok má každý účet, ktorý sa prihlásil alebo niečo poslal
+ -- Klient sa riadi svojím lokálnym last_known_commit_seq (vault_meta), nie touto tabuľkou
+ CREATE TABLE sync_state (
+     user_id         VARCHAR(26) PRIMARY KEY REFERENCES users(id),
+-    last_push_seq   BIGINT NOT NULL DEFAULT 0,  -- posledný commit_seq priradený tomuto klientovi
+-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,  -- posledný commit_seq stiahnutý týmto klientom
+-    last_activity   BIGINT NOT NULL DEFAULT 0,  -- Unix ms posledného sync requestu
+     key_epoch       INTEGER NOT NULL DEFAULT 0  -- posledný známy key_epoch klienta
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ ```
+@@ -750,7 +735,7 @@ Link: https://sezam.firma.sk/s/Kx7mP9...qR2#share_key_base64
+ |-----------|---------|----------|
+ | `expires_at` | 24h | 1h / 24h / 7d / vlastný |
+ | `max_views` | **1** | Security default. Používateľ môže zvýšiť na 3/10. |
+-| `require_pin` | nie | Rate limit: max 3 pokusy / 15 min / IP (429). Po 10 celkových zlyhaniach: `is_locked=1` (admin môže odomknúť). PIN hash = online ochrana |
++| `require_pin` | nie | Rate limit: max 3 pokusy / 15 min / IP (429). Po 10 celkových zlyhaniach: `is_locked=1` natrvalo. PIN hash = online ochrana |
+ | `notify_on_view` | áno | Desktop notifikácia |
+ 
+ **Po expirácii:** Server **vymaže riadok** (nie deaktivuje). Cron job každú hodinu.
+@@ -1029,9 +1014,7 @@ POST   /api/users/invite      (admin: vygeneruj invitation, 128-bit, 72h, one-ti
+ POST   /api/users/register    (kolega: registrácia cez invitation token → vráti onboarding JWT, 15min, scope=keypair_upload)
+ GET    /api/users             (admin: zoznam userov, vrátane pending)
+ PATCH  /api/users/:id/approve (admin: schváliť pending usera → status='active')
+-PATCH  /api/users/:id/rotate-keys (vypnuté — 410, lockout review #11)
+ DELETE /api/users/:id         (admin: revokácia → status='revoked', trigger re-key; vždy ostane ≥1 admin)
+-PATCH  /api/users/:id/reactivate (admin: revoked → active; práva a zdieľania znova)
+ -- Zmena prístupov = dve operácie:
+ -- 1. Obálky: Admin dešifruje DEK, vytvorí/zmaže obálky, pushne cez POST /api/sync (klientská operácia)
+ -- 2. Write ACL: Server automaticky aktualizuje write_acl pri prijatí/zmazaní envelope objektov
+@@ -1039,7 +1022,6 @@ PATCH  /api/users/:id/reactivate (admin: revoked → active; práva a zdieľania
+ 
+ POST   /api/share             (vytvor share link)
+ GET    /api/share/:id         (stiahni blob — atómová SELECT FOR UPDATE)
+-PATCH  /api/share/:id         (admin: unlock is_locked, alebo manuálna deaktivácia)
+ DELETE /api/share/:id         (zruš + vymaž blob)
+ GET    /api/shares            (admin: aktívne zdieľania)
+ ```
+@@ -1162,7 +1144,7 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
+ | Rollback detected | GUI varovanie | "Server vrátil staršie dáta. Možný útok." |
+ | Corrupted vault.db | SQLite integrity check | "Vault je poškodený. Obnovte zo zálohy." |
+ | Share link expirovaný | Blob vymazaný | "Odkaz vypršal. Požiadajte o nový." |
+-| Share PIN vyčerpaný | Link ZABLOKOVANÝ (is_locked=1), admin PATCH odomkne | "Príliš veľa pokusov. Kontaktujte admina." |
++| Share PIN vyčerpaný | Link ZABLOKOVANÝ (is_locked=1); autor alebo admin ho zmaže, vytvorí sa nový | "Príliš veľa pokusov. Kontaktujte admina." |
+ | Server nedostupný | — | "Server nie je dostupný." |
+ | Vault zamknutý (MCP) | 60s timeout → deny | "Odomknite vault v desktop appke." |
+ | JWT expirovaný počas práce | Auto-refresh / re-login | "Vaša session vypršala. Prihláste sa znova." |
+@@ -1171,7 +1153,7 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
+ | IndexedDB vymazaný | Re-onboarding | "Kľúč nenájdený. Importujte zálohu .sezam-key." |
+ | Strata VŠETKÝCH zariadení bez .sezam-key | POST /api/auth/recover | "Zadajte heslo pre password-based recovery." (rate limited) |
+ | Full resync (410 Gone) | GUI varovanie pred prepísaním | "Máte X nesynchronizovaných zmien. Full resync ich prepíše." |
+-| Share link locked (10 PIN zlyhání) | Admin PATCH unlock | "Odkaz bol zablokovaný. Kontaktujte admina." |
++| Share link locked (10 PIN zlyhání) | Autor alebo admin ho zmaže, vytvorí sa nový | "Odkaz bol zablokovaný. Kontaktujte admina." |
+ 
+ ---
+ 
 diff --git a/docs/AUTHORITY_MAP.md b/docs/AUTHORITY_MAP.md
-index 8b0faeb..51eb655 100644
+index 8b0faeb..15c8329 100644
 --- a/docs/AUTHORITY_MAP.md
 +++ b/docs/AUTHORITY_MAP.md
 @@ -12,7 +12,7 @@ INV-9, S3, docs/CORE_UNIFICATION.md); the named checks gather inputs and act on
@@ -7,20 +123,30 @@ index 8b0faeb..51eb655 100644
  a thin wrapper on the desktop, the server, the page or the phone.
  
 -Server: 57 routes, 35 of them change something.
-+Server: 56 routes, 34 of them change something.
++Server: 53 routes, 32 of them change something.
  
  ## Server routes
  
-@@ -46,7 +46,7 @@ Server: 57 routes, 35 of them change something.
+@@ -42,11 +42,9 @@ Server: 57 routes, 35 of them change something.
+ | `GET /api/users/{user_id}/key-vouchers` | — (only the lists of the account's current key; clients check each signature) | a signed-in account, or any retired key's session | `dependencies:get_team_log_reader` | test_key_vouchers_server.py |
+ | `GET /api/users/me/signed-objects` | — (the caller's own signatures only, without payloads) | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_key_vouchers_server.py |
+ | `PATCH /api/users/{user_id}/approve` | activates a pending account (status) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
+-| `PATCH /api/users/{user_id}/rotate-keys` | — (disabled: always refuses) | a signed-in account (full session) | `dependencies:require_full_jwt` | test_identity_rotation.py |
  | `DELETE /api/users/{user_id}` | revokes an account: status, write_acl, re-key | the team admin (authority:team_admin: the team log; users.is_admin only without a log), never the last admin | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_team_log_server.py |
- | `PATCH /api/users/{user_id}/reactivate` | undoes a revocation (status only) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_review9_server_reactivate.py |
+-| `PATCH /api/users/{user_id}/reactivate` | undoes a revocation (status only) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_review9_server_reactivate.py |
  | `POST /api/sync/stage` | stages objects of the caller's next all-or-nothing push | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user`<br>`routers.sync:_check_objects` | test_review7_staged_push_memory_h7.py |
 -| `POST /api/sync` | objects, key material (rotation, password change), team log records | a signed-in account, or a retired key's session that proved the log's current key; each object by its signer's write access (team folders: the log), team records by the log, key material by the account's current key or a reset grant | `dependencies:get_rotation_user`<br>`routers.sync:_verify_sync_signature`<br>`routers.sync:_has_write_authority`<br>`routers.sync:_team_log_refusal`<br>`routers.sync:_authorize_key_material_change`<br>`team_log:append` | test_server_spec.py<br>test_sync_state_machine.py |
 +| `POST /api/sync` | objects, key material (rotation, password change), team log records, the wrapped KEK of the organisation's recovery | a signed-in account, or a retired key's session that proved the log's current key; each object by its signer's write access (team folders: the log), team records by the log, key material by the account's current key or a reset grant; the recovery's KEK by the team admin with the current password (or, for the same recovery key, its signature), over another admin's only when asked to | `dependencies:get_rotation_user`<br>`routers.sync:_verify_sync_signature`<br>`routers.sync:_has_write_authority`<br>`routers.sync:_team_log_refusal`<br>`routers.sync:_authorize_key_material_change`<br>`team_log:append`<br>`routers.recovery:check_recovery_blob` | test_server_spec.py<br>test_sync_state_machine.py<br>test_lone_admin_org_recovery.py |
  | `GET /api/sync` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_server_spec.py |
  | `GET /api/meta` | — (unknown names get a fake salt) | anyone | — | test_legacy_account_kdf_review_n2.py |
  | `POST /api/objects/held` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_r15_rekey_landed_on_server.py |
-@@ -62,7 +62,6 @@ Server: 57 routes, 35 of them change something.
+@@ -56,13 +54,11 @@ Server: 57 routes, 35 of them change something.
+ | `POST /api/share` | creates a share link | a signed-in account (full session) | `dependencies:get_current_user` | test_server_spec.py |
+ | `POST /api/share/{share_id}` | consumes a view; PIN attempt counters | anyone holding the proof the checks verify (no session): the link's id (and PIN) | `routers.share:_reserve_pin_attempt`<br>`routers.share:_verify_pin_off_loop` | test_server_spec.py |
+ | `GET /api/share-notifications` | claims the caller's pending view notifications | a signed-in account (full session) (own links only) | `dependencies:get_current_user` | test_server_spec.py |
+-| `PATCH /api/share/{share_id}` | unlocks or deactivates a share link | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
+ | `DELETE /api/share/{share_id}` | deletes a share link | a signed-in account (full session): its creator, or the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:get_current_user` | test_server_spec.py |
+ | `GET /api/shares` | — | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
  | `POST /api/audit/log` | stores a client event | a signed-in account (full session), signed by the account key | `dependencies:require_full_jwt` | test_server_spec.py |
  | `GET /api/audit` | — | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
  | `GET /api/audit/csv` | — | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_review_server_medium.py |
@@ -29,9 +155,18 @@ index 8b0faeb..51eb655 100644
  | `GET /api/org-recovery/blob` | — (the blob is encrypted with the recovery key) | anyone | — | test_org_recovery_epoch.py |
  | `POST /api/org-recovery/challenge` | stores a one-time challenge | anyone, within the recovery budget | `routers.recovery:_consume_recovery_budget` | test_review_server_medium.py |
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index caa8500..5d03dbe 100644
+index caa8500..8fc57f5 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
+@@ -1630,7 +1630,7 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
+ 
+ ### 10.2 Identity key rotation (incident response)
+ 
+-`PATCH /api/users/:id/rotate-keys` ostáva vypnuté (410): menil verejné kľúče na mieste, ale `encrypted_keypair` ostal so starými súkromnými kľúčmi. Nové kľúče idú ako zmena hesla — jednou požiadavkou, ktorá posúva `key_epoch` (idea #11, `sezam rotate-identity`; ako prebieha, je v „Zmena je na serveri, alebo sa nestala“ nižšie):
++Nové kľúče idú ako zmena hesla — jednou požiadavkou, ktorá posúva `key_epoch` (idea #11, `sezam rotate-identity`; ako prebieha, je v „Zmena je na serveri, alebo sa nestala“ nižšie):
+ 
+ ```
+ 1. Desktop vygeneruje nový Ed25519 + X25519 keypair a v pamäti pripraví:
 @@ -1712,7 +1712,7 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
  **Obnova, ktorú server už má (review 526419e S2+S3).** Server drží jednu org recovery (`org_recovery_blobs.id = 1`). `org-recovery-setup` (CLI aj GUI) sa pred setupom spýta `/api/org-recovery/status`: obnovu tohto účtu z webu či iného zariadenia nahradí len s `--replace` (alebo potvrdením), obnovu iného admina len s `--replace-other-admin` (posiela `replace_other_admin`), inak skončí bez zmeny. Hláška pri inom adminovi neradí `--replace` (server by vrátil 409), ale povie, že po `sezam org-recovery` reset povolí iný admin (`sezam allow-key-reset`), a nahradenie jeho dielov len po dohode. Rovnako odomknutie/push (raz pre daný `org_recovery_pk`, `vault_meta.org_recovery_other_admin_noted`) a `sezam connect`. Testy: `tests/test_org_recovery_server_replace.py`.
  - jednorazové povolenie iného admina: `POST /api/users/:id/allow-key-reset` (`sezam allow-key-reset <user_id>`, platí 1 h, sám sebe ho admin dať nemôže) — pre desktop org recovery, ktorej recovery kľúč server nepozná (shares spred e4cd15a #1).
@@ -41,7 +176,61 @@ index caa8500..5d03dbe 100644
  
  **Org recovery na webe v organizácii s viacerými používateľmi (review d615826).** Server posiela každému všetky objekty, aj DEK objekty kolegov s ich `owner_id`. Web si z pullu ukladal záznam objektu bez `owner_id` a objekt bez vlastníka počíta `ownKekDekIdsToRewrap` za vlastný. DEK kolegu, ktorý admin svojím KEK neotvorí, preto zastavil obnovu (`recovery.unlock_all_deks_failed`), len čo mal na serveri trezor ďalší používateľ. Záznam teraz `owner_id` drží (`syncObjectRecord`). Test so skutočným app.js a serverom: `tests/test_review6_web_org_recovery_two_users.py`. Review 7c10379: `owner_id` je však slovo servera. Server, ktorý za vlastníka nášho DEK označil kolegu, ho z prebalenia vynechal a DEK ostal pod KEK, ktorý obnova nahradila; náš ako vlastník cudzieho DEK obnovu zastavil. Vlastný je teraz DEK, ktorý náš KEK otvoril, alebo ktorý sme podpísali (overený `signature_user_id`); záznam bez podpisovateľa aj vlastníka ostáva vlastný (`tests/test_review7_web_org_recovery_signer.py`).
  
-@@ -2397,7 +2397,7 @@ Pri prevzatí rotácie identity presun prepodpíše neodoslané riadky novým k
+@@ -2138,10 +2138,11 @@ CREATE TABLE vault_objects (
+     target_user_id  VARCHAR(26) REFERENCES users(id) ON DELETE CASCADE,
+     parent_ref      VARCHAR(26),
+     version         INTEGER NOT NULL DEFAULT 1,
+-    commit_seq      BIGINT,             -- SERVER-ASSIGNED monotónny counter
++    commit_seq      BIGINT NOT NULL,    -- SERVER-ASSIGNED monotónny counter
+     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
+     payload_hash    VARCHAR(64) NOT NULL,
+-    client_signature BLOB,
++    client_signature BLOB NOT NULL,
++    signature_user_id VARCHAR(26) NOT NULL REFERENCES users(id),
+     modified_at     BIGINT NOT NULL
+ );
+ 
+@@ -2171,8 +2172,7 @@ CREATE TABLE server_audit (
+     user_id         VARCHAR(26) NOT NULL REFERENCES users(id),
+     action          VARCHAR(50) NOT NULL,
+     timestamp       BIGINT NOT NULL,
+-    request_hash    VARCHAR(64),
+-    commit_seq_range VARCHAR(100),
++    request_hash    VARCHAR(64) NOT NULL,
+     client_signature BLOB NOT NULL
+ );
+ 
+@@ -2218,9 +2218,6 @@ CREATE TABLE commit_counter (
+ 
+ CREATE TABLE sync_state (
+     user_id         VARCHAR(26) PRIMARY KEY REFERENCES users(id),
+-    last_push_seq   BIGINT NOT NULL DEFAULT 0,
+-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,
+-    last_activity   BIGINT NOT NULL DEFAULT 0,
+     key_epoch       INTEGER NOT NULL DEFAULT 0
+ );
+ ```
+@@ -2254,10 +2251,8 @@ CREATE TABLE sync_state (
+ | POST | `/api/users/register` | — | Registrácia cez invitation token --> onboarding JWT |
+ | GET | `/api/users` | JWT (admin) | Zoznam userov |
+ | PATCH | `/api/users/:id/approve` | JWT (admin) | Schválenie pending usera |
+-| PATCH | `/api/users/:id/rotate-keys` | JWT | Vypnuté — 410 (lockout review #11); rotácia identity ide cez `POST /api/sync` `key_rotation.identity` (10.2) |
+ | POST | `/api/users/:id/allow-key-reset` | Admin JWT | Jednorazovo (1 h) dovolí používateľovi zmeniť kľúčový materiál bez aktuálneho hesla (po desktop org recovery); nie sám sebe (10.2) |
+-| DELETE | `/api/users/:id` | JWT (admin) | Revokácia --> status='revoked', token_epoch+1, trigger re-key; volajúci admin sa overí pod zámkom (vždy ostane ≥1 admin) |
+-| PATCH | `/api/users/:id/reactivate` | JWT (admin) | Zruší revokáciu --> status='active'; write_acl a zdieľania treba udeliť znova |
++| DELETE | `/api/users/:id` | JWT (admin) | Revokácia --> status='revoked', token_epoch+1, trigger re-key; volajúci admin sa overí pod zámkom (vždy ostane ≥1 admin). Späť účet prijme záznam `member.add` |
+ 
+ ### 15.3 Sync
+ 
+@@ -2282,7 +2277,6 @@ CREATE TABLE sync_state (
+ |--------|----------|------|-------|
+ | POST | `/api/share` | JWT | Vytvorenie share linku |
+ | GET | `/api/share/:id` | — | Stiahnutie blob (atómová SELECT FOR UPDATE) |
+-| PATCH | `/api/share/:id` | JWT (admin) | Unlock is_locked / manuálna deaktivácia |
+ | DELETE | `/api/share/:id` | JWT | Zrušenie + vymazanie blob |
+ | GET | `/api/shares` | JWT (admin) | Zoznam aktívnych zdieľaní |
+ 
+@@ -2397,7 +2391,7 @@ Pri prevzatí rotácie identity presun prepodpíše neodoslané riadky novým k
  
  **Opakované nastavenie (lockout review N4).** Nové nastavenie vytvorí nový recovery kľúč, takže všetky doteraz rozdané kusy prestanú platiť. Ak už je org recovery nastavené, `Vault.setup_org_recovery` bez `replace=True` vyhodí `OrgRecoveryExistsError` a nič nezmení. `sezam org-recovery-setup` zobrazí varovanie a pýta si potvrdenie (predvolene „nie“). Bez terminálu skončí s kódom 1, ak nedostane `--replace`. GUI v tom prípade zobrazí dialóg „Nahradiť Org Recovery“, kde je predvolené „Nie“. Web si potvrdenie pýtal už predtým (`recovery.replace_own` / `replace_stale` / `replace_other_admin`).
  
@@ -50,7 +239,16 @@ index caa8500..5d03dbe 100644
  
  ```
  1. 3 z 5 dôveryhodných osôb sa fyzicky stretnú
-@@ -2556,7 +2556,7 @@ docker compose up -d --build --wait                           # vedľa je .env a
+@@ -2534,7 +2528,7 @@ Vek poslednej zálohy v hodinách ukáže `GET /health` (`backup_age_hours`) a `
+ | Čo | Prečo |
+ |----|-------|
+ | adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza, zoznam zmien tímu a heslá zmenené po zálohe (zapečatené). Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
+-| `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
++| `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou (aspoň 32 bajtov) server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
+ 
+ `jwt_key.bin` (volume `sezam-api-data`) v zálohe nie je a k zálohám ho nedávajte: s databázou stačí na podpísanie platných prihlásení. Bez neho si server vyrobí nový a každý sa raz prihlási znova.
+ 
+@@ -2556,7 +2550,7 @@ docker compose up -d --build --wait                           # vedľa je .env a
  docker compose run --rm sezam-api python -m server.app.backup restore
  ```
  
@@ -59,7 +257,7 @@ index caa8500..5d03dbe 100644
  
  ```bash
  docker stop sezam-api
-@@ -2589,20 +2589,21 @@ Po obnove zariadenia:
+@@ -2589,20 +2583,21 @@ Po obnove zariadenia:
  
  JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
  
@@ -84,6 +282,79 @@ index caa8500..5d03dbe 100644
  
  ---
  
+@@ -2879,7 +2874,7 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor
+ | Rollback detected | GUI varovanie | „Server vrátil staršie dáta. Možný útok." |
+ | Corrupted vault.db | SQLite integrity check | „Vault je poškodený. Obnovte zo zálohy." |
+ | Share expired | Blob vymazaný | „Odkaz vypršal." |
+-| Share PIN vyčerpaný | is_locked=1, admin PATCH | „Príliš veľa pokusov. Kontaktujte admina." |
++| Share PIN vyčerpaný | is_locked=1; autor alebo admin odkaz zmaže, vytvorí sa nový | „Príliš veľa pokusov. Kontaktujte admina." |
+ | JWT expired | Auto-refresh / re-login | „Session vypršala. Prihláste sa znova." |
+ | Full resync (410) | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
+ 
+diff --git a/docs/index.html b/docs/index.html
+index ee33e7e..86ef003 100644
+--- a/docs/index.html
++++ b/docs/index.html
+@@ -714,14 +714,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
+ <h4><span class="method patch">PATCH</span> <span class="ep-path">/api/users/:id/approve</span></h4>
+ <p>Admin only. Approve a pending user, setting their status to <code>active</code>.</p>
+ 
+-<h4><span class="method patch">PATCH</span> <span class="ep-path">/api/users/:id/rotate-keys</span></h4>
+-<p>Upload new public keys (in-place update). Used for key rotation after compromise.</p>
+-<table>
+-    <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+-    <tr><td><code>new_signing_pk</code></td><td>string (hex)</td><td>New Ed25519 public key</td></tr>
+-    <tr><td><code>new_encryption_pk</code></td><td>string (hex)</td><td>New X25519 public key</td></tr>
+-</table>
+-
+ <h4><span class="method delete">DELETE</span> <span class="ep-path">/api/users/:id</span></h4>
+ <p>Admin only. Revoke a user (sets <code>status='revoked'</code>). Triggers re-key of all branches the user had access to.</p>
+ 
+@@ -764,9 +756,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
+ <h4><span class="method get">GET</span> <span class="ep-path">/api/share/:id</span></h4>
+ <p>Consume a share link. Atomic <code>SELECT FOR UPDATE</code> ensures no race conditions. <strong>No auth required</strong> (public endpoint). Constant response time for all error states.</p>
+ 
+-<h4><span class="method patch">PATCH</span> <span class="ep-path">/api/share/:id</span></h4>
+-<p>Admin only. Unlock a locked share link or manually deactivate one.</p>
+-
+ <h4><span class="method delete">DELETE</span> <span class="ep-path">/api/share/:id</span></h4>
+ <p>Revoke and permanently delete a share link and its encrypted blob.</p>
+ 
+diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
+index f283550..40cb27e 100644
+--- a/mobile/lib/services/vault_service.dart
++++ b/mobile/lib/services/vault_service.dart
+@@ -2156,9 +2156,8 @@ class VaultService {
+       return true;
+     }
+     // web-p7 review 3 B1: never a rebase on a server copy this phone holds
+-    // no hash of. The server refuses a base given by version only (426) for
+-    // the whole request: two changes below one refused folder and one Keep
+-    // locked every later push out. The change keeps its base, held aside.
++    // no hash of. The server takes no base given by version only.
++    // The change keeps its base, held aside.
+     if (serverHash == null) return false;
+     if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
+       await updateEntry(
+diff --git a/pyproject.toml b/pyproject.toml
+index e147093..ea35bd5 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -91,7 +91,7 @@ where = ["src"]
+ 
+ [tool.ruff]
+ target-version = "py311"
+-# Shipped code only; tests and one-off scripts are not linted yet.
++# Shipped code only; tests and scripts are not linted yet.
+ include = ["src/**/*.py", "server/**/*.py"]
+ 
+ [tool.ruff.lint]
+@@ -102,5 +102,4 @@ select = ["E4", "E7", "E9", "F", "S110"]
+ testpaths = ["tests"]
+ markers = [
+     "integration: integration tests against the real deployed server",
+-    "e2e_server: end-to-end tests requiring a live server (destructive - cleans DB)",
+ ]
 diff --git a/scripts/deploy_audit_rebuild.py b/scripts/deploy_audit_rebuild.py
 deleted file mode 100644
 index f122ebf..0000000
@@ -426,7 +697,7 @@ index d7d61be..0000000
 -    def api_restart_command(self) -> str:
 -        return f"docker restart {shlex.quote(self.api_container_name)}"
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 0f51dfc..cbb2afd 100644
+index 0f51dfc..1f616bd 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -6398,8 +6398,8 @@ MUTANTS = (
@@ -491,7 +762,7 @@ index 0f51dfc..cbb2afd 100644
          (f"{S1U}::test_the_steps_run_in_order_and_only_the_missing_ones",),
          'every upgrade runs every step again',
      ),
-@@ -6564,6 +6564,34 @@ MUTANTS = (
+@@ -6564,6 +6564,55 @@ MUTANTS = (
          (f"{S1U}::test_a_database_that_lost_its_number_is_not_taken_for_a_new_one",),
          'a full database without its number gets a new id and goes on',
      ),
@@ -523,10 +794,31 @@ index 0f51dfc..cbb2afd 100644
 +        (f"{S1U}::test_an_upgraded_database_has_the_tables_of_a_new_one_and_keeps_its_data",),
 +        'the table an upgrade makes counts as a lost one: no database is ever upgraded',
 +    ),
++    Mutant(
++        "SB1", "open", "server/app/routers/sync.py",
++        'return obj.base_version == version and obj.base_payload_hash == payload_hash',
++        'return obj.base_version == version and obj.base_payload_hash in (None, payload_hash)',
++        ("tests/test_sync_s1_version_identity.py::test_same_number_other_content_is_a_conflict",),
++        'an edit that names its base by the number only goes over a copy it was not made on',
++    ),
++    Mutant(
++        "HS1", "open", "server/app/config.py",
++        'if len(hmac_server_secret.encode("utf-8")) < MIN_HMAC_SECRET_BYTES:',
++        'if not hmac_server_secret:',
++        ("tests/test_r17_server_hardening.py::test_a_short_hmac_secret_stops_the_server",),
++        'a server starts with a secret so short that it can be guessed from what it answers',
++    ),
++    Mutant(
++        "NN1", "open", "server/app/database.py",
++        '    client_signature BLOB NOT NULL,\n    signature_user_id',
++        '    client_signature BLOB,\n    signature_user_id',
++        ("tests/test_r12_one_current_schema.py::test_a_column_of_another_type_length_or_nullability_is_refused",),
++        'an object can be stored without its signature, and every pull of everybody then fails',
++    ),
  )
  
  # The server backs itself up and restores with one command (app/backup.py).
-@@ -6905,7 +6933,7 @@ MUTANTS += (
+@@ -6905,7 +6954,7 @@ MUTANTS += (
          '                if (await cur.fetchone())[0] != was["next_seq"]:\n',
          '                if False:\n',
          (f"{S2}::test_a_write_past_the_stopped_service_stops_the_restore",),
@@ -535,7 +827,7 @@ index 0f51dfc..cbb2afd 100644
      ),
      Mutant(
          "BR6", "open", S2R,
-@@ -6923,8 +6951,8 @@ MUTANTS += (
+@@ -6923,8 +6972,8 @@ MUTANTS += (
      ),
      Mutant(
          "BR8", "open", DATABASE,
@@ -546,7 +838,7 @@ index 0f51dfc..cbb2afd 100644
          (f"{S2}::test_a_restore_killed_anywhere_leaves_the_old_or_the_new_database[INSERT INTO `restoring__users`]",),
          'a killed restore holds the disk for good',
      ),
-@@ -7108,13 +7136,6 @@ MUTANTS += (
+@@ -7108,13 +7157,6 @@ MUTANTS += (
          (f"{LR}::test_a_password_changed_while_the_file_is_looked_at_stays",),
          'a password changed this moment is overwritten',
      ),
@@ -3897,11 +4189,61 @@ index 4fb4703..0000000
 -total_entries = total_entries_pushed + concurrent_entries_pushed
 -print(f"{total_entries} entries, {NUM_USERS} users, {NUM_SHARES} shares -- ALL OK")
 -print("=" * 70)
+diff --git a/server/app/audit.py b/server/app/audit.py
+index 9e2f33a..c69fd55 100644
+--- a/server/app/audit.py
++++ b/server/app/audit.py
+@@ -60,7 +60,6 @@ async def log_server_audit(
+     request_hash: str,
+     signature: bytes,
+     signing_pk: bytes,
+-    commit_seq_range: str | None = None,
+     client_ip: str | None = None,
+ ) -> None:
+     """Insert only an audit record carrying its own valid client signature."""
+@@ -79,15 +78,14 @@ async def log_server_audit(
+         async with conn.cursor() as cur:
+             await cur.execute(
+                 "INSERT INTO server_audit "
+-                "(id, user_id, action, timestamp, request_hash, commit_seq_range, client_signature, client_ip) "
+-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
++                "(id, user_id, action, timestamp, request_hash, client_signature, client_ip) "
++                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                 (
+                     audit_id,
+                     user_id,
+                     action,
+                     timestamp,
+                     request_hash,
+-                    commit_seq_range,
+                     signature,
+                     client_ip,
+                 ),
 diff --git a/server/app/authority.py b/server/app/authority.py
-index 4a596a8..df0ebec 100644
+index 4a596a8..1a34196 100644
 --- a/server/app/authority.py
 +++ b/server/app/authority.py
-@@ -180,15 +180,19 @@ ROUTES: dict[str, Route] = {
+@@ -160,19 +160,11 @@ ROUTES: dict[str, Route] = {
+         "activates a pending account (status)", ADMIN, ("dependencies:require_admin",),
+         ("tests/test_server_spec.py",),
+     ),
+-    "PATCH /api/users/{user_id}/rotate-keys": Route(
+-        "", SESSION, ("dependencies:require_full_jwt",), ("tests/test_identity_rotation.py",),
+-        "disabled: always refuses",
+-    ),
+     "DELETE /api/users/{user_id}": Route(
+         "revokes an account: status, write_acl, re-key", ADMIN + ", never the last admin",
+         ("dependencies:require_admin",),
+         ("tests/test_revoke_admins_review12.py", "tests/test_team_log_server.py"),
+     ),
+-    "PATCH /api/users/{user_id}/reactivate": Route(
+-        "undoes a revocation (status only)", ADMIN, ("dependencies:require_admin",),
+-        ("tests/test_revoke_admins_review12.py", "tests/test_review9_server_reactivate.py"),
+-    ),
+     # ── Sync ────────────────────────────────────────────────────────────────
+     "POST /api/sync/stage": Route(
+         "stages objects of the caller's next all-or-nothing push", ROTATION,
+@@ -180,15 +172,19 @@ ROUTES: dict[str, Route] = {
          ("tests/test_review7_staged_push_memory_h7.py",),
      ),
      "POST /api/sync": Route(
@@ -3924,7 +4266,18 @@ index 4a596a8..df0ebec 100644
      ),
      "GET /api/sync": Route("", ROTATION, ("dependencies:get_rotation_user",), ("tests/test_server_spec.py",)),
      "GET /api/meta": Route("", PUBLIC, (), ("tests/test_legacy_account_kdf_review_n2.py",),
-@@ -240,15 +244,6 @@ ROUTES: dict[str, Route] = {
+@@ -223,10 +219,6 @@ ROUTES: dict[str, Route] = {
+         "claims the caller's pending view notifications", SESSION + " (own links only)",
+         ("dependencies:get_current_user",), ("tests/test_server_spec.py",),
+     ),
+-    "PATCH /api/share/{share_id}": Route(
+-        "unlocks or deactivates a share link", ADMIN, ("dependencies:require_admin",),
+-        ("tests/test_server_spec.py",),
+-    ),
+     "DELETE /api/share/{share_id}": Route(
+         "deletes a share link", SESSION + ": its creator, or " + ADMIN,
+         ("dependencies:get_current_user",), ("tests/test_server_spec.py",),
+@@ -240,15 +232,6 @@ ROUTES: dict[str, Route] = {
      "GET /api/audit": Route("", ADMIN, ("dependencies:require_admin",), ("tests/test_server_spec.py",)),
      "GET /api/audit/csv": Route("", ADMIN, ("dependencies:require_admin",), ("tests/test_review_server_medium.py",)),
      # ── Org recovery ────────────────────────────────────────────────────────
@@ -3940,11 +4293,164 @@ index 4a596a8..df0ebec 100644
      "GET /api/org-recovery/status": Route(
          "", PUBLIC + "; who set it up, when and its key: " + READER, ("dependencies:get_optional_reader",),
          ("tests/test_review13_server_perf.py", "tests/test_r17_r9s_server.py"),
+diff --git a/server/app/config.py b/server/app/config.py
+index 6b74452..cd5b1f2 100644
+--- a/server/app/config.py
++++ b/server/app/config.py
+@@ -8,7 +8,6 @@ from __future__ import annotations
+ 
+ import hashlib
+ import hmac
+-import logging
+ import os
+ import tempfile
+ from dataclasses import dataclass, field
+@@ -20,27 +19,6 @@ from nacl.signing import SigningKey
+ # unknown usernames; a short key can be brute-forced from them.
+ MIN_HMAC_SECRET_BYTES = 32
+ 
+-logger = logging.getLogger(__name__)
+-
+-
+-def require_hmac_secret(config: "ServerConfig", has_accounts: bool) -> None:
+-    """Review f474fc4 R18-L4: a new installation needs a secret of at least
+-    MIN_HMAC_SECRET_BYTES. A server that already has accounts keeps starting
+-    with a shorter one (it ran with it before that minimum), with a warning:
+-    replacing it is the operator's step, because it is not free."""
+-    if len(config.hmac_server_secret.encode("utf-8")) >= MIN_HMAC_SECRET_BYTES:
+-        return
+-    if not has_accounts:
+-        raise ValueError(f"SEZAM_HMAC_SECRET must be at least {MIN_HMAC_SECRET_BYTES} bytes")
+-    logger.warning(
+-        "SEZAM_HMAC_SECRET is shorter than %d bytes: the client address hashes and the fake "
+-        "salts of unknown names can be brute-forced. Replace it with a random value of at "
+-        "least %d bytes (e.g. 'openssl rand -hex 32') and restart. Replacing it voids pending "
+-        "challenges, the owners' trusted networks and the address limits, and changes the "
+-        "fake salts of unknown names.",
+-        MIN_HMAC_SECRET_BYTES, MIN_HMAC_SECRET_BYTES,
+-    )
+-
+ 
+ @dataclass
+ class ServerConfig:
+@@ -70,9 +48,6 @@ class ServerConfig:
+     hmac_server_secret: str = ""  # For HMAC(server_secret, IP), user enumeration fake salts
+     cors_origins: list[str] = field(default_factory=list)
+ 
+-    # Share
+-    share_expiry_cron_hours: int = 1
+-
+     # Recovery rate limiting
+     # Wrong proofs per client address per hour (any name): beyond it they are
+     # answered 429; a correct proof is never refused for its address.
+@@ -110,9 +85,7 @@ class ServerConfig:
+ 
+     # Cleanup intervals (seconds)
+     spent_challenge_ttl_seconds: int = 300  # 5 min
+-    challenge_max_per_ttl: int = 10
+     cleanup_interval_seconds: int = 300
+-    revoked_token_cleanup_seconds: int = 3600  # 1 hour
+ 
+     @staticmethod
+     def cors_origins_from_env() -> list[str]:
+@@ -123,10 +96,8 @@ class ServerConfig:
+     def from_env(cls) -> ServerConfig:
+         """Load config from environment variables."""
+         hmac_server_secret = os.getenv("SEZAM_HMAC_SECRET", "").strip()
+-        if not hmac_server_secret:
+-            raise ValueError("SEZAM_HMAC_SECRET must be set and non-empty")
+-        # Its length is checked at startup, once the database says whether
+-        # this is a new installation (require_hmac_secret).
++        if len(hmac_server_secret.encode("utf-8")) < MIN_HMAC_SECRET_BYTES:
++            raise ValueError(f"SEZAM_HMAC_SECRET must be at least {MIN_HMAC_SECRET_BYTES} bytes")
+         return cls(
+             db_host=os.getenv("SEZAM_DB_HOST", "localhost"),
+             db_port=int(os.getenv("SEZAM_DB_PORT", "3306")),
+@@ -140,7 +111,6 @@ class ServerConfig:
+             base_url=os.getenv("SEZAM_BASE_URL", "http://localhost:8000"),
+             hmac_server_secret=hmac_server_secret,
+             cors_origins=cls.cors_origins_from_env(),
+-            share_expiry_cron_hours=int(os.getenv("SEZAM_SHARE_EXPIRY_CRON_HOURS", "1")),
+             recovery_ip_max_failures_per_hour=int(
+                 os.getenv("SEZAM_RECOVERY_IP_MAX_FAILURES_PER_HOUR", "10")
+             ),
 diff --git a/server/app/database.py b/server/app/database.py
-index 3f86ac8..684c9c8 100644
+index 3f86ac8..338252d 100644
 --- a/server/app/database.py
 +++ b/server/app/database.py
-@@ -374,12 +374,12 @@ CREATE TABLE IF NOT EXISTS org_recovery_blobs (
+@@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS users (
+     recovery_attempts_hour INTEGER NOT NULL DEFAULT 0,
+     last_recovery_attempt BIGINT,
+     key_reset_until BIGINT NULL,
+-    key_reset_by    VARCHAR(26) NULL,
+     recovery_trusted_nets TEXT NULL,
+     recovery_unlock_hash VARCHAR(64) NULL,
+     recovery_unlock_until BIGINT NULL,
+@@ -63,10 +62,10 @@ CREATE TABLE IF NOT EXISTS user_key_archives (
+     encryption_pk   BINARY(32) NOT NULL,
+     key_fingerprint VARCHAR(64) NOT NULL,
+     archived_at     BIGINT NOT NULL,
+-    successor_signing_pk BINARY(32) NULL,
+-    rotation_signature BINARY(64) NULL,
+-    authorization_signature BINARY(64) NULL,
+-    retired_seq     BIGINT NULL,
++    successor_signing_pk BINARY(32) NOT NULL,
++    rotation_signature BINARY(64) NOT NULL,
++    authorization_signature BINARY(64) NOT NULL,
++    retired_seq     BIGINT NOT NULL,
+     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+     INDEX idx_uka_user_time (user_id, archived_at)
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+@@ -112,11 +111,11 @@ CREATE TABLE IF NOT EXISTS vault_objects (
+     FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE,
+     parent_ref      VARCHAR(26),
+     version         INTEGER NOT NULL DEFAULT 1,
+-    commit_seq      BIGINT,
++    commit_seq      BIGINT NOT NULL,
+     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
+     payload_hash    VARCHAR(64) NOT NULL,
+-    client_signature BLOB,
+-    signature_user_id VARCHAR(26),
++    client_signature BLOB NOT NULL,
++    signature_user_id VARCHAR(26) NOT NULL,
+     FOREIGN KEY (signature_user_id) REFERENCES users(id),
+     modified_at     BIGINT NOT NULL,
+     INDEX idx_vo_type (object_type),
+@@ -168,8 +167,7 @@ CREATE TABLE IF NOT EXISTS server_audit (
+     FOREIGN KEY (user_id) REFERENCES users(id),
+     action          VARCHAR(50) NOT NULL,
+     timestamp       BIGINT NOT NULL,
+-    request_hash    VARCHAR(64),
+-    commit_seq_range TEXT,
++    request_hash    VARCHAR(64) NOT NULL,
+     client_signature BLOB NOT NULL,
+     client_ip       VARCHAR(45),
+     INDEX idx_sa_time (timestamp),
+@@ -200,13 +198,6 @@ CREATE TABLE IF NOT EXISTS spent_challenges (
+     used_at         BIGINT NOT NULL
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+ 
+-CREATE TABLE IF NOT EXISTS auth_challenge_limits (
+-    user_id         VARCHAR(26) PRIMARY KEY,
+-    window_started_at BIGINT NOT NULL,
+-    issue_count     INTEGER NOT NULL DEFAULT 0,
+-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+-
+ CREATE TABLE IF NOT EXISTS org_recovery_rate_limits (
+     ip_hmac           VARCHAR(64) PRIMARY KEY,
+     window_started_at BIGINT NOT NULL,
+@@ -296,9 +287,6 @@ CREATE TABLE IF NOT EXISTS collected_objects (
+ CREATE TABLE IF NOT EXISTS sync_state (
+     user_id         VARCHAR(26) PRIMARY KEY,
+     FOREIGN KEY (user_id) REFERENCES users(id),
+-    last_push_seq   BIGINT NOT NULL DEFAULT 0,
+-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,
+-    last_activity   BIGINT NOT NULL DEFAULT 0,
+     key_epoch       INTEGER NOT NULL DEFAULT 0
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+ 
+@@ -374,12 +362,12 @@ CREATE TABLE IF NOT EXISTS org_recovery_blobs (
      total_shares    INTEGER NOT NULL DEFAULT 5,
      created_by      VARCHAR(26) NOT NULL,
      created_at      BIGINT NOT NULL,
@@ -3960,7 +4466,7 @@ index 3f86ac8..684c9c8 100644
  CREATE TABLE IF NOT EXISTS server_instance (
      id              INTEGER PRIMARY KEY DEFAULT 1,
      instance_id     BINARY(32) NOT NULL,
-@@ -488,16 +488,16 @@ async def _lacking(cur) -> list[str]:
+@@ -488,16 +476,16 @@ async def _lacking(cur) -> list[str]:
      return lacking
  
  
@@ -3982,7 +4488,7 @@ index 3f86ac8..684c9c8 100644
  
  
  async def table_names(cur) -> list[str]:
-@@ -521,9 +521,7 @@ async def _create_tables(cur, tables: dict[str, dict]) -> None:
+@@ -521,9 +509,7 @@ async def _create_tables(cur, tables: dict[str, dict]) -> None:
      Rows in one of them mean that ``server_instance`` was lost, not that it was
      never written."""
      for table in sorted(tables.keys() & SCHEMA_SHAPE.keys()):
@@ -3993,7 +4499,7 @@ index 3f86ac8..684c9c8 100644
          if await cur.fetchone():
              raise NotWhole(f"server_instance has lost its row, while {table} has data")
      await cur.execute("SHOW COLLATION LIKE %s", (SCHEMA_COLLATION,))
-@@ -646,7 +644,6 @@ class Database:
+@@ -646,7 +632,6 @@ class Database:
                          logger.info("Waiting for the worker that prepares the database")
                          await cur.execute("SELECT GET_LOCK(%s, 60)", (SCHEMA_LOCK_NAME,))
                      try:
@@ -4001,7 +4507,7 @@ index 3f86ac8..684c9c8 100644
                          await self.prepare(conn, cur)
                      finally:
                          await cur.execute("SELECT RELEASE_LOCK(%s)", (SCHEMA_LOCK_NAME,))
-@@ -659,9 +656,7 @@ class Database:
+@@ -659,9 +644,7 @@ class Database:
          Returns who got back a newer password than the one in it; the accounts
          ``keep`` keep that one."""
          await self._bring_up_to_date(conn, cur, backed_up)
@@ -4012,7 +4518,7 @@ index 3f86ac8..684c9c8 100644
          await trim_stored_usernames(cur)
          return await self._newer_logins(conn, keep)
  
-@@ -685,18 +680,20 @@ class Database:
+@@ -685,18 +668,20 @@ class Database:
          if version is not None and version > upgrade.SCHEMA_VERSION:
              raise NotWhole(f"a newer Sezam made this database (version {version}, this one knows up to "
                             f"{upgrade.SCHEMA_VERSION})", whole.NEWER)
@@ -4036,7 +4542,7 @@ index 3f86ac8..684c9c8 100644
          if version is None:
              # Last, together: with this row the database is a finished one.
              await conn.begin()
-@@ -706,7 +703,7 @@ class Database:
+@@ -706,7 +691,7 @@ class Database:
                  (secrets.token_bytes(32), upgrade.SCHEMA_VERSION))
              await conn.commit()
  
@@ -4045,7 +4551,7 @@ index 3f86ac8..684c9c8 100644
          """Is the database behind this connection whole, and the one this worker
          started on? Before anything is served over it (app/whole.py)."""
          await conn.begin()
-@@ -716,14 +713,13 @@ class Database:
+@@ -716,14 +701,13 @@ class Database:
                  await cur.execute("SELECT IS_USED_LOCK(%s) <> CONNECTION_ID()", (RESTORE_LOCK_NAME,))
                  if (await cur.fetchone())[0]:
                      raise NotWhole("a backup is being restored", whole.REPLACED)
@@ -4062,11 +4568,56 @@ index 3f86ac8..684c9c8 100644
  
      def require_whole(self) -> None:
          if self.refusal is not None:
+diff --git a/server/app/main.py b/server/app/main.py
+index 9f01d4e..2ac9779 100644
+--- a/server/app/main.py
++++ b/server/app/main.py
+@@ -22,7 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
+ from starlette.requests import Request
+ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+ 
+-from .config import JWTKeyManager, ServerConfig, require_hmac_secret
++from .config import JWTKeyManager, ServerConfig
+ from .database import Database
+ from .dependencies import get_db, set_globals, whole_database
+ from .errors import ApiError
+@@ -42,10 +42,6 @@ async def _cleanup_spent_challenges(db: Database, ttl_seconds: int) -> None:
+             await cur.execute(
+                 "DELETE FROM spent_challenges WHERE used_at < %s", (cutoff_ms,)
+             )
+-            await cur.execute(
+-                "DELETE FROM auth_challenge_limits WHERE window_started_at < %s",
+-                (cutoff_ms,),
+-            )
+             await cur.execute(
+                 "DELETE FROM org_recovery_rate_limits WHERE window_started_at < %s",
+                 (int(time.time() * 1000) - 60 * 60 * 1000,),
+@@ -211,10 +207,6 @@ async def lifespan(app: FastAPI):
+     tasks = []
+     try:
+         await db.create_schema()
+-        async with db.acquire() as conn:
+-            async with conn.cursor() as cur:
+-                await cur.execute("SELECT 1 FROM users LIMIT 1")
+-                require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
+         # Makes write_acl the log's access; the log is replayed by now (review
+         # c78fd19: the first requests of a fresh worker each waited for it).
+         async with db.transaction() as conn:
 diff --git a/server/app/models/schemas.py b/server/app/models/schemas.py
-index cc8b307..e8d3cab 100644
+index cc8b307..48587b2 100644
 --- a/server/app/models/schemas.py
 +++ b/server/app/models/schemas.py
-@@ -478,9 +478,8 @@ class OrgRecoveryStoreRequest(BaseModel):
+@@ -116,9 +116,6 @@ class RefreshRequest(BaseModel):
+     challenge: str = Field(pattern=HEX_CHALLENGE)  # from /auth/challenge
+     signature: str = Field(pattern=HEX_SIGNATURE)  # Ed25519 over challenge
+ 
+-class LogoutRequest(BaseModel):
+-    token: str
+-
+ class ProvisionRequest(BaseModel):
+     token: str  # provisioning token (plain, will be hashed)
+     username: Username
+@@ -478,9 +475,8 @@ class OrgRecoveryStoreRequest(BaseModel):
      total_shares: int = Field(ge=2, le=255, default=5)
      # Replacing another admin's setup voids every share they handed out.
      replace_other_admin: bool = False
@@ -4078,7 +4629,7 @@ index cc8b307..e8d3cab 100644
      # Review e4cd15a #1: a recovery key authorizes replacing the key material,
      # so registering a NEW one proves the current account password; the
      # identity key alone (a stolen one) must not plant its own.
-@@ -505,8 +504,7 @@ class PushRequest(BaseModel):
+@@ -505,8 +501,7 @@ class PushRequest(BaseModel):
      # batch and the epoch advance, so the server applies all three in one
      # transaction (never a new password with DEKs still under the old KEK).
      key_rotation: Optional[KeyRotationRequest] = None
@@ -4088,6 +4639,46 @@ index cc8b307..e8d3cab 100644
      # its org.recovery and org.recovery.wrap records (and, after a reset with
      # the shares, with the new password it wraps).
      org_recovery: Optional[OrgRecoveryStoreRequest] = None
+@@ -551,8 +546,8 @@ class PullObject(BaseModel):
+     object_type: str
+     payload: str  # base64
+     owner_id: str
+-    signature_user_id: Optional[str] = None
+-    write_policy: str = "owner_only"
++    signature_user_id: str
++    write_policy: str
+     access_level: Optional[str] = None
+     scope: Optional[str] = None  # DEK type label, dek objects only
+     parent_ref: Optional[str] = None
+@@ -561,7 +556,7 @@ class PullObject(BaseModel):
+     commit_seq: int
+     is_deleted: int
+     payload_hash: str
+-    client_signature: Optional[str] = None
++    client_signature: str
+     modified_at: int
+ 
+ PushObjectResult.model_rebuild()
+@@ -663,9 +658,6 @@ class ShareViewRequest(BaseModel):
+ 
+     model_config = ConfigDict(extra="forbid")
+ 
+-class ShareUpdateRequest(BaseModel):
+-    action: Literal["unlock", "deactivate"]
+-
+ class ShareResponse(BaseModel):
+     encrypted_blob: str  # base64
+     view_count: int
+@@ -706,8 +698,7 @@ class AuditEntry(BaseModel):
+     username: str
+     action: str
+     timestamp: int
+-    request_hash: Optional[str] = None
+-    commit_seq_range: Optional[str] = None
++    request_hash: str
+     client_signature: str
+     client_ip: Optional[str] = None
+ 
 diff --git a/server/app/restore.py b/server/app/restore.py
 index 017a8c4..1b0b8ea 100644
 --- a/server/app/restore.py
@@ -4119,8 +4710,62 @@ index 017a8c4..1b0b8ea 100644
                                        "Stop it ('docker compose stop sezam-api') and run this again")
              await _swap(cur, OLD, NEW)
              try:
+diff --git a/server/app/routers/audit.py b/server/app/routers/audit.py
+index cf274f3..6cf8ff0 100644
+--- a/server/app/routers/audit.py
++++ b/server/app/routers/audit.py
+@@ -145,7 +145,7 @@ async def get_audit_log(
+             # Fetch page
+             data_query = (
+                 f"SELECT sa.id, sa.user_id, u.username, sa.action, sa.timestamp, "
+-                f"sa.request_hash, sa.commit_seq_range, sa.client_signature, sa.client_ip "
++                f"sa.request_hash, sa.client_signature, sa.client_ip "
+                 f"FROM server_audit sa "
+                 f"LEFT JOIN users u ON sa.user_id = u.id "
+                 f"{where_clause} "
+@@ -165,9 +165,8 @@ async def get_audit_log(
+             action=r[3],
+             timestamp=r[4],
+             request_hash=r[5],
+-            commit_seq_range=r[6],
+-            client_signature=r[7].hex(),
+-            client_ip=r[8],
++            client_signature=r[6].hex(),
++            client_ip=r[7],
+         ))
+ 
+     return AuditResponse(entries=entries, total=total, limit=limit, offset=offset)
+@@ -213,7 +212,7 @@ async def get_audit_csv(
+ 
+     data_query = (
+         f"SELECT sa.id, sa.user_id, u.username, sa.action, sa.timestamp, "
+-        f"sa.request_hash, sa.commit_seq_range, sa.client_ip "
++        f"sa.request_hash, sa.client_ip "
+         f"FROM server_audit sa "
+         f"LEFT JOIN users u ON sa.user_id = u.id "
+         f"{where_clause} "
+@@ -229,16 +228,15 @@ async def get_audit_csv(
+ 
+     output = io.StringIO()
+     writer = csv.writer(output)
+-    writer.writerow(["Timestamp", "Action", "Username", "IP", "Request Hash", "Commit Seq Range"])
++    writer.writerow(["Timestamp", "Action", "Username", "IP", "Request Hash"])
+ 
+     for r in rows:
+         writer.writerow([csv_safe(value) for value in (
+             _csv_time(r[4]),
+             r[3],               # action
+             r[2] or r[1],       # username or user_id
+-            r[7] or "",         # client_ip
+-            r[5] or "",         # request_hash
+-            r[6] or "",         # commit_seq_range
++            r[6] or "",         # client_ip
++            r[5],               # request_hash
+         )])
+ 
+     csv_content = output.getvalue()
 diff --git a/server/app/routers/auth.py b/server/app/routers/auth.py
-index 1ada334..ec0ede7 100644
+index 1ada334..ca7357a 100644
 --- a/server/app/routers/auth.py
 +++ b/server/app/routers/auth.py
 @@ -162,9 +162,9 @@ async def _abandoned_bootstrap_id(
@@ -4136,7 +4781,7 @@ index 1ada334..ec0ede7 100644
  
      Returns (replaceable admin id, True when such a setup exists but this
      network may not replace it). Review e4cd15a (low): the second value lets
-@@ -338,7 +338,7 @@ async def bootstrap(
+@@ -338,16 +338,14 @@ async def bootstrap(
                  "key_fingerprint, status, is_admin, created_at, recovery_trusted_nets) "
                  "VALUES (%s, %s, %s, %s, %s, 'active', 1, %s, %s)",
                  (user_id, req.username.strip(), signing_pk, encryption_pk,
@@ -4145,7 +4790,18 @@ index 1ada334..ec0ede7 100644
              )
              if reseed:
                  # The local key material is at this epoch; the next push
-@@ -466,7 +466,7 @@ async def rejoin(
+                 # continues from it instead of having to "advance" from 0.
+                 await cur.execute(
+-                    "INSERT INTO sync_state "
+-                    "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
+-                    "VALUES (%s, 0, 0, %s, %s)",
+-                    (user_id, now_ms, req.key_epoch),
++                    "INSERT INTO sync_state (user_id, key_epoch) VALUES (%s, %s)",
++                    (user_id, req.key_epoch),
+                 )
+                 await identity_archives.restore(cur, user_id, archives, now_ms)
+ 
+@@ -466,14 +464,12 @@ async def rejoin(
                      (req.user_id, username, signing_pk, encryption_pk,
                       hashlib.sha256(signing_pk + encryption_pk).hexdigest(),
                       1 if team_log.core.is_admin(state, req.user_id) else 0, now_ms,
@@ -4154,7 +4810,62 @@ index 1ada334..ec0ede7 100644
                  )
                  # The device's key material is at this epoch (as for a reseed).
                  await cur.execute(
-@@ -936,8 +936,7 @@ _UNLOCK_HINT = (
+-                    "INSERT INTO sync_state "
+-                    "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
+-                    "VALUES (%s, 0, 0, %s, %s)",
+-                    (req.user_id, now_ms, req.key_epoch),
++                    "INSERT INTO sync_state (user_id, key_epoch) VALUES (%s, %s)",
++                    (req.user_id, req.key_epoch),
+                 )
+                 await identity_archives.restore(cur, req.user_id, archives, now_ms)
+     except HTTPException:
+@@ -549,16 +545,14 @@ async def _signed_by_rotated_key(
+     async with db.acquire() as conn:
+         async with conn.cursor() as cur:
+             await cur.execute(
+-                "SELECT signing_pk, successor_signing_pk, rotation_signature "
+-                "FROM user_key_archives WHERE user_id = %s "
++                "SELECT signing_pk FROM user_key_archives WHERE user_id = %s "
+                 "ORDER BY archived_at DESC LIMIT 64",
+                 (user_id,),
+             )
+             rows = list(await cur.fetchall())
+     return any(
+-        successor and certificate
+-        and verify_challenge_signature(challenge_bytes, signature_bytes, bytes(archived_pk))
+-        for archived_pk, successor, certificate in rows
++        verify_challenge_signature(challenge_bytes, signature_bytes, bytes(archived_pk))
++        for (archived_pk,) in rows
+     )
+ 
+ 
+@@ -714,8 +708,6 @@ async def auth_verify(
+ 
+ async def _issue_login(db, jwt_mgr, config, user_id, username, is_admin,
+                        token_epoch, encrypted_keypair, current_key=None) -> VerifyResponse:
+-    now_ms = int(time.time() * 1000)
+-
+     # Create JWT
+     token = create_jwt(
+         jwt_mgr.signing_key,
+@@ -727,13 +719,12 @@ async def _issue_login(db, jwt_mgr, config, user_id, username, is_admin,
+         current_key=current_key,
+     )
+ 
+-    # Update sync_state activity
++    # Who signs in once is missed when users loses his row (whole.py).
+     async with db.acquire() as conn:
+         async with conn.cursor() as cur:
+             await cur.execute(
+-                "INSERT INTO sync_state (user_id, last_activity) VALUES (%s, %s) "
+-                "ON DUPLICATE KEY UPDATE last_activity = VALUES(last_activity)",
+-                (user_id, now_ms),
++                "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
++                (user_id,),
+             )
+         await conn.commit()
+ 
+@@ -936,8 +927,7 @@ _UNLOCK_HINT = (
  
  def _trusted_entries(raw) -> list[dict]:
      """Owner networks as {"n": net HMAC, "d": days seen, "t": last seen ms,
@@ -4164,7 +4875,7 @@ index 1ada334..ec0ede7 100644
      try:
          items = json.loads(raw) if raw else []
      except (TypeError, ValueError):
-@@ -946,9 +945,7 @@ def _trusted_entries(raw) -> list[dict]:
+@@ -946,9 +936,7 @@ def _trusted_entries(raw) -> list[dict]:
          return []
      entries = []
      for item in items:
@@ -4176,7 +4887,7 @@ index 1ada334..ec0ede7 100644
              if item.get("s"):
                  entry["s"] = int(item["s"])
 diff --git a/server/app/routers/recovery.py b/server/app/routers/recovery.py
-index f189e4b..409e81d 100644
+index f189e4b..3279bdd 100644
 --- a/server/app/routers/recovery.py
 +++ b/server/app/routers/recovery.py
 @@ -1,11 +1,13 @@
@@ -4292,7 +5003,17 @@ index f189e4b..409e81d 100644
      if req.key_epoch != account_epoch:
          raise HTTPException(
              status_code=status.HTTP_409_CONFLICT,
-@@ -307,16 +259,13 @@ async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -
+@@ -284,7 +236,8 @@ async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -
+     if existing:
+         await cur.execute("DELETE FROM org_recovery_blobs WHERE id = 1")
+     # Review 4acfdde R11 #2: newer than every team-log record so far
+-    # (_current_recovery).
++    # (_current_recovery): the caller holds the commit_counter lock an append
++    # takes too, or this would be one record short (goal #440).
+     state = await team_log.load_state(cur)
+     log_seq = state.head_seq if state is not None else -1
+     try:
+@@ -307,16 +260,13 @@ async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -
  
  
  async def _blob_is_stale(cur, created_by: str, blob_epoch) -> bool:
@@ -4311,7 +5032,7 @@ index f189e4b..409e81d 100644
  
  
  async def _stored_blob(cur) -> dict | None:
-@@ -329,7 +278,7 @@ async def _stored_blob(cur) -> dict | None:
+@@ -329,7 +279,7 @@ async def _stored_blob(cur) -> dict | None:
          "wrapped_kek": bytes(row[0]), "created_by": row[1], "key_epoch": row[2],
          "recovery_signing_pk": bytes(row[3]).hex() if row[3] is not None else None,
          "threshold": row[4], "total_shares": row[5], "created_at": row[6],
@@ -4320,11 +5041,236 @@ index f189e4b..409e81d 100644
      }
  
  
+diff --git a/server/app/routers/share.py b/server/app/routers/share.py
+index 64e393d..0acaafc 100644
+--- a/server/app/routers/share.py
++++ b/server/app/routers/share.py
+@@ -3,7 +3,6 @@
+ Spec 6, 8.6:
+   POST   /api/share        (create share link)
+   POST   /api/share/:id    (consume share — atomic, PIN in body)
+-  PATCH  /api/share/:id    (admin: unlock or deactivate)
+   DELETE /api/share/:id    (owner/admin: revoke + delete)
+   GET    /api/shares       (admin: list active)
+ """
+@@ -28,7 +27,6 @@ from ..models.schemas import (
+     ShareInfo,
+     ShareNotification,
+     ShareResponse,
+-    ShareUpdateRequest,
+     ShareViewRequest,
+     validate_share_pin_hash,
+ )
+@@ -362,38 +360,6 @@ async def poll_share_notifications(
+     ]
+ 
+ 
+-@router.patch("/share/{share_id}")
+-async def update_share(
+-    share_id: str,
+-    req: ShareUpdateRequest,
+-    db: Database = Depends(get_db),
+-    admin: dict = Depends(require_admin),
+-):
+-    """Admin: unlock locked share or deactivate it."""
+-    async with db.acquire() as conn:
+-        async with conn.cursor() as cur:
+-            if req.action == "unlock":
+-                await cur.execute(
+-                    "UPDATE shared_links SET is_locked = 0, pin_attempts = 0 WHERE id = %s",
+-                    (share_id,),
+-                )
+-            elif req.action == "deactivate":
+-                # Set expires_at to now → effectively expired
+-                now_ms = int(time.time() * 1000)
+-                await cur.execute(
+-                    "UPDATE shared_links SET expires_at = %s WHERE id = %s",
+-                    (now_ms, share_id),
+-                )
+-            else:
+-                raise HTTPException(status_code=400, detail="Invalid action. Use 'unlock' or 'deactivate'.")
+-
+-            if cur.rowcount == 0:
+-                raise HTTPException(status_code=404, detail="Share not found")
+-        await conn.commit()
+-
+-    return {"status": "ok"}
+-
+-
+ @router.delete("/share/{share_id}")
+ async def delete_share(
+     share_id: str,
+diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
+index d5440c2..c300fbd 100644
+--- a/server/app/routers/sync.py
++++ b/server/app/routers/sync.py
+@@ -102,12 +102,6 @@ def _builds_on(obj: SyncObject, stored_type: str, version: int, payload_hash: st
+     )
+ 
+ 
+-OUTDATED_CLIENT_BASE = (
+-    "This app version sends changes in a form the server no longer accepts. "
+-    "Update the Sezam app."
+-)
+-
+-
+ NAMED_TWICE = "This request names one thing twice; nothing was stored. Update the Sezam app."
+ NUMBER_REFUSED = "The server takes no number this high; nothing was stored. Synchronise and try again."
+ 
+@@ -119,21 +113,6 @@ def _number_allowed(number: int, last: int) -> bool:
+     return team_log.core_rule("number_allowed", n=number, last=last) is True
+ 
+ 
+-def _refuse_base_by_version_only(objects) -> None:
+-    """Review 18c300f R16-M2: a folder or entry change naming its base by
+-    version only comes from an app before the base hash (d14d368, after
+-    "keep mine"). _builds_on refuses it, so the old app got 'conflict' on
+-    every push and showed nothing: 426, update the app. Current clients send
+-    both or none (a new object)."""
+-    for obj in objects:
+-        if (
+-            obj.object_type in ("node", "entry")
+-            and obj.base_version is not None
+-            and not obj.base_payload_hash
+-        ):
+-            raise HTTPException(status_code=426, detail=OUTDATED_CLIENT_BASE)
+-
+-
+ def _verify_sync_signature(
+     obj: SyncObject, signature_bytes: bytes, signing_pk: bytes
+ ) -> bool:
+@@ -560,7 +539,6 @@ async def _sync_push(
+     if not name_row:
+         raise HTTPException(status_code=401, detail="User not found")
+     username = name_row[0]
+-    _refuse_base_by_version_only(staged + list(req.objects))
+ 
+     # Everything CPU-bound is checked before the global lock, off the event
+     # loop, against the keys the locked pass will most likely use.
+@@ -636,11 +614,8 @@ async def _sync_push(
+                 raise HTTPException(status_code=401, detail="User not found")
+             current_pk = bytes(key_row[0])
+             await cur.execute(
+-                "INSERT INTO sync_state "
+-                "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
+-                "VALUES (%s, 0, 0, %s, 0) "
+-                "ON DUPLICATE KEY UPDATE user_id = user_id",
+-                (user_id, now_ms),
++                "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
++                (user_id,),
+             )
+             await cur.execute(
+                 "SELECT key_epoch FROM sync_state WHERE user_id = %s FOR UPDATE",
+@@ -1360,9 +1335,7 @@ async def _sync_push(
+                 )
+ 
+             await cur.execute(
+-                "UPDATE sync_state SET key_epoch = %s, last_activity = %s "
+-                "WHERE user_id = %s",
+-                (req.key_epoch, now_ms, user_id),
++                "UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (req.key_epoch, user_id)
+             )
+             if req.org_recovery is not None:
+                 await write_recovery_blob(cur, req.org_recovery, user_id)
+@@ -1609,9 +1582,7 @@ async def _readmission_rotation(cur, team_state, user_id: str, current_pk: bytes
+     row = await cur.fetchone()
+     if not row or row[0] is None or int(row[0]) <= int(time.time() * 1000):
+         return False
+-    await cur.execute(
+-        "UPDATE users SET key_reset_until = %s, key_reset_by = %s WHERE id = %s", (None, None, user_id)
+-    )
++    await cur.execute("UPDATE users SET key_reset_until = %s WHERE id = %s", (None, user_id))
+     return True
+ 
+ 
+@@ -1664,10 +1635,7 @@ async def _authorize_key_material_change(
+             return
+         recovery_refused = True
+     if reset_until and int(reset_until) > now_ms:
+-        await cur.execute(
+-            "UPDATE users SET key_reset_until = %s, key_reset_by = %s WHERE id = %s",
+-            (None, None, user_id),
+-        )
++        await cur.execute("UPDATE users SET key_reset_until = %s WHERE id = %s", (None, user_id))
+         return
+     if wait_s:
+         raise HTTPException(
+@@ -1789,8 +1757,7 @@ async def sync_pull(
+             )
+ 
+             await cur.execute(
+-                "SELECT MAX(commit_seq) FROM vault_objects "
+-                "WHERE object_type != 'key_archive'"
++                "SELECT MAX(commit_seq) FROM vault_objects"
+             )
+             max_row = await cur.fetchone()
+             current_max = max_row[0] if max_row and max_row[0] else 0
+@@ -1802,8 +1769,7 @@ async def sync_pull(
+             # payloads that fit, so the DB never hands over ~250 MiB per page.
+             await cur.execute(
+                 "SELECT commit_seq, LENGTH(payload) "
+-                "FROM vault_objects WHERE commit_seq > %s "
+-                "AND object_type != 'key_archive' ORDER BY commit_seq "
++                "FROM vault_objects WHERE commit_seq > %s ORDER BY commit_seq "
+                 "LIMIT %s",
+                 (page_after, _PULL_MAX_OBJECTS + 1),
+             )
+@@ -1831,8 +1797,7 @@ async def sync_pull(
+                     "version, commit_seq, is_deleted, payload_hash, client_signature, modified_at, "
+                     "write_policy, access_level, signature_user_id, dek_scope "
+                     "FROM vault_objects WHERE commit_seq > %s AND commit_seq <= %s "
+-                    "AND object_type != 'key_archive' ORDER BY commit_seq "
+-                    "LIMIT %s",
++                    "ORDER BY commit_seq LIMIT %s",
+                     (page_after, last_seq, selected),
+                 )
+                 rows = list(await cur.fetchall())
+@@ -2197,16 +2162,16 @@ def _pull_object(r) -> PullObject:
+         object_type=r[1],
+         payload=base64.b64encode(r[2]).decode("ascii"),
+         owner_id=r[3],
+-        signature_user_id=r[14] or r[3],
++        signature_user_id=r[14],
+         parent_ref=r[4],
+         target_user_id=r[5],
+         version=r[6],
+         commit_seq=r[7],
+         is_deleted=r[8],
+         payload_hash=r[9],
+-        client_signature=r[10].hex() if r[10] else None,
++        client_signature=r[10].hex(),
+         modified_at=r[11],
+-        write_policy=r[12] if r[12] else "owner_only",
++        write_policy=r[12],
+         access_level=r[13],
+         scope=r[15],
+     )
+diff --git a/server/app/routers/sync_held.py b/server/app/routers/sync_held.py
+index 9debfbd..2c1797b 100644
+--- a/server/app/routers/sync_held.py
++++ b/server/app/routers/sync_held.py
+@@ -52,7 +52,7 @@ async def held_objects(
+                     (object_id,),
+                 )
+                 row = await cur.fetchone()
+-                if row and row[1] != "key_archive":
++                if row:
+                     held.append(HeldObject(
+                         id=row[0], object_type=row[1], version=row[2], is_deleted=bool(row[3]),
+                     ))
 diff --git a/server/app/routers/users.py b/server/app/routers/users.py
-index dcb77ee..78e0389 100644
+index dcb77ee..192f45b 100644
 --- a/server/app/routers/users.py
 +++ b/server/app/routers/users.py
-@@ -13,7 +13,6 @@ Spec 8.6:
+@@ -5,15 +5,12 @@ Spec 8.6:
+   POST   /api/users/register
+   GET    /api/users
+   PATCH  /api/users/:id/approve
+-  PATCH  /api/users/:id/rotate-keys   (disabled → 410)
+   DELETE /api/users/:id
+-  PATCH  /api/users/:id/reactivate
+ """
+ 
  from __future__ import annotations
  
  import hashlib
@@ -4332,7 +5278,16 @@ index dcb77ee..78e0389 100644
  import os
  import secrets
  import time
-@@ -34,7 +33,9 @@ from ..models.schemas import (
+@@ -26,7 +23,7 @@ from ..config import JWTKeyManager, ServerConfig
+ from ..errors import TEAM_LOG_REQUIRED, ApiError
+ from ..database import Database
+ from ..dependencies import (
+-    get_config, get_db, get_jwt_manager, get_rotation_user, get_team_log_reader, require_admin, require_admin_or_founder, require_full_jwt,
++    get_config, get_db, get_jwt_manager, get_rotation_user, get_team_log_reader, require_admin, require_admin_or_founder,
+ )
+ from ..models.schemas import (
+     InviteResponse,
+@@ -34,7 +31,9 @@ from ..models.schemas import (
      RegisterResponse,
      UserInfo,
  )
@@ -4343,7 +5298,7 @@ index dcb77ee..78e0389 100644
  
  router = APIRouter(prefix="/api/users", tags=["users"])
  
-@@ -161,7 +162,7 @@ async def register_user(
+@@ -161,7 +160,7 @@ async def register_user(
                      "status, is_admin, created_at, recovery_trusted_nets) "
                      "VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s)",
                      (user_id, req.username, signing_pk, encryption_pk, fingerprint, now_ms,
@@ -4352,8 +5307,142 @@ index dcb77ee..78e0389 100644
                  )
      except HTTPException:
          raise
+@@ -261,9 +260,8 @@ async def allow_key_reset(
+     async with db.acquire() as conn:
+         async with conn.cursor() as cur:
+             await cur.execute(
+-                "UPDATE users SET key_reset_until = %s, key_reset_by = %s "
+-                "WHERE id = %s AND status = 'active'",
+-                (until, admin["sub"], user_id),
++                "UPDATE users SET key_reset_until = %s WHERE id = %s AND status = 'active'",
++                (until, user_id),
+             )
+             if cur.rowcount == 0:
+                 raise HTTPException(status_code=404, detail="User not found")
+@@ -299,21 +297,13 @@ async def get_user_keys(
+             archive_rows = list(await cur.fetchall())
+ 
+     # Clients trust an archived key only through its rotation certificate
+-    # (signed by the successor key), so uncertified legacy rows are omitted.
++    # (signed by the successor key).
+     archived_keys = []
+     seen_signing_keys = set()
+     for (signing_pk, encryption_pk, fingerprint, archived_at,
+          successor_pk, rotation_signature, authorization_signature,
+          retired_seq) in archive_rows:
+-        if (
+-            not signing_pk
+-            or not encryption_pk
+-            or len(signing_pk) != 32
+-            or len(encryption_pk) != 32
+-            or not successor_pk
+-            or not rotation_signature
+-            or signing_pk in seen_signing_keys
+-        ):
++        if signing_pk in seen_signing_keys:
+             continue
+         seen_signing_keys.add(signing_pk)
+         archived_keys.append(
+@@ -326,14 +316,10 @@ async def get_user_keys(
+                 "rotation_signature": bytes(rotation_signature).hex(),
+                 # Review 688edcb V4: the old key's own consent, and the last
+                 # commit_seq clients accept its signatures for.
+-                "authorization_signature": (
+-                    bytes(authorization_signature).hex() if authorization_signature else None
+-                ),
++                "authorization_signature": bytes(authorization_signature).hex(),
+                 "retired_seq": retired_seq,
+             }
+         )
+-        if len(archived_keys) == 64:
+-            break
+ 
+     return {
+         "signing_pk": row[0].hex() if row[0] else None,
+@@ -442,21 +428,6 @@ async def approve_user(
+     return {"status": "ok"}
+ 
+ 
+-@router.patch("/{user_id}/rotate-keys")
+-async def rotate_keys(user_id: str, user: dict = Depends(require_full_jwt)):
+-    """Disabled (lockout review #11).
+-
+-    It replaced signing_pk/encryption_pk in place while encrypted_keypair kept
+-    the OLD private keys, so the next device that opened the stored keypair
+-    held keys the server no longer vouched for. No client calls it; public
+-    key rotation needs to ship together with the matching key material.
+-    """
+-    raise HTTPException(
+-        status_code=410,
+-        detail="Public key rotation is disabled: it must replace the encrypted keypair too",
+-    )
+-
+-
+ @router.delete("/{user_id}")
+ async def revoke_user(
+     user_id: str,
+@@ -470,7 +441,7 @@ async def revoke_user(
+     organisation without an admin. The active admin rows are now locked and
+     re-read inside the transaction (the same scan for every revoke, so the
+     second one waits and then sees its caller revoked). The caller is never
+-    the target, so it remains as an active admin. token_epoch is bumped so a later reactivation
++    the target, so it remains as an active admin. token_epoch is bumped so a later member.add
+     does not revive tokens issued before the revocation.
+     """
+     if admin["sub"] == user_id:
+@@ -516,50 +487,3 @@ async def revoke_user(
+             await cur.execute("DELETE FROM shared_links WHERE created_by = %s", (user_id,))
+ 
+     return {"status": "ok", "note": "Re-key required for affected folders"}
+-
+-
+-@router.patch("/{user_id}/reactivate")
+-async def reactivate_user(
+-    user_id: str,
+-    db: Database = Depends(get_db),
+-    admin: dict = Depends(require_admin),
+-):
+-    """Admin: undo a revocation → status='active' (lockout review #12).
+-
+-    Revocation used to be final. The account keeps its identity and key
+-    material, so it can sign in again; write access and folder shares are
+-    NOT restored (revocation dropped write_acl and triggered re-keys) and
+-    must be granted again. Tokens from before the revocation stay dead
+-    (token_epoch was bumped by the revoke).
+-    """
+-    async with db.transaction() as conn:
+-        async with conn.cursor() as cur:
+-            await cur.execute(
+-                "SELECT status, encrypted_keypair FROM users WHERE id = %s FOR UPDATE",
+-                (user_id,),
+-            )
+-            row = await cur.fetchone()
+-            if not row:
+-                raise HTTPException(status_code=404, detail="User not found")
+-            if row[0] != "revoked":
+-                raise HTTPException(status_code=400, detail="User is not revoked")
+-            if not row[1]:
+-                raise HTTPException(
+-                    status_code=400,
+-                    detail="User has no key material; onboard the account again",
+-                )
+-            # Review 1141a20 (R9-F): a member the signed log removed came back
+-            # here unsigned. Only a member.add record brings them back.
+-            state = await team_log.load_state(cur)
+-            if state is not None and user_id in state.members:
+-                raise ApiError(
+-                    409, TEAM_LOG_REQUIRED,
+-                    "The team log removed this account: add it again with a member.add "
+-                    "team log record.",
+-                )
+-            await cur.execute(
+-                "UPDATE users SET status = 'active' WHERE id = %s AND status = 'revoked'",
+-                (user_id,),
+-            )
+-
+-    return {"status": "ok", "note": "Write access and shares must be granted again"}
 diff --git a/server/app/team_changes.py b/server/app/team_changes.py
-index be3d398..9c75653 100644
+index be3d398..93d7a8c 100644
 --- a/server/app/team_changes.py
 +++ b/server/app/team_changes.py
 @@ -184,10 +184,9 @@ async def write_new(conn, directory: Path, settled: Optional[Collection[str]] =
@@ -4377,11 +5466,78 @@ index be3d398..9c75653 100644
      try:
          return Login(**entry) if entry.get("sum") == _sum(entry) else None
      except ValueError:
+@@ -292,8 +291,9 @@ async def put_back(conn, lines: list[tuple[str, dict]]) -> list[str]:
+                     bytes.fromhex(new.argon2_salt), bytes.fromhex(new.auth_salt), bytes.fromhex(new.verify_salt),
+                     new.auth_proof_hash, new.argon2_params, token_epoch)
+                 await cur.execute(
+-                    "INSERT INTO sync_state (user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
+-                    "VALUES (%s, 0, 0, %s, 0) ON DUPLICATE KEY UPDATE user_id = user_id", (user_id, now_ms))
++                    "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
++                    (user_id,),
++                )
+                 await cur.execute("UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (epoch, user_id))
+                 for version, key, written in keys:
+                     await cur.execute(
+diff --git a/server/app/team_log.py b/server/app/team_log.py
+index 2e482c7..2304b14 100644
+--- a/server/app/team_log.py
++++ b/server/app/team_log.py
+@@ -177,11 +177,11 @@ async def load_recovery_seqs(cur) -> tuple[Optional[TeamState], dict]:
+ async def rebuild_write_acl(cur) -> None:
+     """write_acl again from the log's access.set records, before serving.
+ 
+-    Review 12 of d70aba5 (capability finding 864): d70aba5 wrote write_acl
+-    from an envelope on a key outside the log and took it away only when the
+-    envelope was withdrawn. The push no longer does either, so such a row
+-    would outlive its withdrawal. Only the log vouches for write access: no
+-    log, no row (one that does not replay is not served at all, whole.py).
++    A log put back after a loss may give write access to an account that is
++    not in ``users`` yet: ``_apply_to_users`` cannot write its row (INSERT
++    IGNORE, foreign key), and the member comes back later (POST /auth/rejoin).
++    Only the log vouches for write access: no log, no row (one that does not
++    replay is not served at all, whole.py).
+     """
+     await cur.execute("DELETE FROM write_acl")
+     state = await load_state(cur)
+@@ -463,7 +463,7 @@ async def _check_against_users(
+             return
+         if row is not None and row[0] == "revoked":
+             # Review 1141a20 (R9-F): a removed member comes back only through
+-            # the log (reactivate refuses them); the signed re-add reactivates.
++            # the log: the signed re-add makes the account active.
+             await cur.execute("SELECT encrypted_keypair FROM users WHERE id = %s", (data["user_id"],))
+             material = await cur.fetchone()
+             if not (material and material[0]):
 diff --git a/server/app/unsigned_fields.py b/server/app/unsigned_fields.py
-index 709dc6d..3fdc7ab 100644
+index 709dc6d..5c5a909 100644
 --- a/server/app/unsigned_fields.py
 +++ b/server/app/unsigned_fields.py
-@@ -330,7 +330,6 @@ FIELDS: dict[str, Field] = {
+@@ -162,8 +162,6 @@ FIELDS: dict[str, Field] = {
+     "PATCH /api/users/{user_id}/approve .status": Field(UNREAD),
+     "DELETE /api/users/{user_id} .note": Field(UNREAD, _SHOWN),
+     "DELETE /api/users/{user_id} .status": Field(UNREAD),
+-    "PATCH /api/users/{user_id}/reactivate .note": Field(UNREAD, _SHOWN),
+-    "PATCH /api/users/{user_id}/reactivate .status": Field(UNREAD),
+     # ── Sync ────────────────────────────────────────────────────────────────
+     "StageResponse.staged": Field(UNREAD, "the client counts what it staged itself"),
+     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
+@@ -279,7 +277,6 @@ FIELDS: dict[str, Field] = {
+     "ShareInfo.notify_on_view": Field(UNREAD, _SHOWN),
+     "POST /api/share .id": Field(HINT, "names the share in the link handed out; a wrong id only gives the recipient nothing, the key in the link opens no other blob (AEAD)"),
+     "POST /api/share .status": Field(UNREAD),
+-    "PATCH /api/share/{share_id} .status": Field(UNREAD),
+     "DELETE /api/share/{share_id} .status": Field(UNREAD),
+     # ── Audit ───────────────────────────────────────────────────────────────
+     "AuditResponse.entries": Field(UNREAD, "not read by the desktop; see AuditEntry"),
+@@ -292,7 +289,6 @@ FIELDS: dict[str, Field] = {
+     "AuditEntry.action": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
+     "AuditEntry.timestamp": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
+     "AuditEntry.request_hash": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
+-    "AuditEntry.commit_seq_range": Field(UNREAD, "not read by the desktop; the web shows it, outside the signature"),
+     "AuditEntry.client_signature": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
+     "AuditEntry.client_ip": Field(UNREAD, _SHOWN),
+     "POST /api/audit/log .ok": Field(UNREAD),
+@@ -330,7 +326,6 @@ FIELDS: dict[str, Field] = {
      "OrgRecoveryKeypairResponse.user_id": Field(UNREAD, "not read by the desktop"),
      "OrgRecoveryKeypairResponse.username": Field(UNREAD, "not read by the desktop"),
      "OrgRecoveryKeypairResponse.signing_pk": Field(UNREAD, "not read by the desktop"),
@@ -4389,15 +5545,45 @@ index 709dc6d..3fdc7ab 100644
      # ── AI policy and anchor ────────────────────────────────────────────────
      "AIPolicyResponse.policy": Field(HINT, "none is withholding; one present is checked (AIPolicy)"),
      "AIPolicy.user_id": _signed("mcp.remote_policy:verify_policy"),
-@@ -528,7 +527,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+@@ -464,7 +459,7 @@ def _held_asked(check: str) -> dict[str, Field]:
+ # The only ``note`` read is the core's anchor-pin answer (team_log_anchor_pin:
+ # note, pin, conflict), not this server's.
+ _ANCHOR_NOTE = {key: Field(UNREAD, "the name is the core's anchor-pin answer, not the server's") for key in (
+-    "DELETE /api/users/{user_id} .note", "PATCH /api/users/{user_id}/reactivate .note")}
++    "DELETE /api/users/{user_id} .note",)}
+ 
+ # R13 int8-fix: the page reads no created_at of a server reply (its user list,
+ # share list and org-recovery status show none). The one ``['created_at'`` in
+@@ -526,9 +521,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             ("buildWebRekeyBatch",)),
+         **{key: Field(UNREAD, _NO_JSON_STATUS) for key in (
              "DELETE /api/share/{share_id} .status", "DELETE /api/users/{user_id} .status", "GET /health .status",
-             "PATCH /api/share/{share_id} .status", "PATCH /api/users/{user_id}/approve .status",
-             "PATCH /api/users/{user_id}/reactivate .status", "POST /api/auth/logout .status",
+-            "PATCH /api/share/{share_id} .status", "PATCH /api/users/{user_id}/approve .status",
+-            "PATCH /api/users/{user_id}/reactivate .status", "POST /api/auth/logout .status",
 -            "POST /api/me/key-material-archive/purge .status", "POST /api/org-recovery/store .status",
++            "PATCH /api/users/{user_id}/approve .status", "POST /api/auth/logout .status",
 +            "POST /api/me/key-material-archive/purge .status",
              "POST /api/share .status", "POST /api/users/{user_id}/allow-key-reset .status",
              "POST /api/users/{user_id}/unlock-recovery .status", "PUT /api/me/kdf-params .status",
              "PUT /api/me/keypair .status")},
+@@ -563,7 +557,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             HINT, "in a conflict it is the base hash 'Keep my changes' "
+             "builds on: a lie is a base the server's version check refuses (a conflict again); one that is "
+             "no SHA-256 hex is none, and Keep builds on no base without a hash (the server refuses a base "
+-            "by version only, 426): the conflict stays (N4 review 6 B1)",
++            "by version only): the conflict stays (N4 review 6 B1)",
+             ("pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
+         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
+                               "commit_seq is the pulled object's") for key in (
+@@ -638,7 +632,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             "AuditEntry.id", "AuditEntry.user_id", "AuditEntry.action", "AuditEntry.timestamp",
+             "AuditEntry.request_hash", "AuditEntry.client_signature")},
+         **{key: Field(UNREAD, _SHOWN + ", outside the signature") for key in (
+-            "AuditEntry.username", "AuditEntry.client_ip", "AuditEntry.commit_seq_range")},
++            "AuditEntry.username", "AuditEntry.client_ip")},
+         "POST /api/audit/log .ok": Field(UNREAD, "the ok read is the fetch Response's"),
+         **_not_called("/api/ai-policy", "AIPolicy.signature", "AIPolicy.user_id"),
+         # ── Org recovery ──
 diff --git a/server/app/upgrade.py b/server/app/upgrade.py
 index 8cc399b..4fc1c41 100644
 --- a/server/app/upgrade.py
@@ -5440,6 +6626,32 @@ index 7273c7f..0000000
 -            print(result.stderr, file=sys.stderr)
 -        assert result.returncode == 0, f"E2E multi-user failed:\n{result.stdout}\n{result.stderr}"
 -        assert "ALL 54 TESTS PASSED" in result.stdout or "ALL TESTS PASSED" in result.stdout
+diff --git a/tests/test_identity_rotation.py b/tests/test_identity_rotation.py
+index 591dd58..1022f02 100644
+--- a/tests/test_identity_rotation.py
++++ b/tests/test_identity_rotation.py
+@@ -1,8 +1,6 @@
+ """Idea #11: a leaked identity key can be replaced (sezam rotate-identity).
+ 
+-PATCH /rotate-keys is disabled (it swapped the public keys while the stored
+-keypair kept the old private ones), so a leaked signing/encryption key had
+-no way out. The rotation now rides the key-epoch advancing push: new public
++A leaked signing/encryption key had no way out. The rotation rides the key-epoch advancing push: new public
+ keys, the new encrypted keypair, the DEK rewrap, the rotation certificate
+ (new key) and its authorization (old key) are applied in one server
+ transaction. The admin's own clients keep verifying what the old key signed
+@@ -230,11 +228,3 @@ def test_offline_rotation_changes_nothing_and_works_later(team, monkeypatch):  #
+     assert _client(admin, url).token
+     web_admin = _web_login(url, "admin", PASSWORD, {})
+     assert web_admin["error"] is None, web_admin
+-
+-
+-def test_patch_rotate_keys_stays_disabled(team):  # noqa: F811
+-    url, db, admin, admin_client, bob_id, folders = team
+-    with pytest.raises(RuntimeError, match="410"):
+-        admin_client._request(
+-            "PATCH", f"/api/users/{admin.db.get_meta('user_id')}/rotate-keys", {}, auth=True
+-        )
 diff --git a/tests/test_inv2_voided_recovery_key_rewrap.py b/tests/test_inv2_voided_recovery_key_rewrap.py
 index cfcfb6b..6ceaad3 100644
 --- a/tests/test_inv2_voided_recovery_key_rewrap.py
@@ -5696,8 +6908,20 @@ index e6467cc..01f5d47 100644
  
  
  def test_locked_name_gets_one_checked_store_proof_per_window(team):  # noqa: F811
+diff --git a/tests/test_r11_p1_9_team_log_required.py b/tests/test_r11_p1_9_team_log_required.py
+index 857c9a9..9a4720c 100644
+--- a/tests/test_r11_p1_9_team_log_required.py
++++ b/tests/test_r11_p1_9_team_log_required.py
+@@ -28,7 +28,6 @@ def _admin_routes():
+         ("post", "/api/users/invite"),
+         ("patch", f"/api/users/{BOB}/approve"),
+         ("delete", f"/api/users/{BOB}"),
+-        ("patch", f"/api/users/{BOB}/reactivate"),
+         ("post", f"/api/users/{BOB}/unlock-recovery"),
+         ("post", f"/api/users/{BOB}/allow-key-reset"),
+         ("get", "/api/shares"),
 diff --git a/tests/test_r12_one_current_schema.py b/tests/test_r12_one_current_schema.py
-index bff6071..ca7362e 100644
+index bff6071..3cebeb9 100644
 --- a/tests/test_r12_one_current_schema.py
 +++ b/tests/test_r12_one_current_schema.py
 @@ -28,6 +28,12 @@ def _today() -> Maria:
@@ -5713,7 +6937,23 @@ index bff6071..ca7362e 100644
  def _refused(maria: Maria, named: str) -> None:
      db = maria.server()
      with pytest.raises(HTTPException) as refused:
-@@ -91,7 +97,7 @@ def test_a_schema_a_stopped_server_left_unfinished_is_completed(tables):
+@@ -71,11 +77,12 @@ def test_a_missing_index_or_an_older_collation_is_refused():
+ 
+ 
+ @pytest.mark.parametrize("table, column, fields, named", [
+-    # d70aba5 widened it by MODIFY COLUMN: every name is there, the type is not.
+-    ("server_audit", "commit_seq_range", {"DATA_TYPE": "varchar", "CHARACTER_MAXIMUM_LENGTH": 100},
+-     "server_audit.commit_seq_range as text, not varchar(100)"),
++    # Every name is there, the type is not.
++    ("users", "recovery_trusted_nets", {"DATA_TYPE": "varchar", "CHARACTER_MAXIMUM_LENGTH": 100},
++     "users.recovery_trusted_nets as text, not varchar(100)"),
+     ("users", "username", {"CHARACTER_MAXIMUM_LENGTH": 64}, "users.username as varchar("),
+     ("users", "token_epoch", {"IS_NULLABLE": "YES"}, "users.token_epoch as "),
++    ("vault_objects", "client_signature", {"IS_NULLABLE": "YES"}, "vault_objects.client_signature as "),
+ ])
+ def test_a_column_of_another_type_length_or_nullability_is_refused(table, column, fields, named):
+     """Capability review 858: the check compared names only."""
+@@ -91,7 +98,7 @@ def test_a_schema_a_stopped_server_left_unfinished_is_completed(tables):
      first schema creation was then refused for good as an older version's
      database; the operator had to drop it."""
      maria = _today()
@@ -5722,7 +6962,7 @@ index bff6071..ca7362e 100644
      for table in tables:
          maria.lose_table(table)
      db = maria.server()
-@@ -112,7 +118,7 @@ def test_an_unfinished_schema_with_a_changed_column_is_refused():
+@@ -112,7 +119,7 @@ def test_an_unfinished_schema_with_a_changed_column_is_refused():
      """Without the marker a missing table is made; a column of another shape
      was not made by this version and is not patched."""
      maria = _today()
@@ -5731,6 +6971,39 @@ index bff6071..ca7362e 100644
      maria.lose_table("team_log")
      maria.columns = [c for c in maria.columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != ("users", "token_epoch")]
      db = maria.server()
+diff --git a/tests/test_r12_write_acl_only_from_log.py b/tests/test_r12_write_acl_only_from_log.py
+index df84280..7561f56 100644
+--- a/tests/test_r12_write_acl_only_from_log.py
++++ b/tests/test_r12_write_acl_only_from_log.py
+@@ -20,7 +20,7 @@ from server.app.config import ServerConfig
+ from tests.test_server_spec import app_client, mock_db  # noqa: F401  (fixtures)
+ from tests.test_team_log_server import ADMIN, BOB, Team
+ from tests.test_team_log_server_push import (
+-    FOLDER, _acl, _entry, _errors, _obj, _push, _sealed, _team_folder,
++    FOLDER, K1, _acl, _entry, _errors, _obj, _push, _sealed, _team_folder,
+ )
+ 
+ OUTSIDE, KEY = "01JN000000000000000000000E", "01JD000000000000000000000E"
+@@ -102,6 +102,19 @@ async def test_a_write_acl_row_from_an_envelope_does_not_outlive_the_upgrade(  #
+     assert not any(o["id"] == BOBS_ENTRY for o in mock_db._storage["vault_objects"])
+ 
+ 
++@pytest.mark.asyncio
++async def test_a_member_whose_row_is_missing_writes_again_after_a_start(  # noqa: F811
++        app_client, mock_db, monkeypatch, tmp_path):  # noqa: F811
++    """A log put back before Bob's account was there leaves no row for him
++    (foreign key); he came back since. The start takes his access from the log."""
++    team = Team(mock_db)
++    await _team_folder(app_client, team)
++    mock_db._storage["write_acl"].clear()
++    await _start_the_server(mock_db, monkeypatch, tmp_path)
++    assert _acl(mock_db) == [(BOB, FOLDER)]
++    assert (await _push(app_client, team, BOB, [_entry(team, BOB, K1)])).status_code == 200
++
++
+ @pytest.mark.asyncio
+ async def test_no_write_acl_without_a_log(mock_db):  # noqa: F811
+     """One account, no row. A log that does not replay is not served at all
 diff --git a/tests/test_r15_org_recovery_store_races_append.py b/tests/test_r15_org_recovery_store_races_append.py
 index 8cf66c3..efc6cfe 100644
 --- a/tests/test_r15_org_recovery_store_races_append.py
@@ -5759,6 +7032,184 @@ index 8cf66c3..efc6cfe 100644
  
  
  async def _current(db) -> dict | None:
+diff --git a/tests/test_r15_rekey_landed_on_server.py b/tests/test_r15_rekey_landed_on_server.py
+index 51c648c..cb5fbee 100644
+--- a/tests/test_r15_rekey_landed_on_server.py
++++ b/tests/test_r15_rekey_landed_on_server.py
+@@ -23,7 +23,6 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
+ ALICE = "USER0000000000000000000001"
+ DEK = "DEK00000000000000000000001"
+ GONE = "DEK00000000000000000000002"
+-ARCHIVE = "KEYARCHIVE0000000000000001"
+ 
+ 
+ def _object(object_id: str, object_type: str, deleted: int = 0) -> dict:
+@@ -45,10 +44,10 @@ def _auth() -> dict:
+ async def test_the_server_says_which_objects_it_holds(app_client, mock_db):  # noqa: F811
+     _create_regular_user(mock_db._storage, ALICE, "alice")
+     mock_db._storage["vault_objects"] += [
+-        _object(DEK, "dek"), _object(GONE, "dek", deleted=1), _object(ARCHIVE, "key_archive"),
++        _object(DEK, "dek"), _object(GONE, "dek", deleted=1),
+     ]
+     reply = await app_client.post(
+-        "/api/objects/held", json={"ids": [DEK, GONE, ARCHIVE, "NOTHERE", DEK]}, headers=_auth(),
++        "/api/objects/held", json={"ids": [DEK, GONE, "NOTHERE", DEK]}, headers=_auth(),
+     )
+     assert reply.status_code == 200, reply.text
+     assert reply.json()["objects"] == [
+diff --git a/tests/test_r16_old_client_base.py b/tests/test_r16_old_client_base.py
+deleted file mode 100644
+index 0f8da69..0000000
+--- a/tests/test_r16_old_client_base.py
++++ /dev/null
+@@ -1,62 +0,0 @@
+-"""Review 18c300f R16-M2: an app that names its base by version only got
+-'conflict' on every push.
+-
+-The public release d14d368 sends a folder or entry change with base_version
+-and, when it knows it, base_payload_hash. After "keep mine" it knows only the
+-version (resolve_conflict sets object_base_version; the hash of the server's
+-copy was never stored). The server takes a change of an existing folder or
+-entry only when it names both (docs/SYNC_SINGLE_SOURCE.md point 1), so it
+-answered 'conflict', the old app pulled the same copy, the user kept theirs
+-again, and the change never went through. The server now answers 426: that
+-app version must be updated. Current clients always send the pair (desktop
+-_stamp_base_versions, mobile base_version/base_hash, web webBase).
+-
+-The request below is the d14d368 one (its sync_state._stamp_base_versions:
+-base_version without base_payload_hash); the red run with the real d14d368
+-client is in %TEMP%\\r16_M2_red.log.
+-"""
+-
+-from __future__ import annotations
+-
+-import copy
+-
+-from sezam import cli
+-from sezam.vault.sync_common import ServerError
+-from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+-
+-
+-def test_a_change_naming_its_base_by_version_only_gets_426(server, tmp_path):  # noqa: F811
+-    url, db = server
+-    laptop = _vault(tmp_path / "laptop", "admin")
+-    folder = laptop.create_node("Servers")
+-    entry_id = laptop.create_entry(folder, "db01", [{"key": "password", "value": "one"}])
+-    cli._server_connect_flow(url, laptop, PASSWORD)
+-    laptop.update_entry(entry_id, fields=[{"key": "password", "value": "two"}])
+-
+-    client = _client(laptop, url)
+-    real = client._request
+-    old_answers = []
+-
+-    def as_d14d368_too(method, path, body=None, **kw):
+-        if path == "/api/sync" and body and any(
+-            o.get("id") == entry_id for o in body.get("objects", [])
+-        ):
+-            old = copy.deepcopy(body)
+-            for obj in old["objects"]:
+-                if obj["object_type"] in ("node", "entry"):
+-                    obj.pop("base_payload_hash", None)
+-            try:
+-                old_answers.append(real(method, path, old, **kw))
+-            except ServerError as exc:
+-                old_answers.append(exc.status)
+-        return real(method, path, body, **kw)
+-
+-    client._request = as_d14d368_too
+-    client.push()
+-
+-    assert old_answers == [426]
+-    # The current client's change (base version and hash) went through.
+-    stored = next(o for o in db._storage["vault_objects"] if o["id"] == entry_id)
+-    assert stored["version"] == laptop.db.fetchone(
+-        "SELECT version FROM entries WHERE id = ?", (entry_id,)
+-    )["version"]
+diff --git a/tests/test_r17_s6_no_log_lone_account.py b/tests/test_r17_s6_no_log_lone_account.py
+index f7536f3..63562ba 100644
+--- a/tests/test_r17_s6_no_log_lone_account.py
++++ b/tests/test_r17_s6_no_log_lone_account.py
+@@ -53,7 +53,6 @@ async def test_a_second_account_without_a_log_leaves_no_admin(app_client, mock_d
+     for resp in (
+         await app_client.delete(f"/api/users/{BOB}", headers=admin),
+         await app_client.post("/api/users/invite", headers=admin),
+-        await app_client.patch(f"/api/users/{BOB}/reactivate", headers=admin),
+     ):
+         # R11-P1-9: the founder is told why (409 team_log_required), not a bare 403.
+         assert resp.status_code == 409 and resp.json()["code"] == "team_log_required", resp.text
+diff --git a/tests/test_r17_server_hardening.py b/tests/test_r17_server_hardening.py
+index c634f85..2b28421 100644
+--- a/tests/test_r17_server_hardening.py
++++ b/tests/test_r17_server_hardening.py
+@@ -20,11 +20,12 @@ from server.app import config
+ from server.app.config import ServerConfig
+ 
+ 
+-@pytest.mark.parametrize("secret", ["x", "short-secret", "y" * 31, "\u00e9" * 15])
++@pytest.mark.parametrize("secret", ["", "   ", "x", "short-secret", "y" * 31, "\u00e9" * 15])
+ def test_a_short_hmac_secret_stops_the_server(secret):
+-    # R18-L4: on a new installation; one with accounts warns (test_r18_l4_*).
+-    with pytest.raises(ValueError, match="at least 32 bytes"):
+-        config.require_hmac_secret(ServerConfig(hmac_server_secret=secret), has_accounts=False)
++    """Before the database is opened: nothing in it is touched."""
++    with patch.dict(os.environ, {"SEZAM_HMAC_SECRET": secret}):
++        with pytest.raises(ValueError, match="at least 32 bytes"):
++            ServerConfig.from_env()
+ 
+ 
+ def test_a_long_enough_secret_starts_it():
+diff --git a/tests/test_r18_l4_short_hmac_secret_upgrade.py b/tests/test_r18_l4_short_hmac_secret_upgrade.py
+deleted file mode 100644
+index 46eb73a..0000000
+--- a/tests/test_r18_l4_short_hmac_secret_upgrade.py
++++ /dev/null
+@@ -1,46 +0,0 @@
+-"""R18-L4 (review f474fc4): a short SEZAM_HMAC_SECRET on upgrade.
+-
+-303bce1 made the server refuse to start with a secret under 32 bytes. A
+-server that already ran with a shorter one stopped starting after the
+-upgrade, and replacing the secret is not free: pending challenges, the
+-owners' trusted networks, the address limits and the fake salts of unknown
+-names all change. A new installation still needs 32 bytes; a database that
+-already has accounts starts, with a warning that says how to replace it.
+-"""
+-
+-from __future__ import annotations
+-
+-import logging
+-import os
+-from unittest.mock import patch
+-
+-import pytest
+-
+-from server.app.config import MIN_HMAC_SECRET_BYTES, ServerConfig, require_hmac_secret
+-
+-SHORT = "an-old-16-b-key!"
+-
+-
+-def test_the_config_of_an_upgraded_server_loads_with_its_short_secret():
+-    with patch.dict(os.environ, {"SEZAM_HMAC_SECRET": SHORT}):
+-        assert ServerConfig.from_env().hmac_server_secret == SHORT
+-
+-
+-def test_a_new_installation_still_needs_32_bytes():
+-    with pytest.raises(ValueError, match=f"at least {MIN_HMAC_SECRET_BYTES} bytes"):
+-        require_hmac_secret(ServerConfig(hmac_server_secret=SHORT), has_accounts=False)
+-
+-
+-def test_a_server_with_accounts_starts_and_says_how_to_replace_it(caplog):
+-    with caplog.at_level(logging.WARNING, logger="server.app.config"):
+-        require_hmac_secret(ServerConfig(hmac_server_secret=SHORT), has_accounts=True)
+-    text = caplog.text
+-    assert "SEZAM_HMAC_SECRET" in text and f"{MIN_HMAC_SECRET_BYTES} bytes" in text
+-    assert "trusted networks" in text  # what replacing it costs
+-
+-
+-def test_a_long_secret_says_nothing(caplog):
+-    with caplog.at_level(logging.WARNING, logger="server.app.config"):
+-        require_hmac_secret(ServerConfig(hmac_server_secret="z" * 32), has_accounts=False)
+-        require_hmac_secret(ServerConfig(hmac_server_secret="z" * 32), has_accounts=True)
+-    assert caplog.text == ""
 diff --git a/tests/test_recover_lockout_dos.py b/tests/test_recover_lockout_dos.py
 index 9b7ab0e..33bd0f5 100644
 --- a/tests/test_recover_lockout_dos.py
@@ -5801,6 +7252,19 @@ index 9b7ab0e..33bd0f5 100644
  
  
  @pytest.mark.asyncio
+diff --git a/tests/test_renamed_account_rotated_n8.py b/tests/test_renamed_account_rotated_n8.py
+index 18e4b62..0ee83ad 100644
+--- a/tests/test_renamed_account_rotated_n8.py
++++ b/tests/test_renamed_account_rotated_n8.py
+@@ -31,7 +31,7 @@ def _archive(storage, user_id: str, retired_pk: bytes) -> None:
+         "signing_pk": retired_pk, "encryption_pk": retired_pk,
+         "key_fingerprint": "f" * 64, "archived_at": 5,
+         "successor_signing_pk": b"s" * 32, "rotation_signature": b"c" * 64,
+-        "authorization_signature": None, "retired_seq": 1,
++        "authorization_signature": b"a" * 64, "retired_seq": 1,
+     })
+ 
+ 
 diff --git a/tests/test_review10_restore_before_member.py b/tests/test_review10_restore_before_member.py
 index 92dcb38..7535170 100644
 --- a/tests/test_review10_restore_before_member.py
@@ -5843,6 +7307,73 @@ index cbc35ed..38a365a 100644
      assert not db._storage.get("org_recovery_blobs")
      # Nor does a challenge signed by a key the log does not name count.
      challenge = admin_client._request("POST", "/api/org-recovery/challenge", {})["challenge"]
+diff --git a/tests/test_review2_server_mariadb.py b/tests/test_review2_server_mariadb.py
+index 7df3e49..38804bd 100644
+--- a/tests/test_review2_server_mariadb.py
++++ b/tests/test_review2_server_mariadb.py
+@@ -241,22 +241,21 @@ async def test_pool_sessions_reject_truncation_instead_of_storing_it(mariadb):
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_today_s_schema_restarts_and_a_pre_widen_column_is_refused(mariadb):
++async def test_today_s_schema_restarts_and_a_column_of_another_type_is_refused(mariadb):
+     """Capability review 858 (review 12, part 3): the startup check compares
+     each column's type, length and nullability with what the real server
+-    reports, not only names. d70aba5 widened server_audit.commit_seq_range from
+-    VARCHAR(100) to TEXT by MODIFY COLUMN; such a database is refused unaltered."""
++    reports, not only names. Such a database is refused unaltered."""
+     await mariadb.create_schema()  # today's schema: no false refusal
+     async with mariadb.acquire() as conn:
+         async with conn.cursor() as cur:
+-            await cur.execute("ALTER TABLE server_audit MODIFY COLUMN commit_seq_range VARCHAR(100)")
++            await cur.execute("ALTER TABLE users MODIFY COLUMN recovery_trusted_nets VARCHAR(100)")
+     with pytest.raises(HTTPException) as refused:
+         await mariadb.create_schema()
+-    assert "server_audit.commit_seq_range as text, not varchar(100)" in refused.value.reason
++    assert "users.recovery_trusted_nets as text, not varchar(100)" in refused.value.reason
+     async with mariadb._connection() as conn:  # acquire() refuses from now on
+         async with conn.cursor() as cur:
+             await cur.execute(
+                 "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+-                "AND TABLE_NAME = 'server_audit' AND COLUMN_NAME = 'commit_seq_range'"
++                "AND TABLE_NAME = 'users' AND COLUMN_NAME = 'recovery_trusted_nets'"
+             )
+             assert (await cur.fetchone())[0] == "varchar"  # nothing altered
+diff --git a/tests/test_review2_server_medium.py b/tests/test_review2_server_medium.py
+index e46702f..85683c6 100644
+--- a/tests/test_review2_server_medium.py
++++ b/tests/test_review2_server_medium.py
+@@ -113,8 +113,8 @@ async def test_audit_csv_export_survives_an_extreme_timestamp(app_client, mock_d
+     for i, ts in enumerate((1_700_000_000_000, 10**15)):
+         audit.append({
+             "id": f"AUD0000000000000000000000{i}", "user_id": admin_id,
+-            "action": "push", "timestamp": ts, "request_hash": None,
+-            "commit_seq_range": None, "client_signature": b"\x00" * 64, "client_ip": None,
++            "action": "push", "timestamp": ts, "request_hash": "ab" * 32,
++            "client_signature": b"\x00" * 64, "client_ip": None,
+         })
+     original = MockCursor.execute
+ 
+@@ -123,7 +123,7 @@ async def test_audit_csv_export_survives_an_extreme_timestamp(app_client, mock_d
+         if "FROM server_audit sa" in query:  # the mock has no JOIN
+             self._results = [
+                 (r["id"], r["user_id"], "admin", r["action"], r["timestamp"],
+-                 r["request_hash"], r["commit_seq_range"], r["client_ip"])
++                 r["request_hash"], r["client_ip"])
+                 for r in audit
+             ]
+ 
+@@ -132,7 +132,9 @@ async def test_audit_csv_export_survives_an_extreme_timestamp(app_client, mock_d
+         "/api/audit/csv", headers={"Authorization": f"Bearer {token}"}
+     )
+     assert resp.status_code == 200
+-    assert "2023-11-14 22:13:20" in resp.text
++    head, first, *_ = resp.text.splitlines()
++    assert head == "Timestamp,Action,Username,IP,Request Hash"
++    assert first == "2023-11-14 22:13:20,push,admin,," + "ab" * 32
+     assert f"{10**15} ms" in resp.text
+ 
+ 
 diff --git a/tests/test_review7_server_mariadb.py b/tests/test_review7_server_mariadb.py
 index b83a451..4149a25 100644
 --- a/tests/test_review7_server_mariadb.py
@@ -5891,6 +7422,79 @@ index b83a451..4149a25 100644
          except HTTPException as exc:
              return exc.status_code
          return 200
+diff --git a/tests/test_review8_full_snapshot_below_gc_floor.py b/tests/test_review8_full_snapshot_below_gc_floor.py
+index 3a78f7e..afc0181 100644
+--- a/tests/test_review8_full_snapshot_below_gc_floor.py
++++ b/tests/test_review8_full_snapshot_below_gc_floor.py
+@@ -34,7 +34,7 @@ def _newest_commits_collected(url, tmp_path, db):
+     counter = db._storage["commit_counter"][0]
+     counter["gc_floor_seq"] = counter["next_seq"] + 2
+     counter["next_seq"] += 3
+-    newest = max(o["commit_seq"] for o in db._storage["vault_objects"] if o["object_type"] != "key_archive")
++    newest = max(o["commit_seq"] for o in db._storage["vault_objects"])
+     assert counter["gc_floor_seq"] > newest
+     return laptop
+ 
+diff --git a/tests/test_review9_server_reactivate.py b/tests/test_review9_server_reactivate.py
+index 6d6d519..9c1162f 100644
+--- a/tests/test_review9_server_reactivate.py
++++ b/tests/test_review9_server_reactivate.py
+@@ -1,10 +1,6 @@
+-"""Review 1141a20 (R9-F): reactivate brought back a member the team log removed.
+-
+-``PATCH /api/users/{id}/reactivate`` set a revoked account active again
+-without a log record, so a member removed by a signed member.remove signed
+-in again. With a team log, such a member comes back only through a signed
+-member.add, which now reactivates the account itself (same key material,
+-tokens from before the removal stay dead).
++"""Review 1141a20 (R9-F): a member the team log removed comes back only through
++a signed member.add. It makes the account active again with the same key
++material; tokens from before the removal stay dead.
+ """
+ 
+ from __future__ import annotations
+@@ -12,7 +8,7 @@ from __future__ import annotations
+ import pytest
+ 
+ from tests.test_server_spec import app_client, mock_db  # noqa: F401  (fixtures)
+-from tests.test_team_log_server import ADMIN, BOB, Team, _append, _auth, _founded, _row
++from tests.test_team_log_server import ADMIN, BOB, Team, _append, _founded, _row
+ 
+ 
+ async def _removed_bob(client, db) -> Team:
+@@ -25,14 +21,6 @@ async def _removed_bob(client, db) -> Team:
+     return team
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_reactivate_does_not_bring_back_a_member_the_log_removed(app_client, mock_db):  # noqa: F811
+-    team = await _removed_bob(app_client, mock_db)
+-    resp = await app_client.patch(f"/api/users/{BOB}/reactivate", headers=_auth(team.token[ADMIN]))
+-    assert resp.status_code == 409, resp.text
+-    assert _row(mock_db, BOB)["status"] == "revoked"
+-
+-
+ @pytest.mark.asyncio
+ async def test_a_signed_re_add_brings_the_member_back(app_client, mock_db):  # noqa: F811
+     team = await _removed_bob(app_client, mock_db)
+@@ -54,17 +42,3 @@ async def test_a_re_add_without_key_material_is_refused(app_client, mock_db):  #
+     resp = await _append(app_client, team, ADMIN, readd)
+     assert resp.status_code == 400, resp.text
+     assert _row(mock_db, BOB)["status"] == "revoked"
+-
+-
+-@pytest.mark.asyncio
+-async def test_outside_the_log_nobody_reactivates(app_client, mock_db):  # noqa: F811
+-    """S6.3: an organisation of several accounts without a log has no admin
+-    until 'sezam team-log init' founds the log (its admin re-adds then)."""
+-    from tests.test_team_log_server import CAROL
+-
+-    team = Team(mock_db)  # no log yet
+-    _row(mock_db, CAROL)["status"] = "revoked"
+-    resp = await app_client.patch(f"/api/users/{CAROL}/reactivate", headers=_auth(team.token[ADMIN]))
+-    # R11-P1-9: the founder is told why (409 team_log_required).
+-    assert resp.status_code == 409 and resp.json()["code"] == "team_log_required", resp.text
+-    assert _row(mock_db, CAROL)["status"] == "revoked"
 diff --git a/tests/test_review_gui_import_medium.py b/tests/test_review_gui_import_medium.py
 index 74dd363..537c16d 100644
 --- a/tests/test_review_gui_import_medium.py
@@ -5973,10 +7577,18 @@ index 74dd363..537c16d 100644
  
  
 diff --git a/tests/test_review_server_medium.py b/tests/test_review_server_medium.py
-index d1f5e8f..905179f 100644
+index d1f5e8f..c7b2b32 100644
 --- a/tests/test_review_server_medium.py
 +++ b/tests/test_review_server_medium.py
-@@ -84,6 +84,7 @@ async def test_org_recovery_challenge_is_rate_limited(app_client, mock_db):
+@@ -57,6 +57,7 @@ async def test_pull_loads_only_payloads_that_fit(app_client, mock_db, monkeypatc
+             "owner_id": ADMIN_ID, "parent_ref": None, "target_user_id": None,
+             "version": 1, "commit_seq": seq, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(payload).hexdigest(),
++            "signature_user_id": ADMIN_ID, "write_policy": "owner_only",
+             "client_signature": b"\x00" * 64, "modified_at": int(time.time() * 1000),
+         })
+     loaded_payload_bytes = []
+@@ -84,6 +85,7 @@ async def test_org_recovery_challenge_is_rate_limited(app_client, mock_db):
      mock_db._storage.setdefault("org_recovery_blobs", []).append({
          "id": 1, "wrapped_kek": b"\x01" * 80, "recovery_signing_pk": b"\x02" * 32,
          "threshold": 3, "total_shares": 5, "created_by": ADMIN_ID, "created_at": 1,
@@ -5984,6 +7596,81 @@ index d1f5e8f..905179f 100644
      })
      statuses = [
          (await app_client.post("/api/org-recovery/challenge")).status_code
+@@ -173,7 +175,7 @@ async def test_audit_csv_export_escapes_usernames(app_client, mock_db):
+     mock_db._storage.setdefault("server_audit", []).append({
+         "id": "AUD00000000000000000000001", "user_id": ADMIN_ID,
+         "action": "@SUM(1)", "timestamp": 1_700_000_000_000,
+-        "request_hash": None, "commit_seq_range": None,
++        "request_hash": "ab" * 32,
+         "client_signature": b"\x00" * 64, "client_ip": None,
+     })
+     original = MockCursor.execute
+@@ -184,7 +186,7 @@ async def test_audit_csv_export_escapes_usernames(app_client, mock_db):
+             # The mock has no JOIN; emulate the username column.
+             self._results = [
+                 (r["id"], r["user_id"], "=cmd|'/c calc'!A1", r["action"], r["timestamp"],
+-                 r["request_hash"], r["commit_seq_range"], r["client_ip"])
++                 r["request_hash"], r["client_ip"])
+                 for r in mock_db._storage["server_audit"]
+             ]
+ 
+diff --git a/tests/test_review_vault_medium.py b/tests/test_review_vault_medium.py
+index 987a6b1..3eed1ee 100644
+--- a/tests/test_review_vault_medium.py
++++ b/tests/test_review_vault_medium.py
+@@ -124,6 +124,7 @@ def _vault_object(seq: int) -> dict:
+         "commit_seq": seq,
+         "is_deleted": 0,
+         "payload_hash": hashlib.sha256(b"data").hexdigest(),
++        "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+         "client_signature": b"\x00" * 64,
+         "modified_at": int(time.time() * 1000),
+     }
+diff --git a/tests/test_revoke_admins_review12.py b/tests/test_revoke_admins_review12.py
+index 80b7a5e..b52171a 100644
+--- a/tests/test_revoke_admins_review12.py
++++ b/tests/test_revoke_admins_review12.py
+@@ -64,7 +64,7 @@ async def test_admins_revoking_each_other_leave_one_admin(app_client, mock_db):
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_revoked_user_can_be_reactivated_without_old_tokens(app_client, mock_db):
++async def test_a_revoked_account_comes_back_without_its_old_tokens(app_client, mock_db):
+     _create_admin_user(mock_db._storage, ADMIN_A, "alice")
+     _create_regular_user(mock_db._storage, USER, "carol")
+     admin = _auth(ADMIN_A, "alice", True)
+@@ -73,30 +73,8 @@ async def test_revoked_user_can_be_reactivated_without_old_tokens(app_client, mo
+     assert (await app_client.delete(f"/api/users/{USER}", headers=admin)).status_code == 200
+     assert _user(mock_db, USER)["status"] == "revoked"
+ 
+-    resp = await app_client.patch(f"/api/users/{USER}/reactivate", headers=admin)
+-    assert resp.status_code == 200, resp.text
+-    assert _user(mock_db, USER)["status"] == "active"
++    _user(mock_db, USER)["status"] = "active"  # what the signed member.add does (test_review9_server_reactivate)
+     # A token from before the revocation does not come back to life.
+     assert (await app_client.get("/api/sync", headers=old_token)).status_code == 401
+     fresh = _auth(USER, "carol", False, token_epoch=_user(mock_db, USER)["token_epoch"])
+     assert (await app_client.get("/api/sync", headers=fresh)).status_code == 200
+-
+-
+-@pytest.mark.asyncio
+-async def test_reactivation_is_admin_only_and_only_for_revoked(app_client, mock_db):
+-    _create_admin_user(mock_db._storage, ADMIN_A, "alice")
+-    _create_regular_user(mock_db._storage, USER, "carol")
+-
+-    not_revoked = await app_client.patch(
+-        f"/api/users/{USER}/reactivate", headers=_auth(ADMIN_A, "alice", True)
+-    )
+-    assert not_revoked.status_code == 400
+-
+-    _user(mock_db, USER)["status"] = "revoked"
+-    _create_regular_user(mock_db._storage, "USER0000000000000000000002", "dave")
+-    by_user = await app_client.patch(
+-        f"/api/users/{USER}/reactivate",
+-        headers=_auth("USER0000000000000000000002", "dave", False),
+-    )
+-    assert by_user.status_code == 403
+-    assert _user(mock_db, USER)["status"] == "revoked"
 diff --git a/tests/test_s1_upgrade.py b/tests/test_s1_upgrade.py
 index 564f309..3a3e6fe 100644
 --- a/tests/test_s1_upgrade.py
@@ -6829,10 +8516,63 @@ index 9c17d25..9f2d805 100644
  async def test_a_restore_right_after_an_image_does_not_take_the_image_for_the_last_word(server):
      """The operator put the disk of last week back, saw that it was the wrong
 diff --git a/tests/test_server_spec.py b/tests/test_server_spec.py
-index 64dff95..5234451 100644
+index 64dff95..9dc670b 100644
 --- a/tests/test_server_spec.py
 +++ b/tests/test_server_spec.py
-@@ -1293,12 +1293,13 @@ class TestScopedJWT:
+@@ -40,7 +40,7 @@ from nacl.signing import SigningKey, VerifyKey
+ 
+ # NOT NULL DEFAULT columns from server/app/database.py that some INSERTs omit.
+ _COLUMN_DEFAULTS = {
+-    "sync_state": {"last_push_seq": 0, "last_pull_seq": 0, "key_epoch": 0},
++    "sync_state": {"key_epoch": 0},
+     "commit_counter": {"log_seq": -1, "log_hash": ""},
+ }
+ 
+@@ -336,7 +336,6 @@ class MockCursor:
+             "provisioning_tokens": "token_hash",
+             "invitation_tokens": "token_hash",
+             "spent_challenges": "challenge_hash",
+-            "auth_challenge_limits": "user_id",
+             "sync_push_claims": "user_id",
+             "sync_staged_gate": "id",
+             "sync_staged_queue": "user_id",
+@@ -564,7 +563,7 @@ class MockDatabase:
+             "users", "user_key_archives", "user_key_material_archive", "vault_objects",
+             "shared_links", "share_views",
+             "share_pin_rate_limits", "server_audit", "provisioning_tokens", "invitation_tokens",
+-            "spent_challenges", "auth_challenge_limits", "org_recovery_rate_limits",
++            "spent_challenges", "org_recovery_rate_limits",
+             "recovery_ip_limits", "recovery_probe_slots", "recovery_name_rations", "revoked_tokens", "write_acl", "commit_counter", "sync_state",
+             "org_recovery_blobs", "key_vouchers",
+         ]
+@@ -965,7 +964,6 @@ class TestAuthChallenge:
+             )
+             assert response.status_code == 200
+         assert mock_db._storage["spent_challenges"] == []
+-        assert mock_db._storage["auth_challenge_limits"] == []
+ 
+         token = await _do_challenge_verify(app_client, mock_db._storage, sk, "admin")
+         assert token
+@@ -1001,10 +999,6 @@ class TestAuthChallenge:
+             {"challenge_hash": "old", "used_at": now_ms - 301_000},
+             {"challenge_hash": "new", "used_at": now_ms},
+         ])
+-        mock_db._storage["auth_challenge_limits"].extend([
+-            {"user_id": "old", "window_started_at": now_ms - 301_000, "issue_count": 10},
+-            {"user_id": "new", "window_started_at": now_ms, "issue_count": 1},
+-        ])
+         mock_db._storage["org_recovery_rate_limits"].extend([
+             {"ip_hmac": "old", "window_started_at": now_ms - 3_601_000, "attempt_count": 5},
+             {"ip_hmac": "new", "window_started_at": now_ms, "attempt_count": 1},
+@@ -1013,7 +1007,6 @@ class TestAuthChallenge:
+         await _cleanup_spent_challenges(mock_db, 300)
+ 
+         assert [row["challenge_hash"] for row in mock_db._storage["spent_challenges"]] == ["new"]
+-        assert [row["user_id"] for row in mock_db._storage["auth_challenge_limits"]] == ["new"]
+         assert [row["ip_hmac"] for row in mock_db._storage["org_recovery_rate_limits"]] == ["new"]
+ 
+ 
+@@ -1293,12 +1286,13 @@ class TestScopedJWT:
              scope="keypair_upload",
          )
  
@@ -6848,7 +8588,7 @@ index 64dff95..5234451 100644
  
          assert response.status_code == 403
          assert mock_db._storage["org_recovery_blobs"] == []
-@@ -1633,6 +1634,8 @@ class TestOrgRecoveryProof:
+@@ -1633,6 +1627,8 @@ class TestOrgRecoveryProof:
              "total_shares": 5,
              "created_by": "ADMIN000000000000000000001",
              "created_at": int(time.time() * 1000),
@@ -6857,6 +8597,314 @@ index 64dff95..5234451 100644
          })
  
      @pytest.mark.asyncio
+@@ -2122,40 +2118,8 @@ class TestApproval:
+         assert user["status"] == "active"
+ 
+ 
+-class TestRotateKeys:
+-    """PATCH /api/users/:id/rotate-keys is disabled; archived keys stay readable."""
+-
+-    @pytest.mark.asyncio
+-    async def test_rotate_keys_is_disabled(self, app_client, mock_db):
+-        """Lockout review #11: it swapped the public keys while encrypted_keypair
+-        kept the old private keys, so the next device opened keys the server no
+-        longer vouched for. Now 410 with nothing changed."""
+-        from server.app.auth import key_rotation_message
+-
+-        sk, pk = _create_admin_user(mock_db._storage)
+-        old_enc_pk = mock_db._storage["users"][0]["encryption_pk"]
+-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-        new_sk, new_pk = _make_ed25519_keypair()
+-        _, new_enc_pk = _make_ed25519_keypair()
+-        certificate = new_sk.sign(key_rotation_message(
+-            "ADMIN000000000000000000001", pk, old_enc_pk, new_pk, new_enc_pk,
+-        )).signature
+-
+-        resp = await app_client.patch(
+-            "/api/users/ADMIN000000000000000000001/rotate-keys",
+-            json={
+-                "new_signing_pk": new_pk.hex(),
+-                "new_encryption_pk": new_enc_pk.hex(),
+-                **(await _signed_challenge_fields(app_client, sk, "admin")),
+-                "rotation_signature": certificate.hex(),
+-            },
+-            headers={"Authorization": f"Bearer {admin_token}"},
+-        )
+-        assert resp.status_code == 410
+-        user = mock_db._storage["users"][0]
+-        assert user["signing_pk"] == pk
+-        assert user.get("token_epoch", 0) == 0
+-        assert not mock_db._storage.get("user_key_archives")
++class TestArchivedKeys:
++    """The keys an account had before stay readable."""
+ 
+     @pytest.mark.asyncio
+     async def test_certified_archives_are_served(self, app_client, mock_db):
+@@ -2163,18 +2127,17 @@ class TestRotateKeys:
+ 
+         sk, pk = _create_admin_user(mock_db._storage)
+         enc_pk = mock_db._storage["users"][0]["encryption_pk"]
+-        _, old_pk = _make_ed25519_keypair()
++        old_sk, old_pk = _make_ed25519_keypair()
+         _, old_enc_pk = _make_ed25519_keypair()
+-        certificate = sk.sign(key_rotation_message(
+-            "ADMIN000000000000000000001", old_pk, old_enc_pk, pk, enc_pk,
+-        )).signature
++        message = key_rotation_message("ADMIN000000000000000000001", old_pk, old_enc_pk, pk, enc_pk)
++        certificate, consent = sk.sign(message).signature, old_sk.sign(message).signature
+         fingerprint = hashlib.sha256(old_pk + old_enc_pk).hexdigest()
+         mock_db._storage.setdefault("user_key_archives", []).append({
+             "id": "ARCHIVE0000000000000000002", "user_id": "ADMIN000000000000000000001",
+             "signing_pk": old_pk, "encryption_pk": old_enc_pk,
+             "key_fingerprint": fingerprint, "archived_at": 5,
+             "successor_signing_pk": pk, "rotation_signature": certificate,
+-            "authorization_signature": None, "retired_seq": 7,
++            "authorization_signature": consent, "retired_seq": 7,
+         })
+         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+         keys = await app_client.get(
+@@ -2186,27 +2149,9 @@ class TestRotateKeys:
+             "signing_pk": old_pk.hex(), "encryption_pk": old_enc_pk.hex(),
+             "key_fingerprint": fingerprint, "archived_at": 5,
+             "successor_signing_pk": pk.hex(), "rotation_signature": certificate.hex(),
+-            "authorization_signature": None, "retired_seq": 7,
++            "authorization_signature": consent.hex(), "retired_seq": 7,
+         }]
+ 
+-    @pytest.mark.asyncio
+-    async def test_uncertified_legacy_archives_are_not_served(self, app_client, mock_db):
+-        _create_admin_user(mock_db._storage)
+-        _, legacy_pk = _make_ed25519_keypair()
+-        mock_db._storage.setdefault("user_key_archives", []).append({
+-            "id": "ARCHIVE0000000000000000001", "user_id": "ADMIN000000000000000000001",
+-            "signing_pk": legacy_pk, "encryption_pk": legacy_pk,
+-            "key_fingerprint": hashlib.sha256(legacy_pk + legacy_pk).hexdigest(),
+-            "archived_at": 1, "successor_signing_pk": None, "rotation_signature": None,
+-        })
+-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-        keys = await app_client.get(
+-            "/api/users/ADMIN000000000000000000001/keys",
+-            headers={"Authorization": f"Bearer {token}"},
+-        )
+-        assert keys.status_code == 200
+-        assert keys.json()["archived_keys"] == []
+-
+ 
+ @pytest.mark.usefixtures("team_log_exists")
+ class TestRevokeUser:
+@@ -2351,7 +2296,6 @@ class TestServerAudit:
+         row = mock_db._storage["server_audit"][0]
+         assert row["id"] == audit_id
+         assert row["request_hash"] == request_hash
+-        assert row["commit_seq_range"] is None
+         VerifyKey(pk).verify(
+             audit_id.encode("ascii")
+             + user_id.encode("ascii")
+@@ -2430,6 +2374,7 @@ class TestSyncPush:
+             "access_level": None, "target_user_id": None, "parent_ref": node_id,
+             "version": 1, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(payload).hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001",
+             "client_signature": b"x" * 64, "modified_at": 1,
+         })
+ 
+@@ -2809,6 +2754,7 @@ class TestSyncPush:
+             "owner_id": "ADMIN000000000000000000001",
+             "target_user_id": None, "parent_ref": None,
+             "version": 2, "commit_seq": 1, "is_deleted": 0,
++            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+             "payload_hash": p_hash, "client_signature": bytes.fromhex(sig),
+             "modified_at": int(time.time() * 1000),
+         })
+@@ -2930,6 +2876,7 @@ class TestSyncPush:
+             "target_user_id": None, "parent_ref": None, "access_level": None,
+             "version": 2, "commit_seq": 2, "is_deleted": 1,
+             "payload_hash": hashlib.sha256(b"deleted").hexdigest(),
++            "signature_user_id": user_id,
+             "client_signature": b"x" * 64, "modified_at": 2,
+         })
+         mock_db._storage["write_acl"].append({
+@@ -3023,6 +2970,7 @@ class TestSyncPush:
+             "target_user_id": None, "parent_ref": None, "access_level": None,
+             "version": 1, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(original).hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001",
+             "client_signature": b"x" * 64, "modified_at": 1,
+         })
+         replacement = b"spoofed payload"
+@@ -3060,6 +3008,7 @@ class TestSyncPush:
+             "target_user_id": None, "parent_ref": old_parent, "access_level": None,
+             "version": 1, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(original).hexdigest(),
++            "signature_user_id": user_id,
+             "client_signature": b"x" * 64, "modified_at": 1,
+         })
+         mock_db._storage["write_acl"].append({
+@@ -3099,6 +3048,7 @@ class TestSyncPush:
+             "target_user_id": None, "parent_ref": old_parent, "access_level": None,
+             "version": 1, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(original).hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001",
+             "client_signature": b"x" * 64, "modified_at": 1,
+         })
+         # Review d150605 K1: a live object needs a live parent on the server.
+@@ -3108,6 +3058,7 @@ class TestSyncPush:
+             "target_user_id": None, "parent_ref": None, "access_level": None,
+             "version": 1, "commit_seq": 2, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"folder").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001",
+             "client_signature": b"x" * 64, "modified_at": 1,
+         })
+         replacement = b"moved"
+@@ -3194,6 +3145,7 @@ class TestSyncPush:
+             "target_user_id": None, "parent_ref": None,
+             "version": 2, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(payload1).hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+             "client_signature": b"\x00" * 64,
+             "modified_at": int(time.time() * 1000),
+         })
+@@ -3277,6 +3229,7 @@ class TestSyncPull:
+             "commit_seq": 5,
+             "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"data1").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+             "client_signature": b"\x00" * 64,
+             "modified_at": int(time.time() * 1000),
+         })
+@@ -3291,6 +3244,7 @@ class TestSyncPull:
+             "commit_seq": 10,
+             "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"data2").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+             "client_signature": b"\x00" * 64,
+             "modified_at": int(time.time() * 1000),
+         })
+@@ -3325,6 +3279,7 @@ class TestSyncPull:
+             "commit_seq": 42,
+             "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"data").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+             "client_signature": b"\x00" * 64,
+             "modified_at": int(time.time() * 1000),
+         })
+@@ -3374,6 +3329,7 @@ class TestSyncPull:
+             "commit_seq": 120,
+             "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"snapshot").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+             "client_signature": b"\x00" * 64,
+             "modified_at": int(time.time() * 1000),
+         })
+@@ -3407,6 +3363,7 @@ class TestSyncPull:
+                 "commit_seq": seq,
+                 "is_deleted": 0,
+                 "payload_hash": hashlib.sha256(payload).hexdigest(),
++                "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+                 "client_signature": b"\x00" * 64,
+                 "modified_at": now_ms,
+             })
+@@ -3451,6 +3408,7 @@ class TestSyncPull:
+                 "commit_seq": seq,
+                 "is_deleted": 0,
+                 "payload_hash": hashlib.sha256(payload).hexdigest(),
++                "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
+                 "client_signature": b"\x00" * 64,
+                 "modified_at": int(time.time() * 1000),
+             })
+@@ -4018,7 +3976,7 @@ class TestShareConsume:
+ 
+ @pytest.mark.usefixtures("team_log_exists")
+ class TestShareAdmin:
+-    """Tests for PATCH /api/share/:id and DELETE /api/share/:id."""
++    """Tests for DELETE /api/share/:id."""
+ 
+     def _insert_share(self, storage, share_id, user_id="ADMIN000000000000000000001",
+                       is_locked=False):
+@@ -4036,47 +3994,6 @@ class TestShareAdmin:
+             "is_locked": 1 if is_locked else 0,
+         })
+ 
+-    @pytest.mark.asyncio
+-    async def test_admin_unlock_share(self, app_client, mock_db):
+-        """Admin should be able to unlock a locked share."""
+-        _create_admin_user(mock_db._storage)
+-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-
+-        share_id = "ADMSH000000000000000000001"
+-        self._insert_share(mock_db._storage, share_id, is_locked=True)
+-
+-        resp = await app_client.patch(
+-            f"/api/share/{share_id}",
+-            json={"action": "unlock"},
+-            headers={"Authorization": f"Bearer {admin_token}"},
+-        )
+-        assert resp.status_code == 200
+-
+-        share = [s for s in mock_db._storage["shared_links"] if s["id"] == share_id][0]
+-        assert share["is_locked"] == 0
+-        assert share["pin_attempts"] == 0
+-
+-    @pytest.mark.asyncio
+-    async def test_admin_deactivate_share(self, app_client, mock_db):
+-        """Admin should be able to deactivate a share (set expires_at to now)."""
+-        _create_admin_user(mock_db._storage)
+-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-
+-        share_id = "ADMSH000000000000000000002"
+-        self._insert_share(mock_db._storage, share_id)
+-
+-        resp = await app_client.patch(
+-            f"/api/share/{share_id}",
+-            json={"action": "deactivate"},
+-            headers={"Authorization": f"Bearer {admin_token}"},
+-        )
+-        assert resp.status_code == 200
+-
+-        share = [s for s in mock_db._storage["shared_links"] if s["id"] == share_id][0]
+-        now_ms = int(time.time() * 1000)
+-        # expires_at should be approximately now
+-        assert abs(share["expires_at"] - now_ms) < 5000
+-
+     @pytest.mark.asyncio
+     async def test_owner_can_delete_share(self, app_client, mock_db):
+         """Share owner can delete their own share."""
+@@ -4444,19 +4361,6 @@ class TestSecurityNegative:
+         })
+         assert resp.status_code == 401
+ 
+-    @pytest.mark.asyncio
+-    async def test_non_admin_cannot_patch_share(self, app_client, mock_db):
+-        """Non-admin users should not be able to unlock/deactivate shares."""
+-        _create_regular_user(mock_db._storage)
+-        user_token = _create_jwt("USER0000000000000000000001", "alice", False)
+-
+-        resp = await app_client.patch(
+-            "/api/share/someid",
+-            json={"action": "unlock"},
+-            headers={"Authorization": f"Bearer {user_token}"},
+-        )
+-        assert resp.status_code == 403
+-
+     @pytest.mark.asyncio
+     async def test_non_admin_top_level_node_push_denied(self, app_client, mock_db):
+         """Non-admin pushing top-level node (no parent_ref) should be denied."""
+@@ -4497,6 +4401,7 @@ class TestSecurityNegative:
+             "target_user_id": None, "parent_ref": None, "access_level": None,
+             "version": 1, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"parent").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000001",
+             "client_signature": b"x" * 64, "modified_at": 1,
+         })
+         # Grant write_acl
+@@ -4548,6 +4453,7 @@ class TestOwnershipACL:
+             "target_user_id": None, "parent_ref": None, "access_level": None,
+             "version": 1, "commit_seq": 1, "is_deleted": 0,
+             "payload_hash": hashlib.sha256(b"folder").hexdigest(),
++            "signature_user_id": "ADMIN000000000000000000002",
+             "client_signature": b"x" * 64, "modified_at": now_ms,
+         })
+         for uid in ("USER0000000000000000000001", "USER0000000000000000000002"):
 diff --git a/tests/test_spec_compliance.py b/tests/test_spec_compliance.py
 index 26d136a..816bd73 100644
 --- a/tests/test_spec_compliance.py
@@ -6938,3 +8986,79 @@ index 26d136a..816bd73 100644
  class TestImplementationChecklist:
      """Spec §13 must remain evidence-based release-readiness state."""
  
+diff --git a/tests/test_sync_s1_version_identity.py b/tests/test_sync_s1_version_identity.py
+index d549b7b..9343912 100644
+--- a/tests/test_sync_s1_version_identity.py
++++ b/tests/test_sync_s1_version_identity.py
+@@ -53,7 +53,7 @@ async def test_same_number_other_content_is_a_conflict(app_client, mock_db):  #
+     folder = _folders(mock_db._storage)
+     assert (await _push(app_client, [_write(sk, folder, 1, b"v1")])).json()["accepted"]
+ 
+-    for base in (None, (1, _h(b"another v1"))):
++    for base in (None, (1, _h(b"another v1")), (1, None)):
+         reply = (await _push(app_client, [_write(sk, folder, 2, b"v2", base)])).json()
+         assert not reply["accepted"], reply
+         conflict = reply["conflicts"][0]
+diff --git a/web/static/js/app.js b/web/static/js/app.js
+index 23b4ad0..f1a84b0 100644
+--- a/web/static/js/app.js
++++ b/web/static/js/app.js
+@@ -10146,7 +10146,7 @@ function webWriteRuleTakes(next) {
+ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null, sameKey = false) {
+     // N4 review 6 B1: a base the server cannot hold (a refusal's unsigned
+     // version lied) is none, and so is a base by version only (no hash: the
+-    // server refuses it with 426 on every Retry): the conflict stays.
++    // server refuses it on every Retry): the conflict stays.
+     const baseVersion = webObjectVersion(server.version);
+     if (baseVersion === null) return null;
+     if (!server.payload_hash) return null;
+@@ -13855,10 +13855,7 @@ function _formatAuditDetails(entry) {
+         return t('audit.detail.login');
+     }
+     if (action === 'sync_push') {
+-        const seqRange = entry.commit_seq_range || '';
+-        return t('audit.detail.sync_push', {
+-            range: seqRange ? ` (seq ${escapeHtml(seqRange)})` : '',
+-        });
++        return t('audit.detail.sync_push');
+     }
+     if (action === 'sync_pull') {
+         return t('audit.detail.sync_pull');
+@@ -13871,14 +13868,7 @@ function _formatAuditDetails(entry) {
+     }
+ 
+     // Fallback
+-    let fallback = '';
+-    if (entry.commit_seq_range) {
+-        fallback = 'seq: ' + escapeHtml(entry.commit_seq_range);
+-    }
+-    if (entry.request_hash) {
+-        fallback += (fallback ? ', ' : '') + 'hash: ' + escapeHtml(entry.request_hash.slice(0, 12)) + '...';
+-    }
+-    return fallback || '\u2014';
++    return entry.request_hash ? 'hash: ' + escapeHtml(entry.request_hash.slice(0, 12)) + '...' : '\u2014';
+ }
+ 
+ async function exportAuditCSV() {
+diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
+index bd3e89b..b3d176e 100644
+--- a/web/static/js/i18n.js
++++ b/web/static/js/i18n.js
+@@ -387,7 +387,7 @@
+             'recovery.new_password': 'Nové hlavné heslo',
+             'recovery.print_title': 'Sezam — diely obnovy organizácie',
+             'recovery.print_heading': 'Sezam — obnova organizácie ({threshold} z {total})',
+-            'audit.detail.sync_push': 'Odoslanie synchronizácie{range}',
++            'audit.detail.sync_push': 'Odoslanie synchronizácie',
+             'audit.detail.sync_pull': 'Stiahnutie synchronizácie',
+             'share.title': 'Bezpečné zdieľanie',
+             'share.page_title': 'Sezam — bezpečné zdieľanie',
+@@ -800,7 +800,7 @@
+             'recovery.new_password': 'New master password',
+             'recovery.print_title': 'Sezam — organization recovery shares',
+             'recovery.print_heading': 'Sezam — organization recovery ({threshold} of {total})',
+-            'audit.detail.sync_push': 'Synchronization upload{range}',
++            'audit.detail.sync_push': 'Synchronization upload',
+             'audit.detail.sync_pull': 'Synchronization download',
+             'share.title': 'Secure Share',
+             'share.page_title': 'Sezam — Secure Share',
