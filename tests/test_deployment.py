@@ -21,7 +21,7 @@ def test_web_login_assets_and_guidance_are_complete():
     assert "Prihlásenie do existujúceho trezoru" not in index
     assert "Nové heslo si na tejto obrazovke nevytvárate" not in index
     assert "Pri bežnom prihlásení túto možnosť nepotrebujete" in index
-    assert '/static/css/app.css?v=20261109-1' in index
+    assert '/static/css/app.css?v=20261228-1' in index
     assert '/static/js/i18n.js?v=20261228-1' in index
     assert index.index('/static/js/teamlog.js?v=20261113-1') < index.index('/static/js/app.js')
     assert '/static/js/app.js?v=20261228-1' in index
@@ -218,7 +218,7 @@ def test_all_web_surfaces_use_the_shared_i18n_catalog():
     assert 'data-i18n="share.instructions"' in share
     assert 'data-i18n="share.pin_label"' in share
     assert 'data-i18n="share.open"' in share
-    assert '/static/css/app.css?v=20261109-1' in share
+    assert '/static/css/app.css?v=20261228-1' in share
     assert '/static/js/i18n.js?v=20260724-3' in share
     assert 'data-i18n="audit.ip"' in index
     for hardcoded in (

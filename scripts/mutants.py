@@ -4467,6 +4467,20 @@ MUTANTS = (
         "package 3.2: a personal folder renamed with no network is one no more",
     ),
     Mutant(
+        "BW1", "revert", "web/static/css/app.css",
+        ".screen {\n    display: none;\n    height: 100%;\n",
+        ".screen {\n    display: none;\n    height: 100vh;\n",
+        ("tests/test_web_bar_in_the_window.py",),
+        "the screen takes the whole window: the bar about unsent changes lies below it, unseen",
+    ),
+    Mutant(
+        "BW2", "revert", "web/static/js/app.js",
+        "    document.querySelectorAll('.sync-conflict-banner').forEach(bar => bar.remove());\n",
+        "",
+        ("tests/test_web_bar_in_the_window.py", "tests/test_web_set_aside_records_272.py"),
+        "after a lock the bars of the session, and the password field of one, stay on the sign-in screen",
+    ),
+    Mutant(
         'WB132', 'open', 'web/static/js/app.js',
         '            if (!err?.teamLogRefused && !err?.folderKeyFromFuture) throw err;\n',
         '            if (!err?.folderKeyFromFuture) throw err;\n',

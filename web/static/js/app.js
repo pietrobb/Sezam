@@ -2428,7 +2428,8 @@ function clearSensitiveDom() {
         if (staticModals.has(el.id)) el.classList.add('hidden');
         else el.remove();
     });
-    document.getElementById('set-aside-banner')?.remove();  // holds a password field
+    // The bars are about this session's work; the set-aside one holds a password field.
+    document.querySelectorAll('.sync-conflict-banner').forEach(bar => bar.remove());
     document.getElementById('entry-form')?.reset();
     for (const id of ['modal-fields-list', 'entry-tags', 'entry-fields', 'tree-container',
         'search-list', 'audit-table-body']) {

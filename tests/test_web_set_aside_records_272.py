@@ -224,6 +224,7 @@ def test_login_offers_set_aside_work_back_and_lock_clears_the_password_field():
     login = _function("handleLogin")
     finish = login.index("await finishSetAsideWebRevocations(_sodium)")
     assert finish < login.index("await renderSetAsideWebChanges()") < login.index("showScreen('vault-screen')")
-    assert "document.getElementById('set-aside-banner')?.remove();" in _function("clearSensitiveDom")
+    assert "document.querySelectorAll('.sync-conflict-banner').forEach(bar => bar.remove());" in _function("clearSensitiveDom")
+    assert "banner.className = 'sync-conflict-banner';" in _function("renderSetAsideWebChanges")
     assert "kdf: state.kdf || null" in _function("sealWebDirtyState")
     assert "state.kdf = null;" in _function("resetSession")
