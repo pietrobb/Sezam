@@ -229,9 +229,18 @@ index dfbb47a..1a6c376 100644
      """The file's bytes before the mutant (b'' when it no longer fits). Its
      line endings are kept: a checkout with CRLF matches the mutant on LF and
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
-index c6ca224..223b295 100644
+index c6ca224..782902b 100644
 --- a/src/sezam/cli.py
 +++ b/src/sezam/cli.py
+@@ -28,7 +28,7 @@ from .password import estimate_strength, generate_passphrase, generate_password
+ from .securefile import csv_escape, private_output
+ from .usernames import normalize_username
+ from .vault import ai_access, oplock
+-from .vault.crud import DOES_NOT_OPEN, Vault, require_usable_password
++from .vault.crud import DOES_NOT_OPEN, Vault, _sealed_folder_name, require_usable_password
+ from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
+ from .vault.dek import KeyDoesNotOpen
+ 
 @@ -1221,7 +1221,7 @@ def list_tree(path: str):
      elif not lines:
          click.echo("(empty)")
@@ -251,6 +260,17 @@ index c6ca224..223b295 100644
      for entry_meta in entries:
          try:
              entry = vault.read_entry(entry_meta["id"])
+@@ -2251,6 +2252,10 @@ def _collect_all_entries(
+         child_tier = folder_tier
+         if folder_tier != 2 and child.get("tier") is not None:
+             child_tier = child["tier"]
++        if child["name"] == _sealed_folder_name(child["id"], shared=False):
++            # What opens in it goes along. Its name does not, and its rule for an AI may have hidden it.
++            skipped["folders"] += 1
++            child_tier = 2
+         results.extend(_collect_all_entries(
+             vault, child["id"], child_path, folder_parts + (child["name"],), child_tier,
+             skipped,
 diff --git a/src/sezam/gui/entry_detail.py b/src/sezam/gui/entry_detail.py
 index 9b8643d..c9f5dd6 100644
 --- a/src/sezam/gui/entry_detail.py
@@ -617,12 +637,23 @@ index 510339c..bd0e43f 100644
      assert _named(vault.search("still")) == set()
      if state != "new_key_here":  # a folder with nothing of mine lists nothing and says that it does not open
          assert vault.list_entries(typed.quiet) == []
+diff --git a/tests/test_r13_member_export.py b/tests/test_r13_member_export.py
+index afe382f..a360614 100644
+--- a/tests/test_r13_member_export.py
++++ b/tests/test_r13_member_export.py
+@@ -73,4 +73,5 @@ def test_a_shared_folder_no_longer_hides_a_folder_left_out(member, tmp_path, fmt
+     assert result.exit_code == 0, result.output
+     assert "INCOMPLETE" in result.output
+     text = dest.read_text(encoding="utf-8")
+-    assert "ops-pw" in text and "b-pw" not in text
++    # The folder has lost its name, not its item: that opens, so it is in the file (62c4924 left it out).
++    assert "ops-pw" in text and "b-pw" in text
 diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
 new file mode 100644
-index 0000000..35dc5ed
+index 0000000..e45d389
 --- /dev/null
 +++ b/tests/test_what_is_held_is_listed.py
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,571 @@
 +"""A folder that is not shown is a lost folder for a person.
 +
 +Two promises, looked at through the tree a person sees:
@@ -912,9 +943,11 @@ index 0000000..35dc5ed
 +    paths = {f"{hit['path']}/{hit['name']}" for hit in vault.search("inside")}
 +    assert paths == {_name("folder", held[root][0]) + "/inside", "Work/" + _name("folder", held[work][0]) + "/inside"}
 +    assert {vault.find_entry_by_path(path)["fields"][0]["value"] for path in paths} == {"kept"}
-+    # An export takes what opens and says how much does not.
++    # An export takes what opens and says how much does not. In a folder without a name it keeps an AI out.
 +    skipped = {"folders": 0, "entries": 0}
-+    assert len(cli._collect_all_entries(vault, skipped=skipped)) == 4 and skipped == {"folders": 0, "entries": 2}
++    assert sorted((entry["name"], entry["_effective_tier"]) for entry in cli._collect_all_entries(
++        vault, skipped=skipped)) == [("beside", None), ("beside", None), ("inside", 2), ("inside", 2)]
++    assert skipped == {"folders": 2, "entries": 2}
 +    vault.lock()
 +    monkeypatch.setenv("SEZAM_VAULT", str(vault.path))
 +    monkeypatch.setattr(cli, "_load_session", lambda: None)
@@ -1078,7 +1111,7 @@ index 0000000..35dc5ed
 +        assert vault.find_entry_by_path(path)["fields"][0]["value"] == "typed just now", who
 +        skipped = {"folders": 0, "entries": 0}
 +        assert "db07" in {entry["name"] for entry in cli._collect_all_entries(vault, skipped=skipped)}, who
-+        assert min(skipped.values()) == 0, who
++        assert skipped == {"folders": 0, "entries": 0}, who
 +        # The rule that may hide it from an AI agent stood on the folder that is gone.
 +        agent = MCPBroker(vault, ApprovalManager())
 +        assert path not in {seen for seen, _entry, _tier in agent._visible_entries()}, who

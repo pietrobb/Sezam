@@ -8967,7 +8967,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index e6ac452..77d53c1 100644
+index e6ac452..f87ae49 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -61,10 +61,17 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -10157,7 +10157,7 @@ index e6ac452..77d53c1 100644
      ),
      Mutant(
          'WB128', 'open', 'web/static/js/app.js',
-@@ -4265,10114 +3997,12881 @@ MUTANTS = (
+@@ -4265,10114 +3997,12888 @@ MUTANTS = (
          'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
      ),
      Mutant(
@@ -27378,13 +27378,12 @@ index e6ac452..77d53c1 100644
 +        (PHONE_RULES,),
 +        "text lost: an open editor saves over what a pull brought meanwhile",
      ),
--    Mutant(
+     Mutant(
 -        "FH5", "open", HOME,
 -        'owner not in {maker for _, maker in team.folders[folder]} or team.members[owner].active',
 -        'owner in team.members and team.members[owner].active',
 -        (COUNTS,),
 -        'a folder moves though nobody knows whose tree it is in',
-+    Mutant(
 +        "US59", "branch", "mobile/lib/widgets/push_told.dart",
 +        "    if (pulled.conflicts.isNotEmpty)\n      '${pulled.conflicts.length} change(s) of yours were changed elsewhere '\n          'too. Both texts are kept: tap Sync to choose.',\n",
 +        "",
@@ -28012,13 +28011,8 @@ index e6ac452..77d53c1 100644
 +        "        except CryptoError:\n            return None\n",
 +        (OTT + "test_of_several_kept_keys_of_one_name_each_is_tried",),
 +        "of two keys kept under one name only the first is tried on my text",
-     ),
-     Mutant(
--        "TW15", "open", "src/sezam/vault/team_log_fork.py",
--        '"held": end if named and own else held,',
--        '"held": end if own else held,',
--        (TWR + "::test_what_the_desktop_asks_and_what_the_core_answers[back_on_the_keys_before_this_ones]",),
--        'the server back on K3 passes for the keys held: the rotation to K4 is dropped',
++    ),
++    Mutant(
 +        "OT6", "revert", "src/sezam/vault/crud.py",
 +        """            mine = own_text(self.dek_mgr, row["id"])
 +""",
@@ -28027,11 +28021,11 @@ index e6ac452..77d53c1 100644
 +        "no reader shows my unsent text once its key is not the folder's or the log is refused",
      ),
      Mutant(
--        "TW16", "revert", "src/sezam/vault/team_log_fork.py",
--        ' or end in way(lost, user_id).values() else []',
--        ' else []',
+-        "TW15", "open", "src/sezam/vault/team_log_fork.py",
+-        '"held": end if named and own else held,',
+-        '"held": end if own else held,',
 -        (TWR + "::test_what_the_desktop_asks_and_what_the_core_answers[back_on_the_keys_before_this_ones]",),
--        'x1: a server back on keys the desktop left since is refused for the step before them',
+-        'the server back on K3 passes for the keys held: the rotation to K4 is dropped',
 +        "OT7", "revert", "src/sezam/vault/crud.py",
 +        "            mine = own_text(self.dek_mgr, object_id)\n",
 +        "            mine = None\n",
@@ -28039,11 +28033,11 @@ index e6ac452..77d53c1 100644
 +        "typing on my unsent text is refused while the folder's new key is not here",
      ),
      Mutant(
--        "TW17", "revert", "src/sezam/vault/team_log_fork.py",
--        '(keys(there, uid), *way(made, uid).values()):',
--        '(keys(there, uid),):',
--        (TWR + "::test_what_the_desktop_asks_and_what_the_core_answers[a_member_meets_the_way_on_from_the_keys_it_saw]",),
--        'x1: a member waits for a rotation nobody makes again once the account went on',
+-        "TW16", "revert", "src/sezam/vault/team_log_fork.py",
+-        ' or end in way(lost, user_id).values() else []',
+-        ' else []',
+-        (TWR + "::test_what_the_desktop_asks_and_what_the_core_answers[back_on_the_keys_before_this_ones]",),
+-        'x1: a server back on keys the desktop left since is refused for the step before them',
 +        "OT8", "revert", "src/sezam/vault/crud.py",
 +        """        if own and dek_id_str == row["dek_id"]:
 +            stored_dek_id = dek_id_str""",
@@ -28053,11 +28047,11 @@ index e6ac452..77d53c1 100644
 +        "an item that leaves tier 2 while its folder's key is not here lies under a key its row does not name",
      ),
      Mutant(
--        "TW18", "revert", "src/sezam/vault/team_log_fork.py",
--        '[seq for seq in split["missing"] if teamlog.record_hash(whole[seq]) not in passed["moot"]]',
--        'split["missing"]',
--        (TWR + "::test_a_desktops_pull_follows_or_refuses[two_rotations_later]",),
--        'x1: two rotations made since the backup lock the desktop out',
+-        "TW17", "revert", "src/sezam/vault/team_log_fork.py",
+-        '(keys(there, uid), *way(made, uid).values()):',
+-        '(keys(there, uid),):',
+-        (TWR + "::test_what_the_desktop_asks_and_what_the_core_answers[a_member_meets_the_way_on_from_the_keys_it_saw]",),
+-        'x1: a member waits for a rotation nobody makes again once the account went on',
 +        "OT9", "revert", "src/sezam/vault/crud.py",
 +        "        except NOT_OPENED as exc:  # SPEC G4: why_closed says it\n",
 +        "        except ArithmeticError as exc:\n",
@@ -28065,11 +28059,11 @@ index e6ac452..77d53c1 100644
 +        "a folder whose key is not here lists nothing, not even what I typed there",
      ),
      Mutant(
--        "TWw1", "revert", APP,
--        'TL.forkSplit(copy, passed.served, pins',
--        'TL.forkSplit(copy, served, pins',
--        (TWR + "::test_the_pages_pull_follows_or_refuses",),
--        'x1: the page refuses for good the log that names a rotation between its keys',
+-        "TW18", "revert", "src/sezam/vault/team_log_fork.py",
+-        '[seq for seq in split["missing"] if teamlog.record_hash(whole[seq]) not in passed["moot"]]',
+-        'split["missing"]',
+-        (TWR + "::test_a_desktops_pull_follows_or_refuses[two_rotations_later]",),
+-        'x1: two rotations made since the backup lock the desktop out',
 +        "OT10", "revert", "src/sezam/vault/crud.py",
 +        "        except NOT_OPENED:\n            return \"This folder does not open: its key has not reached this device",
 +        "        except NOT_OPENED:\n            return None and \"This folder does not open: its key has not reached this device",
@@ -28077,17 +28071,29 @@ index e6ac452..77d53c1 100644
 +        "a folder that does not open looks empty",
      ),
      Mutant(
--        "TWw2", "revert", APP,
--        '_sodium), ...passed.moot];',
--        '_sodium)];',
+-        "TWw1", "revert", APP,
+-        'TL.forkSplit(copy, passed.served, pins',
+-        'TL.forkSplit(copy, served, pins',
 -        (TWR + "::test_the_pages_pull_follows_or_refuses",),
--        "x1: a member's page waits for a rotation nobody makes again",
+-        'x1: the page refuses for good the log that names a rotation between its keys',
 +        "OT11", "open", "src/sezam/mcp/broker.py",
 +        """            not self._vault._opens_node(node["id"])
 +            or _policy_tier(node) is not None and""",
 +        """            _policy_tier(node) is not None and""",
 +        (OTT + "test_an_agent_sees_nothing_below_a_folder_that_does_not_open",),
 +        "an agent sees what I typed in a folder the log closed to this device",
+     ),
+     Mutant(
+-        "TWw2", "revert", APP,
+-        '_sodium), ...passed.moot];',
+-        '_sodium)];',
+-        (TWR + "::test_the_pages_pull_follows_or_refuses",),
+-        "x1: a member's page waits for a rotation nobody makes again",
++        "OT12", "revert", "src/sezam/mcp/broker.py",
++        "        if self._hidden_by_folder(node_id):\n",
++        "        if self._get_effective_node_tier(self._vault.read_node(node_id)) >= 2:\n",
++        ("tests/test_dead_own_key_shuts_nothing.py::test_ai_access_sees_the_rest_and_nothing_it_may_not",),
++        "an agent's list of a folder that does not open is an error, not an empty list",
      ),
      Mutant(
 -        "TWw3", "revert", APP,
