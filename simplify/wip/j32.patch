@@ -688,7 +688,7 @@ index 31436f8..a698181 100644
  **`sezam snapshot list`** vypíše snapshoty od najstaršieho: názov, čas (UTC), dôvod a veľkosť.
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index f886386..fd151b8 100644
+index f886386..891eabb 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -105,7 +105,10 @@ používateľ nespraví tento postup:
@@ -703,29 +703,43 @@ index f886386..fd151b8 100644
     serveru, ktorý späť nešiel, príznak nemá: čo iné zariadenie medzitým zmazalo
     a GC servera zozbieral, sa po jej obnove znova neodošle
     (`tests/test_r13_saved_copy_restores_in_one_step.py`).
-@@ -671,8 +674,19 @@ Odobratie člena a nový kľúč priečinka:
+@@ -659,8 +662,9 @@ Odobratie člena a nový kľúč priečinka:
+   po odobratí člena otvoriť stránku alebo desktop.
+ - Ak je v zmazanom podpriečinku živá položka, stránka výmenu kľúča opakuje pri
+   každej synchronizácii; dokončí ju desktop.
+-- Telefón aj `sezam push` bez predošlého `sezam pull` najprv odosielajú: kým o
+-  odobratí člena nevedia, pošlú zmenu pod kľúčom, ktorý má aj on.
++- Stránka aj `sezam push` bez predošlého `sezam pull` najprv odosielajú: kým o
++  odobratí člena nevedia, pošlú zmenu raz pod kľúčom, ktorý má aj on. Server ju
++  neuloží a odíde znova pod novým; prečítal by ju, len keby mu ju server sám dal.
+ - Odobratý člen si ponechá, čo už otvoril, aj poslednú verziu položky zmazanej
+   pred výmenou kľúča; príkaz, po ktorom by jeho zariadenie kľúče zabudlo, nie je.
+ - Priečinky, ktoré ako prvý zdieľal bývalý admin, vie premenovať len on, kým je
+@@ -671,8 +675,21 @@ Odobratie člena a nový kľúč priečinka:
  
  Konflikty a neodoslané zmeny:
  
 -- Po výmene kľúča sa desktop a telefón na neodoslanú úpravu opýtajú, aj keď
 -  položku nikto iný nezmenil; stránka to vyrieši sama.
 +- Keď server úpravu prijal, ale potvrdenie už neprišlo, a položku medzitým zmenil
-+  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), desktop aj
-+  telefón sa opýtajú navyše; desktop aj na vlastné zmazanie, ktoré ste vzali späť
-+  z koša.
++  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), program sa
++  opýta navyše; desktop aj na vlastné zmazanie, ktoré ste vzali späť z koša.
++- Zmazanie, ktoré server prijal bez potvrdenia, odíde znova, aj keď položku medzitým
++  vzal z koša niekto iný; ostane v koši.
 +- V koši ostatných leží posledný text, ktorý mali; čo ste pred zmazaním napísali a
-+  neodoslali, je len v koši vášho desktopu (z telefónu nikde).
++  neodoslali, je len v koši vášho desktopu (z telefónu a stránky nikde).
 +- Text napísaný priamo v súkromnom priečinku, ktorý medzitým zdieľalo iné vaše
 +  zariadenie, si prečítajú aj jeho noví čitatelia (zdieľanie nechá priečinku jeho kľúč).
-+- Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, desktop neodošle a
-+  pomenuje len po pushi; odíde, keď položku presuniete, aj do priečinka, v ktorom je.
-+  Telefón ju tiež len pomenuje a presunúť ju nevie: text skopírujte do inej položky.
++- Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, program neodošle a
++  pomenuje ju, až keď sa ju pokúsi odoslať. Odíde, keď položku na desktope alebo na
++  stránke presuniete (na desktope aj do priečinka, v ktorom je); telefón presúvať
++  nevie, text skopírujte do inej položky.
 +- Čakajúca výmena kľúča odošle aj úpravy a zmazania svojich položiek pod svojím
 +  kľúčom.
  - „Ponechať moje zmeny“ na stránke platí naraz pre všetky konflikty a znenie zo
    servera, ktoré nahradí, neuloží.
  - „Skúsiť znova“ na stránke sa zastaví na prvej zmene, ktorú server odmietne z iného
-@@ -681,6 +695,8 @@ Konflikty a neodoslané zmeny:
+@@ -681,6 +698,8 @@ Konflikty a neodoslané zmeny:
    „Skúsiť znova“.
  - Po zmene hesla na inom zariadení sa stránka opýta na predošlé heslo; bez neho
    zmaže kľúče, ktoré si prehliadač uchoval, a odložené neodoslané zmeny neotvorí.
@@ -734,7 +748,7 @@ index f886386..fd151b8 100644
  - Desktop člena môže po úplnej resynchronizácii stále hlásiť jednu neodoslanú
    zmenu; ničomu neprekáža.
  - Položka, ktorú úplná resynchronizácia zadržala, ukazuje neodoslané znenie z tohto
-@@ -715,6 +731,20 @@ Presúvanie a zdieľanie:
+@@ -715,6 +734,20 @@ Presúvanie a zdieľanie:
  - Ak sa dve zariadenia nového účtu pripoja v tej istej chvíli, každé ukazuje
    priečinky len jedného z nich; nič sa nestratí.
  

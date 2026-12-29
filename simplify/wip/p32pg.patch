@@ -4511,9 +4511,30 @@ index 660b3a6..418facb 100644
          await new Promise(resolve => setTimeout(resolve, 20));  // Y queued; its write waits
          release();
          const errors = [await x, await y];
+diff --git a/tests/test_review2_web_medium.py b/tests/test_review2_web_medium.py
+index 9fb964a..95f3d49 100644
+--- a/tests/test_review2_web_medium.py
++++ b/tests/test_review2_web_medium.py
+@@ -91,6 +91,7 @@ def test_discarding_conflicted_changes_drops_them_and_pulls_the_full_snapshot():
+       const calls = [];
+       ensureSodium = async () => ({});
+       saveWebDirtyState = async (objects, conflicts) => calls.push(['save', Object.keys(objects), Object.keys(conflicts)]);
++      showWebServerCopy = async row => calls.push(['show', row.id]);
+       pullAndBuildTreeLocked = async () => calls.push(['pull', state.syncObjects]);
+       renderWebSyncConflicts = () => calls.push(['render']);
+       state.outbox = { A: { id: 'A' }, B: { id: 'B' } };
+@@ -101,7 +102,7 @@ def test_discarding_conflicted_changes_drops_them_and_pulls_the_full_snapshot():
+     })()"""
+     result = _run(_function("discardWebConflictedChanges"), script)
+     assert result == {
+-        "calls": [["save", ["B"], []], ["pull", None], ["render"]],
++        "calls": [["save", ["B"], []], ["show", "A"], ["pull", None], ["render"]],
+         "dirty": ["B"],
+         "conflicts": [],
+     }
 diff --git a/tests/test_review3_page.py b/tests/test_review3_page.py
 new file mode 100644
-index 0000000..d27581e
+index 0000000..97c6a25
 --- /dev/null
 +++ b/tests/test_review3_page.py
 @@ -0,0 +1,317 @@
@@ -4625,7 +4646,7 @@ index 0000000..d27581e
 +
 +@pytest.fixture
 +def asked(alone):  # noqa: F811
-+    """(A, B, the item): a colleague wrote "theirs", I typed "mine", unsent; both windows show mine and ask."""
++    """(A, B, the item): the desktop wrote "theirs", I typed "mine", unsent; both windows show mine and ask."""
 +    alone.desk_edit("theirs")
 +    a = alone.tab
 +    assert "Sync conflict" in _edit(a, alone.entry, "mine")["error"]
