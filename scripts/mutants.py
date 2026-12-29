@@ -14066,6 +14066,27 @@ MUTANTS += (
         "a member's own key names any folder, in any push",
     ),
     Mutant(
+        "KC87", "revert", KC,
+        '                             for obj in pending_states.held_for_their_signer(db).values()):\n',
+        '                             for obj in ()):\n',
+        (KCKEEP + 'test_the_admins_new_keys_wait_for_a_folder_key_that_waits_to_be_confirmed',),
+        "the only admin's new keys leave a folder key behind that waits to be confirmed",
+    ),
+    Mutant(
+        "KC88", "branch", KC,
+        '            if admin and any(dek_id in (obj.get("id"), obj.get("parent_ref"))\n                             for obj in pending_states.held_for_their_signer(db).values()):\n',
+        '            if admin:\n',
+        (KCKEEP + 'test_a_folder_the_server_has_nothing_of_stops_no_new_keys',),
+        'an admin can never change his own keys again once the server lost a folder the log names',
+    ),
+    Mutant(
+        "KC89", "revert", KC,
+        '                    "confirm the new keys it asks about (\'sezam status\' says what it waits for), then change yours")\n            unopened.append(name)\n',
+        '                    "confirm the new keys it asks about (\'sezam status\' says what it waits for), then change yours")\n',
+        (KCKEEP + 'test_a_members_new_keys_name_the_folder_that_waits_to_be_confirmed',),
+        'a folder whose key waits is left behind without a word',
+    ),
+    Mutant(
         "KC86", "revert", "server/app/routers/sync.py",
         'admin_code is None and not obj.is_deleted and existing and',
         'not obj.is_deleted and existing and',

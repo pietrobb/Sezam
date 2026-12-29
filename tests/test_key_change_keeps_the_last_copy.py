@@ -17,8 +17,10 @@ from sezam import cli
 from sezam.crypto.aead import encrypt_dek_wrap
 from sezam.models import new_ulid, ulid_to_bytes
 from sezam.vault import oplock
-from sezam.vault.revocation import grant_member, push_with_queued_revocations
+from sezam.vault.key_change import NotChanged
+from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
 from sezam.vault.sync_client import SyncClient
+from sezam.vault.team_migration import hand_over_admin
 from tests.test_integration_client_server import (  # noqa: F401
     PASSWORD, _client, _logged_member, _vault, server,
 )
@@ -147,3 +149,76 @@ def test_a_right_raised_while_the_member_changed_his_keys_reaches_him(server, tm
             if o["object_type"] == "envelope" and o["target_user_id"] == bob_id and not o["is_deleted"]].count("write")
     assert _reads(bob, "db01") == "s3cret"
     assert _new_device_reads(url, tmp_path / "new", "bob", PASSWORD, "db01") == "s3cret"
+
+
+def _key_from_unconfirmed_hands(server, tmp_path):  # noqa: F811
+    """Bob, the admin now, changed his own keys and gave Lab its next key. Desk
+    (who handed the role over) and Dave (a reader) have not confirmed his keys:
+    what he sent waits on their devices."""
+    url, _db = server
+    desk = _vault(tmp_path / "desk", "admin")
+    lab = desk.create_node("Lab")
+    desk.create_entry(lab, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
+    cli._server_connect_flow(url, desk, PASSWORD)
+    people = {name: _logged_member(url, tmp_path, desk, name, keep=True) for name in ("bob", "carol", "dave")}
+    for user, _vault_of in people.values():
+        grant_member(desk, _client(desk, url), user, lab, "write", confirm_fingerprint=lambda _fp: True)
+    (bob_id, bob), (carol_id, carol), (_dave_id, dave) = people.values()
+    carol.lock()
+    hand_over_admin(desk, _client(desk, url), bob_id, lambda _fp: True)
+    for device in (bob, desk, dave):
+        _in_step(device, url)
+    _client(bob, url).change_password(bob, PASSWORD, PASSWORD, rotate_identity=True)
+    revoke_member(bob, _client(bob, url), carol_id)  # Lab gets its next key
+    _in_step(bob, url)
+    return url, desk, bob, dave
+
+
+def test_the_admins_new_keys_wait_for_a_folder_key_that_waits_to_be_confirmed(server, tmp_path):  # noqa: F811
+    """His only envelope of it opens with the keys he would leave behind, and no
+    other admin could seal him another."""
+    url, desk, bob, dave = _key_from_unconfirmed_hands(server, tmp_path)
+    hand_over_admin(bob, _client(bob, url), desk.db.get_meta("user_id"), lambda _fp: True)
+    before = desk.keypair.fingerprint
+    with pytest.raises(NotChanged, match="key of the team folder Lab waits on this device.*'sezam pull'"):
+        _client(desk, url).change_password(desk, PASSWORD, PASSWORD, rotate_identity=True)
+    assert desk.keypair.fingerprint == before
+
+    _in_step(desk, url)  # it shows Bob's new fingerprint, which is confirmed
+    assert _client(desk, url).change_password(desk, PASSWORD, PASSWORD, rotate_identity=True).unopened == []
+    assert _reads(desk, "db01") == "s3cret"
+    assert _new_device_reads(url, tmp_path / "new", "admin", PASSWORD, "db01") == "s3cret"
+    for vault in (desk, bob, dave):
+        vault.lock()
+
+
+def test_a_members_new_keys_name_the_folder_that_waits_to_be_confirmed(server, tmp_path):  # noqa: F811
+    """Nothing waits for him: the admin's next sync seals the key to his new keys."""
+    url, desk, bob, dave = _key_from_unconfirmed_hands(server, tmp_path)
+    shared = next(node["name"] for node in dave.list_nodes() if any(
+        entry["name"] == "db01" for entry in dave.list_entries(node["id"])))
+    done = _client(dave, url).change_password(dave, PASSWORD, PASSWORD, rotate_identity=True)
+    assert done.unopened == [shared]
+    for device in (dave, bob, dave):
+        _in_step(device, url)
+    assert _reads(dave, "db01") == "s3cret"
+    assert _new_device_reads(url, tmp_path / "new", "dave", PASSWORD, "db01") == "s3cret"
+    for vault in (desk, bob, dave):
+        vault.lock()
+
+
+def test_a_folder_the_server_has_nothing_of_stops_no_new_keys(server, tmp_path):  # noqa: F811
+    """The log names it still (its database was lost, or its rows never came):
+    there is nothing to lose with the old keys, and no pull would bring it. It is named."""
+    url, _db = server
+    desk = _vault(tmp_path / "desk", "admin")
+    desk.create_entry(desk.create_node("Lab"), "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
+    cli._server_connect_flow(url, desk, PASSWORD)
+    _bob_id, bob = _logged_member(url, tmp_path, desk, "bob", keep=True)
+    gone = new_ulid()
+    _client(desk, url).append_team_log(
+        [("folder.key", {"folder": gone, "gen": 0, "dek_id": new_ulid(), "prev_dek_id": None})])
+    done = _client(desk, url).change_password(desk, PASSWORD, PASSWORD, rotate_identity=True)
+    assert done.unopened == [gone] and _reads(desk, "db01") == "s3cret"
+    for vault in (desk, bob):
+        vault.lock()

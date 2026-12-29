@@ -557,8 +557,8 @@ def _envelopes(
     - everybody seals to himself, from his own device, what the log lets him
       open by an envelope (SPEC Q8), so he waits for no admin.
     The log says who and at which level, not this device's rows. Nothing for
-    the ``absent`` accounts and keys (_not_there). Second: the folders shared
-    with this account whose key does not open here.
+    the ``absent`` accounts and keys (_not_there). Second: the folders of this
+    account whose key does not open here, or is not here.
     """
     db, dek_mgr, me = vault.db, vault.dek_mgr, client._user_id
     team = client.team_state()
@@ -581,7 +581,19 @@ def _envelopes(
     for folder in sorted(team.folders) if team is not None else ():
         dek_id = teamlog.current_key(team, folder)
         level = team.access.get(folder, {}).get(me) or ("write" if admin else None)
-        if level is None or dek_id in absent or not db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
+        if level is None or dek_id in absent:
+            continue
+        if not db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
+            # Not here after the pull just made: it waits here to be taken in (its
+            # envelope opens with the keys left behind now, and only the admin could
+            # seal another), or the server has none of it.
+            name = _folder_name(vault, folder)
+            if admin and any(dek_id in (obj.get("id"), obj.get("parent_ref"))
+                             for obj in pending_states.held_for_their_signer(db).values()):
+                raise NotChanged(
+                    f"the key of the team folder {name} waits on this device to be taken in; run 'sezam pull' and "
+                    "confirm the new keys it asks about ('sezam status' says what it waits for), then change yours")
+            unopened.append(name)
             continue
         try:
             dek_mgr.unlock_dek(dek_id)
