@@ -386,7 +386,7 @@ index f24d3aa..0000000
 -            obj["modified_at"] = 0
 -    asyncio.run(_cleanup_tombstones(db, days))
 diff --git a/tests/property_programs.json b/tests/property_programs.json
-index d68dfcd..0618291 100644
+index d68dfcd..492f1e3 100644
 --- a/tests/property_programs.json
 +++ b/tests/property_programs.json
 @@ -1,85 +1,95 @@
@@ -12510,7 +12510,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -9316,120 +8437,70 @@
+@@ -9316,123 +8437,142 @@
       [
        "device",
        "index",
@@ -12588,60 +12588,100 @@ index d68dfcd..0618291 100644
 -      "index",
 -      1
 -     ],
--     [
++     ]
++    ]
++   },
++   {
++    "rule": "open_web_tab",
++    "args": {},
++    "draws": []
++   },
++   {
++    "rule": "web_refresh",
++    "args": {
++     "failure": null
++    },
++    "draws": []
++   },
++   {
++    "rule": "ai_on",
++    "args": {},
++    "draws": [
+      [
 -      "B op",
--      "index",
++      "device",
+       "index",
 -      3
++      0
       ]
      ]
     },
     {
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
-+    "rule": "open_web_tab",
++    "rule": "ai_on",
      "args": {},
--    "draws": [
--     [
+     "draws": [
+      [
 -      "reseeder",
--      "index",
++      "device",
+       "index",
 -      1
--     ]
--    ]
-+    "draws": []
++      0
+      ]
+     ]
     },
     {
 -    "rule": "server_lies_about_users",
-+    "rule": "web_refresh",
++    "rule": "revoke",
      "args": {
 -     "lie": "revoked_active"
 +     "failure": null
      },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
-+    "draws": []
+     "draws": [
+      [
+       "device",
+       "index",
+       0
++     ],
++     [
++      "member",
++      "index",
++      0
+      ]
+     ]
     },
--   {
+    {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "web_create_folder",
+     "args": {
 -     "chain": false,
 -     "unsent": false
--    },
--    "draws": [
--     [
++     "failure": null
+     },
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
++      "parent",
+       "index",
+       0
 -     ],
--     [
++     ]
++    ]
++   },
++   {
++    "rule": "web_create_folder",
++    "args": {
++     "failure": "after"
++    },
++    "draws": [
+      [
 -      "device",
--      "index",
++      "parent",
+       "index",
 -      1
--     ]
--    ]
++      0
+      ]
+     ]
 -   }
 -  ]
 - },
@@ -12650,64 +12690,81 @@ index d68dfcd..0618291 100644
 -  "target": "TeamLogMachine",
 -  "why": "R12 manual stateful-deep 47685226648 on b9fabba TL3 (seed 78): server lost and reseeded twice by A; A push atomic re-key batch conflict",
 -  "steps": [
++   },
     {
-     "rule": "ai_on",
-     "args": {},
-@@ -9453,9058 +8524,77 @@
+-    "rule": "ai_on",
+-    "args": {},
++    "rule": "ai_off",
++    "args": {
++     "down": true,
++     "held": false
++    },
+     "draws": [
+      [
+       "device",
+@@ -9453,29 +8593,34 @@
      ]
     },
     {
 -    "rule": "appoint_admin",
--    "args": {},
--    "draws": [
--     [
++    "rule": "ai_on",
+     "args": {},
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
--    "args": {},
--    "draws": [
--     [
++    "rule": "delete_folder",
+     "args": {},
+     "draws": [
+      [
 -      "reseeder",
--      "index",
++      "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      2
++     ],
++     [
++      "folder",
++      "index",
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_on",
--    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++    "rule": "open_second_process",
+     "args": {},
+     "draws": [
+      [
+@@ -9486,10 +8631,8 @@
+     ]
+    },
+    {
 -    "rule": "server_lies_about_users",
 -    "args": {
 -     "lie": "member_admin"
 -    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++    "rule": "open_second_process",
++    "args": {},
+     "draws": [
+      [
+       "device",
+@@ -9499,156 +8642,137 @@
+     ]
+    },
+    {
 -    "rule": "server_swaps_a_member_key",
-+    "rule": "revoke",
++    "rule": "change_password",
      "args": {
 -     "access": "read"
-+     "failure": null
++     "failure": "after"
      },
      "draws": [
       [
@@ -12715,25 +12772,56 @@ index d68dfcd..0618291 100644
        "index",
 -      1
 -     ],
--     [
--      "member",
--      "index",
--      0
--     ],
--     [
--      "folder",
--      "index",
++      0
++     ]
++    ]
++   },
++   {
++    "rule": "member_sync",
++    "args": {},
++    "draws": [
+      [
+       "member",
+       "index",
        0
--     ]
--    ]
--   },
--   {
+-     ],
++     ]
++    ]
++   },
++   {
++    "rule": "open_second_process",
++    "args": {},
++    "draws": [
+      [
+-      "folder",
++      "device",
+       "index",
+       0
+      ]
+     ]
++   }
++  ]
++ },
++ "TeamLogMachine-r13-ph1-phone-export-before-rotation": {
++  "file": "test_sync_state_machine.py",
++  "target": "TeamLogMachine",
++  "phone": true,
++  "why": "R13 final check (manual stateful-phone 48930588678 on f4b58dd, ph1): P sent an entry, B reseeded a lost server without it and then rotated the identity. P took the rotation over at sign-in, and its full resync exported only the rows signed by today's key: the entry and a folder were lost ('written on P is gone everywhere'; red on f4b58dd, e4c47a2, 06c2adf).",
++  "steps": [
++   {
++    "rule": "open_phone",
++    "args": {},
++    "draws": []
+    },
+    {
 -    "rule": "concurrent_change",
 -    "args": {
 -     "push_first": false
 -    },
--    "draws": [
--     [
++    "rule": "phone_create_entry",
++    "args": {},
+     "draws": [
+      [
 -      "devices",
 -      "value",
 -      [
@@ -12745,7 +12833,7 @@ index d68dfcd..0618291 100644
 -      "object",
 -      "index",
 -      1
-      ],
+-     ],
 -     [
 -      "A op",
 -      "index",
@@ -12753,51 +12841,62 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "B op",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++      "folder",
+       "index",
+       1
+      ]
+     ]
+    },
+    {
 -    "rule": "yield_the_admin_role_and_take_it_back",
 -    "args": {
 -     "chain": true,
 -     "unsent": true
 -    },
--    "draws": [
++    "rule": "server_makes_up_a_member",
++    "args": {},
+     "draws": [
       [
-       "member",
+-      "member",
++      "device",
+       "index",
+-      0
++      1
+      ],
+      [
+-      "device",
++      "folder",
+       "index",
+       1
+      ],
+      [
+-      "folder",
++      "eve_writes",
        "index",
        0
--     ],
--     [
--      "device",
--      "index",
--      1
--     ],
--     [
--      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "server_withholds",
 -    "args": {
 -     "kind": "node"
 -    },
--    "draws": [
--     [
++    "rule": "phone_edit_entry",
++    "args": {},
+     "draws": [
+      [
 -      "device",
--      "index",
++      "entry",
+       "index",
 -      1
++      3
       ]
      ]
     },
     {
 -    "rule": "concurrent_change",
-+    "rule": "web_create_folder",
++    "rule": "pull",
      "args": {
 -     "push_first": true
 +     "failure": null
@@ -12813,9 +12912,8 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "object",
-+      "parent",
-       "index",
-       0
+-      "index",
+-      0
 -     ],
 -     [
 -      "B op",
@@ -12824,71 +12922,89 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "A op",
--      "index",
++      "device",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_about_users",
--    "args": {
++    "rule": "server_withholds",
+     "args": {
 -     "lie": "member_admin"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "kind": "dek_archive"
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      1
++      0
       ]
      ]
     },
     {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "web_create_folder",
++    "rule": "server_swaps_a_member_key",
      "args": {
 -     "chain": false,
 -     "unsent": true
-+     "failure": "after"
++     "access": "read"
      },
      "draws": [
       [
 -      "member",
--      "index",
++      "device",
+       "index",
 -      0
--     ],
--     [
++      1
+      ],
+      [
 -      "device",
--      "index",
++      "member",
+       "index",
 -      1
--     ],
--     [
--      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      0
+      ],
+      [
+       "folder",
+@@ -9658,16 +8782,23 @@
+     ]
+    },
+    {
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
--    "args": {},
--    "draws": [
--     [
++    "rule": "phone_create_folder",
+     "args": {},
+     "draws": [
+      [
 -      "reseeder",
--      "index",
++      "parent",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
--    "rule": "operator_loses_the_server_and_a_device_reseeds",
--    "args": {},
--    "draws": [
--     [
--      "reseeder",
--      "index",
++      1
+      ]
+     ]
+    },
++   {
++    "rule": "phone_sync",
++    "args": {
++     "keep": "mine"
++    },
++    "draws": []
++   },
+    {
+     "rule": "operator_loses_the_server_and_a_device_reseeds",
+     "args": {},
+@@ -9675,173 +8806,133 @@
+      [
+       "reseeder",
+       "index",
 -      0
--     ]
--    ]
++      1
+      ]
+     ]
 -   }
 -  ]
 - },
@@ -12897,13 +13013,21 @@ index d68dfcd..0618291 100644
 -  "target": "SecondAdminMachine",
 -  "why": "R12 reviewer seed 120504 (300 examples) on f2121b1, SA-a: A's change lost without a conflict (blob AXicnZHRagIxFERnVGwF..., recorded on 1f368f8)",
 -  "steps": [
--   {
++   },
+    {
 -    "rule": "concurrent_change",
 -    "args": {
 -     "push_first": true
 -    },
--    "draws": [
--     [
++    "rule": "connect_another_device",
++    "args": {},
++    "draws": []
++   },
++   {
++    "rule": "phone_delete_entry",
++    "args": {},
+     "draws": [
+      [
 -      "devices",
 -      "value",
 -      [
@@ -12923,36 +13047,55 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "B op",
--      "index",
++      "entry",
+       "index",
 -      3
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_backup",
--    "args": {},
++    "rule": "full_resync",
+     "args": {},
 -    "draws": []
--   },
--   {
++    "draws": [
++     [
++      "device",
++      "index",
++      1
++     ]
++    ]
+    },
+    {
 -    "rule": "server_lies_about_users",
 -    "args": {
 -     "lie": "revoked_active"
 -    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++    "rule": "edit_entry",
++    "args": {},
+     "draws": [
+      [
+       "device",
+       "index",
+       0
++     ],
++     [
++      "entry",
++      "index",
++      2
+      ]
+     ]
+    },
+    {
 -    "rule": "concurrent_change",
--    "args": {
++    "rule": "server_swaps_a_member_key",
+     "args": {
 -     "push_first": true
--    },
--    "draws": [
--     [
++     "access": "write"
+     },
+     "draws": [
+      [
 -      "devices",
 -      "value",
 -      [
@@ -12962,29 +13105,33 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "object",
--      "index",
--      2
--     ],
--     [
++      "device",
+       "index",
+       2
+      ],
+      [
 -      "A op",
--      "index",
--      0
--     ],
--     [
++      "member",
+       "index",
+       0
+      ],
+      [
 -      "B op",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++      "folder",
+       "index",
+       1
+      ]
+     ]
+    },
+    {
 -    "rule": "open_web_tab",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "server_backup",
--    "args": {},
++    "rule": "member_forges_a_log_record",
+     "args": {},
 -    "draws": []
 -   },
 -   {
@@ -12992,77 +13139,97 @@ index d68dfcd..0618291 100644
 -    "args": {
 -     "lie": "reorder"
 -    },
--    "draws": [
--     [
+     "draws": [
+      [
 -      "target",
 -      "value",
--      0
--     ]
--    ]
--   },
--   {
++      "forger",
++      "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "edit_entry",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
++    "rule": "server_lies",
++    "args": {
++     "lie": "weak_kdf"
++    },
+     "draws": [
+      [
+       "device",
+       "index",
 -      1
 -     ],
 -     [
 -      "entry",
 -      "index",
 -      1
--     ]
--    ]
--   },
--   {
++      2
+      ]
+     ]
+    },
+    {
 -    "rule": "web_reload",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "create_folder",
--    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
++    "rule": "delete_folder",
+     "args": {},
+     "draws": [
+      [
+       "device",
+       "index",
 -      0
--     ],
--     [
++      2
+      ],
+      [
 -      "parent",
--      "index",
++      "folder",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_swaps_a_member_key",
--    "args": {
++    "rule": "push",
+     "args": {
 -     "access": "read"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
++     "failure": null
+     },
+     "draws": [
+      [
+       "device",
+       "index",
+       1
 -     ],
 -     [
 -      "member",
 -      "index",
 -      1
 -     ],
--     [
--      "folder",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++     ]
++    ]
++   },
++   {
++    "rule": "phone_create_entry",
++    "args": {},
++    "draws": [
+      [
+       "folder",
+       "index",
+@@ -9850,15 +8941,8 @@
+     ]
+    },
+    {
 -    "rule": "server_backup",
--    "args": {},
++    "rule": "member_sync",
+     "args": {},
 -    "draws": []
 -   },
 -   {
@@ -13070,143 +13237,199 @@ index d68dfcd..0618291 100644
 -    "args": {
 -     "op": "add entry"
 -    },
--    "draws": [
--     [
--      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
+     "draws": [
+      [
+       "member",
+@@ -9868,70 +8952,89 @@
+     ]
+    },
+    {
 -    "rule": "server_lies_about_users",
--    "args": {
++    "rule": "rotate_identity",
+     "args": {
 -     "lie": "revoked_active"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "failure": null
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "member_write",
 -    "args": {
 -     "op": "add folder"
 -    },
--    "draws": [
--     [
++    "rule": "phone_create_entry",
++    "args": {},
+     "draws": [
+      [
 -      "member",
--      "index",
++      "folder",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "delete_folder",
 -    "args": {},
--    "draws": [
--     [
++    "rule": "server_lies_about_the_log",
++    "args": {
++     "kind": "rotate onto own key",
++     "lie": "other genesis"
++    },
+     "draws": [
+      [
 -      "device",
 -      "index",
--      1
++      "target",
++      "value",
+       1
 -     ],
 -     [
 -      "folder",
 -      "index",
 -      3
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "server_restore",
--    "args": {},
--    "draws": []
--   },
--   {
++    "rule": "settle",
++    "args": {},
++    "draws": [
++     [
++      "keep (n-th conflict)",
++      "value",
++      [
++       "local",
++       "server",
++       "local",
++       "server",
++       "server",
++       "local",
++       "server",
++       "local"
++      ]
++     ]
++    ]
++   }
++  ]
++ },
++ "TeamLogMachine-r13-ph2-phone-export-before-rotation": {
++  "file": "test_sync_state_machine.py",
++  "target": "TeamLogMachine",
++  "phone": true,
++  "why": "R13 final check (manual stateful-phone 48930588678 on f4b58dd, ph2): the second phone counterexample of the same run. After a server loss, a reseed and an identity rotation, P's full resync exported only the rows signed by today's key, so an entry only P held was lost ('written on P is gone everywhere'; recorded on e4c47a2).",
++  "steps": [
++   {
++    "rule": "open_phone",
+     "args": {},
+     "draws": []
+    },
+    {
 -    "rule": "resolve_conflicts",
--    "args": {},
--    "draws": [
--     [
++    "rule": "phone_create_entry",
+     "args": {},
+     "draws": [
+      [
 -      "device",
 -      "index",
 -      1
 -     ],
 -     [
 -      "keep",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "folder",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "move_entry",
--    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ],
--     [
++    "rule": "server_makes_up_a_member",
+     "args": {},
+     "draws": [
+      [
+@@ -9940,178 +9043,125 @@
+       0
+      ],
+      [
 -      "entry",
--      "index",
--      0
--     ],
--     [
++      "folder",
+       "index",
+       0
+      ],
+      [
 -      "target",
--      "index",
++      "eve_writes",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "member_write",
 -    "args": {
 -     "op": "add entry"
 -    },
--    "draws": [
--     [
++    "rule": "phone_edit_entry",
++    "args": {},
+     "draws": [
+      [
 -      "member",
--      "index",
++      "entry",
+       "index",
 -      1
--     ]
--    ]
--   },
--   {
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_to_the_web_in_a_field",
--    "args": {
++    "rule": "pull",
+     "args": {
 -     "how": 2,
 -     "key": "UserInfo.is_admin"
--    },
++     "failure": null
+     },
 -    "draws": []
 -   },
 -   {
 -    "rule": "delete_entry",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
+     "draws": [
+      [
+       "device",
+       "index",
 -      1
 -     ],
 -     [
 -      "entry",
 -      "index",
--      0
--     ]
--    ]
--   },
--   {
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "move_entry",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      0
++    "rule": "server_withholds",
++    "args": {
++     "kind": "dek"
++    },
+     "draws": [
+      [
+       "device",
+       "index",
+       0
 -     ],
 -     [
 -      "entry",
@@ -13217,10 +13440,10 @@ index d68dfcd..0618291 100644
 -      "target",
 -      "index",
 -      0
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_to_the_web_in_a_field",
 -    "args": {
 -     "how": 0,
@@ -13242,11 +13465,13 @@ index d68dfcd..0618291 100644
 -  "steps": [
 -   {
 -    "rule": "concurrent_change",
--    "args": {
++    "rule": "server_swaps_a_member_key",
+     "args": {
 -     "push_first": true
--    },
--    "draws": [
--     [
++     "access": "read"
+     },
+     "draws": [
+      [
 -      "devices",
 -      "value",
 -      [
@@ -13256,115 +13481,166 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "object",
--      "index",
++      "device",
+       "index",
 -      0
--     ],
--     [
++      1
+      ],
+      [
 -      "A op",
--      "index",
++      "member",
+       "index",
 -      1
--     ],
--     [
++      0
+      ],
+      [
 -      "B op",
--      "index",
++      "folder",
+       "index",
 -      1
--     ]
--    ]
--   },
--   {
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_about_the_log",
 -    "args": {
 -     "kind": "appoint self",
 -     "lie": "reorder"
 -    },
--    "draws": [
--     [
++    "rule": "phone_create_folder",
++    "args": {},
+     "draws": [
+      [
 -      "target",
 -      "value",
 -      0
--     ]
--    ]
--   },
--   {
++      "parent",
++      "index",
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_backup",
 -    "args": {},
--    "draws": []
--   },
--   {
++    "rule": "phone_sync",
++    "args": {
++     "keep": "mine"
++    },
+     "draws": []
+    },
+    {
 -    "rule": "setup_org_recovery",
--    "args": {},
--    "draws": [
--     [
++    "rule": "operator_loses_the_server_and_a_device_reseeds",
+     "args": {},
+     "draws": [
+      [
 -      "device",
--      "index",
++      "reseeder",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "concurrent_change",
 -    "args": {
 -     "push_first": true
 -    },
--    "draws": [
--     [
++    "rule": "connect_another_device",
++    "args": {},
++    "draws": []
++   },
++   {
++    "rule": "phone_delete_entry",
++    "args": {},
+     "draws": [
+      [
 -      "devices",
 -      "value",
 -      [
 -       "B",
 -       "A"
 -      ]
--     ]
--    ]
--   },
--   {
++      "entry",
++      "index",
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_in_a_field",
 -    "args": {
 -     "how": 0,
 -     "key": "PushObjectResult.server_version"
 -    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++    "rule": "full_resync",
++    "args": {},
+     "draws": [
+      [
+       "device",
+@@ -10121,110 +9171,123 @@
+     ]
+    },
+    {
 -    "rule": "member_sync",
--    "args": {},
--    "draws": [
--     [
++    "rule": "edit_entry",
+     "args": {},
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
++     ],
++     [
++      "entry",
++      "index",
++      2
+      ]
+     ]
+    },
+    {
 -    "rule": "server_makes_up_a_member",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++    "rule": "server_swaps_a_member_key",
++    "args": {
++     "access": "write"
++    },
+     "draws": [
+      [
+       "device",
+       "index",
++      2
++     ],
++     [
++      "member",
++      "index",
++      0
++     ],
++     [
++      "folder",
++      "index",
+       1
+      ]
+     ]
+    },
+    {
 -    "rule": "member_sync",
--    "args": {},
--    "draws": [
--     [
++    "rule": "member_forges_a_log_record",
+     "args": {},
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "forger",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_restore",
 -    "args": {},
 -    "draws": []
@@ -13376,92 +13652,121 @@ index d68dfcd..0618291 100644
 -   },
 -   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "server_lies",
+     "args": {
 -     "chain": true,
 -     "unsent": false
--    },
--    "draws": [
--     [
++     "lie": "weak_kdf"
+     },
+     "draws": [
+      [
 -      "member",
--      "index",
++      "device",
+       "index",
 -      0
 -     ],
--     [
--      "device",
--      "index",
++      2
++     ]
++    ]
++   },
++   {
++    "rule": "delete_folder",
++    "args": {},
++    "draws": [
+      [
+       "device",
+       "index",
 -      0
--     ],
--     [
++      2
+      ],
+      [
 -      "next admin",
--      "index",
++      "folder",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "push",
+     "args": {
 -     "chain": false,
 -     "unsent": false
--    },
--    "draws": [
--     [
++     "failure": null
+     },
+     "draws": [
+      [
 -      "member",
--      "index",
--      1
++      "device",
+       "index",
+       1
 -     ],
--     [
++     ]
++    ]
++   },
++   {
++    "rule": "phone_create_entry",
++    "args": {},
++    "draws": [
+      [
 -      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++      "folder",
+       "index",
+       1
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_off",
 -    "args": {
 -     "down": true,
 -     "held": true
 -    },
--    "draws": [
--     [
++    "rule": "member_sync",
++    "args": {},
+     "draws": [
+      [
 -      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "member",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_in_a_field",
--    "args": {
++    "rule": "rotate_identity",
+     "args": {
 -     "how": 1,
 -     "key": "PushObjectResult.code"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++     "failure": null
+     },
+     "draws": [
+      [
+@@ -10235,56 +9298,48 @@
+     ]
+    },
+    {
 -    "rule": "create_folder",
--    "args": {},
--    "draws": [
--     [
++    "rule": "phone_create_entry",
+     "args": {},
+     "draws": [
+      [
 -      "device",
--      "index",
--      1
++      "folder",
+       "index",
+       1
 -     ],
 -     [
 -      "parent",
 -      "index",
 -      0
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "gc_tombstones",
 -    "args": {},
 -    "draws": []
@@ -13469,134 +13774,171 @@ index d68dfcd..0618291 100644
 -   {
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
 -    "args": {},
--    "draws": [
--     [
++    "rule": "server_lies_about_the_log",
++    "args": {
++     "kind": "rotate onto own key",
++     "lie": "other genesis"
++    },
+     "draws": [
+      [
 -      "reseeder",
 -      "index",
--      1
--     ]
--    ]
--   },
--   {
++      "target",
++      "value",
+       1
+      ]
+     ]
+    },
+    {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "server_swaps_a_member_key",
+     "args": {
 -     "chain": true,
 -     "unsent": false
--    },
--    "draws": [
--     [
++     "access": "write"
+     },
+     "draws": [
+      [
 -      "member",
--      "index",
++      "device",
+       "index",
 -      1
--     ],
--     [
++      2
+      ],
+      [
 -      "device",
--      "index",
--      0
--     ],
--     [
++      "member",
+       "index",
+       0
+      ],
+      [
 -      "next admin",
--      "index",
--      0
--     ]
--    ]
--   }
--  ]
-- },
++      "folder",
+       "index",
+       0
+      ]
+@@ -10292,66 +9347,75 @@
+    }
+   ]
+  },
 - "TeamLogMachine-r12-seed120504-tl": {
--  "file": "test_sync_state_machine.py",
--  "target": "TeamLogMachine",
++ "TeamLogMachine-r13-f1-reseed-rotation-lock": {
+   "file": "test_sync_state_machine.py",
+   "target": "TeamLogMachine",
 -  "why": "R12 reviewer seed 120504 (300 examples) on f2121b1, TL: C, behind A's identity rotation, reseeded the lost server; A's AI 'off' was refused 403 'Scoped JWT (key_rotation)' and stayed unanchored (blob AXicY3BUc1RkcARCBkdj..., recorded on 509025e)",
--  "steps": [
--   {
++  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again. ROOT_CAUSE_PLAN step 3.1: a rotation waits on no device now and A puts a lost one back before m6's rejoin, so steps 16 to 19 were added: A's rotation and a grant land, m6 sees them, B holds a grant of its own, then the server is lost.",
+   "steps": [
+    {
 -    "rule": "rename_folder",
--    "args": {},
--    "draws": [
--     [
++    "rule": "operator_loses_the_server_and_a_device_reseeds",
+     "args": {},
+     "draws": [
+      [
 -      "device",
 -      "index",
 -      0
 -     ],
 -     [
 -      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "reseeder",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies",
--    "args": {
++    "rule": "grant",
+     "args": {
 -     "lie": "replay"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++     "access": "write"
+     },
+     "draws": [
+      [
+       "device",
+       "index",
++      1
++     ],
++     [
++      "member",
++      "index",
++      0
++     ],
++     [
++      "folder",
++      "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "member_sync",
 -    "args": {},
--    "draws": [
--     [
++    "rule": "rotate_identity",
++    "args": {
++     "failure": "after"
++    },
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "member_sync",
 -    "args": {},
--    "draws": [
--     [
++    "rule": "rotate_identity",
++    "args": {
++     "failure": "after"
++    },
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_swaps_a_member_key",
--    "args": {
++    "rule": "grant",
+     "args": {
 -     "access": "read"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "access": "write"
+     },
+     "draws": [
+      [
+@@ -10367,47 +9431,30 @@
+      [
+       "folder",
+       "index",
 -      0
--     ],
--     [
--      "member",
--      "index",
--      0
--     ],
--     [
--      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "rotate_identity",
--    "args": {
++    "rule": "with_a_leaked_retired_key_the_server_forges",
+     "args": {
 -     "failure": null
--    },
--    "draws": [
--     [
++     "how": "full_resync"
+     },
+     "draws": [
+      [
 -      "device",
--      "index",
--      0
++      "leaked key",
+       "index",
+       0
 -     ]
 -    ]
 -   },
@@ -13604,9 +13946,11 @@ index d68dfcd..0618291 100644
 -    "rule": "full_resync",
 -    "args": {},
 -    "draws": [
--     [
++     ],
+      [
 -      "device",
--      "index",
++      "object",
+       "index",
 -      1
 -     ]
 -    ]
@@ -13615,35 +13959,39 @@ index d68dfcd..0618291 100644
 -    "rule": "member_forges_a_log_record",
 -    "args": {},
 -    "draws": [
--     [
++      2
++     ],
+      [
 -      "forger",
--      "index",
++      "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
--    "rule": "operator_loses_the_server_and_a_device_reseeds",
--    "args": {},
--    "draws": [
--     [
--      "reseeder",
--      "index",
++      1
+      ]
+     ]
+    },
+@@ -10418,90 +9465,60 @@
+      [
+       "reseeder",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_off",
--    "args": {
++    "rule": "server_swaps_a_member_key",
+     "args": {
 -     "down": false,
 -     "held": false
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
++     "access": "write"
+     },
+     "draws": [
+      [
+       "device",
+       "index",
+       0
 -     ]
 -    ]
 -   }
@@ -13660,10 +14008,11 @@ index d68dfcd..0618291 100644
 -     "op": "add folder"
 -    },
 -    "draws": [
--     [
--      "member",
--      "index",
--      0
++     ],
+      [
+       "member",
+       "index",
+       0
 -     ]
 -    ]
 -   },
@@ -13686,43 +14035,55 @@ index d68dfcd..0618291 100644
 -    "rule": "setup_org_recovery",
 -    "args": {},
 -    "draws": [
--     [
++     ],
+      [
 -      "device",
--      "index",
++      "folder",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "rename_folder",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ],
--     [
--      "folder",
--      "index",
++    "rule": "server_swaps_a_member_key",
++    "args": {
++     "access": "read"
++    },
+     "draws": [
+      [
+       "device",
+       "index",
++      1
++     ],
++     [
++      "member",
++      "index",
+       0
+      ],
+      [
+       "folder",
+       "index",
 -      1
--     ]
--    ]
--   },
--   {
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "revoke",
--    "args": {
++    "rule": "server_swaps_a_member_key",
+     "args": {
 -     "failure": null
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ],
--     [
--      "member",
--      "index",
++     "access": "read"
+     },
+     "draws": [
+      [
+@@ -10512,82 +9529,55 @@
+      [
+       "member",
+       "index",
 -      1
 -     ]
 -    ]
@@ -13731,35 +14092,47 @@ index d68dfcd..0618291 100644
 -    "rule": "open_second_process",
 -    "args": {},
 -    "draws": [
--     [
++      0
++     ],
+      [
 -      "device",
--      "index",
++      "folder",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "second_process_pull",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
++    "rule": "rotate_identity",
++    "args": {
++     "failure": null
++    },
+     "draws": [
+      [
+       "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_off",
--    "args": {
++    "rule": "with_a_leaked_retired_key_the_server_forges",
+     "args": {
 -     "down": false,
 -     "held": true
--    },
--    "draws": [
--     [
++     "how": "full_resync"
+     },
+     "draws": [
+      [
 -      "device",
--      "index",
--      0
++      "leaked key",
+       "index",
+       0
 -     ]
 -    ]
 -   },
@@ -13770,10 +14143,12 @@ index d68dfcd..0618291 100644
 -     "key": "BootstrapStatusResponse.needs_setup"
 -    },
 -    "draws": [
--     [
++     ],
+      [
 -      "device",
--      "index",
--      0
++      "object",
+       "index",
+       0
 -     ]
 -    ]
 -   },
@@ -13788,25 +14163,28 @@ index d68dfcd..0618291 100644
 -     "failure": "after"
 -    },
 -    "draws": [
--     [
--      "device",
--      "index",
++     ],
+      [
+       "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies",
--    "args": {
++    "rule": "server_swaps_a_member_key",
+     "args": {
 -     "lie": "dek_order"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ],
--     [
++     "access": "write"
+     },
+     "draws": [
+      [
+@@ -10596,38 +9586,21 @@
+       1
+      ],
+      [
 -      "maker",
 -      "index",
 -      0
@@ -13824,132 +14202,166 @@ index d68dfcd..0618291 100644
 -    "draws": [
 -     [
 -      "device",
--      "index",
--      0
--     ],
--     [
++      "member",
+       "index",
+       0
+      ],
+      [
 -      "entry",
--      "index",
++      "folder",
+       "index",
 -      2
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_in_a_field",
--    "args": {
++    "rule": "rotate_identity",
+     "args": {
 -     "how": 2,
 -     "key": "HeldResponse.objects"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++     "failure": null
+     },
+     "draws": [
+      [
+@@ -10638,23 +9611,38 @@
+     ]
+    },
+    {
 -    "rule": "ai_off",
--    "args": {
++    "rule": "grant",
+     "args": {
 -     "down": true,
 -     "held": true
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++     "access": "write"
+     },
+     "draws": [
+      [
+       "device",
+       "index",
+       0
++     ],
++     [
++      "member",
++      "index",
++      0
++     ],
++     [
++      "folder",
++      "index",
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "server_restore",
--    "args": {},
++    "rule": "member_sync",
+     "args": {},
 -    "draws": []
--   },
--   {
--    "rule": "grant",
--    "args": {
--     "access": "read"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ],
--     [
--      "member",
--      "index",
--      0
--     ],
--     [
--      "folder",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++    "draws": [
++     [
++      "member",
++      "index",
++      0
++     ]
++    ]
+    },
+    {
+     "rule": "grant",
+@@ -10680,27 +9668,27 @@
+     ]
+    },
+    {
 -    "rule": "member_write",
 -    "args": {
 -     "op": "add entry"
 -    },
--    "draws": [
--     [
++    "rule": "operator_loses_the_server_and_a_device_reseeds",
++    "args": {},
+     "draws": [
+      [
 -      "member",
 -      "index",
 -      0
 -     ],
 -     [
 -      "folder",
--      "index",
++      "reseeder",
+       "index",
 -      0
--     ]
--    ]
++      1
+      ]
+     ]
 -   },
--   {
++   }
++  ]
++ },
++ "SecondAdminMachine-r13-sa1-grant-after-untagged-rekey": {
++  "file": "test_sync_state_machine.py",
++  "target": "SecondAdminMachine",
++  "why": "R13 capability finding 1121 (stateful-deep 48956113530 on 8100f92, also red on 06c2adf): B, A's second device, shared F1 with m6 offline; A, unaware of it, re-keyed F1 after the team log was lost. B's grant went out on the replaced key and its access.set landed after A's folder.key, yet the time rule took the grant as withdrawn by A's untagged re-key: m6 lost the folder for good. A grant the signed log still names for an active member now goes on the current key.",
++  "steps": [
+    {
 -    "rule": "server_lies",
--    "args": {
++    "rule": "grant",
+     "args": {
 -     "lie": "replay"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ],
--     [
++     "access": "write"
+     },
+     "draws": [
+      [
+@@ -10709,58 +9697,48 @@
+       1
+      ],
+      [
 -      "replayed",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++      "member",
++      "index",
++      1
++     ],
++     [
++      "folder",
+       "index",
+       1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_lies_into_full_resync",
--    "args": {
++    "rule": "second_admin_revokes",
+     "args": {
 -     "old_wraps": false,
 -     "trigger": "gone"
--    },
--    "draws": [
--     [
++     "failure": null
+     },
+     "draws": [
+      [
 -      "device",
--      "index",
++      "admin",
+       "index",
 -      1
--     ]
--    ]
--   },
--   {
++      0
++     ],
++     [
++      "member",
++      "index",
++      0
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_off",
--    "args": {
++    "rule": "grant",
+     "args": {
 -     "down": true,
 -     "held": false
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "access": "write"
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      2
 -     ]
 -    ]
@@ -13970,60 +14382,73 @@ index d68dfcd..0618291 100644
 -    "rule": "rename_folder",
 -    "args": {},
 -    "draws": [
--     [
++      1
++     ],
+      [
 -      "device",
--      "index",
--      0
--     ],
--     [
--      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "member",
+       "index",
+       0
+      ],
+@@ -10772,84 +9750,62 @@
+     ]
+    },
+    {
 -    "rule": "server_lies",
--    "args": {
++    "rule": "second_admin_revokes",
+     "args": {
 -     "lie": "replay"
--    },
--    "draws": [
--     [
++     "failure": null
+     },
+     "draws": [
+      [
 -      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "admin",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "member_sync",
 -    "args": {},
--    "draws": [
--     [
++    "rule": "ai_off",
++    "args": {
++     "down": true,
++     "held": false
++    },
+     "draws": [
+      [
 -      "member",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "member_sync",
--    "args": {},
--    "draws": [
--     [
++    "rule": "ai_on",
+     "args": {},
+     "draws": [
+      [
 -      "member",
--      "index",
++      "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "server_swaps_a_member_key",
--    "args": {
++    "rule": "second_admin_revokes",
+     "args": {
 -     "access": "read"
--    },
--    "draws": [
--     [
++     "failure": "before"
+     },
+     "draws": [
+      [
 -      "device",
 -      "index",
 -      0
@@ -14035,21 +14460,25 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "admin",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "rotate_identity",
--    "args": {
++    "rule": "ai_off",
+     "args": {
 -     "failure": null
--    },
++     "down": false,
++     "held": false
+     },
 -    "draws": [
 -     [
 -      "device",
@@ -14061,26 +14490,27 @@ index d68dfcd..0618291 100644
 -   {
 -    "rule": "full_resync",
 -    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
+     "draws": [
+      [
+       "device",
+@@ -10859,8 +9815,11 @@
+     ]
+    },
+    {
 -    "rule": "member_forges_a_log_record",
 -    "args": {},
--    "draws": [
--     [
--      "forger",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++    "rule": "operator_loses_the_log",
++    "args": {
++     "path": "restore",
++     "race": "grant self"
++    },
+     "draws": [
+      [
+       "forger",
+@@ -10870,65 +9829,34 @@
+     ]
+    },
+    {
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
 -    "args": {},
 -    "draws": [
@@ -14090,20 +14520,28 @@ index d68dfcd..0618291 100644
 -      2
 -     ]
 -    ]
--   },
--   {
--    "rule": "ai_off",
--    "args": {
--     "down": false,
++    "rule": "operator_loses_the_log",
++    "args": {
++     "path": "append",
++     "race": "made-up founder"
++    },
++    "draws": []
+    },
+    {
+     "rule": "ai_off",
+     "args": {
+      "down": false,
 -     "held": false
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "held": true
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      2
--     ]
--    ]
++      1
+      ]
+     ]
 -   }
 -  ]
 - },
@@ -14112,12 +14550,16 @@ index d68dfcd..0618291 100644
 -  "target": "SecondAdminMachine",
 -  "why": "R12 reviewer seed 120504 (300 examples) on fd932f1, SA-c2: B's grant was refused by the push (key epoch stale after A's password change), reported as going with the next push, and B's full resync dropped it; m6 lost the folder with no server rollback (blob AXiclY69DkBQDIVPidyd..., recorded on fd932f1)",
 -  "steps": [
--   {
++   },
+    {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "operator_loses_the_log",
+     "args": {
 -     "chain": true,
 -     "unsent": true
--    },
++     "path": "append",
++     "race": null
+     },
 -    "draws": [
 -     [
 -      "member",
@@ -14140,80 +14582,91 @@ index d68dfcd..0618291 100644
 -      0
 -     ]
 -    ]
--   },
--   {
--    "rule": "ai_off",
--    "args": {
--     "down": true,
--     "held": true
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++    "draws": []
+    },
+    {
+     "rule": "ai_off",
+@@ -10945,9 +9873,10 @@
+     ]
+    },
+    {
 -    "rule": "change_password",
--    "args": {
++    "rule": "ai_off",
+     "args": {
 -     "failure": null
--    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++     "down": true,
++     "held": false
+     },
+     "draws": [
+      [
+@@ -10958,35 +9887,43 @@
+     ]
+    },
+    {
 -    "rule": "open_web_tab",
 -    "args": {},
--    "draws": []
--   },
--   {
++    "rule": "operator_loses_the_log",
++    "args": {
++     "path": "restore",
++     "race": "add made-up admin"
++    },
+     "draws": []
+    },
+    {
 -    "rule": "grant",
--    "args": {
++    "rule": "ai_off",
+     "args": {
 -     "access": "read"
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "down": false,
++     "held": true
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      1
 -     ],
 -     [
 -      "member",
 -      "index",
--      0
+       0
 -     ],
--     [
++     ]
++    ]
++   },
++   {
++    "rule": "ai_off",
++    "args": {
++     "down": false,
++     "held": true
++    },
++    "draws": [
+      [
 -      "folder",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "full_resync",
--    "args": {},
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ]
--    ]
--   },
--   {
++    "rule": "ai_on",
+     "args": {},
+     "draws": [
+      [
+@@ -10997,121 +9934,47 @@
+     ]
+    },
+    {
 -    "rule": "concurrent_change",
--    "args": {
++    "rule": "second_admin_revokes",
+     "args": {
 -     "push_first": true
--    },
--    "draws": [
--     [
++     "failure": "before"
+     },
+     "draws": [
+      [
 -      "devices",
 -      "value",
 -      [
@@ -14233,25 +14686,28 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "B op",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "admin",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "web_move",
--    "args": {
--     "failure": null
--    },
--    "draws": [
--     [
++    "rule": "second_admin_revokes",
+     "args": {
+      "failure": null
+     },
+     "draws": [
+      [
 -      "object",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "admin",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
@@ -14290,12 +14746,14 @@ index d68dfcd..0618291 100644
 -  "steps": [
 -   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "second_admin_revokes",
+     "args": {
 -     "chain": true,
 -     "unsent": true
--    },
--    "draws": [
--     [
++     "failure": "before"
+     },
+     "draws": [
+      [
 -      "member",
 -      "index",
 -      0
@@ -14312,41 +14770,47 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "next admin",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "admin",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_off",
 -    "args": {
 -     "down": true,
 -     "held": true
 -    },
--    "draws": [
--     [
--      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++    "rule": "ai_on",
++    "args": {},
+     "draws": [
+      [
+       "device",
+@@ -11121,57 +9984,50 @@
+     ]
+    },
+    {
 -    "rule": "change_password",
--    "args": {
++    "rule": "ai_off",
+     "args": {
 -     "failure": null
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "down": false,
++     "held": true
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "open_web_tab",
--    "args": {},
++    "rule": "ai_on",
+     "args": {},
 -    "draws": []
 -   },
 -   {
@@ -14354,11 +14818,11 @@ index d68dfcd..0618291 100644
 -    "args": {
 -     "access": "read"
 -    },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
+     "draws": [
+      [
+       "device",
+       "index",
+       1
 -     ],
 -     [
 -      "member",
@@ -14369,47 +14833,54 @@ index d68dfcd..0618291 100644
 -      "folder",
 -      "index",
 -      0
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "full_resync",
 -    "args": {},
--    "draws": [
--     [
++    "rule": "second_admin_revokes",
++    "args": {
++     "failure": "after"
++    },
+     "draws": [
+      [
 -      "device",
--      "index",
++      "admin",
+       "index",
 -      1
--     ]
--    ]
++      0
+      ]
+     ]
 -   },
--   {
--    "rule": "concurrent_change",
--    "args": {
--     "push_first": true
--    },
--    "draws": [
--     [
--      "devices",
--      "value",
--      [
--       "A",
--       "B"
--      ]
--     ],
--     [
--      "object",
--      "index",
++   }
++  ]
++ },
++ "SecondAdminMachine-r13-d8-sa0-pulled-move-takes-target-key": {
++  "file": "test_sync_state_machine.py",
++  "target": "SecondAdminMachine",
++  "why": "R13 deep run 48956113530 on 8100f92 (sa0, same on 06c2adf): A moved a folder below a team folder with a key of its own while B wrote an entry in it; B, having pulled the move, kept the folder on its former key, the entry stayed sealed with it and A refused it for good ('sealed with another folder's team key'): the settle never ended. Fixed: a pulled move takes the target's keys and the device's own writes follow (personal_root.follow_pulled_move)",
++  "steps": [
+    {
+     "rule": "concurrent_change",
+     "args": {
+@@ -11189,139 +10045,90 @@
+      [
+       "object",
+       "index",
 -      0
--     ],
--     [
--      "A op",
--      "index",
++      3
+      ],
+      [
+       "A op",
+       "index",
 -      1
--     ],
--     [
++      2
+      ],
+      [
 -      "B op",
--      "index",
++      "target",
+       "index",
 -      1
 -     ]
 -    ]
@@ -14420,14 +14891,17 @@ index d68dfcd..0618291 100644
 -     "failure": null
 -    },
 -    "draws": [
--     [
++      0
++     ],
+      [
 -      "object",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "B op",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
@@ -14466,93 +14940,116 @@ index d68dfcd..0618291 100644
 -  "steps": [
 -   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
--    "args": {
++    "rule": "concurrent_change",
+     "args": {
 -     "chain": true,
 -     "unsent": true
--    },
--    "draws": [
--     [
++     "push_first": true
+     },
+     "draws": [
+      [
 -      "member",
 -      "index",
 -      0
--     ],
--     [
++      "devices",
++      "value",
++      [
++       "A",
++       "B"
++      ]
+      ],
+      [
 -      "device",
--      "index",
--      0
--     ],
--     [
++      "object",
+       "index",
+       0
+      ],
+      [
 -      "folder",
--      "index",
++      "A op",
+       "index",
 -      0
--     ],
--     [
++      4
+      ],
+      [
 -      "next admin",
--      "index",
++      "B op",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      3
+      ]
+     ]
+    },
+    {
 -    "rule": "ai_off",
--    "args": {
++    "rule": "change_password",
+     "args": {
 -     "down": true,
 -     "held": true
--    },
--    "draws": [
--     [
--      "device",
--      "index",
++     "failure": null
+     },
+     "draws": [
+      [
+       "device",
+       "index",
 -      0
--     ]
--    ]
--   },
--   {
++      1
+      ]
+     ]
+    },
+    {
 -    "rule": "change_password",
--    "args": {
++    "rule": "member_write",
+     "args": {
 -     "failure": null
--    },
--    "draws": [
--     [
++     "op": "add entry"
+     },
+     "draws": [
+      [
 -      "device",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "member",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "open_web_tab",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "grant",
--    "args": {
++    "rule": "second_admin_revokes",
+     "args": {
 -     "access": "read"
--    },
--    "draws": [
--     [
++     "failure": null
+     },
+     "draws": [
+      [
 -      "device",
--      "index",
--      0
--     ],
--     [
--      "member",
--      "index",
--      0
++      "admin",
+       "index",
+       0
+      ],
+@@ -11329,8757 +10136,150 @@
+       "member",
+       "index",
+       0
 -     ],
 -     [
 -      "folder",
 -      "index",
 -      1
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "full_resync",
--    "args": {},
--    "draws": [
--     [
++    "rule": "settle",
+     "args": {},
+     "draws": [
+      [
 -      "device",
 -      "index",
 -      1
@@ -14567,11 +15064,20 @@ index d68dfcd..0618291 100644
 -    "draws": [
 -     [
 -      "devices",
--      "value",
--      [
++      "keep (n-th conflict)",
+       "value",
+       [
 -       "B",
 -       "A"
--      ]
++       "local",
++       "server",
++       "local",
++       "local",
++       "local",
++       "local",
++       "local",
++       "local"
+       ]
 -     ],
 -     [
 -      "object",
@@ -14587,23 +15093,26 @@ index d68dfcd..0618291 100644
 -      "A op",
 -      "index",
 -      1
--     ]
--    ]
--   },
--   {
+      ]
+     ]
+    },
+    {
 -    "rule": "web_move",
--    "args": {
++    "rule": "change_password",
+     "args": {
 -     "failure": null
--    },
--    "draws": [
--     [
++     "failure": "after"
+     },
+     "draws": [
+      [
 -      "object",
--      "index",
--      0
--     ]
--    ]
--   },
--   {
++      "device",
+       "index",
+       0
+      ]
+     ]
+    },
+    {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
@@ -21686,122 +22195,91 @@ index d68dfcd..0618291 100644
 -    "rule": "gc_tombstones",
 -    "args": {},
 -    "draws": []
-+      "parent",
-+      "index",
-+      0
-+     ]
-+    ]
-    },
-    {
+-   },
+-   {
 -    "rule": "change_password",
-+    "rule": "ai_off",
-     "args": {
+-    "args": {
 -     "failure": "after"
-+     "down": true,
-+     "held": false
-     },
-     "draws": [
-      [
-       "device",
-       "index",
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "appoint_admin",
-+    "rule": "ai_on",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "member",
-+      "device",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies",
 -    "args": {
 -     "lie": "access_up"
 -    },
-+    "rule": "ai_on",
-+    "args": {},
-     "draws": [
-      [
-       "device",
-@@ -18514,26 +8604,38 @@
-     ]
-    },
-    {
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "web_edit_entry",
 -    "args": {
 -     "failure": "before"
 -    },
-+    "rule": "delete_folder",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "entry",
-+      "device",
-       "index",
-       2
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      2
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "web_edit_entry",
 -    "args": {
 -     "failure": null
 -    },
-+    "rule": "open_second_process",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "entry",
-+      "device",
-+      "index",
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "open_second_process",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-       "index",
-       1
-      ]
-@@ -18542,7 +8644,7 @@
-    {
-     "rule": "change_password",
-     "args": {
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "change_password",
+-    "args": {
 -     "failure": null
-+     "failure": "after"
-     },
-     "draws": [
-      [
-@@ -18553,30 +8655,18 @@
-     ]
-    },
-    {
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "web_resolve_conflicts",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "gc_tombstones",
-+    "rule": "member_sync",
-     "args": {},
+-    "args": {},
 -    "draws": []
 -   },
 -   {
@@ -21809,183 +22287,134 @@ index d68dfcd..0618291 100644
 -    "args": {
 -     "lie": "epoch_down"
 -    },
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "member",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
--    "rule": "ai_on",
-+    "rule": "open_second_process",
-     "args": {},
-     "draws": [
-      [
-@@ -18585,54 +8675,80 @@
-       0
-      ]
-     ]
+-      "index",
+-      0
+-     ]
+-    ]
 -   },
-+   }
-+  ]
-+ },
-+ "TeamLogMachine-r13-ph1-phone-export-before-rotation": {
-+  "file": "test_sync_state_machine.py",
-+  "target": "TeamLogMachine",
-+  "phone": true,
-+  "why": "R13 final check (manual stateful-phone 48930588678 on f4b58dd, ph1): P sent an entry, B reseeded a lost server without it and then rotated the identity. P took the rotation over at sign-in, and its full resync exported only the rows signed by today's key: the entry and a folder were lost ('written on P is gone everywhere'; red on f4b58dd, e4c47a2, 06c2adf).",
-+  "steps": [
-    {
+-   {
+-    "rule": "ai_on",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "gc_tombstones",
-+    "rule": "open_phone",
-     "args": {},
-     "draws": []
-    },
-    {
+-    "args": {},
+-    "draws": []
+-   },
+-   {
 -    "rule": "server_lies_in_a_field",
 -    "args": {
 -     "how": 0,
 -     "key": "AIAnchor.epoch"
 -    },
-+    "rule": "phone_create_entry",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "folder",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "grant",
 -    "args": {
 -     "access": "write"
 -    },
-+    "rule": "server_makes_up_a_member",
-+    "args": {},
-     "draws": [
-      [
-       "device",
-       "index",
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      0
-+      1
-      ],
-      [
+-     ],
+-     [
 -      "member",
-+      "folder",
-       "index",
+-      "index",
 -      0
-+      1
-      ],
-      [
+-     ],
+-     [
 -      "folder",
-+      "eve_writes",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "phone_edit_entry",
-+    "args": {},
-+    "draws": [
-+     [
-+      "entry",
-+      "index",
-+      3
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "pull",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies_in_a_field",
-+    "rule": "server_withholds",
-     "args": {
+-    "args": {
 -     "how": 0,
 -     "key": "PullResponse.next_cursor"
-+     "kind": "dek_archive"
-     },
-     "draws": [
-      [
-@@ -18651,7 +8767,7 @@
-      [
-       "device",
-       "index",
--      0
-+      1
-      ],
-      [
-       "member",
-@@ -18661,70 +8777,68 @@
-      [
-       "folder",
-       "index",
--      1
-+      0
-      ]
-     ]
-    },
-    {
--    "rule": "ai_on",
-+    "rule": "phone_create_folder",
-     "args": {},
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "device",
-+      "parent",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
--    "rule": "member_write",
-+    "rule": "phone_sync",
-     "args": {
--     "op": "edit"
-+     "keep": "mine"
-     },
-+    "draws": []
-+   },
-+   {
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-+    "args": {},
-     "draws": [
-      [
--      "member",
-+      "reseeder",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "server_swaps_a_member_key",
+-    "args": {
+-     "access": "read"
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ],
+-     [
+-      "member",
+-      "index",
+-      0
+-     ],
+-     [
+-      "folder",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "ai_on",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "member_write",
+-    "args": {
+-     "op": "edit"
+-    },
+-    "draws": [
+-     [
+-      "member",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "web_refresh",
 -    "args": {
 -     "failure": null
 -    },
-+    "rule": "connect_another_device",
-+    "args": {},
-     "draws": []
+-    "draws": []
 -   }
 -  ]
 - },
@@ -21994,13 +22423,11 @@ index d68dfcd..0618291 100644
 -  "target": "TeamLogMachine",
 -  "why": "Manual stateful-deep 48915015061 on e4c47a2 (known open tl4; the same on 06c2adf): 'A holds a forged log record'. The forgery 'stolen admin key, second admin on the way' signed \"the admin appoints m6\" with the admin's real key onto the head of the lost log (append refused); B's handover to m6 on the same head then signed the same bytes, one record. An oracle fault: a record a forger signed is forged unless a device signed it too and its author is the admin by the records before it (tests/test_r13_handover_signs_the_record_a_forger_signed.py holds what that relies on)",
 -  "steps": [
-+   },
-    {
+-   {
 -    "rule": "settle",
-+    "rule": "phone_delete_entry",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "keep (n-th conflict)",
 -      "value",
 -      [
@@ -22013,144 +22440,77 @@ index d68dfcd..0618291 100644
 -       "local",
 -       "local"
 -      ]
-+      "entry",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_makes_up_a_member",
-+    "rule": "full_resync",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "edit_entry",
-     "args": {},
-     "draws": [
-      [
-@@ -18733,49 +8847,96 @@
-       0
-      ],
-      [
--      "folder",
-+      "entry",
-+      "index",
-+      2
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "server_swaps_a_member_key",
-+    "args": {
-+     "access": "write"
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      2
-+     ],
-+     [
-+      "member",
-       "index",
-       0
-      ],
-      [
--      "eve_writes",
-+      "folder",
-+      "index",
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "member_forges_a_log_record",
-+    "args": {},
-+    "draws": [
-+     [
-+      "forger",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "server_lies",
-+    "args": {
-+     "lie": "weak_kdf"
-+    },
-+    "draws": [
-+     [
-+      "device",
-       "index",
-       2
-      ]
-     ]
-    },
-    {
--    "rule": "ai_on",
-+    "rule": "delete_folder",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "device",
-+      "device",
-+      "index",
-+      2
-+     ],
-+     [
-+      "folder",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ],
+-     [
+-      "folder",
+-      "index",
+-      0
+-     ],
+-     [
+-      "eve_writes",
+-      "index",
+-      2
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "ai_on",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "setup_org_recovery",
 -    "args": {},
-+    "rule": "push",
-+    "args": {
-+     "failure": null
-+    },
-     "draws": [
-      [
-       "device",
-       "index",
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "user_forgets_the_pin",
 -    "args": {
 -     "lie": "drop a record"
 -    },
-+    "rule": "phone_create_entry",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "target",
 -      "value",
 -      2
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-@@ -18791,41 +8952,22 @@
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "member_sync",
+-    "args": {},
+-    "draws": [
+-     [
+-      "member",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "user_forgets_the_pin",
 -    "args": {
 -     "lie": "reorder"
@@ -22165,57 +22525,46 @@ index d68dfcd..0618291 100644
 -   },
 -   {
 -    "rule": "operator_loses_the_log",
-+    "rule": "rotate_identity",
-     "args": {
+-    "args": {
 -     "path": "append",
 -     "race": "genesis under the admin's id"
-+     "failure": null
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "forger",
-+      "device",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "create_entry",
-+    "rule": "phone_create_entry",
-     "args": {},
-     "draws": [
+-    "args": {},
+-    "draws": [
 -     [
 -      "device",
 -      "index",
 -      0
 -     ],
-      [
-       "folder",
-       "index",
-@@ -18834,53 +8976,65 @@
-     ]
-    },
-    {
+-     [
+-      "folder",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "ai_on",
 -    "args": {},
-+    "rule": "server_lies_about_the_log",
-+    "args": {
-+     "kind": "rotate onto own key",
-+     "lie": "other genesis"
-+    },
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
 -      "index",
-+      "target",
-+      "value",
-       1
-      ]
-     ]
-    },
-    {
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "operator_loses_the_log",
 -    "args": {
 -     "path": "append",
@@ -22229,109 +22578,72 @@ index d68dfcd..0618291 100644
 -     "kind": "stolen admin key, second admin on the way",
 -     "path": "append"
 -    },
-+    "rule": "settle",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "forger",
 -      "index",
 -      0
-+      "keep (n-th conflict)",
-+      "value",
-+      [
-+       "local",
-+       "server",
-+       "local",
-+       "server",
-+       "server",
-+       "local",
-+       "server",
-+       "local"
-+      ]
-      ]
-     ]
-+   }
-+  ]
-+ },
-+ "TeamLogMachine-r13-ph2-phone-export-before-rotation": {
-+  "file": "test_sync_state_machine.py",
-+  "target": "TeamLogMachine",
-+  "phone": true,
-+  "why": "R13 final check (manual stateful-phone 48930588678 on f4b58dd, ph2): the second phone counterexample of the same run. After a server loss, a reseed and an identity rotation, P's full resync exported only the rows signed by today's key, so an entry only P held was lost ('written on P is gone everywhere'; recorded on e4c47a2).",
-+  "steps": [
-+   {
-+    "rule": "open_phone",
-+    "args": {},
-+    "draws": []
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_withholds",
 -    "args": {
 -     "kind": "entry"
 -    },
-+    "rule": "phone_create_entry",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "folder",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "create_entry",
-+    "rule": "server_makes_up_a_member",
-     "args": {},
-     "draws": [
-      [
-@@ -18892,49 +9046,43 @@
-       "folder",
-       "index",
-       0
-+     ],
-+     [
-+      "eve_writes",
-+      "index",
-+      0
-      ]
-     ]
-    },
-    {
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ],
+-     [
+-      "folder",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "member_sync",
-+    "rule": "phone_edit_entry",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "member",
-+      "entry",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "pull",
-     "args": {
+-    "args": {
 -     "chain": true,
 -     "unsent": false
-+     "failure": null
-     },
-     "draws": [
+-    },
+-    "draws": [
 -     [
 -      "member",
 -      "index",
 -      0
 -     ],
-      [
-       "device",
-       "index",
+-     [
+-      "device",
+-      "index",
 -      1
-+      0
-      ]
-     ]
+-     ]
+-    ]
 -   }
 -  ]
 - },
@@ -22340,277 +22652,192 @@ index d68dfcd..0618291 100644
 -  "target": "TeamLogMachine",
 -  "why": "Default (derandomized) run on 959a2a1: 'A holds a forged log record', the tl4 fault by the restore path: the server lost the log, m6 forged 'stolen admin key, second admin on the way' onto it (restore refused), and A's handover to m6 on the same head signed the record the forger had signed with the admin's stolen key. An oracle fault, as tl4",
 -  "steps": [
-+   },
-    {
+-   {
 -    "rule": "invite_member",
 -    "args": {},
-+    "rule": "server_withholds",
-+    "args": {
-+     "kind": "dek"
-+    },
-     "draws": [
-      [
-       "device",
-@@ -18944,242 +9092,254 @@
-     ]
-    },
-    {
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "server_swaps_a_member_key",
-     "args": {
+-    "args": {
 -     "chain": false,
 -     "unsent": false
-+     "access": "read"
-     },
-     "draws": [
-+     [
-+      "device",
-+      "index",
-+      1
-+     ],
-      [
-       "member",
-       "index",
-       0
-      ],
-      [
--      "device",
-+      "folder",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
--    "rule": "open_second_process",
-+    "rule": "phone_create_folder",
-     "args": {},
-     "draws": [
-      [
--      "device",
-+      "parent",
-       "index",
--      0
-+      1
-      ]
-     ]
-    },
-    {
--    "rule": "ai_on",
-+    "rule": "phone_sync",
-+    "args": {
-+     "keep": "mine"
-+    },
-+    "draws": []
-+   },
-+   {
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-     "args": {},
-     "draws": [
-      [
--      "device",
-+      "reseeder",
-       "index",
--      0
-+      1
-      ]
-     ]
-    },
-    {
--    "rule": "appoint_admin",
-+    "rule": "connect_another_device",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "phone_delete_entry",
-     "args": {},
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "member",
-+      "entry",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ],
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "open_second_process",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "ai_on",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "appoint_admin",
+-    "args": {},
+-    "draws": [
+-     [
+-      "member",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "create_folder",
-+    "rule": "full_resync",
-     "args": {},
-     "draws": [
-      [
-       "device",
-       "index",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      0
 -     ],
 -     [
 -      "parent",
 -      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies",
 -    "args": {
 -     "lie": "replay"
 -    },
-+    "rule": "edit_entry",
-+    "args": {},
-     "draws": [
-      [
-       "device",
-       "index",
-       0
-+     ],
-+     [
-+      "entry",
-+      "index",
-+      2
-      ]
-     ]
-    },
-    {
--    "rule": "push",
-+    "rule": "server_swaps_a_member_key",
-     "args": {
--     "failure": null
-+     "access": "write"
-     },
-     "draws": [
-      [
-       "device",
-       "index",
-+      2
-+     ],
-+     [
-+      "member",
-+      "index",
-       0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "push",
 -    "args": {
 -     "failure": null
 -    },
-+    "rule": "member_forges_a_log_record",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "forger",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
--    "rule": "second_admin_revokes",
-+    "rule": "server_lies",
-     "args": {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "push",
+-    "args": {
 -     "failure": null
-+     "lie": "weak_kdf"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "second_admin_revokes",
+-    "args": {
+-     "failure": null
+-    },
+-    "draws": [
+-     [
 -      "admin",
 -      "index",
 -      0
 -     ],
 -     [
 -      "member",
-+      "device",
-       "index",
+-      "index",
 -      0
-+      2
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "restore_from_trash",
-+    "rule": "delete_folder",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "device",
-+      "device",
-+      "index",
-+      2
-+     ],
-+     [
-+      "folder",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "second_process_write",
-+    "rule": "push",
-     "args": {
+-    "args": {
 -     "op": "add folder"
-+     "failure": null
-     },
-     "draws": [
-      [
-       "device",
-       "index",
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      0
 -     ],
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "phone_create_entry",
-+    "args": {},
-+    "draws": [
-      [
+-     [
 -      "parent",
-+      "folder",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "operator_loses_the_log",
 -    "args": {
 -     "path": "restore",
 -     "race": "stolen admin key, second admin on the way"
 -    },
-+    "rule": "member_sync",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "forger",
-+      "member",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "concurrent_change",
-+    "rule": "rotate_identity",
-     "args": {
+-    "args": {
 -     "push_first": false
-+     "failure": null
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "devices",
 -      "value",
 -      [
@@ -22630,112 +22857,87 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "B op",
-+      "device",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_makes_up_a_member",
-+    "rule": "phone_create_entry",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "device",
-+      "folder",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_withholds",
-+    "rule": "server_lies_about_the_log",
-     "args": {
+-    "args": {
 -     "kind": "dek"
-+     "kind": "rotate onto own key",
-+     "lie": "other genesis"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "device",
 -      "index",
 -      0
-+      "target",
-+      "value",
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "server_swaps_a_member_key",
-     "args": {
+-    "args": {
 -     "chain": false,
 -     "unsent": false
-+     "access": "write"
-     },
-     "draws": [
-+     [
-+      "device",
-+      "index",
-+      2
-+     ],
-      [
-       "member",
-       "index",
-       0
-      ],
-      [
+-    },
+-    "draws": [
+-     [
+-      "member",
+-      "index",
+-      0
+-     ],
+-     [
 -      "device",
-+      "folder",
-       "index",
-       0
-      ]
-@@ -19187,93 +9347,62 @@
-    }
-   ]
-  },
+-      "index",
+-      0
+-     ]
+-    ]
+-   }
+-  ]
+- },
 - "SecondAdminMachine-r13-d9-sa91-stale-requeued-rekey-while-rotation-waits": {
-+ "TeamLogMachine-r13-f1-reseed-rotation-lock": {
-   "file": "test_sync_state_machine.py",
+-  "file": "test_sync_state_machine.py",
 -  "target": "SecondAdminMachine",
 -  "why": "R13 deep run d9 on 959a2a1 (sa91): C's identity rotation and its re-key of two team folders landed, the server lost its database and A reseeded it and re-keyed the folders again. C followed the server's log from the fork, queued its two lost folder.key changes again and sent its rotation again; every push of C then raised 'The queued team changes were refused again and again': C's own builder refused them (folder_key_moved) and nothing set them aside, because the queue was judged by nobody while the log named another key of the account than the one held, though C held it (the old key of its waiting rotation). Fixed: the queue is judged with the key its records are built with (team_log_local._refused_team_changes); the changes are set aside and the push goes on",
-+  "target": "TeamLogMachine",
-+  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again. ROOT_CAUSE_PLAN step 3.1: a rotation waits on no device now and A puts a lost one back before m6's rejoin, so steps 16 to 19 were added: A's rotation and a grant land, m6 sees them, B holds a grant of its own, then the server is lost.",
-   "steps": [
-    {
+-  "steps": [
+-   {
 -    "rule": "gc_tombstones",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "open_second_process",
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-     "args": {},
-     "draws": [
-      [
+-    "args": {},
+-    "draws": [
+-     [
 -      "device",
-+      "reseeder",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "member_write",
-+    "rule": "grant",
-     "args": {
+-    "args": {
 -     "op": "edit"
-+     "access": "write"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "member",
-+      "device",
-       "index",
-       1
+-      "index",
+-      1
 -     ]
 -    ]
 -   },
@@ -22745,30 +22947,25 @@ index d68dfcd..0618291 100644
 -     "failure": "after"
 -    },
 -    "draws": [
-+     ],
-      [
+-     [
 -      "admin",
-+      "member",
-       "index",
-       0
-      ],
-      [
+-      "index",
+-      0
+-     ],
+-     [
 -      "member",
-+      "folder",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "concurrent_change",
-+    "rule": "rotate_identity",
-     "args": {
+-    "args": {
 -     "push_first": false
-+     "failure": "after"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "devices",
 -      "value",
 -      [
@@ -22778,9 +22975,8 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "object",
-+      "device",
-       "index",
-       0
+-      "index",
+-      0
 -     ],
 -     [
 -      "A op",
@@ -22791,33 +22987,32 @@ index d68dfcd..0618291 100644
 -      "B op",
 -      "index",
 -      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "second_process_write",
-+    "rule": "rotate_identity",
-     "args": {
+-    "args": {
 -     "op": "edit"
-+     "failure": "after"
-     },
-     "draws": [
-      [
-@@ -19284,145 +9413,136 @@
-     ]
-    },
-    {
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "concurrent_change",
-+    "rule": "grant",
-     "args": {
+-    "args": {
 -     "push_first": false
-+     "access": "write"
-     },
+-    },
 -    "draws": [
 -     [
 -      "devices",
@@ -22832,46 +23027,30 @@ index d68dfcd..0618291 100644
 -   {
 -    "rule": "delete_entry",
 -    "args": {},
-     "draws": [
-      [
-       "device",
-       "index",
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      2
-+      0
-      ],
-      [
+-     ],
+-     [
 -      "entry",
-+      "member",
-       "index",
+-      "index",
 -      2
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies_into_full_resync",
-+    "rule": "with_a_leaked_retired_key_the_server_forges",
-     "args": {
+-    "args": {
 -     "old_wraps": false,
 -     "trigger": "check_token"
-+     "how": "full_resync"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "device",
-+      "leaked key",
-+      "index",
-+      0
-+     ],
-+     [
-+      "object",
-       "index",
-       2
+-      "index",
+-      2
 -     ]
 -    ]
 -   },
@@ -22881,45 +23060,35 @@ index d68dfcd..0618291 100644
 -     "lie": "truncate"
 -    },
 -    "draws": [
-+     ],
-      [
+-     [
 -      "target",
 -      "value",
 -      3
-+      "device",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies",
 -    "args": {
 -     "lie": "access_up"
 -    },
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "reseeder",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "rotate_identity",
-+    "rule": "server_swaps_a_member_key",
-     "args": {
+-    "args": {
 -     "failure": null
-+     "access": "write"
-     },
-     "draws": [
-      [
-       "device",
-       "index",
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      2
 -     ]
 -    ]
@@ -22928,13 +23097,10 @@ index d68dfcd..0618291 100644
 -    "rule": "delete_folder",
 -    "args": {},
 -    "draws": [
-+      0
-+     ],
-      [
+-     [
 -      "device",
-+      "member",
-       "index",
-       0
+-      "index",
+-      0
 -     ]
 -    ]
 -   },
@@ -22942,228 +23108,150 @@ index d68dfcd..0618291 100644
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
 -    "args": {},
 -    "draws": [
-+     ],
-      [
+-     [
 -      "reseeder",
-+      "folder",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_makes_up_a_member",
 -    "args": {},
-+    "rule": "server_swaps_a_member_key",
-+    "args": {
-+     "access": "read"
-+    },
-     "draws": [
-      [
-       "device",
-       "index",
-+      1
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-       0
-      ]
-     ]
-    },
-    {
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies_into_full_resync",
-+    "rule": "server_swaps_a_member_key",
-     "args": {
+-    "args": {
 -     "old_wraps": false,
 -     "trigger": "gone"
-+     "access": "read"
-     },
-     "draws": [
-      [
-       "device",
-       "index",
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      2
-+      0
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "edit_entry",
 -    "args": {},
-+    "rule": "rotate_identity",
-+    "args": {
-+     "failure": null
-+    },
-     "draws": [
-      [
-       "device",
-@@ -19432,13 +9552,25 @@
-     ]
-    },
-    {
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "create_entry",
 -    "args": {},
-+    "rule": "with_a_leaked_retired_key_the_server_forges",
-+    "args": {
-+     "how": "full_resync"
-+    },
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "leaked key",
-+      "index",
-+      0
-+     ],
-+     [
-+      "object",
-       "index",
-       0
-+     ],
-+     [
-+      "device",
-+      "index",
-+      1
-      ]
-     ]
-    },
-@@ -19457,68 +9589,90 @@
-       "member",
-       "index",
-       0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "server_swaps_a_member_key",
+-    "args": {
+-     "access": "write"
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ],
+-     [
+-      "member",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "second_admin_revokes",
-+    "rule": "rotate_identity",
-     "args": {
-      "failure": null
-     },
-     "draws": [
-      [
+-    "args": {
+-     "failure": null
+-    },
+-    "draws": [
+-     [
 -      "admin",
-+      "device",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies_about_the_log",
-+    "rule": "grant",
-     "args": {
+-    "args": {
 -     "kind": "take the admin's key",
 -     "lie": "old head"
-+     "access": "write"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "target",
 -      "value",
 -      2
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "push",
 -    "args": {
 -     "failure": null
 -    },
-+    "rule": "member_sync",
-+    "args": {},
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "member",
-       "index",
+-      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "rotate_identity",
-+    "rule": "grant",
-     "args": {
+-    "args": {
 -     "failure": null
-+     "access": "read"
-     },
-     "draws": [
-      [
-       "device",
-       "index",
--      2
-+      1
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-      ]
-     ]
-    },
-    {
--    "rule": "setup_org_recovery",
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-     "args": {},
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "device",
-+      "reseeder",
-       "index",
-       1
-      ]
-@@ -19526,162 +9680,131 @@
-    }
-   ]
-  },
+-      "index",
+-      2
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "setup_org_recovery",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ]
+-    ]
+-   }
+-  ]
+- },
 - "SecondAdminMachine-r13-d9-sa93-rotation-after-lost-log-unlogged-key": {
-+ "SecondAdminMachine-r13-sa1-grant-after-untagged-rekey": {
-   "file": "test_sync_state_machine.py",
-   "target": "SecondAdminMachine",
+-  "file": "test_sync_state_machine.py",
+-  "target": "SecondAdminMachine",
 -  "why": "Deep run d9 on 959a2a1 (sa93): 'B: push raised ServerError 409 ... envelope for a key the team log does not know' (team_log_envelope) on every push. A took the admin role back and re-keyed the folders; the server lost its team log; B, whose copy ended before that re-key, re-keyed them itself and put its log back, so the server's log never names A's key again, while A's key and the member's envelope on it stay on the server. B pulled both, rotated the identity and sealed that envelope again in the rotation's atomic batch. Such an envelope now stays out of the rotation, as the server holds it (tests/test_r13_rotation_meets_a_key_the_log_lost.py)",
-+  "why": "R13 capability finding 1121 (stateful-deep 48956113530 on 8100f92, also red on 06c2adf): B, A's second device, shared F1 with m6 offline; A, unaware of it, re-keyed F1 after the team log was lost. B's grant went out on the replaced key and its access.set landed after A's folder.key, yet the time rule took the grant as withdrawn by A's untagged re-key: m6 lost the folder for good. A grant the signed log still names for an active member now goes on the current key.",
-   "steps": [
-    {
+-  "steps": [
+-   {
 -    "rule": "open_second_process",
 -    "args": {},
 -    "draws": [
@@ -23176,13 +23264,11 @@ index d68dfcd..0618291 100644
 -   },
 -   {
 -    "rule": "concurrent_change",
-+    "rule": "grant",
-     "args": {
+-    "args": {
 -     "push_first": false
-+     "access": "write"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "devices",
 -      "value",
 -      [
@@ -23192,44 +23278,34 @@ index d68dfcd..0618291 100644
 -     ],
 -     [
 -      "object",
-+      "device",
-       "index",
+-      "index",
 -      0
-+      1
-      ],
-      [
+-     ],
+-     [
 -      "A op",
-+      "member",
-       "index",
+-      "index",
 -      0
-+      1
-      ],
-      [
+-     ],
+-     [
 -      "B op",
-+      "folder",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "restore_from_trash",
 -    "args": {},
-+    "rule": "second_admin_revokes",
-+    "args": {
-+     "failure": null
-+    },
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
 -      "index",
 -      1
 -     ],
 -     [
 -      "trash item",
-+      "admin",
-       "index",
-       0
+-      "index",
+-      0
 -     ]
 -    ]
 -   },
@@ -23237,129 +23313,103 @@ index d68dfcd..0618291 100644
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
 -    "args": {},
 -    "draws": [
-+     ],
-      [
+-     [
 -      "reseeder",
-+      "member",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "grant",
-     "args": {
+-    "args": {
 -     "chain": false,
 -     "unsent": false
-+     "access": "write"
-     },
-     "draws": [
-+     [
-+      "device",
-+      "index",
-+      1
-+     ],
-      [
-       "member",
-       "index",
-       0
-      ],
-      [
+-    },
+-    "draws": [
+-     [
+-      "member",
+-      "index",
+-      0
+-     ],
+-     [
 -      "device",
-+      "folder",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "operator_loses_the_log",
-+    "rule": "second_admin_revokes",
-     "args": {
+-    "args": {
 -     "path": "restore",
 -     "race": "own genesis"
-+     "failure": null
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "forger",
-+      "admin",
-       "index",
+-      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "rename_folder",
 -    "args": {},
-+    "rule": "ai_off",
-+    "args": {
-+     "down": true,
-+     "held": false
-+    },
-     "draws": [
-      [
-       "device",
-       "index",
-       0
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
 -     ],
 -     [
 -      "folder",
 -      "index",
 -      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "create_folder",
-+    "rule": "ai_on",
-     "args": {},
-     "draws": [
-      [
-       "device",
-       "index",
-       1
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
 -     ],
 -     [
 -      "parent",
 -      "index",
 -      2
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_lies_about_users",
-+    "rule": "second_admin_revokes",
-     "args": {
+-    "args": {
 -     "lie": "revoked_active"
-+     "failure": "before"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "device",
-+      "admin",
-       "index",
+-      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "rotate_identity",
-+    "rule": "ai_off",
-     "args": {
+-    "args": {
 -     "failure": "after"
-+     "down": false,
-+     "held": false
-     },
-     "draws": [
-      [
-@@ -19690,229 +9813,187 @@
-       1
-      ]
-     ]
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ]
+-    ]
 -   }
 -  ]
 - },
@@ -23368,17 +23418,13 @@ index d68dfcd..0618291 100644
 -  "target": "SecondAdminMachine",
 -  "why": "R13 manual stateful-deep run 48915015061 on e4c47a2 (sa3, same on 06c2adf and 959a2a1): m6 had pulled, without having confirmed the admin's two identity rotations, the withdrawals of its envelopes the key between the rotations signed (held_for_key_change); the server was lost and reseeded, and m6's rejoin judged those copies of the lost server again. Once m6 accepted the admin's keys they could not verify (a retired key, the voucher lists lost with the server, the reseeded server holds no such object) and waited for good (held_for_retired_key). Fixed: a pull from checkpoint 0 is sent everything the server holds and judges no copy held from before; a full resync empties the key-change hold as it did the retired-key one (pending_states.held_for_their_signer, sync_resync.full_resync; tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py)",
 -  "steps": [
-+   },
-    {
+-   {
 -    "rule": "server_swaps_a_member_key",
-+    "rule": "operator_loses_the_log",
-     "args": {
+-    "args": {
 -     "access": "read"
-+     "path": "restore",
-+     "race": "grant self"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "device",
 -      "index",
 -      0
@@ -23401,13 +23447,12 @@ index d68dfcd..0618291 100644
 -    "draws": [
 -     [
 -      "device",
-+      "forger",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
@@ -23420,56 +23465,32 @@ index d68dfcd..0618291 100644
 -   {
 -    "rule": "gc_tombstones",
 -    "args": {},
-+    "rule": "operator_loses_the_log",
-+    "args": {
-+     "path": "append",
-+     "race": "made-up founder"
-+    },
-     "draws": []
-    },
-    {
+-    "draws": []
+-   },
+-   {
 -    "rule": "create_folder",
 -    "args": {},
-+    "rule": "ai_off",
-+    "args": {
-+     "down": false,
-+     "held": true
-+    },
-     "draws": [
-      [
-       "device",
-       "index",
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      0
 -     ],
 -     [
 -      "parent",
 -      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "server_makes_up_a_member",
 -    "args": {},
-+    "rule": "operator_loses_the_log",
-+    "args": {
-+     "path": "append",
-+     "race": null
-+    },
-+    "draws": []
-+   },
-+   {
-+    "rule": "ai_off",
-+    "args": {
-+     "down": true,
-+     "held": true
-+    },
-     "draws": [
-      [
-       "device",
-       "index",
-       0
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
 -     ],
 -     [
 -      "folder",
@@ -23480,329 +23501,231 @@ index d68dfcd..0618291 100644
 -      "eve_writes",
 -      "index",
 -      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "edit_entry",
 -    "args": {},
-+    "rule": "ai_off",
-+    "args": {
-+     "down": true,
-+     "held": false
-+    },
-     "draws": [
-      [
-       "device",
-       "index",
-       0
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
 -     ],
 -     [
 -      "entry",
 -      "index",
 -      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "rotate_identity",
-+    "rule": "operator_loses_the_log",
-     "args": {
+-    "args": {
 -     "failure": null
-+     "path": "restore",
-+     "race": "add made-up admin"
-+    },
-+    "draws": []
-+   },
-+   {
-+    "rule": "ai_off",
-+    "args": {
-+     "down": false,
-+     "held": true
-     },
-     "draws": [
-      [
-       "device",
-       "index",
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "user_forgets_the_pin",
-+    "rule": "ai_off",
-     "args": {
+-    "args": {
 -     "lie": null
-+     "down": false,
-+     "held": true
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "target",
 -      "value",
-+      "device",
-+      "index",
-       0
-      ]
-     ]
-    },
-    {
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "member_forges_a_log_record",
-+    "rule": "ai_on",
++    "rule": "settle",
      "args": {},
      "draws": [
       [
 -      "forger",
-+      "device",
-       "index",
+-      "index",
 -      0
-+      1
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "user_forgets_the_pin",
-+    "rule": "second_admin_revokes",
-     "args": {
+-    "args": {
 -     "lie": null
-+     "failure": "before"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "target",
--      "value",
-+      "admin",
-+      "index",
-       0
-      ]
-     ]
-    },
-    {
++      "keep (n-th conflict)",
+       "value",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "rotate_identity",
-+    "rule": "second_admin_revokes",
-     "args": {
-      "failure": null
-     },
-     "draws": [
-      [
+-    "args": {
+-     "failure": null
+-    },
+-    "draws": [
+-     [
 -      "device",
-+      "admin",
-       "index",
+-      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "gc_tombstones",
 -    "args": {},
 -    "draws": []
 -   },
 -   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "second_admin_revokes",
-     "args": {
+-    "args": {
 -     "chain": false,
 -     "unsent": true
-+     "failure": "before"
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "member",
-+      "admin",
-       "index",
+-      "index",
 -      1
 -     ],
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "ai_on",
-+    "args": {},
-+    "draws": [
-      [
-       "device",
-       "index",
+-     [
+-      "device",
+-      "index",
 -      1
 -     ],
 -     [
 -      "folder",
 -      "index",
 -      1
-+      0
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "yield_the_admin_role_and_take_it_back",
-+    "rule": "ai_off",
-     "args": {
+-    "args": {
 -     "chain": true,
 -     "unsent": false
-+     "down": false,
-+     "held": true
-     },
-     "draws": [
+-    },
+-    "draws": [
 -     [
 -      "member",
 -      "index",
 -      1
 -     ],
-      [
-       "device",
-       "index",
-       1
+-     [
+-      "device",
+-      "index",
+-      1
 -     ],
 -     [
 -      "next admin",
 -      "index",
 -      0
-      ]
-     ]
-    },
-@@ -19928,134 +10009,160 @@
-     ]
-    },
-    {
--    "rule": "pull",
-+    "rule": "second_admin_revokes",
-     "args": {
-      "failure": "after"
-     },
-     "draws": [
-      [
--      "device",
-+      "admin",
-       "index",
--      1
-+      0
-      ]
-     ]
+-     ]
+-    ]
 -   },
-+   }
-+  ]
-+ },
-+ "SecondAdminMachine-r13-d8-sa0-pulled-move-takes-target-key": {
-+  "file": "test_sync_state_machine.py",
-+  "target": "SecondAdminMachine",
-+  "why": "R13 deep run 48956113530 on 8100f92 (sa0, same on 06c2adf): A moved a folder below a team folder with a key of its own while B wrote an entry in it; B, having pulled the move, kept the folder on its former key, the entry stayed sealed with it and A refused it for good ('sealed with another folder's team key'): the settle never ended. Fixed: a pulled move takes the target's keys and the device's own writes follow (personal_root.follow_pulled_move)",
-+  "steps": [
-    {
--    "rule": "revoke",
-+    "rule": "concurrent_change",
-     "args": {
--     "failure": null
-+     "push_first": true
-     },
-     "draws": [
-      [
--      "device",
-+      "devices",
-+      "value",
-+      [
-+       "A",
-+       "B"
-+      ]
-+     ],
-+     [
-+      "object",
-       "index",
--      1
-+      3
-      ],
-      [
--      "member",
-+      "A op",
-       "index",
--      1
-+      2
-+     ],
-+     [
-+      "target",
-+      "index",
-+      0
-+     ],
-+     [
-+      "B op",
-+      "index",
-+      0
-      ]
-     ]
-    },
-    {
--    "rule": "server_swaps_a_member_key",
-+    "rule": "concurrent_change",
-     "args": {
--     "access": "write"
-+     "push_first": true
-     },
-     "draws": [
-      [
+-   {
+-    "rule": "ai_on",
+-    "args": {},
+-    "draws": [
+-     [
 -      "device",
 -      "index",
 -      1
-+      "devices",
-+      "value",
-+      [
-+       "A",
-+       "B"
-+      ]
-      ],
-      [
--      "member",
-+      "object",
-       "index",
-       0
-      ],
-      [
--      "folder",
-+      "A op",
-       "index",
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "pull",
+-    "args": {
+-     "failure": "after"
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
 -      1
-+      4
-+     ],
-+     [
-+      "B op",
-+      "index",
-+      3
-      ]
-     ]
-    },
-    {
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "revoke",
+-    "args": {
+-     "failure": null
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ],
+-     [
+-      "member",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "server_swaps_a_member_key",
+-    "args": {
+-     "access": "write"
+-    },
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      1
+-     ],
+-     [
+-      "member",
+-      "index",
+-      0
+-     ],
+-     [
+-      "folder",
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "operator_loses_the_server_and_a_device_reseeds",
 -    "args": {},
-+    "rule": "change_password",
-+    "args": {
-+     "failure": null
-+    },
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "reseeder",
-+      "device",
-       "index",
-       1
-      ]
-     ]
-    },
-    {
+-      "index",
+-      1
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "open_second_process",
 -    "args": {},
-+    "rule": "member_write",
-+    "args": {
-+     "op": "add entry"
-+    },
-     "draws": [
-      [
+-    "draws": [
+-     [
 -      "device",
-+      "member",
-       "index",
-       0
-      ]
-     ]
-    },
-    {
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "gc_tombstones",
 -    "args": {},
 -    "draws": []
@@ -23818,31 +23741,21 @@ index d68dfcd..0618291 100644
 -    "rule": "connect_another_device",
 -    "args": {},
 -    "draws": []
--   },
--   {
--    "rule": "delete_folder",
--    "args": {},
-+    "rule": "second_admin_revokes",
-+    "args": {
-+     "failure": null
-+    },
-     "draws": [
-      [
--      "device",
-+      "admin",
-       "index",
-       0
-      ],
-      [
--      "folder",
-+      "member",
-       "index",
-       0
-      ]
-     ]
++      [
++       "server",
++       "server",
++       "server",
++       "local",
++       "local",
++       "local",
++       "server",
++       "local"
++      ]
++     ]
++    ]
     },
     {
--    "rule": "restore_from_trash",
+-    "rule": "delete_folder",
 +    "rule": "settle",
      "args": {},
      "draws": [
@@ -23852,70 +23765,7 @@ index d68dfcd..0618291 100644
 -      0
 -     ],
 -     [
--      "trash item",
--      "index",
--      0
-+      "keep (n-th conflict)",
-+      "value",
-+      [
-+       "local",
-+       "server",
-+       "local",
-+       "local",
-+       "local",
-+       "local",
-+       "local",
-+       "local"
-+      ]
-      ]
-     ]
-    },
-    {
--    "rule": "pull",
-+    "rule": "change_password",
-     "args": {
--     "failure": null
-+     "failure": "after"
-     },
-     "draws": [
-      [
-@@ -20066,417 +10173,483 @@
-     ]
-    },
-    {
--    "rule": "appoint_admin",
-+    "rule": "settle",
-     "args": {},
-     "draws": [
-      [
--      "member",
--      "index",
--      0
-+      "keep (n-th conflict)",
-+      "value",
-+      [
-+       "server",
-+       "server",
-+       "server",
-+       "local",
-+       "local",
-+       "local",
-+       "server",
-+       "local"
-+      ]
-      ]
-     ]
-    },
-    {
--    "rule": "rotate_identity",
--    "args": {
--     "failure": null
--    },
-+    "rule": "settle",
-+    "args": {},
-     "draws": [
-      [
--      "device",
+-      "folder",
 -      "index",
 -      0
 +      "keep (n-th conflict)",
@@ -23934,49 +23784,38 @@ index d68dfcd..0618291 100644
      ]
     },
     {
--    "rule": "with_a_leaked_retired_key_the_server_forges",
+-    "rule": "restore_from_trash",
+-    "args": {},
 +    "rule": "concurrent_change",
-     "args": {
--     "how": "new_device"
++    "args": {
 +     "push_first": true
-     },
++    },
      "draws": [
       [
--      "leaked key",
--      "index",
--      0
+-      "device",
 +      "devices",
 +      "value",
 +      [
 +       "B",
 +       "A"
 +      ]
-      ],
-      [
-       "object",
++     ],
++     [
++      "object",
        "index",
 -      0
--     ]
--    ]
--   },
--   {
--    "rule": "edit_entry",
--    "args": {},
--    "draws": [
 +      1
-+     ],
+      ],
       [
--      "device",
+-      "trash item",
 +      "B op",
        "index",
 -      0
 +      2
-      ],
-      [
--      "entry",
++     ],
++     [
 +      "A op",
-       "index",
--      0
++      "index",
 +      3
       ]
      ]
@@ -23998,12 +23837,12 @@ index d68dfcd..0618291 100644
      ]
     },
     {
--    "rule": "open_second_process",
+-    "rule": "appoint_admin",
 +    "rule": "settle",
      "args": {},
      "draws": [
       [
--      "device",
+-      "member",
 -      "index",
 -      0
 +      "keep (n-th conflict)",
@@ -24022,37 +23861,40 @@ index d68dfcd..0618291 100644
      ]
     },
     {
--    "rule": "server_swaps_a_member_key",
+-    "rule": "rotate_identity",
 +    "rule": "change_password",
      "args": {
--     "access": "read"
+-     "failure": null
 +     "failure": "before"
      },
      "draws": [
       [
-       "device",
-       "index",
-       0
--     ],
--     [
--      "member",
--      "index",
--      0
--     ],
--     [
--      "folder",
--      "index",
--      0
-      ]
+@@ -20090,153 +10290,103 @@
      ]
     },
     {
--    "rule": "server_swaps_a_member_key",
+-    "rule": "with_a_leaked_retired_key_the_server_forges",
 +    "rule": "change_password",
      "args": {
--     "access": "read"
+-     "how": "new_device"
 +     "failure": null
      },
+-    "draws": [
+-     [
+-      "leaked key",
+-      "index",
+-      0
+-     ],
+-     [
+-      "object",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "edit_entry",
+-    "args": {},
      "draws": [
       [
        "device",
@@ -24060,19 +23902,14 @@ index d68dfcd..0618291 100644
        0
 -     ],
 -     [
--      "member",
--      "index",
--      0
--     ],
--     [
--      "folder",
+-      "entry",
 -      "index",
 -      0
       ]
      ]
     },
     {
--    "rule": "revoke",
+-    "rule": "pull",
 +    "rule": "second_admin_revokes",
      "args": {
       "failure": null
@@ -24082,9 +23919,15 @@ index d68dfcd..0618291 100644
 -      "device",
 -      "index",
 -      0
--     ],
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "open_second_process",
+-    "args": {},
+-    "draws": [
 -     [
--      "member",
+-      "device",
 +      "admin",
        "index",
        0
@@ -24092,28 +23935,26 @@ index d68dfcd..0618291 100644
      ]
     },
     {
--    "rule": "member_write",
+-    "rule": "server_swaps_a_member_key",
 +    "rule": "concurrent_change",
      "args": {
--     "op": "add folder"
+-     "access": "read"
 +     "push_first": true
      },
--    "draws": []
--   },
--   {
--    "rule": "delete_folder",
--    "args": {},
      "draws": [
       [
 -      "device",
+-      "index",
+-      0
 +      "devices",
 +      "value",
 +      [
 +       "A",
 +       "B"
 +      ]
-+     ],
-+     [
+      ],
+      [
+-      "member",
 +      "object",
        "index",
 -      0
@@ -24121,41 +23962,61 @@ index d68dfcd..0618291 100644
       ],
       [
 -      "folder",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "server_swaps_a_member_key",
+-    "args": {
+-     "access": "read"
+-    },
+-    "draws": [
+-     [
+-      "device",
 +      "A op",
        "index",
 -      0
 +      3
-+     ],
-+     [
+      ],
+      [
+-      "member",
 +      "B op",
-+      "index",
+       "index",
+-      0
 +      4
-+     ],
-+     [
+      ],
+      [
+-      "folder",
 +      "target",
-+      "index",
+       "index",
+-      0
 +      1
       ]
      ]
     },
     {
--    "rule": "member_sync",
--    "args": {},
+-    "rule": "revoke",
 +    "rule": "concurrent_change",
-+    "args": {
+     "args": {
+-     "failure": null
 +     "push_first": false
-+    },
+     },
      "draws": [
       [
--      "member",
+-      "device",
+-      "index",
+-      0
 +      "devices",
 +      "value",
 +      [
 +       "B",
 +       "A"
 +      ]
-+     ],
-+     [
+      ],
+      [
+-      "member",
 +      "object",
        "index",
        0
@@ -24163,7 +24024,14 @@ index d68dfcd..0618291 100644
 -    ]
 -   },
 -   {
--    "rule": "rename_folder",
+-    "rule": "member_write",
+-    "args": {
+-     "op": "add folder"
+-    },
+-    "draws": []
+-   },
+-   {
+-    "rule": "delete_folder",
 -    "args": {},
 -    "draws": [
 +     ],
@@ -24172,38 +24040,47 @@ index d68dfcd..0618291 100644
 +      "B op",
        "index",
        0
-+     ],
-+     [
+      ],
+      [
+-      "folder",
 +      "A op",
-+      "index",
+       "index",
+-      0
 +      4
       ]
      ]
     },
     {
--    "rule": "revoke",
+-    "rule": "member_sync",
+-    "args": {},
 +    "rule": "member_write",
-     "args": {
--     "failure": null
++    "args": {
 +     "op": "edit"
-     },
++    },
      "draws": [
       [
--      "device",
-+      "member",
-       "index",
-       0
-      ]
+       "member",
+@@ -20246,18 +10396,7 @@
      ]
     },
     {
--    "rule": "server_withholds",
+-    "rule": "rename_folder",
+-    "args": {},
+-    "draws": [
+-     [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "revoke",
 +    "rule": "change_password",
      "args": {
--     "kind": "dek"
-+     "failure": null
+      "failure": null
      },
-     "draws": [
+@@ -20265,218 +10404,252 @@
       [
        "device",
        "index",
@@ -24213,14 +24090,25 @@ index d68dfcd..0618291 100644
      ]
     },
     {
--    "rule": "open_second_process",
--    "args": {},
+-    "rule": "server_withholds",
 +    "rule": "second_admin_revokes",
-+    "args": {
+     "args": {
+-     "kind": "dek"
 +     "failure": "before"
-+    },
+     },
      "draws": [
       [
+-      "device",
+-      "index",
+-      0
+-     ]
+-    ]
+-   },
+-   {
+-    "rule": "open_second_process",
+-    "args": {},
+-    "draws": [
+-     [
 -      "device",
 +      "admin",
        "index",
@@ -25885,7 +25773,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -21480,57 +11608,60 @@
+@@ -21480,67 +11608,75 @@
       [
        "device",
        "index",
@@ -25917,19 +25805,6 @@ index d68dfcd..0618291 100644
 -     "failure": "after"
 +     "failure": null
      },
--    "draws": [
--     [
--      "device",
--      "index",
--      1
--     ],
--     [
--      "member",
--      "index",
--      0
--     ]
--    ]
--   },
 +    "draws": []
 +   }
 +  ]
@@ -25939,13 +25814,17 @@ index d68dfcd..0618291 100644
 +  "target": "TeamLogMachine",
 +  "why": "Manual stateful-deep 48915015061 on e4c47a2 (known open tl4; the same on 06c2adf): 'A holds a forged log record'. The forgery 'stolen admin key, second admin on the way' signed \"the admin appoints m6\" with the admin's real key onto the head of the lost log (append refused); B's handover to m6 on the same head then signed the same bytes, one record. An oracle fault: a record a forger signed is forged unless a device signed it too and its author is the admin by the records before it (tests/test_r13_handover_signs_the_record_a_forger_signed.py holds what that relies on)",
 +  "steps": [
-    {
--    "rule": "ai_on",
++   {
 +    "rule": "settle",
-     "args": {},
++    "args": {},
      "draws": [
       [
 -      "device",
+-      "index",
+-      1
+-     ],
+-     [
+-      "member",
 -      "index",
 -      0
 +      "keep (n-th conflict)",
@@ -25964,27 +25843,35 @@ index d68dfcd..0618291 100644
      ]
     },
     {
+-    "rule": "ai_on",
++    "rule": "server_makes_up_a_member",
+     "args": {},
+     "draws": [
+      [
+       "device",
+       "index",
+       0
+-     ]
+-    ]
+-   },
+-   {
 -    "rule": "revoke",
 -    "args": {
 -     "failure": null
 -    },
-+    "rule": "server_makes_up_a_member",
-+    "args": {},
-     "draws": [
+-    "draws": [
++     ],
       [
-       "device",
-@@ -21538,9 +11669,14 @@
+-      "device",
++      "folder",
+       "index",
        0
       ],
       [
 -      "member",
-+      "folder",
-       "index",
-       0
-+     ],
-+     [
 +      "eve_writes",
-+      "index",
+       "index",
+-      0
 +      2
       ]
      ]
@@ -26407,10 +26294,9 @@ index d68dfcd..0618291 100644
 +    "rule": "second_admin_revokes",
      "args": {
 -     "push_first": true
-+     "failure": null
-     },
-     "draws": [
-      [
+-    },
+-    "draws": [
+-     [
 -      "devices",
 -      "value",
 -      [
@@ -26428,7 +26314,10 @@ index d68dfcd..0618291 100644
 -      "index",
 -      2
 -     ],
--     [
++     "failure": null
++    },
++    "draws": [
+      [
 -      "target",
 +      "admin",
        "index",
@@ -27320,13 +27209,14 @@ index d68dfcd..0618291 100644
 +    },
      "draws": [
       [
-       "device",
-       "index",
+-      "device",
+-      "index",
 -      0
 -     ],
 -     [
 -      "folder",
--      "index",
++      "device",
+       "index",
 -      0
 +      1
       ]
@@ -27504,7 +27394,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -22646,52 +12833,55 @@
+@@ -22646,25 +12833,23 @@
       [
        "member",
        "index",
@@ -27534,6 +27424,11 @@ index d68dfcd..0618291 100644
 +      1
       ]
      ]
+    },
+@@ -22680,38 +12865,43 @@
+       0
+      ]
+     ]
 -   },
 +   }
 +  ]
@@ -27544,9 +27439,10 @@ index d68dfcd..0618291 100644
 +  "why": "R13 random deep run on 894d183 (d12-tl1): the server lied in PushObjectResult.commit_seq (+1000) of one push answer to B. B anchored the push on (commit_seq 1017, the real commit token); the server holds no commit 1017, so both honest pull replies of the same step read as a server that went back ('reissued'), B set its rollback flag (server_rollback_head 17) and every later honest pull and push stopped until a full resync. B, holding no team log yet, then could not found it to invite (server_makes_up_a_member: create_invitation -> pull raised 'The server went back'), a refusal the rule did not know. Fixed: a push answer's anchor keeps the anchor before it and what was sent since; a pull that reads it as a rollback asks about the anchor before, and with that held and every sent object served as signed the answer was wrong, not the server (sync_state._anchor_push, _settle_push_anchor). The rule now lets a device that holds the rollback flag refuse until its full resync (_waits_for_full_resync). The recorded run stopped in server_makes_up_a_member; its last draw (eve_writes: none) was added",
 +  "steps": [
     {
--    "rule": "pull",
+-    "rule": "server_lies_into_full_resync",
 -    "args": {
--     "failure": null
+-     "old_wraps": false,
+-     "trigger": "gone"
 -    },
 +    "rule": "ai_on",
 +    "args": {},
@@ -27560,11 +27456,10 @@ index d68dfcd..0618291 100644
      ]
     },
     {
--    "rule": "server_lies_into_full_resync",
+-    "rule": "push",
 +    "rule": "server_lies_in_a_field",
      "args": {
--     "old_wraps": false,
--     "trigger": "gone"
+-     "failure": null
 +     "how": 0,
 +     "key": "PushObjectResult.commit_seq"
      },
@@ -27577,14 +27472,23 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -22709,24 +12899,17 @@
+    {
+-    "rule": "server_withholds",
++    "rule": "push",
+     "args": {
+-     "kind": "dek"
++     "failure": null
+     },
+     "draws": [
+      [
+@@ -22722,154 +12912,112 @@
      ]
     },
     {
--    "rule": "server_withholds",
+-    "rule": "push",
 +    "rule": "yield_the_admin_role_and_take_it_back",
      "args": {
--     "kind": "dek"
+-     "failure": null
 +     "chain": false,
 +     "unsent": false
      },
@@ -27598,48 +27502,38 @@ index d68dfcd..0618291 100644
 -    ]
 -   },
 -   {
--    "rule": "push",
--    "args": {
--     "failure": null
--    },
+-    "rule": "member_sync",
+-    "args": {},
 -    "draws": [
 +     ],
-      [
-       "device",
-       "index",
-@@ -22735,141 +12918,93 @@
-     ]
-    },
-    {
--    "rule": "member_sync",
-+    "rule": "server_makes_up_a_member",
-     "args": {},
-     "draws": [
       [
 -      "member",
 +      "device",
        "index",
--      0
--     ]
--    ]
--   },
--   {
--    "rule": "create_entry",
--    "args": {},
--    "draws": [
-+      1
-+     ],
-      [
--      "device",
-+      "folder",
-       "index",
        0
+      ]
+     ]
+    },
+    {
+-    "rule": "create_entry",
++    "rule": "server_makes_up_a_member",
+     "args": {},
+     "draws": [
+      [
+       "device",
+       "index",
+-      0
++      1
       ],
       [
--      "folder",
-+      "eve_writes",
+       "folder",
        "index",
        0
++     ],
++     [
++      "eve_writes",
++      "index",
++      0
       ]
      ]
 -   },
@@ -27785,7 +27679,7 @@ index d68dfcd..0618291 100644
        "index",
        0
       ],
-@@ -22881,44 +13016,47 @@
+@@ -22881,44 +13029,47 @@
      ]
     },
     {
@@ -27848,7 +27742,7 @@ index d68dfcd..0618291 100644
      "args": {
       "failure": null
      },
-@@ -22926,32 +13064,21 @@
+@@ -22926,32 +13077,21 @@
       [
        "device",
        "index",
@@ -27887,7 +27781,7 @@ index d68dfcd..0618291 100644
       [
        "member",
        "index",
-@@ -22960,40 +13087,15 @@
+@@ -22960,40 +13100,15 @@
      ]
     },
     {
@@ -27930,7 +27824,7 @@ index d68dfcd..0618291 100644
     },
     {
      "rule": "revoke",
-@@ -23004,7 +13106,7 @@
+@@ -23004,7 +13119,7 @@
       [
        "device",
        "index",
@@ -27939,7 +27833,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -23014,9 +13116,15 @@
+@@ -23014,9 +13129,15 @@
      ]
     },
     {
@@ -27957,7 +27851,7 @@ index d68dfcd..0618291 100644
     },
     {
      "rule": "grant",
-@@ -23027,7 +13135,7 @@
+@@ -23027,7 +13148,7 @@
       [
        "device",
        "index",
@@ -27966,7 +27860,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -23042,32 +13150,22 @@
+@@ -23042,32 +13163,22 @@
      ]
     },
     {
@@ -28009,7 +27903,7 @@ index d68dfcd..0618291 100644
       [
        "device",
        "index",
-@@ -23076,38 +13174,28 @@
+@@ -23076,38 +13187,28 @@
      ]
     },
     {
@@ -28059,7 +27953,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -23118,58 +13206,36 @@
+@@ -23118,58 +13219,36 @@
      ]
     },
     {
@@ -28128,7 +28022,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -23180,8 +13246,10 @@
+@@ -23180,8 +13259,10 @@
      ]
     },
     {
@@ -28141,7 +28035,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -23191,160 +13259,162 @@
+@@ -23191,160 +13272,162 @@
      ]
     },
     {
@@ -28367,7 +28261,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -23355,82 +13425,93 @@
+@@ -23355,82 +13438,93 @@
      ]
     },
     {
@@ -28492,7 +28386,7 @@ index d68dfcd..0618291 100644
      "args": {
       "failure": null
      },
-@@ -23438,12 +13519,7 @@
+@@ -23438,12 +13532,7 @@
       [
        "device",
        "index",
@@ -28506,7 +28400,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -23454,146 +13530,142 @@
+@@ -23454,146 +13543,142 @@
       [
        "member",
        "index",
@@ -28708,7 +28602,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -23601,35 +13673,22 @@
+@@ -23601,35 +13686,22 @@
        0
       ],
       [
@@ -28749,7 +28643,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -23658,56 +13717,93 @@
+@@ -23658,56 +13730,93 @@
      ]
     },
     {
@@ -28859,7 +28753,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -23718,20 +13814,34 @@
+@@ -23718,20 +13827,34 @@
      ]
     },
     {
@@ -28897,7 +28791,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -23745,45 +13855,30 @@
+@@ -23745,45 +13868,30 @@
       [
        "object",
        "index",
@@ -28952,7 +28846,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -23792,28 +13887,6 @@
+@@ -23792,28 +13900,6 @@
       ]
      ]
     },
@@ -28981,7 +28875,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "yield_the_admin_role_and_take_it_back",
      "args": {
-@@ -23830,134 +13903,130 @@
+@@ -23830,134 +13916,130 @@
        "device",
        "index",
        0
@@ -29181,7 +29075,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -23966,119 +14035,117 @@
+@@ -23966,119 +14048,117 @@
        1
       ],
       [
@@ -29347,7 +29241,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -24088,27 +14155,14 @@
+@@ -24088,27 +14168,14 @@
      ]
     },
     {
@@ -29378,7 +29272,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -24117,12 +14171,22 @@
+@@ -24117,12 +14184,22 @@
        0
       ],
       [
@@ -29402,7 +29296,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "create_entry",
      "args": {},
-@@ -24130,7 +14194,7 @@
+@@ -24130,7 +14207,7 @@
       [
        "device",
        "index",
@@ -29411,7 +29305,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "folder",
-@@ -24140,71 +14204,98 @@
+@@ -24140,71 +14217,98 @@
      ]
     },
     {
@@ -29535,7 +29429,7 @@ index d68dfcd..0618291 100644
     },
     {
      "rule": "revoke",
-@@ -24215,7 +14306,7 @@
+@@ -24215,7 +14319,7 @@
       [
        "device",
        "index",
@@ -29544,7 +29438,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -24224,75 +14315,41 @@
+@@ -24224,75 +14328,41 @@
       ]
      ]
     },
@@ -29632,7 +29526,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -24303,14 +14360,14 @@
+@@ -24303,14 +14373,14 @@
       [
        "folder",
        "index",
@@ -29649,7 +29543,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -24321,110 +14378,57 @@
+@@ -24321,110 +14391,57 @@
      ]
     },
     {
@@ -29780,7 +29674,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -24434,59 +14438,41 @@
+@@ -24434,59 +14451,41 @@
      ]
     },
     {
@@ -29853,7 +29747,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -24496,11 +14482,8 @@
+@@ -24496,11 +14495,8 @@
      ]
     },
     {
@@ -29867,7 +29761,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -24510,102 +14493,81 @@
+@@ -24510,102 +14506,81 @@
      ]
     },
     {
@@ -30000,7 +29894,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -24614,14 +14576,19 @@
+@@ -24614,14 +14589,19 @@
        0
       ],
       [
@@ -30023,7 +29917,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -24632,7 +14599,7 @@
+@@ -24632,7 +14612,7 @@
       [
        "entry",
        "index",
@@ -30032,7 +29926,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -24645,127 +14612,130 @@
+@@ -24645,127 +14625,130 @@
       [
        "folder",
        "index",
@@ -30206,7 +30100,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -24780,50 +14750,46 @@
+@@ -24780,50 +14763,46 @@
      ]
     },
     {
@@ -30275,7 +30169,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -24834,7 +14800,7 @@
+@@ -24834,7 +14813,7 @@
       [
        "device",
        "index",
@@ -30284,7 +30178,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "folder",
-@@ -24842,74 +14808,98 @@
+@@ -24842,74 +14821,98 @@
        0
       ]
      ]
@@ -30408,7 +30302,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -24917,53 +14907,61 @@
+@@ -24917,53 +14920,61 @@
        0
       ],
       [
@@ -30484,7 +30378,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -24974,25 +14972,46 @@
+@@ -24974,25 +14985,46 @@
      ]
     },
     {
@@ -30541,7 +30435,7 @@ index d68dfcd..0618291 100644
     },
     {
      "rule": "yield_the_admin_role_and_take_it_back",
-@@ -25015,97 +15034,101 @@
+@@ -25015,97 +15047,101 @@
     }
    ]
   },
@@ -30691,7 +30585,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -25119,89 +15142,131 @@
+@@ -25119,89 +15155,131 @@
        "devices",
        "value",
        [
@@ -30849,7 +30743,7 @@ index d68dfcd..0618291 100644
      "args": {
       "failure": null
      },
-@@ -25209,70 +15274,53 @@
+@@ -25209,70 +15287,53 @@
       [
        "device",
        "index",
@@ -30933,7 +30827,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -25283,27 +15331,22 @@
+@@ -25283,27 +15344,22 @@
       [
        "entry",
        "index",
@@ -30971,7 +30865,7 @@ index d68dfcd..0618291 100644
     },
     {
      "rule": "operator_loses_the_server_and_a_device_reseeds",
-@@ -25315,217 +15358,254 @@
+@@ -25315,217 +15371,254 @@
        1
       ]
      ]
@@ -31299,7 +31193,7 @@ index d68dfcd..0618291 100644
      "args": {
       "access": "read"
      },
-@@ -25533,7 +15613,7 @@
+@@ -25533,7 +15626,7 @@
       [
        "device",
        "index",
@@ -31308,7 +31202,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -25548,14 +15628,25 @@
+@@ -25548,14 +15641,25 @@
      ]
     },
     {
@@ -31337,7 +31231,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -25567,30 +15658,23 @@
+@@ -25567,30 +15671,23 @@
        "member",
        "index",
        0
@@ -31372,7 +31266,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "device",
-@@ -25600,24 +15684,40 @@
+@@ -25600,24 +15697,40 @@
      ]
     },
     {
@@ -31419,7 +31313,7 @@ index d68dfcd..0618291 100644
    "steps": [
     {
      "rule": "setup_org_recovery",
-@@ -25834,35 +15934,6 @@
+@@ -25834,35 +15947,6 @@
       ]
      ]
     },
@@ -31455,7 +31349,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "web_edit_entry",
      "args": {
-@@ -25878,10 +15949,10 @@
+@@ -25878,10 +15962,10 @@
     }
    ]
   },
@@ -31468,7 +31362,7 @@ index d68dfcd..0618291 100644
    "steps": [
     {
      "rule": "setup_org_recovery",
-@@ -26099,7 +16170,7 @@
+@@ -26099,7 +16183,7 @@
      ]
     },
     {
@@ -31477,7 +31371,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -26111,11 +16182,6 @@
+@@ -26111,11 +16195,6 @@
        "entry",
        "index",
        2
@@ -31489,7 +31383,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -26147,10 +16213,10 @@
+@@ -26147,10 +16226,10 @@
     }
    ]
   },
@@ -31502,7 +31396,7 @@ index d68dfcd..0618291 100644
    "steps": [
     {
      "rule": "setup_org_recovery",
-@@ -26368,7 +16434,7 @@
+@@ -26368,7 +16447,7 @@
      ]
     },
     {
@@ -31511,7 +31405,7 @@ index d68dfcd..0618291 100644
      "args": {},
      "draws": [
       [
-@@ -26380,6 +16446,11 @@
+@@ -26380,6 +16459,11 @@
        "entry",
        "index",
        2
@@ -31523,7 +31417,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     },
-@@ -26411,10 +16482,10 @@
+@@ -26411,10 +16495,10 @@
     }
    ]
   },
@@ -31536,7 +31430,7 @@ index d68dfcd..0618291 100644
    "steps": [
     {
      "rule": "setup_org_recovery",
-@@ -26504,37 +16575,6 @@
+@@ -26504,37 +16588,6 @@
       ]
      ]
     },
@@ -31574,7 +31468,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "server_swaps_a_member_key",
      "args": {
-@@ -26558,13 +16598,6 @@
+@@ -26558,13 +16611,6 @@
       ]
      ]
     },
@@ -31588,7 +31482,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "member_forges_a_log_record",
      "args": {},
-@@ -26576,6 +16609,11 @@
+@@ -26576,6 +16622,11 @@
       ]
      ]
     },
@@ -31600,7 +31494,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "pull",
      "args": {
-@@ -26665,25 +16703,21 @@
+@@ -26665,25 +16716,21 @@
      ]
     },
     {
@@ -31634,7 +31528,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "push",
      "args": {
-@@ -26698,41 +16732,46 @@
+@@ -26698,41 +16745,46 @@
      ]
     },
     {
@@ -31695,7 +31589,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -26742,58 +16781,55 @@
+@@ -26742,58 +16794,55 @@
       [
        "folder",
        "index",
@@ -31773,7 +31667,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -26804,40 +16840,44 @@
+@@ -26804,40 +16853,44 @@
      ]
     },
     {
@@ -31830,7 +31724,7 @@ index d68dfcd..0618291 100644
        "index",
        0
       ],
-@@ -26845,57 +16885,47 @@
+@@ -26845,57 +16898,47 @@
        "member",
        "index",
        0
@@ -31904,7 +31798,7 @@ index d68dfcd..0618291 100644
      "args": {
       "access": "read"
      },
-@@ -26903,7 +16933,7 @@
+@@ -26903,7 +16946,7 @@
       [
        "device",
        "index",
@@ -31913,7 +31807,7 @@ index d68dfcd..0618291 100644
       ],
       [
        "member",
-@@ -26918,29 +16948,36 @@
+@@ -26918,29 +16961,36 @@
      ]
     },
     {
@@ -31959,7 +31853,7 @@ index d68dfcd..0618291 100644
      "draws": [
       [
        "forger",
-@@ -26950,40 +16987,37 @@
+@@ -26950,40 +17000,37 @@
      ]
     },
     {
@@ -32010,7 +31904,7 @@ index d68dfcd..0618291 100644
    "steps": [
     {
      "rule": "push",
-@@ -27090,51 +17124,10 @@
+@@ -27090,51 +17137,10 @@
       ]
      ]
     },
@@ -32063,7 +31957,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -27187,34 +17180,6 @@
+@@ -27187,34 +17193,6 @@
       ]
      ]
     },
@@ -32098,7 +31992,7 @@ index d68dfcd..0618291 100644
     {
      "rule": "server_lies_about_users",
      "args": {
-@@ -27449,8 +17414,7 @@
+@@ -27449,8 +17427,7 @@
     {
      "rule": "server_lies_into_full_resync",
      "args": {
@@ -32108,7 +32002,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -27585,161 +17549,80 @@
+@@ -27585,161 +17562,80 @@
     },
     {
      "rule": "open_web_tab",
@@ -32295,7 +32189,7 @@ index d68dfcd..0618291 100644
       ]
      ]
     }
-@@ -28520,8 +18403,7 @@
+@@ -28520,8 +18416,7 @@
     {
      "rule": "server_lies_into_full_resync",
      "args": {
@@ -32305,7 +32199,7 @@ index d68dfcd..0618291 100644
      },
      "draws": [
       [
-@@ -28945,121 +18827,6 @@
+@@ -28945,121 +18840,6 @@
     }
    ]
   },
@@ -32427,7 +32321,7 @@ index d68dfcd..0618291 100644
   "SecondAdminMachine-r13-i20-the-other-desktops-rotations": {
    "file": "test_sync_state_machine.py",
    "target": "SecondAdminMachine",
-@@ -29495,127 +19262,30 @@
+@@ -29495,127 +19275,30 @@
      "draws": []
     },
     {
@@ -32566,7 +32460,7 @@ index d68dfcd..0618291 100644
     }
    ]
   },
-@@ -30309,248 +19979,5 @@
+@@ -30309,248 +19992,5 @@
      ]
     }
    ]
@@ -34270,19 +34164,15 @@ index 42d0d4b..0f47fb4 100644
  
      _run(TeamLogMachine, _program("TeamLogMachine-r13-review-zz11-1"), check)
 diff --git a/tests/test_r13_saved_copy_restores_in_one_step.py b/tests/test_r13_saved_copy_restores_in_one_step.py
-index 76d98b9..7775e38 100644
+index 76d98b9..588228f 100644
 --- a/tests/test_r13_saved_copy_restores_in_one_step.py
 +++ b/tests/test_r13_saved_copy_restores_in_one_step.py
-@@ -14,7 +14,7 @@ full resync and a second restore.
- The flag goes into the saved copy only when the full resync's own reply
- shows the server went back (the pull's gate). A copy saved against a server
- that did not go back restores as it always did: what another device deleted
--meanwhile and the server's GC collected is not sent again (no undelete).
-+meanwhile is not sent again (no undelete).
- """
- 
- from __future__ import annotations
-@@ -32,7 +32,6 @@ from tests.test_ai_r1_snapshots import _cli_env
+@@ -28,11 +28,11 @@ from click.testing import CliRunner
+ from sezam import cli
+ from sezam.mcp import control
+ from sezam.vault.crud import Vault
++from tests.cleared_marks_until_l1_6 import clear_marks
+ from tests.test_ai_r1_snapshots import _cli_env
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
      PASSWORD,
      _client,
@@ -34290,16 +34180,15 @@ index 76d98b9..7775e38 100644
      server,
  )
  from tests.test_rollback_commit_token_sm7 import _add, _folder, _names, _restore, _two_devices
-@@ -102,8 +101,7 @@ def test_a_copy_saved_against_a_server_that_did_not_go_back_undeletes_nothing(
+@@ -102,7 +102,7 @@ def test_a_copy_saved_against_a_server_that_did_not_go_back_undeletes_nothing(
      gone = next(e["id"] for e in phone.list_entries(_folder(phone)) if e["name"] == "gone")
      phone.delete_entry(gone)
      assert phone_client.push()["conflicts"] == []
 -    _gc_tombstones(db)
--    assert not any(o["id"] == gone for o in db._storage["vault_objects"])
-+    assert not _live_on_server(db, gone)
++    clear_marks(db)
+     assert not any(o["id"] == gone for o in db._storage["vault_objects"])
  
      # Honest server: nothing went back. The laptop still holds 'gone' as sent.
-     result = client.full_resync(confirmed=True)
 diff --git a/tests/test_r13_waiting_rotation_over_a_restored_server.py b/tests/test_r13_waiting_rotation_over_a_restored_server.py
 index 508baae..a9bec73 100644
 --- a/tests/test_r13_waiting_rotation_over_a_restored_server.py
@@ -35937,10 +35826,10 @@ index 42a5a17..c907155 100644
 -    )
 diff --git a/tests/test_the_old_recovery_is_gone.py b/tests/test_the_old_recovery_is_gone.py
 new file mode 100644
-index 0000000..dbaa24c
+index 0000000..61815f5
 --- /dev/null
 +++ b/tests/test_the_old_recovery_is_gone.py
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +"""What the simplification has taken out, and that it stays out.
 +
 +The old recovery after a loss goes in many small commits. Each of them adds
@@ -35971,6 +35860,7 @@ index 0000000..dbaa24c
 +    "tests/test_r11_web_rollback_one_reply.py",
 +    "tests/test_r12_410_pull_learns_the_server.py",
 +    "tests/test_r13_phone_edit_of_a_collected_item.py",
++    "tests/test_r13_saved_copy_restores_in_one_step.py",
 +    "tests/test_review8_full_snapshot_below_gc_floor.py",
 +}
 +# (commit, what no line holds any more, in which files, the files that still may)
