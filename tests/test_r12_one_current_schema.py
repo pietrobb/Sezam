@@ -57,7 +57,7 @@ def test_a_database_with_today_s_schema_starts_unaltered():
 
 @pytest.mark.parametrize("table, column", [
     ("users", "token_epoch"), ("org_recovery_blobs", "log_seq"), ("user_key_archives", "retired_seq"),
-    ("commit_counter", "gc_clock_wall_ms"),
+    ("commit_counter", "log_hash"),
 ])
 def test_a_database_that_lacks_a_column_is_refused_unaltered(table, column):
     maria = _today()

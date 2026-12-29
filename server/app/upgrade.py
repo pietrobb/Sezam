@@ -33,7 +33,7 @@ from . import whole
 from .config import ServerConfig
 
 STEPS: tuple[tuple[str, ...], ...] = ()
-FIRST = 2  # the number of the tables before the first of STEPS
+FIRST = 3  # the number of the tables before the first of STEPS
 SCHEMA_VERSION = FIRST + len(STEPS)
 
 # What MariaDB, a file or a program run for the backup fails with.

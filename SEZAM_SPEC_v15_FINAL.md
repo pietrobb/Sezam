@@ -629,10 +629,9 @@ CREATE TABLE write_acl (
 -- Globálny commit counter (server-assigned)
 CREATE TABLE commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
-    next_seq        BIGINT NOT NULL DEFAULT 1,
-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- pokiaľ staršie verzie mazali tombstony; už sa neposúva
+    next_seq        BIGINT NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
--- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
+-- INIT: INSERT INTO commit_counter (id, next_seq) VALUES (1, 1) pri DB vytvorení
 
 -- Verzia kľúčov účtu; riadok má každý účet, ktorý sa prihlásil alebo niečo poslal
 -- Klient sa riadi svojím lokálnym last_known_commit_seq (vault_meta), nie touto tabuľkou
@@ -975,7 +974,7 @@ Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Kaž
 
 Tombstones (`is_deleted=1`) zostávajú na serveri natrvalo (od kroku 4.1; dovtedy sa fyzicky mazali po 90 dňoch od `modified_at`). Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
 
-**Databáza, ktorú vyčistila staršia verzia:** `gc_floor_seq` v `commit_counter` hovorí, pokiaľ mazala. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
+Zariadenie, ktoré bolo preč akokoľvek dlho, sa o zmazaní dozvie bežným pullom; žiadny `since_commit_seq` nie je pre server príliš starý.
 
 Full resync flow:
 1. GUI varovanie: "Máte X nesynchronizovaných zmien. Full resync ich prepíše."
@@ -1309,7 +1308,6 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
 | `vault_use` security | **Open item Phase 3** — vyžaduje vlastný bezpečnostný model | Command whitelist, scope, approval — bude špecifikované pred Phase 3 implementáciou |
 | Sync podpis | Viaže aj server-visible metadáta (object_type, parent_ref, target_user_id, is_deleted) | Ochrana pred topológia/ACL manipuláciou |
 | Device bootstrap | Provisioning token (128-bit, 10min, one-time) | Obchádza Ed25519 auth pre prvé stiahnutie keypair |
-| Databáza vyčistená staršou verziou | `gc_floor_seq` + 410 Gone → full resync | Klient, ktorý bol naposledy pred čistením, musí urobiť full resync |
 | Share atómovosť | SELECT FOR UPDATE → check all → increment → return | Žiadne race conditions |
 | JWT server key | Ed25519, generovaný pri štarte, v config/env | Manuálna rotácia, `alg=EdDSA, crv=Ed25519` |
 | Identity key rotation | Manuálny incident response: revoke → re-onboard → re-key | Sekcia 2.8 |

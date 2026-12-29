@@ -95,11 +95,10 @@ Each row: where, what is duplicated, which point removes it.
 - Every update of an existing object **must** carry `base_version` and
   `base_payload_hash`; a missing base on an existing object is a conflict,
   not an overwrite. A create carries no base and is a conflict when the id
-  exists or was collected.
-- Tombstone GC (gone since step 4.1; its ledger still counts) keeps a ledger `collected_objects(id, version, payload_hash,
-  commit_seq)` instead of forgetting. A write to a collected id is an update
-  of that ledger row (base must match it). Version numbers of an id are never
-  reused, so `(id, version)` names exactly one content forever.
+  exists.
+- What the server keeps of a deleted object stays for good
+  (`tests/test_marks_stay.py`). Version numbers of an id are never reused, so
+  `(id, version)` names exactly one content forever.
 - Conflict replies carry `server_version` + `server_payload_hash` (already
   so).
 
@@ -140,10 +139,12 @@ desktop `commit_anchor` / `last_known_commit_seq` and phone
 `commit_token_seq` fold is left to S4's shared core, where the checkpoint
 gets one definition for all three clients.
 
-A push whose base is older than a delete that tombstone GC collected is
-refused with code `collected_object` (server keeps only that copy's
-version and hash). There is no copy left to choose, so the desktop rebuilds
-the change on the collected (version, hash) and sends it again above it.
+Servers that still cleared deleted objects away refused a push whose base was
+older than a cleared delete with code `collected_object` (they kept only that
+copy's version and hash). There is no copy left to choose, so the desktop
+rebuilds the change on the collected (version, hash) and sends it again above
+it. No server says this any more; the desktop and the phone still know the
+answer until the next step takes it out.
 
 A folder move whose new parent is, on the server, the folder itself or below
 it (two devices each moved a folder below the other before pulling) is

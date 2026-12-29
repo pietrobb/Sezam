@@ -830,6 +830,9 @@ Kľúč ani obsah tým nikto nezíska, ak nie je uvedené inak.
   spôsobí, že „Ponechať moje zmeny“ pri jednej položke nič neurobí; vtedy pomôže
   verzia zo servera, vaša zmena sa predtým uloží do súboru.
 - Server môže spomaliť synchronizáciu veľkého trezora.
+- Keď server stránke pri prihlásení povie, že v trezore nič nie je, stránka vyrobí
+  ďalší prázdny hlavný priečinok „Vault“; keď to hovorí stále, prihlásenie neskončí
+  a priečinkov pribúda (`tests/test_page_told_it_has_nothing.py`). Nič sa nestratí.
 - Člen, ktorý má stratený kľúč, môže so serverom dosiahnuť, že desktop žiada odobrať
   niekoho iného; sám nikoho neodoberie.
 - Odobratý člen, ktorý kedysi viedol tím, môže so serverom dať presunúť priečinok;

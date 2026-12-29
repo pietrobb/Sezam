@@ -166,7 +166,7 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
     queue and sends it. What was deleted meanwhile stays and is named (R12-N1:
     the unsigned list from 0 proves no delete); deleted here too, it goes."""
     from sezam.vault import pending_states
-    from tests.cleared_marks_until_l1_6 import clear_marks
+    from tests.cleared_marks_until_l1_6 import clear_marks, older
     from tests.test_full_resync_unsent_r5v6 import _assert_all_there
 
     url, db = server
@@ -187,8 +187,7 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
     other = laptop.create_node("Offline")
     laptop.create_entry(other, "vpn", [{"key": "password", "value": "vpn", "sensitive": True}])
     laptop.update_entry(db01, fields=[{"key": "password", "value": "edited", "sensitive": True}])
-    floor = db._storage["commit_counter"][0]["gc_floor_seq"]
-    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor
+    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < older(db).floor
 
     pulled = client.pull()
 

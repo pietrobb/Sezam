@@ -132,22 +132,6 @@ async def test_a_login_record_is_never_numbered_to_where_nothing_follows(app_cli
         assert stored()[1] == number
 
 
-@pytest.mark.asyncio
-async def test_a_collected_item_comes_back_above_the_number_it_had(app_client, mock_db, alice):  # noqa: F811
-    """A database an older server cleared keeps the number of what it cleared."""
-    sk, folder = alice
-    mock_db._storage.setdefault("collected_objects", []).append(
-        {"id": ITEM, "version": HIGHEST, "payload_hash": _hash(b"gone"), "collected_at": 1})
-    base = (HIGHEST, _hash(b"gone"))
-    too_far = (await _push(app_client, [_item(sk, ITEM, folder, HIGHEST + 2, b"back", base)])).json()
-    assert too_far["conflicts"][0]["code"] == "number_too_high", too_far
-    # Refused, it is still remembered: the next one is judged as this one was.
-    assert [c["id"] for c in mock_db._storage["collected_objects"]] == [ITEM]
-    back = (await _push(app_client, [_item(sk, ITEM, folder, HIGHEST + 1, b"back", base)])).json()
-    assert back["accepted"], back
-    assert not mock_db._storage["collected_objects"]
-
-
 # ── The time ──
 
 

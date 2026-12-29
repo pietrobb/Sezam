@@ -103,16 +103,16 @@ async def check(cur) -> None:
     transaction, so that a push meanwhile is seen whole or not at all."""
     from . import team_log
 
-    await cur.execute("SELECT next_seq, gc_floor_seq, log_seq, log_hash FROM commit_counter WHERE id = 1")
+    await cur.execute("SELECT next_seq, log_seq, log_hash FROM commit_counter WHERE id = 1")
     row = await cur.fetchone()
     if row is None:
         raise NotWhole("commit_counter has lost its row")
-    last, floor, recorded = int(row[0]) - 1, int(row[1]), (int(row[2]), row[3])
+    last, recorded = int(row[0]) - 1, (int(row[1]), row[2])
 
     listed = await _one(cur, "SELECT MAX(last_seq) FROM commit_log") or 0
     if listed != last:
         raise NotWhole(f"the last push was number {last}, the list of pushes (commit_log) ends at {listed}")
-    if last > floor:  # what the cleanup deleted is up to the floor
+    if last > 0:
         first = await _one(cur, "SELECT first_seq FROM commit_log WHERE last_seq = %s", (last,))
         if (await _one(cur, "SELECT MAX(commit_seq) FROM vault_objects") or 0) < first:
             raise NotWhole(f"nothing of the last push (number {last}) is in vault_objects")

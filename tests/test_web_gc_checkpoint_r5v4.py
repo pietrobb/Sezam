@@ -5,22 +5,15 @@ stored checkpoint. When GC collected a tombstone the checkpoint covered and
 nothing else changed, the check failed with STATE MISMATCH (or ROLLBACK
 DETECTED when the tombstone held the highest seq) on every login, so a
 web-only user who deleted something and then only read for three months was
-locked out. The server now reports its GC floor and head, and the web accepts
+locked out. The server then reported its GC floor and head, and the web accepts
 a pull where only collected tombstones are missing (the live objects still
-match exactly) and resumes deltas from the floor.
+match exactly) and resumes deltas from the floor. The server clears nothing any
+more and names no floor (L1-5); the page reads one until L1-6.
 """
 
 from __future__ import annotations
 
-import pytest
-
 from tests.test_review_web import _run, pytestmark  # noqa: F401
-from tests.test_server_spec import (  # noqa: F401  (fixtures)
-    _create_admin_user,
-    _create_jwt,
-    app_client,
-    mock_db,
-)
 
 FUNCTIONS = [
     "liveSyncObjects", "checkPulledStateAgainstCheckpoint", "syncPositionAfter",
@@ -97,15 +90,3 @@ def test_the_checkpoint_keeps_the_live_hash_and_the_pull_uses_the_server_floor()
     assert "live_state_hash: liveStateHash" in APP
     assert "gcFloor: Number(data.gc_floor_seq)" in APP
     assert "last_sync_seq: syncPosition" in APP
-
-
-@pytest.mark.asyncio
-async def test_pull_reports_the_gc_floor(app_client, mock_db):
-    _create_admin_user(mock_db._storage)
-    token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-    mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 7
-    resp = await app_client.get(
-        "/api/sync?since_commit_seq=0", headers={"Authorization": f"Bearer {token}"}
-    )
-    assert resp.status_code == 200
-    assert resp.json()["gc_floor_seq"] == 7

@@ -33,7 +33,7 @@ def _old() -> Maria:
     before the next one (``next_sezam``) comes to it."""
     maria = Maria(TODAY + THROWN_AWAY)
     maria.storage["server_instance"].append({"id": 1, "instance_id": INSTANCE, "schema_version": VERSION})
-    maria.storage["commit_counter"].append({"id": 1, "next_seq": 3, "gc_floor_seq": 0, "log_seq": -1, "log_hash": ""})
+    maria.storage["commit_counter"].append({"id": 1, "next_seq": 3, "log_seq": -1, "log_hash": ""})
     maria.storage["commit_log"].append({"last_seq": 2, "first_seq": 1, "token": "t" * 32})
     maria.storage["users"].append({"id": "U1", "username": "simon"})
     maria.storage["sync_state"].append({"user_id": "U1", "key_epoch": 0})
@@ -117,7 +117,7 @@ def _of_a_trial(number: int | None) -> Maria:
     return maria
 
 
-@pytest.mark.parametrize("number", [None, 0, 1])
+@pytest.mark.parametrize("number", [None, 0, 1, 2])
 def test_a_database_of_a_trial_version_gets_one_sentence_and_stays_as_it_was(number, backups):
     maria = _of_a_trial(number)
     before = copy.deepcopy((dict(maria.storage), maria.columns, maria.indexes))

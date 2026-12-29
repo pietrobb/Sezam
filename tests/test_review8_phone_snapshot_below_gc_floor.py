@@ -8,6 +8,7 @@ the floor and was refused with 410. The cursor now continues from the floor.
 
 from __future__ import annotations
 
+from tests.cleared_marks_until_l1_6 import older
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -21,7 +22,7 @@ PHONE_TEST = "test/phone_snapshot_below_gc_floor_test.dart"
 
 def _collect_newest(db):
     counter = db._storage["commit_counter"][0]
-    counter["gc_floor_seq"] = counter["next_seq"] + 2
+    older(db).floor = counter["next_seq"] + 2
     counter["next_seq"] += 3
 
 

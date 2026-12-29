@@ -16,7 +16,7 @@ import pytest
 from server.app.routers import sync
 from sezam import cli
 from sezam.vault.revocation import grant_member, revoke_member
-from tests.cleared_marks_until_l1_6 import clear_marks
+from tests.cleared_marks_until_l1_6 import clear_marks, older
 from tests.phone_device import PhoneDevice, flutter
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD, _client, _logged_member, _vault, server,
@@ -115,7 +115,7 @@ def test_a_lied_answer_holds_nothing_else_back(world, monkeypatch):
     laptop.delete_entry(a)
     assert client.push()["conflicts"] == []
     _collect(db, a)
-    (row,) = [row for row in db._storage["collected_objects"] if row["id"] == a]
+    row = older(db).known[a]
     true = dict(row)
     for n, lie in enumerate(({"version": 2**31 - 1}, {"version": 2**31 + 5}, {"version": -1},
                              {"payload_hash": "zz"}, {"payload_hash": None})):

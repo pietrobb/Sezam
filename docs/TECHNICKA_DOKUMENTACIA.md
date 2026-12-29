@@ -1271,7 +1271,7 @@ Orphaned entries (strata prístupu počas offline):
 
 Čo server drží o zmazanej položke (tombstone: riadok s `is_deleted = 1`), zostáva natrvalo. Zariadenie, ktoré bolo preč akokoľvek dlho, sa o zmazaní dozvie bežným pullom. Jedna značka má 1 až 1,5 KB; tím so 100 ľuďmi, z ktorých každý zmaže 50 položiek za rok, pridá asi 6 MB za rok. Test: `tests/test_marks_stay.py`.
 
-**Databázy zo starších verzií.** Do kroku 4.1 server značku po 90 dňoch zmazal. Číslo a hash položky si nechal v `collected_objects` a zariadeniu, ktorého posledný pull bol starší, odpovedal 410 (`gc_floor_seq`: najvyšší `commit_seq` zmazanej značky), takže muselo začať odznova. Nič také už nerobí a nastavenie `SEZAM_TOMBSTONE_GC_DAYS` ignoruje. Databázy, ktoré takto vyčistil, však existujú, preto odmietnutie zápisu na také id, 410 a kód zariadení na to zostávajú do kroku 4.7. Nasledujúce odseky hovoria o nich; tie testy, ktoré taký server ešte potrebujú, si ho vyrobia cez `tests/cleared_marks_until_l1_6.py`.
+**Databázy zo skúšobných verzií.** Do kroku 4.1 server značku po 90 dňoch zmazal a zariadeniu, ktorého posledný pull bol starší, odpovedal 410, takže muselo začať odznova. Server o tom už nič nehovorí a nič si nepamätá: `gc_floor_seq` v odpovedi na pull, 410 na pull, kód `collected_object`, tabuľka `collected_objects` a stĺpce `gc_floor_seq`, `gc_clock_ms` a `gc_clock_wall_ms` sú preč. Databázu, ktorá ich ešte má, server odmietne ako databázu skúšobnej verzie (16.7); nastavenie `SEZAM_TOMBSTONE_GC_DAYS` ignoruje. Programy tieto odpovede ešte vedia čítať (chýbajúca hranica je 0); odíde to z nich ďalším krokom. Nasledujúce odseky hovoria o nich; testy, ktoré taký server ešte potrebujú, si ho vyrobia cez `tests/cleared_marks_until_l1_6.py`.
 
 **Checkpoint webu po GC (review d150605 #4).** Web po každom načítaní stránky stiahne celý trezor a porovná ho s checkpointom. Keď GC zmazal tombstone, ktorý checkpoint pokrýval, a nič iné sa nezmenilo, každé prihlásenie padalo na `STATE MISMATCH` (alebo `ROLLBACK DETECTED`, ak tombstone mal najvyššiu sekvenciu). Checkpoint preto drží aj `live_state_hash` (hash bez tombstonov). Rollback sa meria voči `head_commit_seq` (počítadlo, ktoré neklesá). Pull, ktorému chýbajú len tombstony pod `gc_floor_seq`, prejde, ak živé objekty sedia presne; skrytý živý objekt je stále rollback. Po plnom pulle web pokračuje deltami od `max(max_commit_seq, gc_floor_seq)`, inak by ďalší pull dostal 410. Desktop to predtým nerobil: full resync (a prvý pull nového zariadenia), ktorého najnovšie commity boli zozbierané tombstony, uložil `last_known_commit_seq = max_commit_seq` pod `gc_floor_seq`, a každý ďalší pull potom natrvalo končil na 410 (review a159e97, stavový test). Teraz uloží `max(max_commit_seq, gc_floor_seq)`; kotva tokenu commitu ostáva na `max_commit_seq`. Test: `tests/test_review8_full_snapshot_below_gc_floor.py`.
 
@@ -1398,7 +1398,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia: 
 
 **Exporty mimo zálohy (review d615826, mobil).** Export `.sezam-key` (zabalený keypair a salt, stačí na offline hádanie hesla) a export neodoslaných zmien išli do Documents, ktoré iOS zálohuje do iCloud/iTunes. Teraz idú do `Application Support/exports` (`DatabaseService.exportDirectory()`), na iOS vylúčeného zo zálohy ako trezor; ak vylúčenie zlyhá, export sa nezapíše. Staršie exporty z Documents sa pri prvom použití presunú tam (nič neprepíšu). Test: `mobile/test/exports_not_backed_up_test.dart`.
 
-**Token commitu (stavový test SM7).** Samotný `head_commit_seq` rollback neodhalí, keď iné zariadenie (alebo to isté) po obnove pushne skôr, než zariadenie pulluje: hlava dorastie na checkpoint alebo nad neho, pull vráti 304 alebo preskočí znova pridelené čísla. Server preto každej push transakcii pridelí náhodný token (`commit_log(last_seq, first_seq, token)`, push ho vráti ako `commit_token`). GC tieto riadky nemaže (jeden na push): aj zariadenie s kotvou pod `gc_floor_seq` musí rozlíšiť GC od straty commitov. Desktop drží kotvu `(seq, token)` posledného commitu, ktorý videl (pull `max_token` alebo vlastný push), a posiela ju ako `?check_seq=&check_token=` pri pulle a `check_seq`/`check_token` pri pushi. Pull vráti `check_token` servera pre to číslo: iný token je rollback (rovnako ako hlava pod checkpointom) a server s iným tokenom neodpovie 304. Push s inou kotvou server odmietne celý (409 „Server history changed“) ešte pred zápisom, aby na stratenej histórii nepristálo nič, čo na ňu nadväzuje (napr. audit záznam s rodičom, ktorý server stratil); desktop to hlási ako rollback. Commity spred zavedenia tokenu token nemajú a nekontrolujú sa. Web a mobil polia zatiaľ ignorujú. Token čísla sa hľadá jedným skokom po primárnom kľúči (`last_seq > seq-1 ORDER BY last_seq LIMIT 1`, potom `first_seq <= seq`); pôvodné `first_seq <= seq AND last_seq > seq-1` čítalo riadok každého neskoršieho pushu, a to pod globálnym zámkom pushu (review 7c10379, test `tests/test_review7_commit_token_seek.py`).
+**Token commitu (stavový test SM7).** Samotný `head_commit_seq` rollback neodhalí, keď iné zariadenie (alebo to isté) po obnove pushne skôr, než zariadenie pulluje: hlava dorastie na checkpoint alebo nad neho, pull vráti 304 alebo preskočí znova pridelené čísla. Server preto každej push transakcii pridelí náhodný token (`commit_log(last_seq, first_seq, token)`, push ho vráti ako `commit_token`). Tieto riadky zostávajú (jeden na push): aj zariadenie so starou kotvou musí zistiť, že server commity stratil. Desktop drží kotvu `(seq, token)` posledného commitu, ktorý videl (pull `max_token` alebo vlastný push), a posiela ju ako `?check_seq=&check_token=` pri pulle a `check_seq`/`check_token` pri pushi. Pull vráti `check_token` servera pre to číslo: iný token je rollback (rovnako ako hlava pod checkpointom) a server s iným tokenom neodpovie 304. Push s inou kotvou server odmietne celý (409 „Server history changed“) ešte pred zápisom, aby na stratenej histórii nepristálo nič, čo na ňu nadväzuje (napr. audit záznam s rodičom, ktorý server stratil); desktop to hlási ako rollback. Commity spred zavedenia tokenu token nemajú a nekontrolujú sa. Web a mobil polia zatiaľ ignorujú. Token čísla sa hľadá jedným skokom po primárnom kľúči (`last_seq > seq-1 ORDER BY last_seq LIMIT 1`, potom `first_seq <= seq`); pôvodné `first_seq <= seq AND last_seq > seq-1` čítalo riadok každého neskoršieho pushu, a to pod globálnym zámkom pushu (review 7c10379, test `tests/test_review7_commit_token_seek.py`).
 
 **Kotva z odpovede na push (R13, hĺbkový beh d12-tl1).** Kotva po vlastnom pushi pochádza z jednej nepodpísanej odpovede (najvyššie `commit_seq` prijatých objektov a `commit_token`). Jedna odpoveď so zlým číslom alebo tokenom nechala kotvu, ktorú žiadny server nedrží, a každý ďalší poctivý pull ju čítal ako rollback až do plného resyncu. Kým takú kotvu nepotvrdí pull (odpoveď, ktorá ten istý commit pomenuje ako `max_commit_seq`/`max_token`, alebo novšia), drží pri sebe kotvu, ktorú nahradila (`before`), a podpisy objektov odoslaných odvtedy (`sent`). Keď brána pull dvakrát vyhodnotí ako `reissued`, desktop sa opýta na kotvu `before`: ak ju server drží (tá istá brána jadra) a zoznam nesie každý objekt zo `sent` s tým istým podpisom, odpoveď sa aplikuje a kotvu nahradí kotva pullu v tej istej transakcii (`sync_state._anchor_push`, `_settle_push_anchor`, `_advance_commit_anchor`). Push, ktorý niesol záznamy tímového logu alebo zmenu kľúčov, sa takto nepreveruje (`sent` je `null`) a zlá odpoveď naň ostáva rollbackom. Test: `tests/test_r13_push_answer_is_no_rollback.py`.
 
@@ -2257,8 +2257,7 @@ CREATE TABLE write_acl (
 
 CREATE TABLE commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
-    next_seq        BIGINT NOT NULL DEFAULT 1,
-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0
+    next_seq        BIGINT NOT NULL DEFAULT 1
 );
 
 CREATE TABLE sync_state (
@@ -2350,7 +2349,7 @@ CREATE TABLE sync_state (
 | 403 | Forbidden (write_acl violation) |
 | 404 | Not Found |
 | 409 | Conflict (sync version mismatch) |
-| 410 | Gone (since_commit_seq < gc_floor_seq, vyžaduje full resync) |
+| 410 | Gone (pozvánka alebo kód na pridanie zariadenia je už použitý alebo vypršal) |
 | 429 | Too Many Requests (rate limit) |
 
 ---
@@ -2626,9 +2625,9 @@ Po obnove zariadenia:
 - člen, ktorý po zálohe rotoval identitu a zariadenie s novým kľúčom stratil: admin `sezam team-log readmit USER_ID --fingerprint FP`;
 - jediný admin s Shamir obnovou registrovanou po zálohe: kľúč obnovy, ktorý menuje denník, platí aj bez bloby (review 8595ec1 #4).
 
-JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
+JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`).
 
-**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`). Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom. Prvé vydanie má číslo 2 a žiadny krok. Databázu a zálohu skúšobnej verzie spred neho (nižšie číslo alebo žiadne) server ani obnova neotvoria a nič v nich nezmenia.
+**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`). Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom. Prvé vydanie nemá žiadny krok. Databázu a zálohu skúšobnej verzie spred neho (nižšie číslo, než je jeho, alebo žiadne) server ani obnova neotvoria a nič v nich nezmenia.
 
 **Databáza je celá, alebo server neobsluhuje** (`server/app/whole.py`). Server si s každou zmenou tímu zapíše v tej istej transakcii, kde sa tímový denník končí. Pri štarte a na každom novom spojení s MariaDB porovná denník, zoznam pushov, objekty a účty. Keď niečo chýba, nič neopravuje: na všetko odpovedá 503, zariadeniam sa nič nestratí. Kontajner je `unhealthy` a `docker logs sezam-api` ukáže `SEZAM DOES NOT SERVE:` s dôvodom a príkazom:
 
@@ -2922,7 +2921,7 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor�
 | Share expired | Blob vymazaný | „Odkaz vypršal." |
 | Share PIN vyčerpaný | is_locked=1; autor alebo admin odkaz zmaže, vytvorí sa nový | „Príliš veľa pokusov. Kontaktujte admina." |
 | JWT expired | Auto-refresh / re-login | „Session vypršala. Prihláste sa znova." |
-| Full resync (410) | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
+| Full resync | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
 
 ## Appendix D: Čo blokuje vydanie a čo čaká
 

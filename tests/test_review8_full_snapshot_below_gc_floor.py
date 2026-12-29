@@ -11,7 +11,7 @@ The checkpoint after a complete snapshot is now at least the GC floor.
 from __future__ import annotations
 
 from sezam import cli
-from tests.cleared_marks_until_l1_6 import clear_marks
+from tests.cleared_marks_until_l1_6 import clear_marks, older
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -32,10 +32,10 @@ def _newest_commits_collected(url, tmp_path, db):
     # The newest commits were tombstones as well (another device's deletes,
     # their audit records sent before them), collected with the floor past them.
     counter = db._storage["commit_counter"][0]
-    counter["gc_floor_seq"] = counter["next_seq"] + 2
+    older(db).floor = counter["next_seq"] + 2
     counter["next_seq"] += 3
     newest = max(o["commit_seq"] for o in db._storage["vault_objects"])
-    assert counter["gc_floor_seq"] > newest
+    assert older(db).floor > newest
     return laptop
 
 
@@ -44,7 +44,7 @@ def test_pulls_after_a_full_resync_below_the_gc_floor(server, tmp_path):  # noqa
     laptop = _newest_commits_collected(url, tmp_path, db)
     client = _client(laptop, url)
     assert client.full_resync(confirmed=True)["full_resync"]
-    assert int(laptop.db.get_meta("last_known_commit_seq")) >= db._storage["commit_counter"][0]["gc_floor_seq"]
+    assert int(laptop.db.get_meta("last_known_commit_seq")) >= older(db).floor
     assert "rollback_warning" not in client.pull()
     laptop.lock()
 

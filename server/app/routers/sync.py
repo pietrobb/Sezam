@@ -36,7 +36,6 @@ from ..database import Database, run_transaction
 from ..dependencies import get_config, get_db, get_jwt_manager, get_rotation_user
 from ..errors import (
     ATOMIC_BATCH_CONFLICT,
-    COLLECTED_OBJECT,
     FOLDER_MOVE_CYCLE,
     FOLDER_KEY_MOVED,
     HISTORY_CHANGED,
@@ -180,7 +179,7 @@ async def _with_staged_objects(
     with it, or kept for a resend when it rolls back. ``staged`` was read
     before the lock under this account's push claim, which no stage request
     of the account passes, so only the row numbers are read again here (the
-    hourly GC may have dropped rows meanwhile).
+    hourly clean-up of old staged rows may have dropped some meanwhile).
     """
     if req.staged_batch_id is None:
         if req.staged_count:
@@ -933,8 +932,8 @@ async def _sync_push(
                     else:
                         envelope_acl_node = dek_row[0]
                     # Review d150605 S5: no live access for a removed member. An
-                    # outdated device resent a revoked member's envelope after its
-                    # tombstone was collected, and it came back as a new object
+                    # outdated device resent a revoked member's envelope to a
+                    # server that had no mark of it, and it came back as a new object
                     # with write_acl. Stateful test R10-G (seed 377002): also when
                     # the server holds a newer copy. A lost-reply resend of an
                     # identity rotation re-sealed a grant another admin revoked
@@ -1061,8 +1060,8 @@ async def _sync_push(
                         continue
 
                 # Review d150605 #1: nothing live may hang below a missing or
-                # deleted folder, admin included. Such an object outlived the
-                # folder's tombstone GC and broke every new device's sync.
+                # deleted folder, admin included. Nobody could see such an object
+                # to delete it, and without its folder no new device could sync.
                 if (
                     writes
                     and stored_type in ("node", "entry")
@@ -1162,33 +1161,10 @@ async def _sync_push(
                     dek_scope = existing[9] if existing else None
 
                 if existing is None:
-                    collected = None
-                    if stored_type in ("node", "entry"):
-                        # Tombstone GC kept the collected copy's (version, hash):
-                        # a write to that id builds on it, at a higher version.
-                        await cur.execute(
-                            "SELECT version, payload_hash FROM collected_objects "
-                            "WHERE id = %s FOR UPDATE",
-                            (obj.id,),
-                        )
-                        collected = await cur.fetchone()
-                        if collected is not None:
-                            if not (
-                                obj.version > collected[0]
-                                and _builds_on(obj, stored_type, collected[0], collected[1])
-                            ):
-                                conflicts.append(PushObjectResult(
-                                    id=obj.id, error="conflict", code=COLLECTED_OBJECT,
-                                    server_version=collected[0],
-                                    server_payload_hash=collected[1],
-                                ))
-                                continue
-                    if not _number_allowed(obj.version, collected[0] if collected else 0):
+                    if not _number_allowed(obj.version, 0):
                         conflicts.append(PushObjectResult(
                             id=obj.id, error=NUMBER_REFUSED, code=NUMBER_TOO_HIGH))
                         continue
-                    if collected is not None:
-                        await cur.execute("DELETE FROM collected_objects WHERE id = %s", (obj.id,))
                     # New object — assign commit_seq
                     commit_seq = next_seq
                     next_seq += 1
@@ -1732,24 +1708,10 @@ async def sync_pull(
 
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
-            # Check gc_floor_seq
-            await cur.execute(
-                "SELECT gc_floor_seq FROM commit_counter WHERE id = 1"
-            )
-            gc_row = await cur.fetchone()
-            gc_floor = gc_row[0] if gc_row else 0
-
             if full_resync and since_commit_seq != 0:
                 raise HTTPException(
                     status_code=400,
                     detail="Explicit full resync requires since_commit_seq=0.",
-                )
-            # A pull from 0 has no baseline that a collected tombstone could
-            # leave stale (a brand-new device), so only real deltas get 410.
-            if 0 < since_commit_seq < gc_floor and not full_resync:
-                raise HTTPException(
-                    status_code=410,
-                    detail="Data too old. Explicit full resync required.",
                 )
             page_after = cursor if cursor is not None else since_commit_seq
             if page_after < since_commit_seq:
@@ -1815,8 +1777,8 @@ async def sync_pull(
                 hashlib.sha256(bytes(keypair_row[0])).hexdigest()
                 if keypair_row and keypair_row[0] is not None else None
             )
-            # The counter never decreases (tombstone GC can delete the row
-            # holding MAX(commit_seq)), so it is the honest head.
+            # The counter never decreases, whatever rows there are: it is the
+            # honest head.
             await cur.execute("SELECT next_seq - 1 FROM commit_counter WHERE id = 1")
             counter_row = await cur.fetchone()
             head_seq = max(current_max, counter_row[0] if counter_row else 0)
@@ -1831,7 +1793,6 @@ async def sync_pull(
         has_more=has_more,
         next_cursor=max_seq if has_more else None,
         head_commit_seq=head_seq,
-        gc_floor_seq=gc_floor or 0,
         check_token=server_check_token,
         max_token=max_token,
         team_log_head=team_log_head,
@@ -1978,9 +1939,8 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
     """New folder keys of a re-key batch that race one the device never saw.
 
     Stateful test SM16 (R16-Z): two devices of one admin re-keyed a folder
-    after the same revocation. GC had collected the folder's items, so the
-    second batch built on the collected copies and landed: two live keys of
-    one folder, and the devices kept different ones. A key of the folder
+    after the same revocation, and the second batch landed too: two live keys
+    of one folder, and the devices kept different ones. A key of the folder
     committed after the device's checked commit makes this batch's new key a
     sibling; the device pulls and drops its batch (superseded re-key).
     """

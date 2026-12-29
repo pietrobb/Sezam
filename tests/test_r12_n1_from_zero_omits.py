@@ -20,6 +20,7 @@ import contextlib
 from click.testing import CliRunner
 
 from sezam import cli
+from tests.cleared_marks_until_l1_6 import older
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -35,16 +36,15 @@ def start_lying(db, hide: set):
     that leaves ``hide`` out. It still holds them: the returned call serves
     them again."""
     objects = db._storage["vault_objects"]
-    counter = db._storage["commit_counter"][0]
-    floor = counter.get("gc_floor_seq") or 0
-    counter["gc_floor_seq"] = max(o["commit_seq"] for o in objects)
+    floor = older(db).floor
+    older(db).floor = max(o["commit_seq"] for o in objects)
     db._storage["vault_objects"] = [o for o in objects if o["id"] not in hide]
 
     def honest():
         kept = {o["id"] for o in objects}
         db._storage["vault_objects"] = objects + [
             o for o in db._storage["vault_objects"] if o["id"] not in kept]
-        counter["gc_floor_seq"] = floor
+        older(db).floor = floor
     return honest
 
 

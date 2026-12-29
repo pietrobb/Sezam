@@ -434,9 +434,9 @@ class SyncObject(BaseModel):
     # the meantime. With base_version the server takes the change only over
     # the copy it was made on. None = an older client: newer version wins.
     base_version: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
-    # payload_hash of that copy. After tombstone GC another device can send a
-    # different write under the same version (stateful test SM20): the change
-    # is taken only over the very copy it was made on. None = version only.
+    # payload_hash of that copy. Another device can send a different write
+    # under the same version (stateful test SM20): the change is taken only
+    # over the very copy it was made on. None = version only.
     base_payload_hash: Optional[str] = Field(default=None, pattern=HEX_KEY)
     is_deleted: int = Field(default=0, ge=0, le=1)
     payload_hash: str = Field(pattern=HEX_KEY)  # SHA-256 hex
@@ -589,10 +589,6 @@ class PullResponse(BaseModel):
     # Current server head, so a client can tell when the server went back
     # behind its own checkpoint (rollback); max_commit_seq never decreases.
     head_commit_seq: int = 0
-    # Highest commit_seq of a tombstone GC removed (review d150605 #4): a
-    # client checking a full pull against its checkpoint knows tombstones up
-    # to here may be gone.
-    gc_floor_seq: int = 0
     # Tokens of the push transactions that committed the request's check_seq
     # and max_commit_seq (stateful test SM7). A device keeps the token of the
     # highest commit it knows: a different check_token means that commit_seq

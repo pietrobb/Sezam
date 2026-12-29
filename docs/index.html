@@ -730,7 +730,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <h4><span class="method get">GET</span> <span class="ep-path">/api/sync?since_commit_seq=X</span></h4>
 <p>Delta pull. Returns all objects with <code>commit_seq > X</code>. Supports <code>ETag</code> / <code>If-None-Match</code> for efficient polling (returns <code>304 Not Modified</code> when nothing changed).</p>
-<p>If <code>since_commit_seq &lt; gc_floor_seq</code>, the server returns <code>410 Gone</code> (full resync required).</p>
 
 <h3>Metadata</h3>
 
@@ -870,7 +869,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <h3>Deleted objects</h3>
 <p>What the server keeps of a deleted object (<code>is_deleted=1</code>) stays for good, so a device that was away for any length of time learns of the deletion with its next pull.</p>
-<p>Servers of earlier versions removed it after 90 days. On a database one of them cleaned up, a client with <code>since_commit_seq &lt; gc_floor_seq</code> still gets <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
 
 <h3>Idempotent retry</h3>
 <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>

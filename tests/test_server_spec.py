@@ -328,7 +328,6 @@ class MockCursor:
             "recovery_probe_slots": "slot_key",
             "recovery_name_rations": "limit_id",
             "vault_objects": "id",
-            "collected_objects": "id",
             "shared_links": "id",
             "share_views": "id",
             "share_pin_rate_limits": "ip_hmac",
@@ -573,7 +572,7 @@ class MockDatabase:
         # Init commit_counter
         if not self._storage["commit_counter"]:
             self._storage["commit_counter"].append({
-                "id": 1, "next_seq": 1, "gc_floor_seq": 0, "log_seq": -1, "log_hash": "",
+                "id": 1, "next_seq": 1, "log_seq": -1, "log_hash": "",
             })
 
     def require_whole(self) -> None:
@@ -3296,28 +3295,12 @@ class TestSyncPull:
         assert [o["id"] for o in resp.json()["objects"]] == ["ETAG0000000000000000000001"]
 
     @pytest.mark.asyncio
-    async def test_pull_below_gc_floor_returns_410(self, app_client, mock_db):
-        """since_commit_seq < gc_floor should return 410 Gone."""
-        _create_admin_user(mock_db._storage)
-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        # Set gc_floor_seq to 100
-        mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 100
-
-        resp = await app_client.get(
-            "/api/sync?since_commit_seq=50",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert resp.status_code == 410
-
-    @pytest.mark.asyncio
-    async def test_explicit_full_resync_bypasses_gc_floor_and_returns_snapshot(
+    async def test_explicit_full_resync_returns_a_snapshot(
         self, app_client, mock_db
     ):
-        """H1: an explicit confirmed full resync must work after tombstone GC."""
+        """H1: an explicit confirmed full resync brings everything there is."""
         _create_admin_user(mock_db._storage)
         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 100
         mock_db._storage["vault_objects"].append({
             "id": "FULL0000000000000000000001",
             "object_type": "dek",

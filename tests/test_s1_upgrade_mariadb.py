@@ -205,7 +205,7 @@ async def test_workers_starting_at_once_back_up_and_upgrade_once(name, new, monk
             await db.close()
 
 
-@pytest.mark.parametrize("number", ["no number", 0, 1])
+@pytest.mark.parametrize("number", ["no number", 0, 1, 2])
 @pytest.mark.asyncio
 async def test_a_database_of_a_trial_version_is_refused_and_stays_as_it_was(mariadb, name, number):  # noqa: F811
     await _before_the_step(name)

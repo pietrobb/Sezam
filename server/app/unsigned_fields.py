@@ -46,7 +46,7 @@ _VOUCHER_NEXT = ("paging (R17-N10): a lie ends the lists early (what a left-out 
 _OBJECT_SIG = ("vault.sync_client:SyncClient._verify_object_signature",)
 _CONFLICT_COPY = ("the copy a refused write is rebased on; the next pull brings that copy checked, and where no "
                   "pull does (R13 x2: the copy is behind the cursor) the pull after asks the list from 0, once per "
-                  "copy named (vault/sync_reask.py): a lie costs one such list, as a made-up 410 does")
+                  "copy named (vault/sync_reask.py): a lie costs one such list")
 _TOFU = ("vault.sync_client:SyncClient._get_signing_pk",)
 _KDF = ("vault.crud:server_account_kdf",)
 _LOG = ("teamlog:_passed", "teamlog:replay")
@@ -165,7 +165,7 @@ FIELDS: dict[str, Field] = {
     # ── Sync ────────────────────────────────────────────────────────────────
     "StageResponse.staged": Field(UNREAD, "the client counts what it staged itself"),
     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
-    "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased on this device's own or the collected version, or stops; the server could drop the write anyway (withholding)"),
+    "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased, or stops; the server could drop the write anyway (withholding)"),
     "PushResponse.token": Field(HINT, _TOKEN),
     "PushResponse.commit_token": Field(
         HINT, "rollback anchor of the push, with the highest PushObjectResult.commit_seq. A wrong one makes the "
@@ -197,7 +197,6 @@ FIELDS: dict[str, Field] = {
     "PullResponse.has_more": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.next_cursor": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.head_commit_seq": Field(HINT, "a lower head reports a rollback and asks for a full resync; a higher one hides one, which is withholding", (), ("server_lies_into_full_resync:check_token",)),
-    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged; one that reaches a held-back delete costs one more list from 0, whose word is judged as any (sync_reask)"),
     "PullResponse.check_token": Field(
         HINT, "a made-up one forces a full resync, which may only refuse or keep every key",
         (), ("server_lies_into_full_resync:check_token",)),
@@ -499,11 +498,6 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "a label: it picks the root key among the ones this KEK opened (selectRootDekId) and "
             "orders a folder's own keys (nearestFolderDekId); every choice is a key this account holds",
             ("selectRootDekId", "nearestFolderDekId")),
-        "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
-            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
-            "a wrong floor withholds or asks for a full resync (withholding)",
-            ("webPulledIsStale", "syncPositionAfter")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
@@ -675,10 +669,6 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "a DEK's owner is the verified signer (verifiedOwnerId), the signer fallback is checked "
             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "
             "write against the team log", ("verifiedOwnerId",)),
-        "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
-            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
-            "a wrong floor withholds or asks for a full resync (withholding)", ("heldDecision", "_pull")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)"),

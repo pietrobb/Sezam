@@ -321,16 +321,6 @@ async def test_a_member_the_log_names_without_an_account_is_no_loss(running):
     assert (await running.pull()).status_code == 200
 
 
-@pytest.mark.asyncio
-async def test_what_the_cleanup_deleted_is_no_loss(running):
-    """The last push was a deletion and its tombstones are gone (gc_floor_seq)."""
-    storage = running.maria.storage
-    storage["vault_objects"][:] = [o for o in storage["vault_objects"] if o["id"] == FOLDER]
-    storage["commit_counter"][0]["gc_floor_seq"] = storage["commit_counter"][0]["next_seq"] - 1
-    await running.start()
-    assert (await running.pull()).status_code == 200
-
-
 # -- The process around it ------------------------------------------------------
 
 @pytest.fixture

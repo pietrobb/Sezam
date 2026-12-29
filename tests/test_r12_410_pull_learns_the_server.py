@@ -11,7 +11,7 @@ change without a conflict, and the oracle would no longer see it.
 from __future__ import annotations
 
 from sezam import cli
-from tests.cleared_marks_until_l1_6 import clear_marks
+from tests.cleared_marks_until_l1_6 import clear_marks, older
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -37,8 +37,8 @@ def test_the_pull_from_zero_after_a_410_brings_the_other_devices_edit(server, tm
     phone.delete_entry(gone)
     assert phone_client.push()["conflicts"] == []
     clear_marks(db)
-    floor = db._storage["commit_counter"][0]["gc_floor_seq"]
-    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor  # the next pull gets a 410
+    # The next pull gets a 410.
+    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < older(db).floor
 
     pulled = client.pull()
 

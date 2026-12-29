@@ -249,15 +249,10 @@ CREATE TABLE IF NOT EXISTS write_acl (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 -- One row, locked by every push. log_seq, log_hash: the last record of
--- team_log, moved with it (app/whole.py). gc_floor_seq: up to here a server
--- before step 4.1 cleared deleted items away. Nothing moves it any more, nor
--- the clock it went by (gc_clock_*). All of it goes with step 4.7.
+-- team_log, moved with it (app/whole.py).
 CREATE TABLE IF NOT EXISTS commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
     next_seq        BIGINT NOT NULL DEFAULT 1,
-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0,
-    gc_clock_ms     BIGINT NOT NULL DEFAULT 0,
-    gc_clock_wall_ms BIGINT NOT NULL DEFAULT 0,
     log_seq         BIGINT NOT NULL DEFAULT -1,
     log_hash        VARCHAR(64) NOT NULL DEFAULT ''
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
@@ -266,22 +261,12 @@ CREATE TABLE IF NOT EXISTS commit_counter (
 -- from a backup hands out the same commit_seq again, under a new token: a
 -- device whose checkpoint names the old token knows the server went back
 -- even when other devices have since pushed the head past its checkpoint.
--- They stay (one per push), also below gc_floor_seq: a device anchored there
--- must still be told apart from one the server lost commits for.
+-- They stay (one per push): a device anchored at an old one must still be
+-- told apart from one the server lost commits for.
 CREATE TABLE IF NOT EXISTS commit_log (
     last_seq        BIGINT PRIMARY KEY,
     first_seq       BIGINT NOT NULL,
     token           CHAR(32) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
-
--- Folders and entries a server before step 4.1 cleared away 90 days after
--- they were deleted: their last version and payload hash stay, so the same (id, version) never names other content. A write
--- to a collected id builds on this row (docs/SYNC_SINGLE_SOURCE.md point 1).
-CREATE TABLE IF NOT EXISTS collected_objects (
-    id              VARCHAR(26) PRIMARY KEY,
-    version         INTEGER NOT NULL,
-    payload_hash    VARCHAR(64) NOT NULL,
-    commit_seq      BIGINT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 CREATE TABLE IF NOT EXISTS sync_state (
@@ -688,7 +673,7 @@ class Database:
                                whole.START_NEW)
             # Last, together: with this row the database is a finished one.
             await conn.begin()
-            await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0)")
+            await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq) VALUES (1, 1)")
             await cur.execute(
                 "INSERT INTO server_instance (id, instance_id, schema_version) VALUES (1, %s, %s)",
                 (secrets.token_bytes(32), upgrade.SCHEMA_VERSION))
