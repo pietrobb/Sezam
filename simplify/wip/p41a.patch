@@ -542,7 +542,7 @@ index 5e06446..ee33e7e 100644
  <h3>Idempotent retry</h3>
  <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 0d4ff93..5dd8cb5 100644
+index 51b9e7e..0f51dfc 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -77,6 +77,10 @@ REPLAY = "core/src/teamlog/replay.rs"
@@ -565,9 +565,9 @@ index 0d4ff93..5dd8cb5 100644
          "            const sealable = activeObjects;\n",
          ("tests/test_r13_d15_sa_web_lost_rekey.py::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed",
           f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
-@@ -14155,6 +14159,104 @@ MUTANTS += (
-         "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
-         "password and nothing was changed here",
+@@ -14183,6 +14187,104 @@ MUTANTS += (
+         ("tests/test_ai_p4_mcp_serve_lock.py",),
+         "a session marker overwritten by a lock stops the next command with an error",
      ),
 +    # ── Step 4.1: numbers are times (tests/model/RULES.md G6) ──
 +    Mutant(
