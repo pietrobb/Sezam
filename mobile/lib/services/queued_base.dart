@@ -40,13 +40,32 @@ Future<void> keepQueuedBase(DatabaseExecutor txn, String id) async {
     whereArgs: [id],
   );
   if (rows.isEmpty) return;
-  await txn.insert('settings', {
-    'key': '$queuedBasePrefix$id',
-    'value': jsonEncode({
-      for (final MapEntry(:key, :value) in rows.first.entries)
-        key: value is Uint8List ? base64Encode(value) : value,
-    }),
-  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  await holdQueuedBase(txn, rows.first);
+}
+
+/// The queued change of [row]'s id builds on [row] now (a clean row: the
+/// verified server copy).
+Future<void> holdQueuedBase(DatabaseExecutor txn, Map<String, Object?> row) =>
+    txn.insert('settings', {
+      'key': '$queuedBasePrefix${row['id']}',
+      'value': jsonEncode({
+        for (final MapEntry(:key, :value) in row.entries)
+          key: value is Uint8List ? base64Encode(value) : value,
+      }),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+/// The copy the queued change [row] was made on, or null: one of another
+/// version or hash than [row]'s base is not the one it builds on.
+Future<Map<String, Object?>?> madeFrom(
+  DatabaseExecutor db,
+  Map<String, Object?> row,
+) async {
+  final held = await queuedBaseOf(db, row['id']! as String);
+  return held != null &&
+          held['version'] == row['base_version'] &&
+          held['payload_hash'] == row['base_hash']
+      ? held
+      : null;
 }
 
 /// The write of [id] left the outbox.
@@ -62,7 +81,7 @@ Future<void> forgetQueuedBase(DatabaseExecutor txn, String id) => txn.delete(
 /// device of the account sealed the same copy, a colleague edited it or it was
 /// deleted, there is no conflict to ask about, and "keep mine" would put the
 /// older text over the newer one. An edit or delete of the row afterwards is
-/// the user's own: it is at another version (a delete keeps the payload).
+/// the user's own: it has other bytes.
 const keyOnlyPrefix = 'key_only_change:';
 
 Future<void> noteKeyOnly(
@@ -85,13 +104,6 @@ Future<bool> isKeyOnly(DatabaseExecutor db, Map<String, Object?> row) async =>
         '${row['version']}:${row['payload_hash']}',
       ],
     )).isNotEmpty;
-
-/// Every queued write left the outbox (a full resync).
-Future<void> forgetQueuedBases(DatabaseExecutor txn) => txn.delete(
-  'settings',
-  where: 'key LIKE ? OR key LIKE ?',
-  whereArgs: ['$queuedBasePrefix%', '$keyOnlyPrefix%'],
-);
 
 /// The row [id] was when its queued write was queued, while that write is
 /// queued; else null.

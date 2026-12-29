@@ -699,28 +699,29 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
         **_held_asked("_teamLogRemake"),
         "PushResponse.accepted": Field(
-            HINT, "marks the sent version clean (markClean); a lie keeps it from the server, which could drop "
-            "it anyway (withholding), and the next pull brings the server's copy checked",
-            ("_push", "markClean")),
-        "PushResponse.conflicts": Field(HINT, "counted and shown; the write stays queued", ("_push",)),
+            HINT, "ends a sent key nothing unsent needs, and a row that stands at its base (endAccepted), never "
+            "what was typed: only a pull ends that; a lie keeps the key from the server, which could drop it "
+            "anyway (withholding)",
+            ("_pushRound", "endAccepted")),
+        "PushResponse.conflicts": Field(HINT, "counted and shown; the write stays queued", ("_pushRound",)),
         "PushResponse.token": Field(HINT, _TOKEN, ("advanceKeyEpoch",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.commit_seq": Field(
-            HINT, "the accepted copy's seq (markClean): it drops held-aside copies below it, which the server "
-            "could have withheld; a full resync takes the server's state whatever it says (RC1 rule b), so a "
-            "lie only drops a write the server may drop anyway (withholding)",
-            ("markClean",)),
+            HINT, "the seq kept with a key or a row that stands at its base (endAccepted); a full resync takes "
+            "the server's state whatever it says (RC1 rule b), so a lie only drops a write the server may "
+            "drop anyway (withholding)",
+            ("endAccepted",)),
         "PushObjectResult.server_payload_hash": Field(
-            HINT, "with the code collected_object, the base as .server_version", ("_push",)),
+            HINT, "with the code collected_object, the base as .server_version", ("_pushRound",)),
         "PushObjectResult.server_version": Field(
             HINT, "with the code collected_object, the base of this phone's own queued change, for the server's "
             "version check only; one the server never takes (outside [0, 2^31-2], a hash that is no SHA-256 "
             "hex) is none (R13 small-ends 2), another is refused as a conflict again",
-            ("_push",)),
+            ("_pushRound",)),
         "PushObjectResult.error": Field(UNREAD, _SHOWN),
         "PushObjectResult.code": Field(
             HINT, "collected_object sends this phone's own queued change once more on the named base; a lie is "
-            "a change that comes back or is refused, which the server may do anyway", ("_push",)),
+            "a change that comes back or is refused, which the server may do anyway", ("_pushRound",)),
         "MetaResponse.argon2_params": Field(
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "MetaResponse.argon2_salt": Field(

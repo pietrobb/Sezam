@@ -10,8 +10,7 @@ page keeps it apart only to seal the queued write again when Retry sends it.
 Until then (and for good while the write is in conflict, which Retry does not
 send) the page showed its own entry as an encrypted item it cannot open.
 
-Invariant (INV-7, docs/SYNC_SINGLE_SOURCE.md point 1, as the desktop's
-_reseal_under_successors and the phone's resealUnsentOnCurrentKeys): a write
+Invariant (INV-7, docs/SYNC_SINGLE_SOURCE.md point 1): a write
 queued under a folder key a re-key replaced is sealed again under the folder's
 current key as soon as the page pulls the re-key, conflict or not.
 """

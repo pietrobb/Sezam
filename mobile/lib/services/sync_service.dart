@@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../models/vault_models.dart';
 import 'auth_service.dart';
@@ -37,6 +38,7 @@ import 'team_log_client.dart';
 import 'timeout_client.dart';
 import 'unsent_changes.dart';
 import 'vault_service.dart';
+import 'write_authority.dart';
 
 class CanonicalAuditRecord {
   final String id;
@@ -271,13 +273,17 @@ String computeStateHash(
 /// web-p7 review 3 B2: the state hash fields of a vault_objects row as the
 /// server confirmed it. A queued change of a row the server confirmed (it
 /// keeps its commit_seq) counts as the copy it builds on: its base version
-/// and hash (the hash as is), with the row's parent, type and target, live
-/// (the phone moves nothing; a delete is made on a live copy). Counted with
-/// its new payload, the state at an unchanged seq changed here, not on the
-/// server: a pull at the same seq after an edit (after a push the server
-/// refused, the forged move of P7 pulled before the edit) said STATE
-/// MISMATCH on every Sync, and the conflict dialog was never reached.
-Map<String, dynamic> confirmedStateObject(Map<String, Object?> row) {
+/// and hash (the hash as is), in the folder and with the delete mark of the
+/// copy it was made on ([from], [madeFrom]; not known: the row's own folder,
+/// live). Counted with its new payload, the state at an unchanged seq changed
+/// here, not on the server: a pull at the same seq after an edit (after a
+/// push the server refused, the forged move of P7 pulled before the edit)
+/// said STATE MISMATCH on every Sync, and the conflict dialog was never
+/// reached.
+Map<String, dynamic> confirmedStateObject(
+  Map<String, Object?> row, [
+  Map<String, Object?>? from,
+]) {
   final base = row['base_version'];
   final hash = row['base_hash'];
   if (row['queued'] != 1 ||
@@ -290,12 +296,21 @@ Map<String, dynamic> confirmedStateObject(Map<String, Object?> row) {
     'id': row['id'] as String,
     'version': base,
     'state_payload_hash': hash,
-    'parent_ref': row['parent_ref'],
-    'is_deleted': 0,
+    'parent_ref': (from ?? row)['parent_ref'],
+    'is_deleted': from?['is_deleted'] ?? 0,
     'object_type': row['object_type'],
     'target_user_id': row['target_user_id'],
   };
 }
+
+/// [confirmedStateObject] of [row] with the copy it was made on.
+Future<Map<String, dynamic>> countedState(
+  DatabaseExecutor db,
+  Map<String, Object?> row,
+) async => confirmedStateObject(
+  row,
+  row['queued'] == 1 ? await madeFrom(db, row) : null,
+);
 
 /// The state hash fields of a vault_objects row or a server copy.
 Map<String, dynamic> stateObject(Map<String, Object?> row) => {
@@ -1034,97 +1049,155 @@ class SyncService {
 
   // ── Delta Push ──
 
-  /// Push all dirty objects to the server.
+  /// Sends what waits here, in at most three rounds, each closed by a pull:
+  /// only a pull ends an unsent change or moves what it builds on, and what
+  /// can go after it goes at once. [PushResult] names what stays and why, and
+  /// passes on what the pulls brought or have to tell.
   ///
   /// POST /api/sync {objects: [...], atomic_batch: false}
-  /// Server assigns commit_seq for each accepted object.
   Future<PushResult> push() => _exclusive(_push);
 
-  /// [again]: the changes built on a collected tombstone go out ([_push]).
-  Future<PushResult> _push({bool again = false}) async {
+  Future<PushResult> _push() async {
     _ensureAuthenticated();
+    final before = _untold;
+    PullResult? pulledNow() => identical(_untold, before) ? null : _told();
     if (await _db.getSetting(serverRollbackSetting) != null) {
       // R11-P0-4 (review 11 of de4a8891): a phone that saw the server go back
       // pushed on as if nothing happened. The pull first: one that matches
       // this phone's checkpoint clears the flag, else it throws.
-      await _pull(fullResync: false);
+      _toTell(await _pull(fullResync: false));
     }
     if (await _vault.rootIsUnsent()) {
       // R13 phone-check: another device may have made the account's root.
-      _pulledForRoot = await _pull(fullResync: false);
+      _toTell(await _pull(fullResync: false));
       await _vault.reloadData();
       await _vault.settleRoot();
     }
     // INV-7: a log refused at unlock holds back the team's rows only, each
     // reported with the refusal (its cause and way out); the personal tree's go.
-    final refused = _vault.userId == null ? null : _vault.teamLogRefusal;
-    final sendable = refused == null
-        ? null
-        : await _vault.sendableWhileRefused();
-    if (_vault.userId != null && refused == null) {
+    if (_vault.userId != null && _vault.teamLogRefusal == null) {
       requireConfirmedGenesis(
         await readConfirmedTeamGenesis(_vault.userId!),
         _vault.teamLog?.team.genesisHash,
       );
     }
-
-    // R9-G: what waits here sealed with a folder key a re-key replaced goes
-    // out with the folder's current key (the log refuses the old one).
-    if (_vault.isUnlocked) await _vault.resealUnsentOnCurrentKeys();
-    final dirtyRows = await _db.getDirtyObjects();
-    if (dirtyRows.isEmpty) {
-      return PushResult(accepted: 0, conflicts: 0, errors: []);
+    if ((await _db.getDirtyObjects()).isEmpty) {
+      return PushResult(
+        accepted: 0,
+        conflicts: 0,
+        errors: const [],
+        pulled: pulledNow(),
+      );
     }
-
-    final objects = <Map<String, dynamic>>[];
-    // Review 526419e #1: an object over the server's 1 MiB stays local and
-    // is reported; it used to sink every push of the vault.
-    final errors = <String>[];
-    // Review 8595ec1 (R10-F): a row the log does not let out yet stays
-    // queued and is reported, as an oversized one; it used to throw for the
-    // whole push, so none of the phone's other changes went out.
-    final held = {
-      for (final row in await _db.getAllObjects()) row['id'] as String: row,
-    };
-    for (final row in dirtyRows) {
-      if (sendable != null && !sendable(row)) {
-        errors.add("${row['id']}: $refused");
-        continue;
+    // The log first: it names the keys. While it, or the pull that follows it,
+    // does not come, only the team's rows wait for it (INV-7).
+    Object? behind;
+    try {
+      if (await _teamLogMovedOn()) {
+        _toTell(await _pull(fullResync: false));
+        await _vault.reloadData();
       }
+    } catch (e) {
+      behind = e;
+    }
+    var accepted = 0;
+    var said = const <String, String>{};
+    final tried = <String>{};
+    Object? notConfirmed;
+    for (var round = 1; round <= 3; round++) {
+      final sent = await _pushRound(behind);
+      accepted += sent.accepted;
+      said = sent.said;
+      if (sent.tried.isEmpty) break; // nothing was sent and nothing waits
+      tried.addAll(sent.tried);
+      final PullResult pulled;
       try {
-        if (sendable == null)
-          await _vault.assertTrustedTeamWrites([row], heldRows: held);
-      } on TeamLogRefused catch (e) {
-        errors.add("${row['id']}: $e");
-        continue;
+        pulled = await _pull(fullResync: false);
+        _toTell(pulled);
+        await _vault.reloadData();
+      } catch (e) {
+        // What the server took it has; the next pull tells this phone.
+        notConfirmed = e;
+        break;
       }
-      final payload = row['payload'] as Uint8List;
-      if (payload.length > maxObjectPayloadBytes) {
-        errors.add("${row['id']}: exceeds the server's 1 MiB limit per object");
-        continue;
+      behind = null;
+      final open = await _openQuestions();
+      if (!(await _db.getDirtyObjects()).any(
+        (row) =>
+            !open.contains(row['id']) &&
+            (!tried.contains(_form(row)) ||
+                (pulled.newObjects > 0 && said.containsKey(row['id']))),
+      )) {
+        break;
       }
-      final payloadBase64 = base64Encode(payload);
-
-      objects.add({
-        'id': row['id'],
-        'object_type': row['object_type'],
-        'payload': payloadBase64,
-        'parent_ref': row['parent_ref'],
-        'target_user_id': row['target_user_id'],
-        'version': row['version'],
-        'is_deleted': row['is_deleted'] ?? 0,
-        'payload_hash': row['payload_hash'] ?? '',
-        'signature': row['client_signature'] != null
-            ? bytesToHex(row['client_signature'] as Uint8List)
-            : '',
-        'write_policy': row['write_policy'] as String? ?? 'owner_only',
-        // S1: the server copy this change builds on; none for a new object.
-        if (row['base_version'] != null) ...{
-          'base_version': row['base_version'],
-          'base_payload_hash': row['base_hash'],
-        },
-      });
     }
+    final open = await _openQuestions();
+    final errors = [
+      for (final row in await _db.getDirtyObjects())
+        if (open.contains(row['id']))
+          "${row['id']}: changed on another device too; choose 'Keep my "
+              "changes' or 'Use server versions'"
+        else if (said[row['id']] case final why?)
+          "${row['id']}: $why",
+      // The answer is unsigned: refused under a name this phone does not hold.
+      for (final MapEntry(key: id, value: why) in said.entries)
+        if (await _db.getObject(id) == null) '$id: $why',
+    ];
+    return PushResult(
+      accepted: accepted,
+      conflicts: errors.length,
+      errors: errors,
+      pulled: notConfirmed == null ? pulledNow() : null,
+      notConfirmed: notConfirmed,
+    );
+  }
+
+  /// Whether the server's team log is not the one this phone follows.
+  Future<bool> _teamLogMovedOn() async {
+    final team = _vault.teamLog?.team;
+    if (team == null) return false;
+    final response = await _http.get(
+      Uri.parse('$_serverUrl/api/team-log?since=${team.headSeq}'),
+      headers: _authHeaders(),
+    );
+    _checkResponse(response, 'team log');
+    final head = (jsonDecode(response.body) as Map<String, dynamic>)['head'];
+    return head is! Map ||
+        head['seq'] != team.headSeq ||
+        head['hash'] != team.headHash;
+  }
+
+  /// The changes with an open question: a server copy held aside.
+  Future<Set<Object?>> _openQuestions() async => {
+    for (final c in await _db.getSyncConflictShadows()) c['object_id'],
+  };
+
+  /// A queued row as it goes out: another one was not tried yet.
+  static String _form(Map<String, dynamic> row) => jsonEncode([
+    for (final column in const [
+      'id',
+      'version',
+      'payload_hash',
+      'parent_ref',
+      'is_deleted',
+      'base_version',
+      'base_hash',
+    ])
+      row[column],
+  ]);
+
+  /// One round of [_push]: what may go goes. [said]: why each row that stays
+  /// does; [tried]: every row it looked at.
+  Future<({int accepted, Map<String, String> said, Set<String> tried})>
+  _pushRound(Object? behind) async {
+    final (going: going, stays: said) = await _vault.rowsToSend(
+      refusal: behind,
+    );
+    final tried = {
+      for (final row in await _db.getDirtyObjects())
+        if (said.containsKey(row['id'])) _form(row),
+      for (final (_, form) in going) _form(form),
+    };
 
     final keyEpoch =
         int.tryParse(await _db.getSetting('key_epoch') ?? '0') ?? 0;
@@ -1139,12 +1212,19 @@ class SyncService {
         ? checkpoint!['commit_token'] as String?
         : null;
     var acceptedCount = 0;
-    var conflictCount = errors.length;
-    var rebuilt = false;
-    // Review 526419e #1: at most 1000 objects / 16 MiB per request; each
-    // chunk is marked clean as soon as it landed.
-    for (final chunk in splitForPush(objects)) {
-      await _db.rememberSent(chunk);
+    final rows = {for (final row in going) row.$2['id'] as String: row};
+    // Review 526419e #1: at most 1000 objects / 16 MiB per request.
+    for (final part in splitForPush([
+      for (final (_, form) in going) _onTheWire(form),
+    ])) {
+      final ready = await _vault.readyToSend([
+        for (final obj in part) rows[obj['id']]!,
+      ]);
+      final chunk = [
+        for (final obj in part)
+          if (ready.contains(obj['id'])) obj,
+      ];
+      if (chunk.isEmpty) continue; // typed on meanwhile: the next round
       final response = await _http.post(
         Uri.parse('$_serverUrl/api/sync'),
         headers: _authHeaders(),
@@ -1166,7 +1246,7 @@ class SyncService {
         // Review 12 of d70aba5: this one unsigned answer set the flag, which
         // spares the pull's gate its second question. The pull decides now
         // (R11-P0-4): a server that went back sets it and throws there.
-        await _pull(fullResync: false);
+        _toTell(await _pull(fullResync: false));
         throw const SyncException(
           operation: 'push',
           statusCode: 409,
@@ -1180,8 +1260,6 @@ class SyncService {
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final accepted = data['accepted'] as List? ?? [];
-
-      // Mark accepted objects as clean (the version that was sent).
       final sent = {for (final obj in chunk) obj['id'] as String: obj};
       final db = await _db.database;
       final conflicts = [
@@ -1195,89 +1273,76 @@ class SyncService {
               await isKeyOnly(db, sent[c['id']]!)))
             c,
       ];
-      await db.transaction((txn) async {
-        for (final acc in accepted) {
-          final id = acc['id'] as String;
-          final obj = sent[id];
-          if (obj == null) continue;
-          final seq = acc['commit_seq'] as int?;
-          await _db.markClean(
-            id,
-            seq,
-            version: obj['version'] as int,
-            isDeleted: obj['is_deleted'] as int,
-            payloadHash: obj['payload_hash'] as String?,
-            transaction: txn,
-          );
-        }
-      });
+      final needed = await _vault.keysOfUnsent();
+      for (final acc in accepted) {
+        final id = acc['id'];
+        if (sent[id] == null || needed.contains(id)) continue;
+        await _db.endAccepted(sent[id]!, acc['commit_seq'] as int?);
+      }
       // web-p7 review 2 B1: a conflict below a folder the pulls refused is
       // one the user resolves (getSyncConflicts names it).
       await noteConflictsBelowRefused(db, [
         for (final c in conflicts)
           if (c is Map) Map<String, dynamic>.from(c),
       ]);
-      if (!again) {
-        // R13 small-ends 2: an item deleted on another device whose tombstone
-        // the server collected. No pull brings a copy to choose from, and the
-        // change was refused on every sync. It goes on the collected copy, as
-        // on the desktop: an edit brings the item back, and the user can
-        // delete it. A conflict the app shows is left to the user's choice.
-        final open = {
-          for (final c in await _db.getSyncConflicts()) c['object_id'],
-        };
-        for (final c in conflicts) {
-          final version = c['server_version'];
-          final hash = c['server_payload_hash'];
-          if (c['code'] != collectedObjectCode ||
-              open.contains(c['id']) ||
-              // Unsigned: a base the server never takes (422 for the whole
-              // push) would hold back everything this phone has to send.
-              version is! int ||
-              version < 0 ||
-              version >= 0x7fffffff ||
-              hash is! String ||
-              !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
-            continue;
-          }
-          try {
-            await _vault.keepOverCollected(c['id'] as String, (
-              version: version,
-              hash: hash,
-            ));
-            rebuilt = true;
-          } catch (e) {
-            // That one stays refused; the rest of the push and the pull go on.
-            errors.add("${c['id']}: $e");
-          }
-        }
-      }
       acceptedCount += accepted.length;
-      conflictCount += conflicts.length;
-      errors.addAll(
-        conflicts.map(
-          (c) => c['code'] == teamLogRequiredCode
-              ? '${c['id']}: $teamLogRequiredAdvice'
-              : '${c['id']}: ${c['error'] ?? 'conflict'}',
-        ),
-      );
+      for (final c in conflicts) {
+        said[c['id'] as String] = c['code'] == teamLogRequiredCode
+            ? teamLogRequiredAdvice
+            : '${c['error'] ?? 'conflict'}';
+      }
+      // R13 small-ends 2: an item deleted on another device whose tombstone
+      // the server collected. No pull brings a copy to choose from, and the
+      // change was refused on every sync. It goes on the collected copy (the
+      // next round), as on the desktop: an edit brings the item back, and the
+      // user can delete it. A conflict the app shows is left to the user.
+      final open = {
+        for (final c in await _db.getSyncConflicts()) c['object_id'],
+      };
+      for (final c in conflicts) {
+        final version = c['server_version'];
+        final hash = c['server_payload_hash'];
+        if (c['code'] != collectedObjectCode ||
+            sent[c['id']] == null ||
+            open.contains(c['id']) ||
+            // Unsigned: a base the server never takes (422 for the whole
+            // push) would hold back everything this phone has to send.
+            version is! int ||
+            version < 0 ||
+            version >= 0x7fffffff ||
+            hash is! String ||
+            !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
+          continue;
+        }
+        await _vault.keepOverCollected(c['id'] as String, (
+          version: version,
+          hash: hash,
+        ));
+      }
     }
-
-    if (rebuilt) {
-      // What this push refused is refused again, and reported, by that one.
-      final after = await _push(again: true);
-      return PushResult(
-        accepted: acceptedCount + after.accepted,
-        conflicts: after.conflicts,
-        errors: after.errors,
-      );
-    }
-    return PushResult(
-      accepted: acceptedCount,
-      conflicts: conflictCount,
-      errors: errors,
-    );
+    return (accepted: acceptedCount, said: said, tried: tried);
   }
+
+  /// [row] as POST /api/sync takes it.
+  static Map<String, dynamic> _onTheWire(Map<String, dynamic> row) => {
+    'id': row['id'],
+    'object_type': row['object_type'],
+    'payload': base64Encode(row['payload'] as Uint8List),
+    'parent_ref': row['parent_ref'],
+    'target_user_id': row['target_user_id'],
+    'version': row['version'],
+    'is_deleted': row['is_deleted'] ?? 0,
+    'payload_hash': row['payload_hash'] ?? '',
+    'signature': row['client_signature'] != null
+        ? bytesToHex(row['client_signature'] as Uint8List)
+        : '',
+    'write_policy': row['write_policy'] as String? ?? 'owner_only',
+    // S1: the server copy this change builds on; none for a new object.
+    if (row['base_version'] != null) ...{
+      'base_version': row['base_version'],
+      'base_payload_hash': row['base_hash'],
+    },
+  };
 
   // ── Delta Pull ──
 
@@ -1632,12 +1697,13 @@ class SyncService {
         );
       }
       if (checkpoint != null) {
-        final kept = await statesBeforeKeep(await _db.database);
+        final db = await _db.database;
+        final kept = await statesBeforeKeep(db);
         final stateHash = await _computeStateHash(
           replacements: [
             for (final row in changed)
               if (isServerConfirmedRow(row))
-                kept[row['id']] ?? confirmedStateObject(row),
+                kept[row['id']] ?? await countedState(db, row),
           ],
         );
         checkpointKey = _checkpointKey(checkpointUserId);
@@ -1788,11 +1854,12 @@ class SyncService {
   }) async {
     final objects = <String, Map<String, dynamic>>{};
     if (!replaceAll) {
-      final kept = await statesBeforeKeep(await _db.database);
+      final db = await _db.database;
+      final kept = await statesBeforeKeep(db);
       for (final row in await _db.getAllObjects()) {
         if (!isServerConfirmedRow(row)) continue;
         objects[row['id'] as String] =
-            kept[row['id']] ?? confirmedStateObject(row);
+            kept[row['id']] ?? await countedState(db, row);
       }
       for (final conflict in await _db.getSyncConflicts()) {
         // web-p7 review 2 B1: a named conflict below a refused folder holds
@@ -2007,7 +2074,8 @@ class SyncService {
   /// R11-P0-3 (review 11 of de4a8891, as the web's R11-P0-1): of [held], the
   /// copies this account signed that the server, now pulled whole, lacks or
   /// holds older (the core decides, lost_by_server). An older server copy
-  /// becomes the row's base, so a newer one is a conflict on import.
+  /// this account signed becomes the row's base. Another's may have been
+  /// typed there since the server went back: the import keeps both.
   Future<List<Map<String, dynamic>>> _lostByServer(
     List<Map<String, dynamic>> held,
     Set<String> listed,
@@ -2019,6 +2087,7 @@ class SyncService {
     // colleague did (R13 i9).
     final lost = lostByServerRows(held, served, (row) => true);
     final byId = {for (final row in held) row['id'] as String: row};
+    final servedById = {for (final row in served) row['id'] as String: row};
     return [
       for (final item in lost)
         if (!listed.contains(item['id']) &&
@@ -2028,10 +2097,9 @@ class SyncService {
             // The import takes what this account signed; the pull verified it.
             ..._signedAgain(byId[item['id']]!, _vault.signingSecretKey!),
             ...switch (item['base']) {
-              {'version': final int v, 'hash': final String h} => {
-                'base_version': v,
-                'base_hash': h,
-              },
+              {'version': final int v, 'hash': final String h}
+                  when _signedByAccount(servedById[item['id']]!, accountKeys) =>
+                {'base_version': v, 'base_hash': h},
               _ => {'base_version': null, 'base_hash': null},
             },
           },
@@ -2162,30 +2230,40 @@ class SyncService {
 
   /// Pull new objects from server since last known commit_seq.
   Future<PullResult> pull() => _exclusive(() async {
-    final result = await _pull(fullResync: false);
-    final before = _pulledForRoot;
-    _pulledForRoot = null;
-    if (before == null) return result;
-    return PullResult(
-      newObjects: before.newObjects + result.newObjects,
-      maxCommitSeq: result.maxCommitSeq,
-      conflicts: {
-        for (final c in [...before.conflicts, ...result.conflicts]) c.id: c,
-      }.values.toList(),
-      equivocations: {
-        ...before.equivocations,
-        ...result.equivocations,
-      }.toList(),
-      heldForRetiredKey: result.heldForRetiredKey,
-      notServed: result.notServed,
-    );
+    _toTell(await _pull(fullResync: false));
+    return _told()!;
   });
 
   bool _ownKeysAsked = false;
 
-  /// What the pull before a root went out ([_push]) has to tell the user; the
-  /// pull after it reports it.
-  PullResult? _pulledForRoot;
+  /// What the pulls brought or have to tell the user; the push, pull or sync
+  /// that ends next reports it, also when the one that made them failed.
+  PullResult? _untold;
+
+  void _toTell(PullResult now) {
+    final before = _untold;
+    _untold = before == null
+        ? now
+        : PullResult(
+            newObjects: before.newObjects + now.newObjects,
+            maxCommitSeq: now.maxCommitSeq,
+            conflicts: {
+              for (final c in [...before.conflicts, ...now.conflicts]) c.id: c,
+            }.values.toList(),
+            equivocations: {
+              ...before.equivocations,
+              ...now.equivocations,
+            }.toList(),
+            heldForRetiredKey: now.heldForRetiredKey,
+            notServed: now.notServed,
+          );
+  }
+
+  PullResult? _told() {
+    final result = _untold;
+    _untold = null;
+    return result;
+  }
 
   Future<PullResult> _pull({required bool fullResync}) async {
     _ensureAuthenticated();
@@ -2707,12 +2785,14 @@ class SyncService {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
       };
       // The copy this phone holds at that version (or later) stays; a
-      // retired key signing it again is nothing to wait for.
-      heldForRetiredKey.removeWhere(
-        (id, obj) =>
-            rows[id] != null &&
-            (rows[id]!['version'] as int) >= (obj['version'] as int? ?? 0),
-      );
+      // retired key signing it again is nothing to wait for. (Of an unsent
+      // change that is its base: what the server says of the change itself,
+      // that it arrived too, waits.)
+      heldForRetiredKey.removeWhere((id, obj) {
+        final row = rows[id];
+        final has = row?[row['queued'] == 1 ? 'base_version' : 'version'];
+        return has is int && has >= (obj['version'] as int? ?? 0);
+      });
       _holdAuditChildren(verified, heldForRetiredKey, {
         for (final obj in judged) (obj as Map)['id'] as String: obj,
       });
@@ -2825,73 +2905,99 @@ class SyncService {
       for (final row in await _db.getAllObjects()) {
         if (heldIds.contains(row['id'])) {
           heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add(confirmedStateObject(row));
+          stateReplacements.add(await countedState(await _db.database, row));
         }
       }
     }
     final refusalReasons = <String, String>{};
-    // web-p7 review 2 B1: (version, hash) of each copy the log refuses
+    // web-p7 review 2 B1: (version, hash) of each copy refused here
     // (below_refused.dart).
     final refusedHeld = <String, List<Object?>>{};
-    if (teamLog != null) {
-      final held = {
-        for (final row in await _db.getAllObjects()) row['id'] as String: row,
-      };
-      final refused = teamLogRefusedPulls(
-        [
-          for (final item in verified)
+    final held = {
+      for (final row in await _db.getAllObjects()) row['id'] as String: row,
+    };
+    final pulledRows = [
+      for (final item in verified)
+        {
+          'id': (item['object'] as PullObject).id,
+          'object_type': (item['object'] as PullObject).objectType,
+          'parent_ref': (item['object'] as PullObject).parentRef,
+          'signer_id': (item['object'] as PullObject).signatureUserId,
+          'target_user_id': (item['object'] as PullObject).targetUserId,
+          'access_level': (item['object'] as PullObject).accessLevel,
+          'payload': item['payload'],
+          'is_deleted': (item['object'] as PullObject).isDeleted,
+        },
+    ];
+    final refused = teamLog == null
+        ? <String>{}
+        : teamLogRefusedPulls(
+            pulledRows,
             {
-              'id': (item['object'] as PullObject).id,
-              'object_type': (item['object'] as PullObject).objectType,
-              'parent_ref': (item['object'] as PullObject).parentRef,
-              'signer_id': (item['object'] as PullObject).signatureUserId,
-              'target_user_id': (item['object'] as PullObject).targetUserId,
-              'access_level': (item['object'] as PullObject).accessLevel,
-              'payload': item['payload'],
-              'is_deleted': (item['object'] as PullObject).isDeleted,
+              ...held,
+              // Not as deleted here and unsent: a stranger's delete of what the
+              // server has would pass, and end this one.
+              for (final MapEntry(key: id, value: row) in held.entries)
+                if (row['queued'] == 1)
+                  if (await queuedBaseOf(await _db.database, id)
+                      case final had?)
+                    id: had,
             },
+            teamLog.team,
+            currentUserId,
+            ownEncryptionPk: _vault.encryptionPublicKey == null
+                ? null
+                : bytesToHex(_vault.encryptionPublicKey!),
+            reasons: refusalReasons,
+          );
+    // Where the log has no say, what this phone would not show takes the
+    // place of nothing either.
+    refused.addAll(
+      hiddenOverMine(
+        [
+          for (final row in pulledRows)
+            if (!refused.contains(row['id'])) row,
         ],
         held,
-        teamLog.team,
         currentUserId,
-        ownEncryptionPk: _vault.encryptionPublicKey == null
+        team: teamLog?.team,
+        teamAdmins: teamLog == null
             ? null
-            : bytesToHex(_vault.encryptionPublicKey!),
-        reasons: refusalReasons,
-      );
-      final served = {
-        for (final obj in [...revived, ...objects]) (obj as Map)['id']: obj,
-      };
-      for (final item in verified) {
-        final pullObj = item['object'] as PullObject;
-        noWriteAccess.remove(pullObj.id); // this copy decides now
-        if (const {
-              teamLogNoWriteAccess,
-              teamLogUnknownKey,
-            }.contains(refusalReasons[pullObj.id]) &&
-            pullObj.isDeleted == 0) {
-          noWriteAccess[pullObj.id] = served[pullObj.id];
-        }
+            : logAdmins(teamLog.records, teamLog.team),
+      ),
+    );
+    final served = {
+      for (final obj in [...revived, ...objects]) (obj as Map)['id']: obj,
+    };
+    for (final item in verified) {
+      final pullObj = item['object'] as PullObject;
+      noWriteAccess.remove(pullObj.id); // this copy decides now
+      if (const {
+            teamLogNoWriteAccess,
+            teamLogUnknownKey,
+          }.contains(refusalReasons[pullObj.id]) &&
+          pullObj.isDeleted == 0) {
+        noWriteAccess[pullObj.id] = served[pullObj.id];
       }
-      // (Only a folder or item copy this phone holds is ever asked for: the
-      // walk goes up its own tree, the copy of a change is its own.)
-      for (final item in verified) {
-        final pullObj = item['object'] as PullObject;
-        if (refused.contains(pullObj.id)) {
-          refusedHeld[pullObj.id] = [pullObj.version, pullObj.payloadHash];
-        }
+    }
+    // (Only a folder or item copy this phone holds is ever asked for: the
+    // walk goes up its own tree, the copy of a change is its own.)
+    for (final item in verified) {
+      final pullObj = item['object'] as PullObject;
+      if (refused.contains(pullObj.id)) {
+        refusedHeld[pullObj.id] = [pullObj.version, pullObj.payloadHash];
       }
-      verified.removeWhere(
-        (item) => refused.contains((item['object'] as PullObject).id),
-      );
-      stateReplacements.removeWhere((r) => refused.contains(r['id']));
-      if (fullResync) {
-        for (final id in refused) {
-          final row = await _heldThroughResync(held[id]);
-          if (row == null) continue;
-          heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add(confirmedStateObject(row));
-        }
+    }
+    verified.removeWhere(
+      (item) => refused.contains((item['object'] as PullObject).id),
+    );
+    stateReplacements.removeWhere((r) => refused.contains(r['id']));
+    if (fullResync) {
+      for (final id in refused) {
+        final row = await _heldThroughResync(held[id]);
+        if (row == null) continue;
+        heldBack.add(Map<String, dynamic>.from(row));
+        stateReplacements.add(await countedState(await _db.database, row));
       }
     }
 
@@ -2899,17 +3005,23 @@ class SyncService {
     if (!fullResync) {
       // Review c78fd19: an older copy (or another one of the version held)
       // does not replace the server copy this phone holds.
-      final held = {
-        for (final row in await _db.getAllObjects()) row['id'] as String: row,
-      };
       final floor = data['gc_floor_seq'];
       final keptByResync = await keptThroughResync(await _db.database);
+      final questions = {
+        for (final c in await _db.getSyncConflictShadows()) c['object_id']: c,
+      };
+      // The server's newest copy held here: an unsent change is none, but the
+      // copy it has a question about is. That one gives way to a newer only.
+      Map<String, dynamic>? newest(String id) {
+        final row = held[id];
+        if (row?['queued'] == 1) return questionCopy(questions[id]);
+        return keptByResync(row) ? null : row;
+      }
+
       final decisions = {
         for (final item in verified)
           (item['object'] as PullObject).id: heldDecision(
-            keptByResync(held[(item['object'] as PullObject).id])
-                ? null
-                : held[(item['object'] as PullObject).id],
+            newest((item['object'] as PullObject).id),
             objectType: (item['object'] as PullObject).objectType,
             version: (item['object'] as PullObject).version,
             hash: (item['object'] as PullObject).payloadHash,
@@ -2922,6 +3034,14 @@ class SyncService {
       final stale = {
         for (final e in decisions.entries)
           if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
+        // Older than what an unsent change builds on: nothing of it is taken,
+        // so nothing of it counts.
+        for (final item in verified)
+          if (held[(item['object'] as PullObject).id] case {
+            'queued': 1,
+            'base_version': final int base,
+          } when (item['object'] as PullObject).version < base)
+            (item['object'] as PullObject).id,
       };
       equivocations.addAll([
         for (final e in decisions.entries)
@@ -3063,9 +3183,9 @@ class SyncService {
         seq: cursor,
         checkpointKey: _checkpointKey(),
         encryptedCheckpoint: encryptedCheckpoint,
+        userId: _vault.userId,
       );
     }
-    final conflicts = conflictRows.map(PullConflict.fromMap).toList();
     _vault.teamLog = teamLog;
     // INV-7: the copy fetched again ends the refusal; the team keys open now.
     if (_vault.teamLogRefusal != null && _vault.isUnlocked)
@@ -3102,6 +3222,19 @@ class SyncService {
       await _db.setSetting('key_epoch', serverKeyEpoch.toString());
     }
     final stillNotServed = await _noteNotServed(notServed, servedIds);
+    if (conflictRows.isNotEmpty && _vault.isUnlocked) {
+      // The keys this pull brought open both copies now: a question about
+      // nothing the user typed ends here (VaultService._settleQuestions).
+      await _vault.reloadData();
+      final open = {
+        for (final c in await _db.getSyncConflictShadows()) c['object_id'],
+      };
+      conflictRows = [
+        for (final c in conflictRows)
+          if (open.contains(c['id'])) c,
+      ];
+    }
+    final conflicts = conflictRows.map(PullConflict.fromMap).toList();
     if (stillNotServed.isNotEmpty) {
       debugPrint(notServedWarning(stillNotServed.length));
     }
@@ -3698,7 +3831,7 @@ class SyncService {
   /// one, trusted only once its founder is confirmed again. Returns the
   /// genesis hashes left.
   ///
-  /// Unsent changes cannot reach the lost log: refused with
+  /// The team's unsent changes cannot reach the lost log: refused with
   /// [UnsentChangesBlockForget] unless [discardUnsent] (review 8bc70f7 M2: the
   /// phone had no way out). Then they are exported ([latestUnsentExport]),
   /// dropped, and the next sync asks for a full resync, which puts the
@@ -3741,12 +3874,21 @@ class SyncService {
     // the server takes makes the log not lost) only once the forget goes on.
     final judged = await _teamLogRefusal(judgeOnly: true);
     if (judged == null || !judged.offersForget) throw TeamLogNotLost(judged);
-    final unsent = (await _db.getDirtyObjects()).length;
+    // What is this account's alone never waited for that log: it stays, and
+    // the next sync sends it, or ends what went out while no pull came.
+    final private = await _vault.sendableWhileRefused();
+    Future<List<Map<String, dynamic>>> theTeams() async => [
+      for (final row in await _db.getDirtyObjects())
+        if (!private(row)) row,
+    ];
+    final unsent = (await theTeams()).length;
     if (unsent > 0 && !discardUnsent) throw UnsentChangesBlockForget(unsent);
     final refusal = await _teamLogRefusal();
     if (refusal == null || !refusal.offersForget) throw TeamLogNotLost(refusal);
     // Only what the file holds is dropped: an edit saved meanwhile stays queued.
-    final exported = unsent > 0 ? await _exportDirtyObjects() : null;
+    final exported = unsent > 0
+        ? await _exportDirtyObjects(rows: await theTeams())
+        : null;
     final dropped = [
       for (final o in exported?.objects ?? const <Map<String, dynamic>>[])
         o['id'] as String,
@@ -3817,7 +3959,7 @@ class SyncService {
     // tree's back: the push sends them, the pull below fetches again (and throws).
     if (_vault.teamLogRefusal?.cause == 'local_damaged') {
       try {
-        await pull();
+        _toTell(await pull());
       } on Exception {
         // Reported by the pull after the push.
       }
@@ -3829,17 +3971,34 @@ class SyncService {
       // server's moved (a change taken over, or a restore took it back).
       // With the server's key material here the pull takes its epoch over
       // first, and the unsent changes go out under it; without it, it throws.
-      await pull();
+      _toTell(await pull());
       pushResult = await push();
     }
-    final pullResult = await pull();
+    // The push closed with a pull, unless it had nothing to send or that pull
+    // failed: this one throws what is wrong then.
+    _toTell(pushResult.pulled ?? await _pull(fullResync: false));
+    final pulled = _told()!;
 
     // If we pulled new data, reload decrypted cache in vault_service
-    if (pullResult.newObjects > 0 && _vault.isUnlocked) {
+    if (pulled.newObjects > 0 && _vault.isUnlocked) {
       await _vault.reloadData();
     }
 
-    return SyncResult(push: pushResult, pull: pullResult);
+    return SyncResult(
+      push: pushResult,
+      pull: PullResult(
+        newObjects: pulled.newObjects,
+        maxCommitSeq: pulled.maxCommitSeq,
+        // Every question that is open, not only the new ones: a change with
+        // one is not sent until the user chose.
+        conflicts: [
+          for (final c in await _db.getSyncConflicts()) PullConflict.fromMap(c),
+        ],
+        equivocations: pulled.equivocations,
+        heldForRetiredKey: pulled.heldForRetiredKey,
+        notServed: pulled.notServed,
+      ),
+    );
   }
 
   // ── Helpers ──
@@ -4066,12 +4225,25 @@ class SyncService {
 class PushResult {
   final int accepted;
   final int conflicts;
+
+  /// What stays here, each with the reason.
   final List<String> errors;
+
+  /// What the pulls of this push brought and have to tell; null without one
+  /// (nothing was sent and nothing waits) and when the last one failed
+  /// ([notConfirmed]): the next pull tells it then.
+  final PullResult? pulled;
+
+  /// Why the pull that closes the push failed; the push itself did not. What
+  /// was sent stays marked unsent until a pull has brought it.
+  final Object? notConfirmed;
 
   const PushResult({
     required this.accepted,
     required this.conflicts,
     required this.errors,
+    this.pulled,
+    this.notConfirmed,
   });
 }
 

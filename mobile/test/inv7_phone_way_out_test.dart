@@ -68,11 +68,13 @@ void main() {
         expect(vault.teamLogRefusal?.cause, 'local_damaged');
         // Not the admin's Ops, whose key opens without the log.
         expect(vault.allNodes.map((n) => n.name), ['mine']);
-        // INV-7: the copy failing to come (here 503, both fetches of the
-        // background sync the write starts) never holds the personal change
-        // back. Before: the sync threw at the fetch before its push, so nothing
-        // went out on any sync while the server did not serve the log.
-        var refusals = 2;
+        // INV-7: the copy failing to come (here 503, all three fetches of the
+        // background sync the write starts: before the push, at its end, and
+        // the sync's own) never holds the personal change back. Before: the
+        // sync threw at the fetch before its push, so nothing went out on any
+        // sync while the server did not serve the log.
+        var refusals = 3;
+        net.pushed.clear();
         net.refuseStatus = 503;
         net.onSend = (path) {
           if (path == '/api/team-log' && refusals-- > 0) net.refusePath = path;
@@ -86,14 +88,19 @@ void main() {
         net.onSend = null;
         net.refuseStatus = 401;
         expect(
-          await sync.getDirtyObjectCount(),
-          0,
+          net.pushed.join(),
+          contains(written.id),
           reason: 'the personal change went out',
+        );
+        expect(
+          await sync.getDirtyObjectCount(),
+          1,
+          reason: 'marked unsent until a pull has brought it (package 3.2)',
         );
         expect(
           refusals,
           lessThan(1),
-          reason: 'both fetches of the copy were refused',
+          reason: 'every fetch of the copy was refused',
         );
         expect(vault.teamLogRefusal?.cause, 'local_damaged');
         // The way out: the next sync fetches the copy again.
@@ -179,6 +186,10 @@ void main() {
           ),
           pins,
         );
+        // The private change waited for no log: nothing had to be given up. It
+        // is on the server, and no pull could end it so far (package 3.2).
+        expect((await db.getDirtyObjects()).map((o) => o['id']), [kept.id]);
+        expect(vault.entries[kept.id]?.name, 'while-conflict');
         // R17-R9s T2: left, it waits for the team's log; never the pre-log rules.
         expect(vault.teamLogRefusal?.cause, 'left_earlier_log');
         expect(
@@ -194,6 +205,7 @@ void main() {
           genesis,
           reason: 'followed again, as a new log',
         );
+        expect(await sync.getDirtyObjectCount(), 0);
         expect(vault.nodes[personal.id]?.name, 'mine');
 
         // Unlocked again later: the left anchor refuses nothing.

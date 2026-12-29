@@ -170,9 +170,11 @@ void main() {
         for (final id in [fakeRoot, fakePersonal, orgRoot]) {
           expect(vault.nodes, isNot(contains(id)), reason: '$id: not this account\'s personal tree');
         }
-        for (final id in [fakeEntry, plantedEntry, orgEntry.id]) {
+        for (final id in [fakeEntry, plantedEntry]) {
           expect(vault.entries, isNot(contains(id)), reason: '$id: not this account\'s personal tree');
         }
+        // What was typed here and is not sent stays readable (package 3.2).
+        expect(vault.entries[orgEntry.id]?.name, 'org');
 
         // Each personal operation, in the personal tree.
         final ops = <String, Future<Object?> Function()>{
@@ -195,14 +197,21 @@ void main() {
         final team = <String, Future<Object?> Function()>{
           'create entry in the org root': () => vault.createEntry(parentRef: orgRoot, name: 'x', fields: const []),
           'create folder in the org root': () => vault.createNode(name: 'x', parentRef: orgRoot),
-          'update an org entry': () => vault.updateEntry(entryId: orgEntry.id, name: 'x'),
+          'update a server entry': () => vault.updateEntry(entryId: fakeEntry, name: 'x'),
           'create entry in a server folder': () => vault.createEntry(parentRef: fakeRoot, name: 'x', fields: const []),
         };
         for (final op in team.entries) {
           await expectLater(op.value(), throwsA(anything), reason: op.key);
         }
-        await vault.deleteEntry(orgEntry.id); // not shown: nothing to delete
-        expect((await db.getObject(orgEntry.id))?['is_deleted'], isNot(1));
+        await vault.deleteEntry(fakeEntry); // not shown: nothing to delete
+        expect((await db.getObject(fakeEntry))?['is_deleted'], isNot(1));
+        expect((await db.getDirtyObjects()).length, dirty);
+        // Typing on in unsent text is not refused either: it stays under the
+        // key it lies under, and waits here with it.
+        await vault.updateEntry(entryId: orgEntry.id, name: 'org, typed on');
+        expect(vault.entries[orgEntry.id]?.name, 'org, typed on');
+        expect(vault.entries[orgEntry.id]?.dekId, orgEntry.dekId);
+        expect((await vault.rowsToSend()).stays, contains(orgEntry.id));
         expect((await db.getDirtyObjects()).length, dirty);
 
         // Nothing fetched or forgotten meanwhile: still refused, across a restart.

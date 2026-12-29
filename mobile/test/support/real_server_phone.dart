@@ -78,6 +78,9 @@ class Net extends http.BaseClient {
   /// (a service down until the set is emptied).
   final downPaths = <String>{};
 
+  /// The body of each POST /api/sync, also of one whose answer is lost.
+  final pushed = <String>[];
+
   /// The next GET to this path answers with these fields over the server's.
   ({String path, Map<String, Object?> fields})? patchGet;
 
@@ -98,6 +101,11 @@ class Net extends http.BaseClient {
     paths.add(request.url.path);
     if (request.url.queryParameters['full_resync'] == 'true') fromZero++;
     onSend?.call(request.url.path);
+    if (request is http.Request &&
+        request.method == 'POST' &&
+        request.url.path == '/api/sync') {
+      pushed.add(request.body);
+    }
     if (refusePath != null &&
         request.url.path == refusePath &&
         (refuseMethod == null || request.method == refuseMethod)) {

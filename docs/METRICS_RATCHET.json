@@ -16,7 +16,7 @@
   },
   "swallowing_catch_dart": {
     "what": "Dart catches that swallow the error",
-    "baseline": 43,
+    "baseline": 40,
     "exceptions": [
       {
         "where": "mobile/lib/services/vault_service.dart _openThroughOwnArchive: open (R19 #523, capability run 823)",

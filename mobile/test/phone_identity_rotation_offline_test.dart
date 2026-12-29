@@ -206,9 +206,12 @@ void main() {
             expect(r.success, isTrue, reason: r.error);
             await net.settle();
             expect(vault.isUnlocked, isTrue);
-            // The refused team's folder is not shown until the way out.
-            expect(passwords(vault), cfg['conflict'] == true
-                ? isEmpty : {'db01': 's3cret', 'offline': 'o1'});
+            // The refused team's folder is not shown until the way out; what was
+            // typed here and is not sent is (package 3.2).
+            expect(passwords(vault), {
+              if (cfg['conflict'] != true) 'db01': 's3cret',
+              'offline': 'o1',
+            });
             final uid = vault.userId!;
             expect(await readConfirmedTeamGenesis(uid), cfg['genesis']);
             if (cfg['conflict'] == true) {

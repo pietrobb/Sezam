@@ -7,6 +7,7 @@
 // The view lists what the phone shows (folders and entries with their names
 // and parents, the root left out) and what it still has to send.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -74,6 +75,9 @@ void main() {
         final resolved = <String>[];
         // web-p7 review 2 B1: what the last pull gave the conflict dialog.
         var pulledConflicts = <String>[];
+        // What it says besides: two versions of one number; no pull came.
+        var equivocations = <String>[];
+        var notConfirmed = false;
         Map<String, Object>?
         told; // what the password dialog tells after the change
 
@@ -120,6 +124,14 @@ void main() {
               for (final c in await DatabaseService().getSyncConflicts())
                 c['object_id'],
             ],
+            // Which copy each question is about.
+            'asked_about': {
+              for (final c in await DatabaseService().getSyncConflicts())
+                c['object_id'] as String: [
+                  c['server_version'],
+                  c['server_payload_hash'],
+                ],
+            },
             'session': sync.isAuthenticated,
             // R12-N1: kept, though a list from 0 left them out.
             'not_served': jsonDecode(
@@ -333,9 +345,9 @@ void main() {
               await vault.reloadData();
               return taken ? null : 'not resolved';
             case 'pull':
-              pulledConflicts = [
-                for (final c in (await sync.pull()).conflicts) c.id,
-              ];
+              final pulled = await sync.pull();
+              pulledConflicts = [for (final c in pulled.conflicts) c.id];
+              equivocations = pulled.equivocations;
               await vault.reloadData();
               return null;
             // The Sync button's key-change dialog, answered "accept" (the user
@@ -349,7 +361,18 @@ void main() {
               }
               return 'no key change to accept';
             case 'push':
-              final pushed = await sync.push();
+              final dynamic pushed = await sync.push();
+              // dynamic: this file also runs on the code before package 3.2,
+              // whose push ends without a pull.
+              try {
+                notConfirmed = pushed.notConfirmed != null;
+                pulledConflicts = [
+                  for (final c in pushed.pulled?.conflicts ?? const []) c.id,
+                ];
+                equivocations = [...?pushed.pulled?.equivocations];
+              } on NoSuchMethodError {
+                notConfirmed = false;
+              }
               await vault.reloadData();
               return pushed.errors.isEmpty
                   ? null
@@ -388,6 +411,8 @@ void main() {
           String? error;
           resolved.clear();
           pulledConflicts = [];
+          equivocations = [];
+          notConfirmed = false;
           told = null;
           // What fails during this command: {"down": [path], "drop": path (a
           // POST's answer), "refuse": {path, method, status, body}, "lock_at":
@@ -405,9 +430,23 @@ void main() {
             net.refuseStatus = refuse['status'] as int;
             net.refuseBody = jsonEncode(refuse['body'] ?? {'detail': 'no'});
           }
+          final patch = fault['patch'] as Map<String, dynamic>?;
+          net.patchGet = patch == null
+              ? null
+              : (
+                  path: patch['path'] as String,
+                  fields: patch['fields'] as Map<String, dynamic>,
+                );
           net.onSend = fault['lock_at'] == null
               ? null
               : (path) => path == fault['lock_at'] ? vault.lock() : null;
+          // The user types on in this item at every synchronisation request.
+          if (fault['type_on'] case final String id) {
+            var more = 0;
+            net.onSend = (path) => path == '/api/sync'
+                ? unawaited(vault.updateEntry(entryId: id, name: 'x${more++}'))
+                : null;
+          }
           final kill = fault['kill'] as Map<String, dynamic>?;
           appKill = kill == null
               ? null
@@ -439,9 +478,17 @@ void main() {
             'view': await view(),
             'resolved': resolved,
             'pulled_conflicts': pulledConflicts,
+            'equivocations': equivocations,
+            'not_confirmed': notConfirmed,
+            // Since the last answer, those of a sync in the background too.
+            'pushed': [
+              for (final body in net.pushed)
+                (jsonDecode(body) as Map)['objects'],
+            ],
             'told': told,
             'from_zero': net.fromZero,
           });
+          net.pushed.clear();
           File('$dir/res$n.json.tmp').writeAsStringSync(out);
           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');
         }

@@ -212,6 +212,46 @@ Set<String> unauthorizedWrites(
   return {for (final id in out['blocked'] as List) id as String};
 }
 
+/// Ids among [pulled], copies the log does not refuse, that are not taken all
+/// the same: somebody else's over what is this account's outside every team
+/// folder, and which this phone would not show ([unauthorizedWrites], by the
+/// same [team] and [teamAdmins]). With the bytes of what was typed here such
+/// a copy ended it ("arrived") and hid it. The row in [held] stays, as on the
+/// desktop and the page.
+Set<String> hiddenOverMine(
+  List<Map<String, dynamic>> pulled,
+  Map<String, Map<String, dynamic>> held,
+  String? ownUserId, {
+  TeamState? team,
+  Set<String>? teamAdmins,
+}) {
+  final mine = {
+    for (final row in pulled)
+      if (row['signer_id'] != ownUserId)
+        if (held[row['id']] case final had?
+            // (Typed here it is mine whomever the server names its owner.)
+            when had['queued'] == 1 || isOwnRow(had, ownUserId))
+          row['id'] as String: had,
+  };
+  if (mine.isEmpty) return const {};
+  final hidden = unauthorizedWrites(
+    [
+      ...{...held, for (final row in pulled) row['id'] as String: row}.values,
+    ],
+    ownUserId,
+    team: team,
+    teamAdmins: teamAdmins,
+  );
+  return {
+    for (final MapEntry(key: id, value: had) in mine.entries)
+      if (hidden.contains(id) &&
+          (team == null ||
+              teamFolderAbove(held, team, had['parent_ref'] as String?) ==
+                  null))
+        id,
+  };
+}
+
 /// INV-7, rule 3 of the INV-5/INV-7 precedence (docs/ROOT_CAUSE_PLAN.md):
 /// the folders and items that show while the team log is refused. Only this
 /// account's personal tree: a top-level personal root it signed, under a key

@@ -2034,7 +2034,7 @@ class TestCrossClientExplicitFullResync:
 
         assert "Future<FullResyncResult> fullResync({required bool confirmed})" in sync_src
         assert "since_commit_seq=0&full_resync=true" in sync_src
-        assert "await _exportDirtyObjects()" in sync_src
+        assert "final written = await _exportDirtyObjects(" in sync_src
         assert "replaceAll: fullResync" in sync_src
         assert "await _db.replaceSnapshotAndCommitCheckpoint" in sync_src
         assert "while (data['has_more'] == true)" in sync_src
@@ -2520,9 +2520,13 @@ class TestMobileSignedTombstones:
             "/// Soft-delete an entry", 1
         )[0]
 
-        assert "version = (row['version'] as int) + 1" in delete_body
-        assert "isDeleted: 1" in delete_body
-        assert "clientSignature: signature" in delete_body
+        assert "final gone = _signed({" in delete_body
+        assert "'is_deleted': 1,\n      'version': (row['version'] as int) + 1," in delete_body
+        assert "clientSignature: gone['client_signature']" in delete_body
+        signed = delete_body.split("Map<String, dynamic> _signed(", 1)[1]
+        assert "_crypto.signSyncObject(" in signed
+        assert "isDeleted: row['is_deleted'] as int? ?? 0" in signed
+        assert "version: row['version'] as int" in signed
         assert "await _softDeleteObject(entryId)" in vault_src
         assert "await _softDeleteObject(nodeId)" in vault_src
 
@@ -2738,7 +2742,8 @@ class TestMobileConflictPreservation:
             "// ── Settings", 1
         )[0]
         # The shared sync core decides what a pulled copy does to a queued row.
-        dirty_guard = apply_pull.index("syncCore('decide_pulled'")
+        assert "syncCore('decide_pulled'" in src.split("String pulledDecision(", 1)[1].split("\n///", 1)[0]
+        dirty_guard = apply_pull.index("decision = pulledDecision(")
         shadow_write = apply_pull.index("await txn.insert('sync_conflicts'")
         replace_local = apply_pull.index("'vault_objects'", shadow_write)
         assert dirty_guard < shadow_write < replace_local

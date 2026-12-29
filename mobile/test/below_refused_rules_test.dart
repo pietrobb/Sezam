@@ -163,12 +163,16 @@ void main() {
     await refused({'F': 2});
     expect(await listed(), [id('X')]);
     // Nothing queued any more (sent, or another way out): no conflict.
-    await db.markClean(
-      id('X'),
-      9,
-      version: 2,
-      isDeleted: 0,
-      payloadHash: 'hX2',
+    await db.applyPullAndCommitCheckpoint(
+      objects: [
+        {
+          ...{...(await db.getObject(id('X')))!}..remove('queued'),
+          'commit_seq': 9,
+        },
+      ],
+      seq: 9,
+      checkpointKey: 'sync_checkpoint:test',
+      encryptedCheckpoint: 'x',
     );
     expect(await listed(), isEmpty);
     await row('X', 'F', 3, type: 'entry', queued: true);
@@ -211,14 +215,8 @@ void main() {
     await row('S', null, 1);
     await row('M', 'S', 2, type: 'entry', queued: true);
     await row('S', null, 3, queued: true);
-    await db.rememberSent([
-      {
-        'id': id('M'),
-        'object_type': 'entry',
-        'version': 2,
-        'payload_hash': 'm',
-      },
-    ]);
+    final m = (await db.getObject(id('M')))!;
+    expect(await db.readyToSend(m, m), isTrue);
     expect(
       [
         for (final r in await db.getDirtyObjects())

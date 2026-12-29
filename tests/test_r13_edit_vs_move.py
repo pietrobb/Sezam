@@ -788,8 +788,10 @@ def test_a_page_whose_own_copy_does_not_open_takes_her_edit(case):
 
 
 def test_the_phone_names_the_conflict(case):
-    """The phone moves no folder and re-keys none. Its unsent edit of y waits
-    as a conflict the user settles, never sent above Alice's by itself."""
+    """The phone moves no folder and re-keys none. Its unsent edit of y waits,
+    named, and is never sent above Alice's by itself. (Package 3.2: typed for
+    the readers of Fin, it is not sent to those of Ops at all; before, the
+    server's refusal of it was the question.)"""
     if flutter() is None:
         if os.environ.get("SEZAM_REQUIRE_FLUTTER") == "1":
             pytest.fail("flutter is not installed but SEZAM_REQUIRE_FLUTTER=1")
@@ -804,7 +806,9 @@ def test_the_phone_names_the_conflict(case):
         for _ in range(2):
             phone.do("pull")
             answer = phone.do("push")
-        assert answer["view"]["conflicts"] == [c.y], answer
+        assert answer["error"].startswith(f"push: {c.y}: has no place"), answer
+        assert answer["pushed"] == [] and answer["view"]["dirty"] == [c.y], answer
+        assert "mine" in [e["value"] for e in answer["view"]["entries"] if e["id"] == c.y], answer
     finally:
         phone.close()
     row = _server_object(c.db, c.y)

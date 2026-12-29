@@ -1034,7 +1034,19 @@ signature = Ed25519_sign(signing_sk, signed_data)
 
 Po pulle sa preto znova pečatí len to, čo nič napísané nenesie. Testy `tests/test_only_a_pull_ends_an_unsent_edit.py`, `tests/test_only_the_sender_gives_the_key.py`, `tests/test_a_needless_question_goes.py`, `tests/test_a_delete_carries_the_servers_text.py`, `tests/test_a_cut_at_every_step.py`.
 
-**Označenie ako odoslané na mobile a webe** (review 526419e #2): prijatý objekt sa označí ako odoslaný len vo verzii, ktorá sa naozaj poslala (mobil `is_dirty = 0 … WHERE id = ? AND version = ? AND is_deleted = ?`; web vyradí z fronty len rovnakú verziu). Úprava uložená počas pushu ostane neodoslaná a odíde pri ďalšom. Review d150605 S4: web (`isSameSyncVersion`) porovná aj payload — úprava uložená počas pushu dostane rovnakú verziu, lebo strom sa ešte neposunul; prijatý push ju nevyradí z fronty ani nezmaže jej konflikt.
+**Neodoslaná úprava na telefóne (balík 3.2).** Tie isté štyri pravidlá ako na desktope:
+- *Značku „neodoslané“ zruší a základ úpravy posunie len pull* (`applyPullAndCommitCheckpoint`, rozhoduje jadro `decide_pulled`). Odpoveď servera na napísanom nič nemení (`endAccepted` končí len kľúč, ktorý už nikto nepotrebuje, a riadok, ktorý stojí na svojom základe). `push()` beží v najviac troch kolách a každé končí pullom; keď ten zlyhá, push platí a výsledok to povie (`notConfirmed`). Pred prvým kolom sa opýta servera na tímový denník (jedna otázka `GET /api/team-log` navyše pri každom pushi, ktorý má čo poslať): keď sa posunul, najprv pull. Čo ten pull zistil, povie aj obrazovka, ktorá len odosiela (`widgets/push_told.dart`).
+- *Číslo, kľúč a podpis dáva len odosielateľ* (`VaultService.rowsToSend`, `readyToSend`): súčasný kľúč priečinka, v ktorom text práve leží (zdieľaný podľa denníka; v osobnej oblasti ten, pod ktorým by sa tam teraz písalo nové; položka stupňa 2 si nechá vlastný), číslo nad základom a nad všetkým, čo už odišlo; s číslom sa v tej istej transakcii zapíše aj to, že odišlo. Úprava s otvorenou otázkou, bez súčasného kľúča alebo v priečinku, ktorý medzitým čítajú iní, ostane a výsledok pushu ju pomenuje.
+- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
+- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
+- *Po návrate servera k zálohe* pošle uložený súbor moje novšie znenie len nad staršiu kópiu, ktorú podpísal tento účet. Kópiu niekoho iného mohol niekto medzitým napísať na obnovenom serveri, preto ostane a moje znenie je vedľa nej ako samostatný záznam (`_lostByServer`).
+- *Kópiu, ktorú by telefón neukázal* (podpísal ju účet, ktorý tam písať nesmie), pull nevezme na miesto ničoho, čo je tohto účtu: v tímovom priečinku rozhoduje denník, mimo neho to isté pravidlo ako na obrazovke (`hiddenOverMine`). Keď má tá kópia bajty mojej neodoslanej úpravy, moja ide nad ňu a nikto sa nepýta (`_aboveStrangersCopies`).
+
+Okno úpravy sa zavrie až vtedy, keď je text uložený. Keď sa uložiť nedal (záznam medzitým zmenil alebo zmazal niekto iný, je nad limit, denník to nedovolí), text v okne ostáva a okno povie prečo; po cudzej zmene ju ďalšie uloženie nahradí.
+
+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`; mutanty US1 až US91.
+
+**Označenie ako odoslané na webe** (review 526419e #2): prijatý objekt sa označí ako odoslaný len vo verzii, ktorá sa naozaj poslala (web vyradí z fronty len rovnakú verziu). Úprava uložená počas pushu ostane neodoslaná a odíde pri ďalšom. Review d150605 S4: web (`isSameSyncVersion`) porovná aj payload — úprava uložená počas pushu dostane rovnakú verziu, lebo strom sa ešte neposunul; prijatý push ju nevyradí z fronty ani nezmaže jej konflikt.
 
 ### 7.3 Server push processing
 

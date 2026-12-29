@@ -179,7 +179,7 @@ void main() {
       expect(vault, contains("entry.tier == 2"));
       // An edit starts from the whole item, its tier too
       // (tests/test_unknown_fields_are_kept.py).
-      expect(vault, contains('= _openedEntry(storedRow!);'));
+      expect(vault, contains('await _openedHere(storedRow);'));
       final entry = VaultEntry.fromJson('E', {'name': 'x', 'tier': 2});
       expect(entry.tier, 2);
     });
@@ -263,7 +263,7 @@ void main() {
       expect(db, contains('server_row TEXT'));
     });
 
-    test('keep mine rebases on the server version; server takes one copy', () {
+    test('keep mine builds on the server version; server takes one copy', () {
       final vault = File(
         'lib/services/vault_service.dart',
       ).readAsStringSync().replaceAll('\r\n', '\n');
@@ -272,17 +272,10 @@ void main() {
         'Future<bool> keepLocalChange(',
         'Future<bool> takeServerVersion(',
       );
-      expect(keep, contains('final version = serverVersion + 1;'));
-      expect(
-        keep,
-        contains('rebaseOn: (version: serverVersion, hash: serverHash)'),
-      );
-      expect(
-        vault,
-        contains(
-          'final newVersion = (rebaseOn?.version ?? existing.version) + 1;',
-        ),
-      );
+      // Package 3.2: nothing is sealed here; the sender numbers the change
+      // above that copy (phone_unsent_edit_test.dart).
+      expect(keep, contains('_db.buildOnServerConflictCopy(objectId)'));
+      expect(keep, contains("?['server_version'] ==\n          serverVersion"));
       expect(vault, contains('_db.takeServerConflictCopy(objectId)'));
 
       final screen = _body(
@@ -295,7 +288,10 @@ void main() {
         screen,
         contains('_vault.keepLocalChange(conflict.id, conflict.serverVersion)'),
       );
-      expect(screen, contains('await _sync.push();'));
+      expect(
+        screen,
+        contains('if (!useServer) await pushAndTell(mounted ? context : null'),
+      );
     });
   });
 
@@ -334,9 +330,10 @@ void main() {
       final screen = File(
         'lib/screens/entry_detail_screen.dart',
       ).readAsStringSync().replaceAll('\r\n', '\n');
-      expect(screen, contains('final baseVersion = _entry!.version;'));
-      expect(screen, contains('expectedVersion: baseVersion,'));
-      expect(screen, contains('on StaleEntryEditException'));
+      // (What a refused save does with the form: stale_form_keeps_text_test.)
+      expect(screen, contains('var opened = _entry!;'));
+      expect(screen, contains('openedOn: opened,'));
+      expect(screen, contains('expectedVersion: opened.version,'));
       final update = _body(
         'lib/services/vault_service.dart',
         'Future<VaultEntry> updateEntry(',

@@ -7,6 +7,7 @@ import '../theme/sezam_theme.dart';
 import '../widgets/entry_card.dart';
 import '../widgets/folder_chip.dart';
 import '../widgets/password_prompt.dart';
+import '../widgets/push_told.dart';
 import '../widgets/search_bar.dart';
 import '../widgets/team_log_errors.dart';
 import '../widgets/unsent_changes_dialog.dart';
@@ -145,8 +146,8 @@ class _VaultScreenState extends State<VaultScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${cycle.push.errors.length} change(s) were not accepted by '
-              'the server',
+              '${cycle.push.errors.length} change(s) stay on this phone for '
+              'now: ${cycle.push.errors.join('; ')}',
             ),
             duration: const Duration(seconds: 3),
           ),
@@ -322,13 +323,7 @@ class _VaultScreenState extends State<VaultScreen>
           : await _vault.keepLocalChange(conflict.id, conflict.serverVersion);
       if (!resolved) unresolved++;
     }
-    if (!useServer) {
-      try {
-        await _sync.push();
-      } catch (_) {
-        // Stays dirty on top of the server version; the next sync pushes it.
-      }
-    }
+    if (!useServer) await pushAndTell(mounted ? context : null, _sync);
     if (!mounted) return;
     setState(() {});
     final dropped = _vault.lastDropExport;

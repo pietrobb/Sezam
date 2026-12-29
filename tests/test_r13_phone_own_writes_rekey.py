@@ -179,6 +179,9 @@ def test_the_page_of_the_account_was_faster(story, phone, then):  # noqa: F811
     page.step("delete_entry", id=deleted)
     versions = _versions(team, ids)
 
+    # Refused, and the pull that ends this push fails: no word of it, the user changed nothing.
+    phone.do("push", fault={"refuse": {"path": "/api/sync", "method": "GET", "status": 503}})
+    assert phone.dirty == set(ids) and _versions(team, ids) == versions
     shown = phone.do(then)
     del want["deleted"]
     want["edited"] = "newer"

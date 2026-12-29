@@ -20,6 +20,7 @@ import 'package:sezam_mobile/services/team_log.dart';
 import 'package:sezam_mobile/services/team_log_client.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
 
+import 'support/push_only_phone.dart';
 import 'support/real_server_phone.dart';
 
 /// A key of the folder this phone does not hold.
@@ -39,19 +40,6 @@ void main() {
 
   Future<Map<String, dynamic>> row(String id) async =>
       (await db.getObject(id))!;
-
-  /// The server took everything queued.
-  Future<void> sent() async {
-    for (final row in await db.getDirtyObjects()) {
-      await db.markClean(
-        row['id'] as String,
-        1,
-        version: row['version'] as int,
-        isDeleted: row['is_deleted'] as int,
-        payloadHash: row['payload_hash'] as String?,
-      );
-    }
-  }
 
   Future<void> set(String id, Map<String, Object?> values) async =>
       (await db.database).update(
@@ -79,7 +67,7 @@ void main() {
     x = await item('x', fin);
     y = await item('y', sub);
     first = crypto.entryPayloadDekId((await row(x))['payload'] as Uint8List);
-    await sent();
+    await allArrived();
     await vault.keepAllOpenable();
   });
 
@@ -97,7 +85,7 @@ void main() {
     final made = (await db.getObjectsByType(
       'dek',
     )).singleWhere((row) => !before.contains(row['id']))['id'];
-    await sent();
+    await allArrived();
     return made as String;
   }
 
@@ -125,7 +113,7 @@ void main() {
   }
 
   Future<Set<String>> resealed() async {
-    await vault.resealUnsentOnCurrentKeys();
+    await vault.rowsToSend();
     return {
       for (final row in await db.getDirtyObjects())
         if (const {'node', 'entry'}.contains(row['object_type']))
@@ -257,7 +245,7 @@ void main() {
     );
     expect(await resealed(), {fin, sub, x, y});
     expect((await row(x))['payload'], after['payload']);
-    await sent();
+    await allArrived();
     expect(await resealed(), isEmpty);
     expect((await row(x))['version'], 2);
   });

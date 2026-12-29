@@ -102,8 +102,10 @@ def test_a_conflict_the_phone_shows_stays_the_users_choice(world):
     laptop.update_entry(b, fields=_pw("laptop"))
     assert client.push()["conflicts"] == []
 
-    answer = phone.do("push")
-    assert answer["error"] == f"push: {a}: conflict; {b}: conflict" and answer["view"]["conflicts"] == [a], answer
+    answer = phone.do("push")  # a is not sent (package 3.2); b is refused, and the pull at the end asks about it
+    assert [o["id"] for request in answer["pushed"] for o in request] == [b], answer
+    assert a in answer["error"] and b in answer["error"] and "Keep my changes" in answer["error"], answer
+    assert sorted(answer["view"]["conflicts"]) == sorted([a, b]), answer
     answer = phone.do("sync", keep="server")
     assert sorted(answer["resolved"]) == sorted([a, b]) and _names(answer) == {"b", "c"}, answer
     assert phone.do("sync")["error"] is None
@@ -164,8 +166,11 @@ def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
     client.pull()
     revoke_member(laptop, client, bob_id)
     _collect(db, kept, dropped)
+    # The phone learns of the removal: what it typed into his items is still shown.
+    answer = phone.do("pull")
+    assert {"kept", "dropped"} <= _names(answer) and set(answer["view"]["dirty"]) == {kept, dropped}, answer
 
-    answer = phone.do("sync")  # sealed with the key the removal replaced; the pull brings the new one
+    answer = phone.do("sync")  # typed under the key the removal replaced; goes out under the new one
     assert {"kept", "dropped"} <= _names(answer), answer
     assert phone.do("delete_entry", id=dropped)["error"] is None
     laptop.create_entry(folder, "later", _pw("v1"))

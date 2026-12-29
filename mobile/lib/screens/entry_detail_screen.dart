@@ -6,10 +6,10 @@ import '../theme/sezam_theme.dart';
 import '../models/vault_models.dart';
 import '../services/vault_service.dart';
 import '../services/sync_service.dart';
-import '../services/sync_limits.dart';
 import '../services/totp_service.dart';
 import '../services/share_service.dart';
 import '../services/clipboard_service.dart';
+import '../widgets/push_told.dart';
 import '../widgets/team_log_errors.dart';
 
 class EntryDetailScreen extends StatefulWidget {
@@ -119,8 +119,10 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
     HapticFeedback.lightImpact();
 
     final nameCtrl = TextEditingController(text: _entry!.name);
-    // The version this form shows; saving must not overwrite a newer one.
-    final baseVersion = _entry!.version;
+    // What this form shows; saving must not overwrite a newer version unseen.
+    var opened = _entry!;
+    // Why the last save stored nothing: what is typed is in this form only.
+    String? notSaved;
     bool shared = _entry!.writePolicy == 'shared';
     final fields = _entry!.fields
         .map(
@@ -137,7 +139,20 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Edit Entry'),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Edit Entry'),
+              if (notSaved != null)
+                Text(
+                  'Neuložené, text ostáva tu. $notSaved',
+                  style: const TextStyle(
+                    color: SezamColors.error,
+                    fontSize: 13,
+                  ),
+                ),
+            ],
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -243,52 +258,32 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
                     .toList();
 
                 try {
-                  final saved = await runTeamLogWrite(
-                    context,
-                    () => _vault.updateEntry(
-                      entryId: _entry!.id,
-                      name: nameCtrl.text,
-                      fields: updatedFields,
-                      writePolicy: shared ? 'shared' : 'owner_only',
-                      expectedVersion: baseVersion,
-                    ),
+                  await _vault.updateEntry(
+                    entryId: opened.id,
+                    name: nameCtrl.text,
+                    fields: updatedFields,
+                    writePolicy: shared ? 'shared' : 'owner_only',
+                    expectedVersion: opened.version,
+                    openedOn: opened,
                   );
-                  if (!saved) return;
-                } on SyncObjectTooLargeException catch (e) {
-                  // Review d150605 N1: not saved, and the user is told why.
-                  if (mounted) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(e.toString())));
-                  }
-                  return;
-                } on StaleEntryEditException {
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (mounted) {
-                    setState(() => _entry = _vault.readEntry(_entry!.id));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Záznam bol medzitým zmenený. Zobrazujem novšiu '
-                          'verziu, uprav ju znova.',
-                        ),
-                      ),
-                    );
-                  }
+                } catch (e) {
+                  if (!mounted || !ctx.mounted) return;
+                  setState(_loadEntry);
+                  final stale = e is StaleEntryEditException;
+                  if (stale) opened = _entry ?? opened;
+                  setDialogState(
+                    () => notSaved = stale
+                        ? 'Záznam bol medzitým zmenený, novšiu verziu vidíš za '
+                              'formulárom. Ďalšie uloženie ju nahradí.'
+                        : teamLogErrorText(e) ?? '$e',
+                  );
                   return;
                 }
-
-                // Push changes
-                try {
-                  await _sync.push();
-                } catch (_) {}
-
-                if (mounted) {
-                  Navigator.pop(ctx);
-                  setState(() {
-                    _entry = _vault.readEntry(_entry!.id);
-                  });
-                }
+                // It is stored: only now the form may go.
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) setState(_loadEntry);
+                await pushAndTell(mounted ? context : null, _sync);
+                if (mounted) setState(_loadEntry);
               },
               child: const Text('Save'),
             ),
@@ -709,9 +704,7 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
                   return;
                 }
                 // Push the deletion
-                try {
-                  await _sync.push();
-                } catch (_) {}
+                await pushAndTell(mounted ? context : null, _sync);
               }
               if (mounted) {
                 Navigator.pop(ctx);

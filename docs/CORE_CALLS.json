@@ -200,6 +200,10 @@
     {
       "where": "desktop team_log_rotated_seals",
       "reason": "simplification step 3.1: a member who changes the own keys seals the shared folders to them in the same request (key_change.py), so no admin device seals to rotated members any more; the page's call and the core rule go with the page's change"
+    },
+    {
+      "where": "phone reseal_targets",
+      "reason": "package 3.2: an unsent change is sealed again in one place only, by the phone's sender, under the key the team log names now for the folder it was typed for (VaultService._keyOfItsPlace, tests/test_phone_unsent_edit.py); the call of the re-seal after each pull went with that re-seal"
     }
   ]
 }

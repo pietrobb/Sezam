@@ -12,7 +12,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sezam_mobile/services/database_service.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
+import 'package:sezam_mobile/services/vault_service.dart';
 
+import 'support/push_only_phone.dart';
 import 'support/real_server_phone.dart';
 
 void main() {
@@ -22,6 +24,9 @@ void main() {
   setUpAll(() async {
     appDir = await Directory.systemTemp.createTemp('sezam_r11_log_required_');
     await setUpPhone(appDir.path);
+    initPhoneCrypto();
+    await VaultService().createVault('correct horse battery');
+    await allArrived();
     final client = MockClient((request) async {
       if (request.url.path == '/api/sync') {
         final objects = (jsonDecode(request.body) as Map)['objects'] as List;
@@ -55,6 +60,7 @@ void main() {
   });
 
   tearDownAll(() async {
+    VaultService().lock();
     await DatabaseService().close();
     await appDir.delete(recursive: true);
   });

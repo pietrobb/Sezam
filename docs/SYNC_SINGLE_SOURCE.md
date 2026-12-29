@@ -113,8 +113,9 @@ Each row: where, what is duplicated, which point removes it.
   `state.syncObjects` copy it was made on.
 - An accepted push sets base = (pushed version, pushed hash); a pull of a
   copy the device took sets base = (server version, server hash). Nothing
-  else writes the base. (Desktop since package 3.2: for a change that carries
-  something typed only the pull does; web and phone follow with theirs.)
+  else writes the base. (Since package 3.2, desktop and phone: for a change that
+  carries something typed only the pull does; the server's answer moves nothing.
+  The web follows with its own.)
 - Identity checks ("is this my write?", "is this the copy I built on?") always
   compare the pair.
 
@@ -470,10 +471,9 @@ outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
     team key's current one (log allows it, held), otherwise the end of the
     archive chain if held, otherwise as it is. Replaces the decision in
     desktop `_successor_dek` (also used for kept conflict copies), web
-    `resealUnderFolderSuccessor` and phone `_resealUnsent`. The phone used
-    to open a replaced key from its own wrap without the log rule; it now
-    opens it only when the core names a target, or for an unsent delete that
-    another device moved out of the folder (`_newestHeld`, as the desktop).
+    `resealUnderFolderSuccessor` and phone `_resealUnsent` (since package 3.2
+    the phone's sender takes the folder's current key from the log itself,
+    `VaultService._keyOfItsPlace`; it asks this one for a folder it brings back).
   - `rekey_due`: whether a member revoked on another device still needs a
     re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
     revokes).

@@ -674,17 +674,17 @@ Odobratie člena a nový kľúč priečinka:
 
 Konflikty a neodoslané zmeny:
 
-- Po výmene kľúča sa telefón na neodoslanú úpravu opýta, aj keď položku nikto iný
-  nezmenil; desktop a stránka to vyriešia sami.
 - Keď server úpravu prijal, ale potvrdenie už neprišlo, a položku medzitým zmenil
-  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), desktop sa
-  opýta navyše; rovnako na vlastné zmazanie, ktoré ste vzali späť z koša.
+  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), desktop aj
+  telefón sa opýtajú navyše; desktop aj na vlastné zmazanie, ktoré ste vzali späť
+  z koša.
 - V koši ostatných leží posledný text, ktorý mali; čo ste pred zmazaním napísali a
-  neodoslali, je len v koši vášho desktopu.
+  neodoslali, je len v koši vášho desktopu (z telefónu nikde).
 - Text napísaný priamo v súkromnom priečinku, ktorý medzitým zdieľalo iné vaše
   zariadenie, si prečítajú aj jeho noví čitatelia (zdieľanie nechá priečinku jeho kľúč).
 - Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, desktop neodošle a
   pomenuje len po pushi; odíde, keď položku presuniete, aj do priečinka, v ktorom je.
+  Telefón ju tiež len pomenuje a presunúť ju nevie: text skopírujte do inej položky.
 - Čakajúca výmena kľúča odošle aj úpravy a zmazania svojich položiek pod svojím
   kľúčom.
 - „Ponechať moje zmeny“ na stránke platí naraz pre všetky konflikty a znenie zo

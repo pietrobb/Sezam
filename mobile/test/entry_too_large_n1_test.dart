@@ -35,16 +35,5 @@ void main() {
     expect(create, contains('return;'));
   });
 
-  test('the edit dialog tells the user and stays open', () {
-    final screen =
-        File('lib/screens/entry_detail_screen.dart').readAsStringSync();
-    final update = _between(
-      screen,
-      '() => _vault.updateEntry(',
-      'on StaleEntryEditException',
-    );
-    expect(update, contains('on SyncObjectTooLargeException catch (e)'));
-    expect(update, contains('SnackBar(content: Text(e.toString()))'));
-    expect(update, contains('return;'));
-  });
+  // The edit dialog: stale_form_keeps_text_test.dart types it and looks.
 }

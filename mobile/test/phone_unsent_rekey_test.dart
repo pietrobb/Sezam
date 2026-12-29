@@ -69,18 +69,10 @@ void main() {
         };
         expect(shown(), {added.id: 'offline-new', vpn: 'vpn-edited'});
 
-        // The re-key sealed vpn again on the server: the edit is a conflict
-        // with that copy, as on the desktop; kept, it goes out.
-        final [conflict] = await DatabaseService().getSyncConflicts();
-        expect(conflict['object_id'], vpn);
-        var sent = await sync.push();
-        expect(sent.errors, hasLength(1));
-        expect(sent.errors.single, startsWith(vpn));
-        expect(
-          await vault.keepLocalChange(vpn, conflict['server_version'] as int),
-          isTrue,
-        );
-        sent = await sync.push();
+        // The re-key sealed vpn again on the server, nothing else: that copy
+        // says what the edit was made on, so nobody is asked (package 3.2).
+        expect(await DatabaseService().getSyncConflicts(), isEmpty);
+        final sent = await sync.push();
         expect(sent.errors, isEmpty);
         expect(await DatabaseService().getDirtyObjects(), isEmpty);
         await sync.pull();

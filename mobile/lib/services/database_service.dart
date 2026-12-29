@@ -32,7 +32,7 @@ bool isExportFileName(String name) =>
     (name.endsWith('.json') &&
         (name.startsWith('sezam_unsent_') || name.startsWith('sezam_dirty_')));
 
-/// The accepted copy is now the server's: it becomes the row's base.
+/// The accepted row is now the server's: its own base.
 Map<String, Object?> buildMarkCleanUpdate(
   int? commitSeq, {
   required int version,
@@ -73,15 +73,99 @@ Future<void> _dropWrite(DatabaseExecutor db, String id) async {
   await forgetQueuedBase(db, id); // web-p7 review 7 B1
 }
 
-/// The write of [id] leaves the outbox to be queued again at once (behind
-/// others): the copy it was made on stays kept (queued_base.dart).
 Future<void> _unqueue(DatabaseExecutor db, String id) => db.delete(
   'outbox',
   where: "kind = 'write' AND object_id = ?",
   whereArgs: [id],
 );
 
-/// What [DatabaseService.rememberSent] kept on a write's outbox row.
+Future<List<Map<String, Object?>>> _write(DatabaseExecutor db, String id) =>
+    db.query(
+      'outbox',
+      columns: ['body'],
+      where: "kind = 'write' AND object_id = ?",
+      whereArgs: [id],
+    );
+
+Future<bool> _queued(DatabaseExecutor db, String id) async =>
+    (await _write(db, id)).isNotEmpty;
+
+/// The write of [id] goes behind the others (a new one is queued there); what
+/// was sent of it and the copy it was made on stay kept.
+Future<void> _queueBehind(DatabaseExecutor db, String id) async {
+  final body = (await _write(db, id)).firstOrNull?['body'];
+  await _unqueue(db, id);
+  await db.insert('outbox', {'kind': 'write', 'object_id': id, 'body': body});
+}
+
+Future<List<({int version, String hash})>> _sentVersions(
+  DatabaseExecutor db,
+  String id,
+) async =>
+    decodeSentVersions((await _write(db, id)).firstOrNull?['body'] as String?);
+
+/// The queued change of [row]'s id builds on [row] (the verified server copy)
+/// from now on: its base, the copy it was made on, and no open question, in
+/// the caller's transaction. Nothing typed changes.
+Future<void> _buildOn(DatabaseExecutor txn, Map<String, Object?> row) async {
+  await txn.update(
+    'vault_objects',
+    {
+      'base_version': row['version'],
+      'base_hash': row['payload_hash'],
+      'commit_seq': row['commit_seq'],
+    },
+    where: 'id = ?',
+    whereArgs: [row['id']],
+  );
+  await holdQueuedBase(txn, asServerCopy(row));
+  await _dropQuestion(txn, row['id']! as String);
+}
+
+Future<void> _dropQuestion(DatabaseExecutor txn, String id) =>
+    txn.delete('sync_conflicts', where: 'object_id = ?', whereArgs: [id]);
+
+/// What the server copy [object] does to the unsent change [local], made on
+/// [from] ([madeFrom]; null: not known): the shared core decides
+/// (core/src/pull.rs), as on the desktop and the page.
+String pulledDecision(
+  Map<String, Object?> local,
+  Map<String, Object?>? from,
+  Map<String, Object?> object, {
+  bool ownEarlierPush = false,
+  bool saysMine = false,
+  bool saysBase = false,
+}) =>
+    syncCore('decide_pulled', {
+          'unsent': {
+            'version': local['version'],
+            'hash': local['payload_hash'] ?? '',
+            'parent_ref': local['parent_ref'],
+            'is_deleted': local['is_deleted'] == 1,
+            'base': local['base_version'] == null
+                ? null
+                : {
+                    'version': local['base_version'],
+                    'hash': local['base_hash'] ?? '',
+                    if (from != null) ...{
+                      'parent_ref': from['parent_ref'],
+                      'is_deleted': from['is_deleted'] == 1,
+                    },
+                  },
+          },
+          'pulled': {
+            'version': object['version'],
+            'hash': object['payload_hash'] ?? '',
+            'parent_ref': object['parent_ref'],
+            'is_deleted': object['is_deleted'] == 1,
+            'own_earlier_push': ownEarlierPush,
+            'says_mine': saysMine,
+            'says_base': saysBase,
+          },
+        })
+        as String;
+
+/// What [DatabaseService.readyToSend] kept on a write's outbox row.
 List<({int version, String hash})> decodeSentVersions(String? body) {
   if (body == null) return const [];
   try {
@@ -222,6 +306,18 @@ Map<String, Object?> decodeConflictServerRow(String json, Uint8List payload) {
     'payload': payload,
     'client_signature': signature is String ? base64Decode(signature) : null,
   });
+}
+
+/// The verified server row an open question ([question], of sync_conflicts)
+/// holds aside; null for one asked before v6, which kept only its payload.
+Map<String, Object?>? questionCopy(Map<String, Object?>? question) {
+  final row = question?['server_row'];
+  return row is String
+      ? decodeConflictServerRow(
+          row,
+          Uint8List.fromList(question!['server_payload']! as List<int>),
+        )
+      : null;
 }
 
 class DatabaseService {
@@ -440,7 +536,7 @@ class DatabaseService {
     String? writePolicy,
     String? accessLevel,
     ({int version, String? hash})? rebaseOn,
-    int? replacesVersion,
+    ({int version, String? hash})? replaces,
     bool keyOnly = false,
   }) async {
     final db = await database;
@@ -448,16 +544,19 @@ class DatabaseService {
       // Review 18c300f R16-M1: a local edit replaces the version it was made
       // on. A sync that stored another version meanwhile (the edit awaited in
       // between) is not overwritten by an edit numbered like it.
-      if (replacesVersion != null) {
+      // The number alone does not say so: a row can come to the same number
+      // twice.
+      if (replaces != null) {
         final held = await txn.query(
           'vault_objects',
-          columns: ['version'],
+          columns: ['version', 'payload_hash'],
           where: 'id = ?',
           whereArgs: [id],
         );
         final current = held.isEmpty ? null : held.first['version'] as int?;
-        if (current != replacesVersion) {
-          throw StaleRowException(id, replacesVersion, current);
+        if (current != replaces.version ||
+            held.first['payload_hash'] != replaces.hash) {
+          throw StaleRowException(id, replaces.version, current);
         }
       }
       // web-p7 review 7 B1: the copy a change is made on is kept until it
@@ -541,76 +640,42 @@ class DatabaseService {
     );
   }
 
-  /// Mark an object as clean (synced) — only the version that was sent.
-  /// Review 526419e #2: an edit saved while the push was out was marked
-  /// clean too and never reached the server.
-  Future<void> markClean(
-    String id,
-    int? commitSeq, {
-    required int version,
-    required int isDeleted,
-    required String? payloadHash,
-    Transaction? transaction,
-  }) async {
-    Future<void> apply(DatabaseExecutor txn) async {
-      final cleaned = await txn.update(
+  /// The server took [object]. That moves nothing typed here: only a pull
+  /// does. "Taken, not pulled yet", "the answer was lost" and "the request was
+  /// lost" are one state, and in all three the row is sent again. It ends a
+  /// key, and a row that stands at its base: nothing is typed in it, and the
+  /// server may never serve it again.
+  Future<void> endAccepted(Map<String, dynamic> object, int? commitSeq) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final ended = await txn.update(
         'vault_objects',
         buildMarkCleanUpdate(
           commitSeq,
-          version: version,
-          payloadHash: payloadHash,
+          version: object['version'] as int,
+          payloadHash: object['payload_hash'] as String?,
         ),
         where:
-            'id = ? AND version = ? AND is_deleted = ? AND payload_hash IS ?',
-        whereArgs: [id, version, isDeleted, payloadHash],
+            'id = ? AND version = ? AND is_deleted = ? AND payload_hash IS ? '
+            "AND (object_type NOT IN ('node', 'entry') "
+            'OR (base_version = version AND base_hash = payload_hash))',
+        whereArgs: [
+          object['id'],
+          object['version'],
+          object['is_deleted'],
+          object['payload_hash'],
+        ],
       );
-      if (cleaned > 0) await _dropWrite(txn, id);
-      if (cleaned == 0 && commitSeq != null) {
-        // Review d150605 N2: edited while the push was out. What the server
-        // now holds is this device's own copy: the edit is based on it, and
-        // its pull is no conflict.
-        await txn.update(
-          'vault_objects',
-          {
-            'commit_seq': commitSeq,
-            'base_version': version,
-            'base_hash': payloadHash,
-          },
-          where: 'id = ? AND $queuedSql',
-          whereArgs: [id],
-        );
-      }
-      // Review d150605 N3: only what the accepted copy superseded goes. A
-      // pull during the push can have held aside a later change from another
-      // device; dropping its shadow hid that conflict.
-      if (commitSeq != null) {
-        await txn.delete(
-          'sync_conflicts',
-          where:
-              'object_id = ? AND '
-              '(server_commit_seq IS NULL OR server_commit_seq < ?)',
-          whereArgs: [id, commitSeq],
-        );
-      } else if (cleaned > 0) {
-        await txn.delete(
-          'sync_conflicts',
-          where: 'object_id = ?',
-          whereArgs: [id],
-        );
-      }
-    }
-
-    if (transaction != null) {
-      await apply(transaction);
-    } else {
-      final db = await database;
-      await db.transaction(apply);
-    }
+      if (ended > 0) await _dropWrite(txn, object['id'] as String);
+    });
   }
 
-  /// Soft-delete an object (mark as deleted and dirty).
+  /// [id] deleted here, to be sent. [payload] and [parentRef]: the copy it was
+  /// made on, so nothing typed and not sent leaves with a delete.
   Future<void> softDelete(
     String id, {
+    required Uint8List payload,
+    required String? parentRef,
     required int version,
     required String payloadHash,
     required Uint8List clientSignature,
@@ -623,9 +688,12 @@ class DatabaseService {
         'vault_objects',
         {
           'is_deleted': 1,
+          'payload': payload,
+          'parent_ref': parentRef,
           'version': version,
           'payload_hash': payloadHash,
           'client_signature': clientSignature,
+          'signer_id': null, // signed here
           'modified_at': DateTime.now().millisecondsSinceEpoch,
         },
         where: 'id = ? AND is_deleted = 0',
@@ -695,22 +763,15 @@ class DatabaseService {
     return dropped;
   }
 
-  /// The highest version this phone sent of [id] while it waited in the
-  /// queue, if it knows one (the queued write's body, as decide_pulled reads).
+  /// What this phone sent of [id] while it waits in the queue
+  /// ([readyToSend]), as the pull reads it.
+  Future<List<({int version, String hash})>> sentVersions(String id) async =>
+      _sentVersions(await database, id);
+
+  /// The highest version among them, if any.
   Future<int?> highestSentVersion(String id) async {
-    final db = await database;
-    final rows = await db.query(
-      'outbox',
-      columns: ['body'],
-      where: "kind = 'write' AND object_id = ?",
-      whereArgs: [id],
-    );
-    final sent = decodeSentVersions(
-      rows.isEmpty ? null : rows.first['body'] as String?,
-    );
-    return sent.isEmpty
-        ? null
-        : sent.map((s) => s.version).reduce((a, b) => a > b ? a : b);
+    final sent = [for (final s in await sentVersions(id)) s.version];
+    return sent.isEmpty ? null : sent.reduce((a, b) => a > b ? a : b);
   }
 
   /// A folder deleted elsewhere back as [version] (a queued write on the
@@ -735,13 +796,14 @@ class DatabaseService {
           'version': version,
           'payload_hash': payloadHash,
           'client_signature': clientSignature,
+          'signer_id': null, // signed here
           'modified_at': DateTime.now().millisecondsSinceEpoch,
         },
         where: 'id = ? AND is_deleted = 1',
         whereArgs: [id],
       );
       if (revived == 0) return;
-      await _queueWrite(txn, id);
+      await _queueBehind(txn, id);
       await keepKeyOfText?.call(txn, 'node', payload);
       final below = await txn.rawQuery(
         'SELECT o.object_id FROM outbox o JOIN vault_objects c '
@@ -750,9 +812,7 @@ class DatabaseService {
         [id],
       );
       for (final row in below) {
-        final child = row['object_id'] as String;
-        await _unqueue(txn, child);
-        await _queueWrite(txn, child);
+        await _queueBehind(txn, row['object_id'] as String);
       }
     });
   }
@@ -814,19 +874,7 @@ class DatabaseService {
   Future<void> requeueBehind(String id) async {
     final db = await database;
     await db.transaction((txn) async {
-      final rows = await txn.query(
-        'outbox',
-        columns: ['body'],
-        where: "kind = 'write' AND object_id = ?",
-        whereArgs: [id],
-      );
-      if (rows.isEmpty) return;
-      await _unqueue(txn, id);
-      await txn.insert('outbox', {
-        'kind': 'write',
-        'object_id': id,
-        'body': rows.first['body'],
-      });
+      if (await _queued(txn, id)) await _queueBehind(txn, id);
     });
   }
 
@@ -848,6 +896,7 @@ class DatabaseService {
       for (final id in ids) {
         await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
         await _dropWrite(txn, id);
+        await _dropQuestion(txn, id);
       }
     });
   }
@@ -868,11 +917,7 @@ class DatabaseService {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
       await _dropWrite(txn, id);
-      await txn.delete(
-        'sync_conflicts',
-        where: 'object_id = ?',
-        whereArgs: [id],
-      );
+      await _dropQuestion(txn, id);
       await dropBelowRefusedConflict(txn, id);
       await forgetStateBeforeKeep(txn, id);
     });
@@ -944,23 +989,54 @@ class DatabaseService {
         where: 'object_id = ?',
         whereArgs: [objectId],
       );
-      final serverRow = rows.isEmpty ? null : rows.first['server_row'];
-      if (serverRow is! String) return false;
+      final theirs = questionCopy(rows.firstOrNull);
+      if (theirs == null) return false;
       await txn.insert(
         'vault_objects',
-        decodeConflictServerRow(
-          serverRow,
-          Uint8List.fromList(rows.first['server_payload']! as List<int>),
-        ),
+        theirs,
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
       await _dropWrite(txn, objectId);
-      await txn.delete(
+      await _dropQuestion(txn, objectId);
+      return true;
+    });
+  }
+
+  /// Resolve a conflict with this phone's change: it builds on the server copy
+  /// from now on. Nothing is opened or sealed, so it also works while the
+  /// folder's new key is not here; the sender gives it number and key. False
+  /// as in [takeServerConflictCopy].
+  Future<bool> buildOnServerConflictCopy(String objectId) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
         'sync_conflicts',
         where: 'object_id = ?',
         whereArgs: [objectId],
       );
+      final theirs = questionCopy(rows.firstOrNull);
+      if (theirs == null) return false;
+      await _buildOn(txn, theirs);
       return true;
+    });
+  }
+
+  /// [objectId]'s change builds on [over], a copy the pulls refused or the
+  /// server collected: named, not here. The copy it was made on stays kept
+  /// for 'Use the server's version' ([dropChangeBelowRefused]).
+  Future<void> buildOnNamedCopy(
+    String objectId,
+    ({int version, String hash}) over,
+  ) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.update(
+        'vault_objects',
+        {'base_version': over.version, 'base_hash': over.hash},
+        where: 'id = ? AND $queuedSql',
+        whereArgs: [objectId],
+      );
+      await _dropQuestion(txn, objectId);
     });
   }
 
@@ -1017,12 +1093,15 @@ class DatabaseService {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  /// Atomically apply a complete pull response and its authenticated checkpoint.
+  /// Atomically apply a complete pull response and its authenticated
+  /// checkpoint. Only here an unsent change ends or gets another base
+  /// ([pulledDecision]). [userId]: this account, to know its own copies.
   Future<List<Map<String, dynamic>>> applyPullAndCommitCheckpoint({
     required List<Map<String, Object?>> objects,
     required int seq,
     required String checkpointKey,
     required String encryptedCheckpoint,
+    String? userId,
   }) async {
     final db = await database;
     return db.transaction((txn) async {
@@ -1044,95 +1123,36 @@ class DatabaseService {
           where: 'id = ?',
           whereArgs: [id],
         );
-        Map<String, Object?> local = localRows.isEmpty
-            ? const {}
-            : localRows.first;
-        final queued = local['queued'] == 1;
-        if (queued &&
-            local['base_version'] == null &&
-            (object['object_type'] == 'node' ||
-                object['object_type'] == 'entry') &&
-            object['payload_hash'] != null &&
-            object['version'] == (local['version']! as int) - 1) {
-          // Review c78fd19: an edit an older version queued without its base
-          // was refused as a new object on every push. It was made one
-          // version above the copy it changed: the server's copy one below.
-          local = {
-            ...local,
-            'base_version': object['version'],
-            'base_hash': object['payload_hash'],
-          };
-          await txn.update(
-            'vault_objects',
-            {
-              'base_version': object['version'],
-              'base_hash': object['payload_hash'],
-            },
-            where: 'id = ?',
-            whereArgs: [id],
+        final local = localRows.firstOrNull ?? const <String, Object?>{};
+        final mine = userId != null && object['signer_id'] == userId;
+        final String decision;
+        if (local['queued'] != 1) {
+          decision = 'apply';
+        } else if (object['object_type'] == 'dek' && mine) {
+          // A key carries nothing typed: the one this account signed is it.
+          decision = 'sent';
+        } else {
+          final sent = await _sentVersions(txn, id);
+          decision = pulledDecision(
+            local,
+            await madeFrom(txn, local),
+            object,
+            ownEarlierPush:
+                mine &&
+                sent.any(
+                  (s) =>
+                      s.version == object['version'] &&
+                      s.hash == object['payload_hash'],
+                ),
           );
         }
-        final sentRows = queued
-            ? await txn.query(
-                'outbox',
-                columns: ['body'],
-                where: "kind = 'write' AND object_id = ?",
-                whereArgs: [id],
-              )
-            : const <Map<String, Object?>>[];
-        final sent = decodeSentVersions(
-          sentRows.isEmpty ? null : sentRows.first['body'] as String?,
-        );
-        // What the pulled copy does to an unsent write: the shared sync core
-        // decides (core/src/pull.rs), as on the desktop and the web.
-        final decision = !queued
-            ? 'apply'
-            : syncCore('decide_pulled', {
-                'unsent': {
-                  'version': local['version'],
-                  'hash': local['payload_hash'] ?? '',
-                  'parent_ref': local['parent_ref'],
-                  'is_deleted': local['is_deleted'] == 1,
-                  'base': local['base_version'] == null
-                      ? null
-                      : {
-                          'version': local['base_version'],
-                          'hash': local['base_hash'] ?? '',
-                        },
-                },
-                'pulled': {
-                  'version': object['version'],
-                  'hash': object['payload_hash'] ?? '',
-                  'parent_ref': object['parent_ref'],
-                  'is_deleted': object['is_deleted'] == 1,
-                  'own_earlier_push': sent.any(
-                    (s) =>
-                        s.version == object['version'] &&
-                        s.hash == object['payload_hash'],
-                  ),
-                },
-              });
         if (decision == 'keep_unsent') {
           continue; // The unsent edit builds on this copy.
         }
         if (decision == 'adopt_as_base') {
-          // This phone's push whose reply was lost: the edit after it is a
-          // change of that copy and goes out with it as its base.
-          await txn.update(
-            'vault_objects',
-            {
-              'base_version': object['version'],
-              'base_hash': object['payload_hash'],
-              'commit_seq': object['commit_seq'],
-            },
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-          await txn.delete(
-            'sync_conflicts',
-            where: 'object_id = ?',
-            whereArgs: [id],
-          );
+          // This phone's push, and typed on since: the edit is a change of
+          // that copy and goes out with it as its base.
+          await _buildOn(txn, object);
           continue;
         }
         // R13 b3: a write that only changed the key gives way.
@@ -1165,11 +1185,7 @@ class DatabaseService {
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         await _dropWrite(txn, id);
-        await txn.delete(
-          'sync_conflicts',
-          where: 'object_id = ?',
-          whereArgs: [id],
-        );
+        await _dropQuestion(txn, id);
       }
       await txn.insert('sync_state', {
         'key': checkpointKey,
@@ -1184,8 +1200,9 @@ class DatabaseService {
   }
 
   /// Atomically replace the complete local ciphertext snapshot after a verified
-  /// explicit full resync. Dirty rows and conflict shadows are removed only in
-  /// the same transaction that stores the new checkpoint and sequence. [kept]:
+  /// explicit full resync. Dirty rows and conflict shadows (of all but the
+  /// queued rows among [objects]) are removed only in the same transaction
+  /// that stores the new checkpoint and sequence. [kept]:
   /// those of [objects] that stay as this phone held them.
   /// R1 (review C11): the mirror only; the kept keys (key_store) stay, and
   /// SyncService kept what the mirror opened before this runs.
@@ -1197,11 +1214,23 @@ class DatabaseService {
     required String encryptedCheckpoint,
   }) async {
     final db = await database;
+    final unsent = {
+      for (final object in objects)
+        if (object['queued'] == 1) object['id'],
+    };
     await db.transaction((txn) async {
       await txn.delete('vault_objects');
-      await txn.delete('sync_conflicts');
-      await txn.delete('outbox', where: "kind = 'write'");
-      await forgetQueuedBases(txn); // web-p7 review 7 B1
+      // A change that stays keeps what belongs to it: its place in the queue,
+      // what was sent of it, the copy it was made on and its open question.
+      final ids = await txn.rawQuery(
+        "SELECT object_id FROM outbox WHERE kind = 'write' "
+        'UNION SELECT object_id FROM sync_conflicts',
+      );
+      for (final id in ids.map((row) => row['object_id']! as String)) {
+        if (unsent.contains(id)) continue;
+        await _dropWrite(txn, id);
+        await _dropQuestion(txn, id);
+      }
       await noteKeptThroughResync(txn, kept);
       for (final object in objects) {
         final queued = object['queued'] == 1;
@@ -1272,46 +1301,67 @@ class DatabaseService {
 
   // ── Outbox operations ──
 
-  /// Review c78fd19: remember on each queued folder or entry write what this
-  /// phone sends of it (version, payload hash), as the desktop's
-  /// object_sent_version. A pulled copy that is one of them is this phone's
-  /// own push whose reply was lost, not another device's write: the edit
-  /// after it was a conflict with itself. The record leaves with the write.
-  Future<void> rememberSent(List<Map<String, dynamic>> objects) async {
+  /// The unsent folder or item [opened] (its row as it was read) goes out as
+  /// [form]: stored so, with what is sent of it (version, payload hash; as the
+  /// desktop's object_sent_version), in one transaction. A pulled copy that is
+  /// one of them is this phone's own push, not another device's write. The
+  /// record leaves with the write. False: the row is another one by now
+  /// (typed on meanwhile), and nothing is stored or sent.
+  Future<bool> readyToSend(
+    Map<String, dynamic> opened,
+    Map<String, dynamic> form,
+  ) async {
+    final id = opened['id'] as String;
+    final version = form['version'] as int;
+    final hash = form['payload_hash'] as String;
     final db = await database;
-    await db.transaction((txn) async {
-      for (final object in objects) {
-        if (object['object_type'] != 'node' &&
-            object['object_type'] != 'entry') {
-          continue;
-        }
-        final where = "kind = 'write' AND object_id = ?";
-        final rows = await txn.query(
-          'outbox',
-          columns: ['body'],
-          where: where,
-          whereArgs: [object['id']],
-        );
-        if (rows.isEmpty) continue;
-        final version = object['version'] as int;
-        final hash = object['payload_hash'] as String;
-        final sent = [
-          for (final s in decodeSentVersions(rows.first['body'] as String?))
-            if (!(s.version == version && s.hash == hash)) s,
-          (version: version, hash: hash),
-        ];
-        await txn.update(
-          'outbox',
-          {
-            'body': jsonEncode([
-              for (final s in sent.skip(sent.length > 8 ? sent.length - 8 : 0))
-                [s.version, s.hash],
-            ]),
-          },
-          where: where,
-          whereArgs: [object['id']],
-        );
-      }
+    return db.transaction((txn) async {
+      final stored = await txn.update(
+        'vault_objects',
+        {
+          for (final column in const [
+            'payload',
+            'parent_ref',
+            'version',
+            'payload_hash',
+            'client_signature',
+          ])
+            column: form[column],
+          'signer_id': null, // signed here
+        },
+        where:
+            'id = ? AND version = ? AND payload_hash IS ? AND is_deleted = ? '
+            'AND $queuedSql',
+        whereArgs: [
+          id,
+          opened['version'],
+          opened['payload_hash'],
+          opened['is_deleted'],
+        ],
+      );
+      if (stored == 0) return false;
+      final sent = [
+        for (final s in await _sentVersions(txn, id))
+          if (!(s.version == version && s.hash == hash)) s,
+        (version: version, hash: hash),
+      ];
+      await txn.update(
+        'outbox',
+        {
+          'body': jsonEncode([
+            for (final s in sent.skip(sent.length > 8 ? sent.length - 8 : 0))
+              [s.version, s.hash],
+          ]),
+        },
+        where: "kind = 'write' AND object_id = ?",
+        whereArgs: [id],
+      );
+      await keepKeyOfText?.call(
+        txn,
+        form['object_type'] as String,
+        form['payload'] as Uint8List,
+      );
+      return true;
     });
   }
 
