@@ -390,6 +390,7 @@ FUNCTIONS: dict[str, Op] = {
     "trash:list_history": read("tests/test_trash_history_review_m2.py"),
     "trash:list_trash": read("tests/test_trash_history_review_m2.py"),
     "trash:read_history": read("tests/test_trash_history_review_m2.py"),
+    "trash:read_history_name": read("tests/test_a_delete_carries_the_servers_text.py"),
     "trash:restore_entry": pushed("an entry back from the trash", "tests/test_trash_history_review_m2.py"),
     "trash:restore_history": pushed("an older version of an entry", "tests/test_trash_history_review_m2.py"),
     "trash:restore_node": pushed("a folder back from the trash", "tests/test_trash_history_review_m2.py"),

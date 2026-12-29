@@ -106,8 +106,9 @@ class _Case:
         return [_reads(vault, self.url, self.y) for vault in (self.lap, new)]
 
     def history(self):
-        return [trash.read_history(self.lap, self.y, one["id"])[0]["value"]
-                for one in trash.list_history(self.lap, self.y)]
+        kept = [one["id"] for one in trash.list_history(self.lap, self.y)]
+        assert not any(trash.read_history_name(self.lap, self.y, one) for one in kept)  # that is for two deletes
+        return [trash.read_history(self.lap, self.y, one)[0]["value"] for one in kept]
 
 
 @pytest.fixture

@@ -392,6 +392,7 @@ Keyed `module:function` under `sezam.vault`.
 | `trash:list_history` | — | — | — | test_trash_history_review_m2.py |
 | `trash:list_trash` | — | — | — | test_trash_history_review_m2.py |
 | `trash:read_history` | — | — | — | test_trash_history_review_m2.py |
+| `trash:read_history_name` | — | — | — | test_a_delete_carries_the_servers_text.py |
 | `trash:restore_entry` | an entry back from the trash | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |
 | `trash:restore_history` | an older version of an entry | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |
 | `trash:restore_node` | a folder back from the trash | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |

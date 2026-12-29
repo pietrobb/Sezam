@@ -17,7 +17,9 @@ from sezam.vault.crud import Vault
 from sezam.vault.snapshots import install_staged, stage_file
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_only_a_pull_ends_an_unsent_edit import _asked, _no_pull
-from tests.test_only_the_sender_gives_the_key import _typed, _unsent, _value, requests, team  # noqa: F401
+from tests.test_only_the_sender_gives_the_key import (  # noqa: F401
+    _opened, _typed, _unsent, _value, requests, team,
+)
 
 
 def _went_back(storage, backup):
@@ -179,3 +181,80 @@ def test_what_a_waiting_new_key_names_keeps_its_base(team, server):  # noqa: F81
         pending_states.clear_rekey_batch(t.admin.db)
         t.client._requeue_lost_by_restore()
     assert base()[:2] == (3, 0)
+
+
+@pytest.mark.parametrize("keep", ["local", "server"])
+@pytest.mark.parametrize("there_now", ["the older copy", "another text at the same number"])
+def test_a_question_about_a_copy_the_server_lost_goes_with_it(team, server, there_now, keep):  # noqa: F811
+    """I had typed over Bob's text and was asked. The server lost his. "Keep mine" then built on a copy nobody has:
+    refused on every push, with no question any more, also after typing again."""
+    t, storage = team, server[1]._storage
+    t.second_client.pull()
+    backup = copy.deepcopy(storage)
+    t.admin.update_entry(t.x, fields=_typed("mine"))
+    t.bob.update_entry(t.x, fields=_typed("Bob's"))
+    assert t.bobs.push()["conflicts"] == []
+    t.client.pull()
+    assert _asked(t.client) == [t.x]
+    _went_back(storage, backup)
+    if there_now != "the older copy":
+        t.second_client.full_resync(confirmed=True)
+        t.second.update_entry(t.x, fields=_typed("theirs"))
+        assert t.second_client.push()["conflicts"] == []
+
+    vault, client = _opened_from_the_saved_copy(t)
+    client.pull()
+    assert _value(vault, t.x) == "mine"
+    if there_now != "the older copy":
+        assert _asked(client) == [t.x]
+    if _asked(client):
+        client.resolve_conflict(t.x, keep)
+    client.push()
+    assert client.push()["conflicts"] == [] and _unsent(vault) == set()
+    t.second_client.full_resync(confirmed=True)
+    asked = there_now != "the older copy"
+    assert _value(vault, t.x) == _value(t.second, t.x) == ("theirs" if asked and keep == "server" else "mine")
+    vault.lock()
+
+
+def test_a_delete_of_what_the_server_lost_carries_no_typed_text(team, server, requests):  # noqa: F811
+    """Typed on, deleted, not sent; the backup does not have the item at all."""
+    t, storage = team, server[1]._storage
+    backup = copy.deepcopy(storage)
+    item = t.admin.create_entry(t.ops, "new", _typed("v1"))
+    assert t.client.push()["conflicts"] == []
+    t.admin.update_entry(item, fields=_typed("never sent"))
+    t.admin.delete_entry(item)
+    _went_back(storage, backup)
+    requests.clear()
+
+    vault, client = _opened_from_the_saved_copy(t)
+    client.pull()
+    assert client.push()["conflicts"] == [] and _unsent(vault) == set()
+    theirs = t.key(vault, t.ops)[1]
+    sent = [_opened(o, theirs) for o in requests if o["id"] == item]
+    assert sent and not [text for text in sent if b"never sent" in text]
+    vault.lock()
+
+
+@pytest.mark.parametrize("whose", ["own", "x"])
+def test_a_delete_sent_without_a_pull_does_not_wait_for_good(team, server, monkeypatch, whose):  # noqa: F811
+    """Edited, confirmed, deleted, sent; the pull after it failed, and the server went back to before the edit."""
+    t, storage, item = team, server[1]._storage, getattr(team, whose)
+    backup = copy.deepcopy(storage)
+    t.admin.update_entry(item, fields=_typed("typed"))
+    assert t.client.push()["conflicts"] == []
+    t.admin.delete_entry(item)
+    back = _no_pull(t.client, monkeypatch)
+    assert t.client.push()["conflicts"] == []
+    back()
+    _went_back(storage, backup)
+
+    vault, client = _opened_from_the_saved_copy(t)
+    client.pull()
+    if whose == "x":  # the older copy is Bob's: which one is it to be
+        assert _asked(client) == [item]
+        client.resolve_conflict(item, "local")
+    client.push()
+    assert client.push()["conflicts"] == [] and _unsent(vault) == set()
+    vault.lock()

@@ -11,8 +11,9 @@ from __future__ import annotations
 import base64
 
 import pytest
+from click.testing import CliRunner
 
-from sezam import key_vouchers
+from sezam import cli, key_vouchers
 from sezam.vault import oplock, outbox, pending_states, revocation, trash
 from sezam.vault.schema import row_payload
 from sezam.vault.sync_writers import REFUSED_COPIES_META
@@ -317,6 +318,35 @@ def test_a_colleagues_delete_in_place_of_mine_keeps_what_was_typed(team, request
     kept = [_value(t.admin, t.own)] + [
         trash.read_history(t.admin, t.own, one["id"])[0]["value"] for one in trash.list_history(t.admin, t.own)]
     assert "typed, then deleted" in kept
+
+
+@pytest.mark.parametrize("typed", [{"name": "typed name"}, {"tags": ["typed"]}, {"name": "typed name", "tags": ["typed"]}],
+                         ids=lambda typed: " and ".join(typed))
+def test_a_colleagues_delete_in_place_of_mine_keeps_the_name_and_the_tags_i_had_typed(team, monkeypatch, typed):  # noqa: F811
+    """Decided on 29 December: kept among the older versions like the fields, without a question."""
+    t = team
+    before = t.admin.read_entry(t.own)["name"]
+    t.admin.update_entry(t.own, fields=_typed("v2"))
+    assert t.client.push()["conflicts"] == []
+    t.second_client.pull()
+    t.second.delete_entry(t.own)
+    assert t.second_client.push()["conflicts"] == []
+    t.admin.update_entry(t.own, **typed)
+    t.admin.delete_entry(t.own)
+    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
+
+    trash.restore_entry(t.admin, t.own)
+    [kept] = [h["id"] for h in trash.list_history(t.admin, t.own) if trash.read_history_name(t.admin, t.own, h["id"])]
+    path, name, tags = f"Mine/{before}", typed.get("name", before), typed.get("tags") or []
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "_open_vault", lambda *a, **k: t.admin)
+        patch.setattr(cli, "_unlock_vault", lambda *a, **k: None)
+        patch.setattr(t.admin, "lock", lambda: None)
+        said = CliRunner().invoke(cli.main, ["history", path, "--show", kept]).output.splitlines()
+        assert CliRunner().invoke(cli.main, ["history", path, "--restore", kept]).exit_code == 0
+    assert said[:2] == [f"  Name: {name}", f"  Tags: {', '.join(tags) or '-'}"]
+    now = t.admin.read_entry(t.own)
+    assert (now["name"], now["tags"], _value(t.admin, t.own)) == (name, tags, "v2")
 
 
 def test_a_delete_that_arrived_is_in_the_lists_of_a_new_identity(team):  # noqa: F811

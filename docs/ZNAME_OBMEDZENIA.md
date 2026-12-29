@@ -683,7 +683,10 @@ Konflikty a neodoslané zmeny:
 - V koši ostatných leží posledný text, ktorý mali; čo ste pred zmazaním napísali a
   neodoslali, je len v koši vášho desktopu (z telefónu a stránky nikde).
 - Text napísaný priamo v súkromnom priečinku, ktorý medzitým zdieľalo iné vaše
-  zariadenie, si prečítajú aj jeho noví čitatelia (zdieľanie nechá priečinku jeho kľúč).
+  zariadenie, si prečítajú aj jeho noví čitatelia (zdieľanie nechá priečinku jeho
+  kľúč). Rovnako celý súkromný priečinok, ktorý ste priamo doň presunuli.
+- Keď ste to isté zmazali vy aj niekto iný, je to, čo ste predtým napísali do položky,
+  medzi jej staršími verziami; nový názov priečinka nie je nikde.
 - Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, program neodošle a
   pomenuje ju, až keď sa ju pokúsi odoslať. Odíde, keď položku na desktope alebo na
   stránke presuniete (na desktope aj do priečinka, v ktorom je); telefón presúvať

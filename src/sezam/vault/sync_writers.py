@@ -23,7 +23,7 @@ import base64
 from typing import Optional
 
 from .. import teamlog
-from . import outbox, sync_core, unnamed_removal
+from . import outbox, pending_states, sync_core, unnamed_removal
 from .misplaced import OTHER_FOLDERS_KEY, OTHER_KEY_WRITES_META, belongs_to_its_key, edits_what_is_held, one_key_payload
 from .schema import row_payload_hash
 from .sync_common import (
@@ -399,6 +399,7 @@ class WritersMixin:
         """What this device holds that the batch does not carry: the folders
         above the batch's (and above where it was), walked only."""
         batch = {obj["id"] for obj in judged}
+        rekeyed = pending_states.rekey_batch(self._db).get("object_ids") or []
         batch_parents = {obj["id"]: obj.get("parent_ref") for obj in judged if obj.get("object_type") == "node"}
         known: dict[str, dict] = {}
         pending = [obj.get("parent_ref") for obj in judged] + [p["parent_ref"] for p in previous]
@@ -416,7 +417,13 @@ class WritersMixin:
                 known[node_id] = {"id": node_id, "object_type": "node", "parent_ref": accepted[node_id]}
                 pending.append(accepted[node_id])
                 continue
-            row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (node_id,))
+            # Where the server has it: a folder I moved can wait here for days, and what my other devices write in it
+            # was refused by where it lies here, then replaced by what I typed next (recheck of package 3.2).
+            # What a waiting re-key names is sealed for where it lies here, and goes with it (until 3.3).
+            row = self._db.fetchone(
+                "SELECT parent_id FROM nodes WHERE id = ?" if node_id in rekeyed else
+                f"SELECT CASE WHEN {outbox.queued('n')} AND n.base_parent IS NOT NULL THEN NULLIF(n.base_parent, '') "
+                "ELSE n.parent_id END AS parent_id FROM nodes n WHERE n.id = ?", (node_id,))
             if row is not None:
                 known[node_id] = {"id": node_id, "object_type": "node", "parent_ref": row["parent_id"]}
                 pending.append(row["parent_id"])

@@ -3126,7 +3126,7 @@ def trash_restore(object_id: str):
 @click.option("--restore", "restore_id", help="Put the fields of one earlier version back")
 def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
     """List earlier versions of an entry; show or restore one of them."""
-    from .vault.trash import TrashError, list_history, read_history, restore_history
+    from .vault.trash import TrashError, list_history, read_history, read_history_name, restore_history
 
     vault = _open_vault()
     _unlock_vault(vault)
@@ -3141,6 +3141,9 @@ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
                 "run 'sezam push' to sync it."
             )
         elif show_id:
+            named = read_history_name(vault, entry["id"], show_id)
+            if named:
+                click.echo(f"  Name: {named['name']}\n  Tags: {', '.join(named['tags']) or '-'}")
             for field in read_history(vault, entry["id"], show_id):
                 value = "****" if field.get("sensitive") else field["value"]
                 click.echo(f"  {field['key']}: {value}")

@@ -47,8 +47,8 @@ from .key_rotation import (
     org_recovery_server_wrap,
     org_recovery_signing_key,
 )
-from .misplaced import OtherReaders, header_key, sealed_for_readers_here, take_strays_along
-from .own_text import NOT_OPENED, OwnText, own_text
+from .misplaced import OtherReaders, header_key, moved_to_others, sealed_for_readers_here, take_strays_along
+from .own_text import NOT_OPENED, OwnText, for_the_sender, own_text
 from .personal_root import (
     fold_personal_tree_keys,
     in_personal_tree,
@@ -56,6 +56,7 @@ from .personal_root import (
     moved_subtree_keys,
     personal_root_ids,
     reseal_moved_subtree,
+    without_what_waits,
 )
 from .lost_rekey_record import refuse_if_removed_is_back
 from .rekey_net import stays_because
@@ -1748,8 +1749,8 @@ class Vault:
         self._require_trusted_node_write(new_parent_id)
         self._require_owner_write(node_id, node_id)
         name_key = header_key(row["encrypted_meta"])
-        if old_parent_id == new_parent_id and (
-                name_key == row["dek_id"] or not self._sealed_elsewhere(name_key, new_parent_id)):
+        own_key = self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (name_key, node_id))
+        if old_parent_id == new_parent_id and (own_key or not self._sealed_elsewhere(name_key, new_parent_id)):
             return  # No-op
 
         # Prevent moving a node into itself or a descendant
@@ -1802,8 +1803,12 @@ class Vault:
                 (new_parent_id, encrypted_meta, new_version, node_id),
             )
             key_store.keep_opened(self.dek_mgr, new_parent_dek_id)
+            log = confirmed_team(self._db)
+            to_others = moved_to_others(self._db, log, node_id, old_parent_id, name_key)
+            changes = without_what_waits(
+                self._db, self.dek_mgr, changes, for_the_sender(self._db, self.dek_mgr) - {node_id, *to_others})
             reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes, typed_too=True)
-            take_strays_along(self._db, self.dek_mgr, confirmed_team(self._db), node_id, old_parent_id)
+            take_strays_along(self._db, self.dek_mgr, log, node_id, to_others)
         # Every item below has a new path and maybe a new key (R11-P2-6m).
         self._rebuild_search_index()
 

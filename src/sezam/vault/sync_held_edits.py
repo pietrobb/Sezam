@@ -5,13 +5,14 @@ Split from sync_rekey.py (review d615826 R6-H, MAX_LINES)."""
 from __future__ import annotations
 
 import hashlib
+import json
 import struct
 import time
 
 from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
-from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
+from ..models import EntryMeta, bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import outbox, pending_states
 from .rekey_net import as_the_server_has_it, unit_ids
 from .sealed import open_sealed
@@ -32,6 +33,11 @@ class HeldEditsMixin:
         dek = self._dek_mgr.unlock_dek(dek_id)
         plain = open_sealed(
             blob, dek, entry_id, int(edit["version"]), BlobKind.ENTRY_DATA, deleted=bool(edit.get("is_deleted")))[0]
+        if edit.get("named"):
+            meta = EntryMeta.from_json(open_sealed(
+                bytes.fromhex(edit["named"]), dek, entry_id, int(edit["version"]), BlobKind.ENTRY_META,
+                deleted=bool(edit.get("is_deleted")))[0])
+            plain = json.dumps({**json.loads(plain), "was_named": {"name": meta.name, "tags": meta.tags}}).encode()
         snapshot_id = new_ulid()
         self._db.execute(
             "INSERT INTO entry_history (id, entry_id, encrypted_snapshot, dek_id, changed_at) "
@@ -51,13 +57,14 @@ class HeldEditsMixin:
         """The fields of the held item ``row``, which a pulled copy takes to
         another folder, stay in its history (vault/misplaced.py): 'sezam
         history' shows and restores them. A copy that does not open here (a
-        folder this account lost) leaves none: False."""
+        folder this account lost) leaves none: False. Its name and tags stay
+        with them when both of us deleted it."""
         if self._dek_mgr is None:
             return False
         try:
             self._archive_held_edit(entry_id, {
                 "kind": "entry", "data": bytes(row["encrypted_data"]).hex(), "version": row["version"],
-                "is_deleted": deleted,
+                "is_deleted": deleted, "named": bytes(row["encrypted_meta"]).hex() if deleted else None,
             })
         except (CryptoError, KeyError, ValueError):
             logger.info("The copy of %s replaced here does not open; nothing goes into its history", entry_id)
@@ -66,8 +73,8 @@ class HeldEditsMixin:
 
     def _keep_typed_before_delete(self, obj: dict, row, typed: bool) -> bool:
         """A colleague and I deleted ``obj``, and the server's delete takes the
-        place of mine. What I had ``typed`` into the item before goes to its
-        older versions first; False when it does not open here (then the user
+        place of mine. What I had ``typed`` into the item before (fields, name,
+        tags) goes to its older versions first; False when it does not open here (then the user
         is asked). In the pull's transaction."""
         is_node = obj["object_type"] == "node"  # a folder has no history: its name here goes
         if typed and not is_node and not self._keep_replaced_fields(obj["id"], row, deleted=True):

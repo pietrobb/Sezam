@@ -201,15 +201,26 @@ class PushMixin:
         ]
         served = snapshot.get("objects") or []
         self._refresh_team_log()  # R13 i9: who writes where, as of now
+        live = {obj["id"] for obj in served if not obj.get("is_deleted")}
+
+        def counted(copies) -> list[dict]:
+            # A delete too, where the server has it alive again: it was deleted on this device alone, and nothing said so.
+            return [{**copy, "is_deleted": 0} for copy in copies if copy["id"] in live or not copy["is_deleted"]]
+
+        sent = counted(dict(row) for row in sent)
         # What an unsent change was made on can be lost too, though it was not sent itself.
         known = {row["id"] for row in sent}.union(pending_states.rekey_batch(self._db).get("object_ids") or [])
         made_on = [{"id": i, "version": row["base_version"], "is_deleted": 0, "payload_hash": row["base_hash"]}
                    for i, row in unsent_rows(self._db).items() if row["base_version"] and i not in known]
+        # (Nothing left of what it was made on: the change goes up as it is, a delete with the text it was made on.)
         lost = lost_by_server(sent, served) + [
-            copy for copy in lost_by_server(confirmed_copies(self, known, served) + made_on, served)
-            if not copy["conflict"]
-        ]
+            copy for copy in lost_by_server(counted(confirmed_copies(self, known, served)), served) if not copy["conflict"]
+        ] + [copy for copy in lost_by_server(made_on, served) if copy["base"]]
         with self._db.transaction():
+            # The pull asks every question again: the server can have lost the copy one is about, and nobody would
+            # take a "keep mine" built on that.
+            for row in self._db.fetchall("SELECT object_id FROM sync_conflicts"):
+                self._question_ends(row["object_id"])
             for copy in lost:
                 object_id, base = copy["id"], copy.get("base") or {}
                 theirs = base.get("version"), base.get("hash")

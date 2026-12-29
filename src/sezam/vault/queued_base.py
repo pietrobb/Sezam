@@ -146,12 +146,15 @@ def queue_from_trash(db: Any, object_id: str) -> None:
     device (leave_the_queue)."""
     if outbox.has_write(db, object_id):
         return
-    outbox.queue_write(db, object_id)
     for table, data in (("nodes", "NULL"), ("entries", "encrypted_data")):
-        row = db.fetchone(f"SELECT version, is_deleted, encrypted_meta, {data} AS encrypted_data FROM {table} "
-                          "WHERE id = ?", (object_id,))
+        row = db.fetchone(f"SELECT version, is_deleted, encrypted_meta, {data} AS encrypted_data, "
+                          f"base_version, base_parent FROM {table} WHERE id = ?", (object_id,))
         if row is None:
             continue
+        outbox.queue_write(db, object_id)
+        if row["base_version"] == row["version"]:  # the delete went out from the folder the server has it in
+            db.execute(f"UPDATE {table} SET base_parent = COALESCE(?, base_parent) WHERE id = ?",
+                       (row["base_parent"], object_id))
         db.execute(f"UPDATE {table} SET base_version = ?, base_hash = ? WHERE id = ?",
                    (row["version"], served_hash(db, object_id, row), object_id) if _left_this_device(db, object_id)
                    else (None, None, object_id))

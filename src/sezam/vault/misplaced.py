@@ -410,8 +410,24 @@ def _under_the_queued_change(client, obj: dict, newer: dict, held, made_on: Opti
                        obj.get("parent_ref"), obj.get("is_deleted"), obj["payload_hash"])
 
 
-def take_strays_along(db, dek_mgr, team, node_id: str, moved_from: Optional[str]) -> None:
-    """The user moved folder ``node_id`` (from below ``moved_from``): what it
+def moved_to_others(db, team, node_id: str, moved_from: Optional[str], name_key: Optional[str]
+                    ) -> dict[str, Optional[str]]:
+    """The folders for which the user's move of folder ``node_id`` names new readers, each with the team folder it
+    is in now: it and those below it, unless that is the team folder they were in (``moved_from``) and the one its
+    name was sealed for (``name_key``: a folder that waits is moved to where it is). All of a team folder that is
+    moved itself, or with a folder above it, stays in it."""
+    if team is None:
+        return {}
+    was_in = {team_folder_at_or_above(db, team, moved_from), (team.dek_index.get(name_key) or (None,))[0]}
+    folders = [row["id"] for row in db.fetchall(
+        "WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT n.id FROM nodes n JOIN t ON n.parent_id = t.id) "
+        "SELECT id FROM t", (node_id,))]
+    now_in = {folder: team_folder_at_or_above(db, team, folder) for folder in folders}
+    return {folder: target for folder, target in now_in.items() if was_in != {target} and target not in folders}
+
+
+def take_strays_along(db, dek_mgr, team, node_id: str, to_others: dict[str, Optional[str]]) -> None:
+    """The user moved folder ``node_id`` (``to_others``: moved_to_others): what it
     holds under a key of a team folder it is not in goes along, sealed again
     with the key of the folder it is in, where the move changed the team
     folder that one is in. Inside the caller's transaction, after
@@ -427,16 +443,7 @@ def take_strays_along(db, dek_mgr, team, node_id: str, moved_from: Optional[str]
     the admin only moved Ops)."""
     from .personal_root import _resealer
 
-    if team is None:
-        return
-    was_in = team_folder_at_or_above(db, team, moved_from)
-    folders = [row["id"] for row in db.fetchall(
-        "WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT n.id FROM nodes n JOIN t ON n.parent_id = t.id) "
-        "SELECT id FROM t", (node_id,))]
-    for folder in folders:
-        target = team_folder_at_or_above(db, team, folder)
-        if target == was_in or target in folders:  # it moved with ``folder``
-            continue
+    for folder, target in to_others.items():
         new_key = db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
         for kind, table, parent, columns in (("node", "nodes", "parent_id", ("encrypted_meta",)),
                                              ("entry", "entries", "node_id", ("encrypted_meta", "encrypted_data"))):

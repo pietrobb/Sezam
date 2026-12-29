@@ -262,6 +262,18 @@ def list_history(vault: Vault, entry_id: str) -> list[dict]:
 
 def read_history(vault: Vault, entry_id: str, snapshot_id: str) -> list[dict]:
     """Fields of one history version of the entry."""
+    fields = _history_version(vault, entry_id, snapshot_id).fields
+    vault._audit_log("read", json.dumps({"target": entry_id, "history": snapshot_id}).encode())
+    return [field.to_dict() for field in fields]
+
+
+def read_history_name(vault: Vault, entry_id: str, snapshot_id: str) -> dict:
+    """The name and the tags kept with a history version, {} for most: only
+    where two people deleted the item and one had typed them before."""
+    return _history_version(vault, entry_id, snapshot_id).others.get("was_named") or {}
+
+
+def _history_version(vault: Vault, entry_id: str, snapshot_id: str) -> EntryData:
     vault._require_unlocked()
     row = vault.db.fetchone(
         "SELECT id, encrypted_snapshot, dek_id FROM entry_history WHERE id = ? AND entry_id = ?",
@@ -277,10 +289,11 @@ def read_history(vault: Vault, entry_id: str, snapshot_id: str) -> list[dict]:
         )
     except (KeyError, ValueError, CryptoError) as exc:
         raise TrashError(f"History version {snapshot_id} cannot be opened on this device") from exc
-    vault._audit_log("read", json.dumps({"target": entry_id, "history": snapshot_id}).encode())
-    return [field.to_dict() for field in EntryData.from_json(plaintext).fields]
+    return EntryData.from_json(plaintext)
 
 
 def restore_history(vault: Vault, entry_id: str, snapshot_id: str) -> None:
-    """Put the fields of a history version back; the current ones go to history."""
-    vault.update_entry(entry_id, fields=read_history(vault, entry_id, snapshot_id))
+    """Put the fields of a history version back, with the name and the tags
+    where it has them; the current fields go to history."""
+    vault.update_entry(entry_id, fields=read_history(vault, entry_id, snapshot_id),
+                       **read_history_name(vault, entry_id, snapshot_id))

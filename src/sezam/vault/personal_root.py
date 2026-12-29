@@ -353,6 +353,31 @@ def moved_subtree_keys(
     return changes
 
 
+def without_what_waits(db, dek_mgr, changes: dict, left) -> dict:
+    """``changes`` without a folder of ``left`` that was put here or made here and waits, for it is sealed
+    for other readers than those here (sync_send.SendKeys), and what is below it: what it holds stays with it.
+    Only a move the user makes to other readers takes it along (crud.move_node). Nor one in the trash that the
+    server has in the trash of another folder: it waited here when it was deleted (carried_by_delete)."""
+    from .reseal_plan import confirmed_team
+    from .sync_send import SendKeys, unsent_rows
+
+    keys, waits = SendKeys(db, dek_mgr, confirmed_team(db)), {row["id"] for row in db.fetchall(
+        "SELECT id FROM nodes WHERE is_deleted = 1 AND base_version = version AND NULLIF(base_parent, '') <> parent_id")}
+    waits |= {folder for folder, row in unsent_rows(db).items() if folder in changes and folder in left
+              and (row["base_parent"] or None) != (row["parent"] or None) and keys.now(row) is None}
+    return {f: keys_of for f, keys_of in changes.items() if not waits & set(_folders_above(db, f))} if waits else changes
+
+
+def _folders_above(db, folder: str) -> list[str]:
+    """``folder`` and those above it."""
+    seen: list[str] = []
+    while folder and folder not in seen:
+        seen.append(folder)
+        row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))
+        folder = row["parent_id"] if row else None
+    return seen
+
+
 def reseal_moved_subtree(
     db, dek_mgr, node_id: str, changes: dict[str, tuple], trash: bool = True, typed_too: bool = False,
 ) -> None:
@@ -370,6 +395,8 @@ def reseal_moved_subtree(
     from .own_text import for_the_sender
 
     left = () if typed_too else for_the_sender(db, dek_mgr)
+    if not typed_too:
+        changes = without_what_waits(db, dek_mgr, changes, left)
     live = "" if trash else " AND (is_deleted = 0 OR id IN (SELECT object_id FROM outbox WHERE kind = 'write'))"
     keys: dict[str, bytearray] = {}
 
@@ -498,6 +525,7 @@ def follow_pulled_move(
         iter(personal_root_ids(db, dek_mgr)), None)
     gone_home: set[str] = set()
     the_senders = for_the_sender(db, dek_mgr)
+    changes = without_what_waits(db, dek_mgr, changes, the_senders)
 
     for folder, (old_id, new_id) in changes.items():
         above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]

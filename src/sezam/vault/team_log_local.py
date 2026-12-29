@@ -747,7 +747,8 @@ class TeamLogMixin:
         here (nothing is sealed with its old one); logging the old key would
         have made it a team folder under a key that seals nothing.
         """
-        from .personal_root import moved_subtree_keys, reseal_moved_subtree
+        from .own_text import for_the_sender
+        from .personal_root import moved_subtree_keys, reseal_moved_subtree, without_what_waits
 
         state, me = self.team_state(), self._db.get_meta("user_id")
         # Only an admin's devices make folder keys; a member holds rows of the
@@ -764,6 +765,9 @@ class TeamLogMixin:
             for folder, _ in unlogged_folder_keys(self._db, projected.dek_index, team_folder)
             if folder not in projected.folders
         }
+        if missing:  # a folder that waits there is not one of them
+            missing = without_what_waits(
+                self._db, self._dek_mgr, dict.fromkeys(missing), for_the_sender(self._db, self._dek_mgr))
 
         def outermost(folder: str) -> bool:
             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))
