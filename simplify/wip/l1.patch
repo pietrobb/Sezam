@@ -132,7 +132,7 @@ index 31436f8..2d71ead 100644
  ## Appendix D: Čo blokuje vydanie a čo čaká
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index f886386..8d03889 100644
+index f886386..25320ab 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -175,7 +175,7 @@ Známe pády hĺbkového testu v tejto oblasti:
@@ -176,6 +176,16 @@ index f886386..8d03889 100644
  
  Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
  nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
+@@ -796,6 +790,9 @@ Kľúč ani obsah tým nikto nezíska, ak nie je uvedené inak.
+   spôsobí, že „Ponechať moje zmeny“ pri jednej položke nič neurobí; vtedy pomôže
+   verzia zo servera, vaša zmena sa predtým uloží do súboru.
+ - Server môže spomaliť synchronizáciu veľkého trezora.
++- Keď server stránke pri prihlásení povie, že v trezore nič nie je, stránka vyrobí
++  ďalší prázdny hlavný priečinok „Vault“; keď to hovorí stále, prihlásenie neskončí
++  a priečinkov pribúda (`tests/test_page_told_it_has_nothing.py`). Nič sa nestratí.
+ - Člen, ktorý má stratený kľúč, môže so serverom dosiahnuť, že desktop žiada odobrať
+   niekoho iného; sám nikoho neodoberie.
+ - Odobratý člen, ktorý kedysi viedol tím, môže so serverom dať presunúť priečinok;
 diff --git a/docs/index.html b/docs/index.html
 index 86ef003..33036c6 100644
 --- a/docs/index.html
@@ -33999,6 +34009,63 @@ index 197c23d..9f6cc73 100644
  # ── The time ──
  
  
+diff --git a/tests/test_page_told_it_has_nothing.py b/tests/test_page_told_it_has_nothing.py
+new file mode 100644
+index 0000000..2f3e7db
+--- /dev/null
++++ b/tests/test_page_told_it_has_nothing.py
+@@ -0,0 +1,51 @@
++"""Open, not repaired: one answer of the server without any items, and the
++page makes a new top folder "Vault", signs it and sends it.
++
++A page that sees no folder takes the account for a new one
++(``pullAndBuildTreeLocked`` in web/static/js/app.js, "Auto-create root
++folder"). It does not ask whether the server has said before, or says in the
++same answer, that there is something. Then it pulls again. A server that keeps
++answering "nothing" gets one more folder each time, and the sign-in does not
++end. Nothing is lost and nobody reads anything; the account has an empty
++second "Vault" on every device.
++
++Only a server that lies does this. The random test lies so too
++(``server_lies_to_the_web_in_a_field``, PullResponse.objects, way 0).
++
++"xfail, strict": the test turns red when the page is repaired. Then the mark
++goes, and with it the turn in
++``test_sync_state_machine_server_lies_to_the_web_in_a_field``.
++"""
++
++from __future__ import annotations
++
++import pytest
++
++from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
++from tests.test_r11_web_rollback_one_reply import _lie, _names, _setup
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.web_tab import WebTab
++
++
++def _top_folders(db) -> list[str]:
++    return sorted(o["id"] for o in db._storage["vault_objects"]
++                  if o["object_type"] == "node" and o["parent_ref"] is None and not o["is_deleted"])
++
++
++@pytest.mark.xfail(strict=True, raises=AssertionError, reason="open: the page makes a second top folder")
++def test_one_answer_without_items_makes_no_second_top_folder(server, tmp_path):  # noqa: F811
++    url, db = server
++    _laptop, _folder, tab = _setup(url, tmp_path)
++    tab.kill()
++    before = _top_folders(db)
++    if len(before) != 1:
++        pytest.fail(f"the set-up is wrong, not the page: {before}")
++    tab = WebTab(url, tmp_path / "again.log")
++    try:
++        login = tab.do("login", username="admin", password=PASSWORD, fail=_lie(objects=[]))
++        if not login["failure"]["fired"]:
++            pytest.fail(f"the made-up answer was not sent: {login}")
++        assert _top_folders(db) == before
++        assert "db01" in _names(login["view"])
++    finally:
++        tab.kill()
 diff --git a/tests/test_public_ci_stateful_seeds.py b/tests/test_public_ci_stateful_seeds.py
 index 5b01f0b..3743c56 100644
 --- a/tests/test_public_ci_stateful_seeds.py
@@ -35741,7 +35808,7 @@ index 9343912..70cb081 100644
      assert (_stored(mock_db)["version"], _stored(mock_db)["payload_hash"]) == (3, _h(b"back"))
 -    assert not mock_db._storage["collected_objects"]
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
-index 42a5a17..c907155 100644
+index 42a5a17..96fa6f2 100644
 --- a/tests/test_sync_state_machine.py
 +++ b/tests/test_sync_state_machine.py
 @@ -259,7 +259,7 @@ class Device:
@@ -36462,7 +36529,17 @@ index 42a5a17..c907155 100644
          machine._settle(lambda _obj: "server")
          unreadable = {obj: state for obj, state in snapshot(machine.devices["A"].vault).items()
                        if state[1].startswith("<unreadable")}
-@@ -7172,7 +6930,7 @@ def test_sync_state_machine_rekey_landed_with_its_reply_lost_is_not_abandoned(lo
+@@ -6917,6 +6675,9 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
+         machine.push(_Scripted(device="A"), None)
+         machine.open_web_tab()
+         for n, key in enumerate(field_lies.CLIENT_GENERIC["web"]):
++            # PullResponse.gc_floor_seq was in this list. The fields after it keep the way they were lied about
++            # with it. One more would lie "no items" to the page, which is open: tests/test_page_told_it_has_nothing.py.
++            n += key > "PullResponse.gc_floor_seq"
+             if n % 8 == 0:
+                 machine.web_create_entry(_Scripted(folder=folder), "before")  # queued in the page
+                 machine.create_entry(_Scripted(device="A", folder=folder))
+@@ -7172,7 +6933,7 @@ def test_sync_state_machine_rekey_landed_with_its_reply_lost_is_not_abandoned(lo
          assert new_deks, "no re-key pending\n" + machine._trace()
          assert {o["id"] for o in machine.db._storage["vault_objects"]} & new_deks, (
              "the batch did not reach the server\n" + machine._trace())
@@ -36471,7 +36548,7 @@ index 42a5a17..c907155 100644
          machine.full_resync(_Scripted(device="A"))
          machine.rename_folder(_Scripted(device="A", folder=sub))
          machine._settle(lambda _obj: "server")
-@@ -7500,12 +7258,12 @@ def test_sync_state_machine_rekey_of_a_folder_deleted_here(loopback_server, monk
+@@ -7500,12 +7261,12 @@ def test_sync_state_machine_rekey_of_a_folder_deleted_here(loopback_server, monk
  
  def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback_server, monkeypatch):
      """R16-Z SM24a (gate 21 on f963cb2, second admin): B deletes a folder
@@ -36490,7 +36567,7 @@ index 42a5a17..c907155 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
      SecondAdminMachine.server = loopback_server
      machine = SecondAdminMachine()
-@@ -7516,24 +7274,22 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
+@@ -7516,24 +7277,22 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
          folder = sorted(machine.granted[member])[0]
          machine.delete_folder(_Scripted(device="B", folder=folder))
          machine.push(_Scripted(device="B"), None)
@@ -36522,7 +36599,7 @@ index 42a5a17..c907155 100644
      finally:
          machine.teardown()
  
-@@ -7613,7 +7369,7 @@ def test_sync_state_machine_withheld_keys_after_a_lost_rekey_reply(loopback_serv
+@@ -7613,7 +7372,7 @@ def test_sync_state_machine_withheld_keys_after_a_lost_rekey_reply(loopback_serv
          member = machine._active_members()[0]
          machine.grant(_Scripted(device="A", member=member, folder=top), "read")
          machine.rotate_identity(_Scripted(device="B"), None)
@@ -36531,7 +36608,7 @@ index 42a5a17..c907155 100644
          machine.move_entry(_Scripted(device="A", entry=entry, target=sub))
          machine.server_makes_up_a_member(_Scripted(device="A", folder=top, eve_writes=None))
          machine.member_sync(_Scripted(member=member))
-@@ -8543,12 +8299,12 @@ def test_sync_state_machine_team_log_hands_the_role_over_and_back(loopback_serve
+@@ -8543,12 +8302,12 @@ def test_sync_state_machine_team_log_hands_the_role_over_and_back(loopback_serve
          machine.teardown()
  
  
@@ -36549,7 +36626,7 @@ index 42a5a17..c907155 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8561,8 +8317,6 @@ def test_sync_state_machine_team_log_handover_sends_a_delete_that_ages_out(loopb
+@@ -8561,8 +8320,6 @@ def test_sync_state_machine_team_log_handover_sends_a_delete_that_ages_out(loopb
          machine._member_sync(member)
          machine.yield_the_admin_role_and_take_it_back(_Scripted(member=member, device="A"), False, False)
          assert any(line.endswith("hands the admin role back") for line in machine.log), machine._trace()
@@ -36558,7 +36635,7 @@ index 42a5a17..c907155 100644
          machine.track_member_keys()
          machine._settle(lambda _obj: "server")
      finally:
-@@ -9279,81 +9033,3 @@ def test_sync_state_machine_saved_counterexample(loopback_server, seed):
+@@ -9279,81 +9036,3 @@ def test_sync_state_machine_saved_counterexample(loopback_server, seed):
          seed,
          settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
      )

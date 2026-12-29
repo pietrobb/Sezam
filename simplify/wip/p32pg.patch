@@ -25,7 +25,7 @@ index 1d8e55d..fbfff61 100644
        {
          "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
 diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
-index 50f792b..11fc359 100644
+index 50f792b..6cb8243 100644
 --- a/docs/SYNC_SINGLE_SOURCE.md
 +++ b/docs/SYNC_SINGLE_SOURCE.md
 @@ -113,7 +113,8 @@ Each row: where, what is duplicated, which point removes it.
@@ -38,7 +38,7 @@ index 50f792b..11fc359 100644
  - Identity checks ("is this my write?", "is this the copy I built on?") always
    compare the pair.
  
-@@ -261,6 +262,63 @@ second copy of anything: the phone's `sezam_pending_keypair_migration` sends
+@@ -261,6 +262,64 @@ second copy of anything: the phone's `sezam_pending_keypair_migration` sends
  nothing (it finishes a local secure-storage move). Measure: pending operations
  outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
  
@@ -62,6 +62,7 @@ index 50f792b..11fc359 100644
 +| the server shows a copy no device takes (of somebody who may only read), also with my very bytes and number | it ends no change and no question of mine; mine goes above it, and so does what I made in a new folder of mine shown so |
 +| a question is open and an older copy comes, or another one of that number | the question stays as it is (two copies of one number are told) |
 +| the other window of this browser typed in the same item | this one keeps nothing of its own over it: it shows that text and says so, its own stays in the form; saved again, it replaces it |
++| the other window ended the change: sent and read back, or dropped by an answer there | it ends here too, with its question, and the server's text is shown with the next pull (at once, if this window holds a newer copy). What was typed here since, or kept by an answer here, stays: it goes over a change that is only gone, never over a text |
 +| the server went back to a backup, and I open the file the page saved | what the server lost is sent again, over an older copy that I signed; about another's I am asked, it may have been typed there since |
 +| during a pull | the queue and the copies it was decided on go in one transaction |
 +| during "Keep my changes" | the question as before, or my text on their copy; nothing is sealed by it |
@@ -222,7 +223,7 @@ index 1d1d412..1701188 100644
    serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
    vo fronte nad ním ostáva konfliktom.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..b472938 100644
+index de6b2e4..a9e382d 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -126,7 +126,7 @@ APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
@@ -1174,7 +1175,7 @@ index de6b2e4..b472938 100644
      ),
      Mutant(
          'WB128', 'open', 'web/static/js/app.js',
-@@ -4264,12 +4057,489 @@ MUTANTS = (
+@@ -4264,12 +4057,679 @@ MUTANTS = (
          'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
      ),
      Mutant(
@@ -1443,6 +1444,196 @@ index de6b2e4..b472938 100644
 +        "package 3.2: the file saved from a server that went back puts my text over a colleague's typed there since",
 +    ),
 +    Mutant(
++        "PU35", "open", "web/static/js/app.js",
++        "    for (const id of chosen) if (mine.objects[id] && !stored.objects[id]) objects[id] = mine.objects[id];\n",
++        "",
++        ("tests/test_review3_page.py::test_typed_on_after_the_other_window_sent_the_first_text",),
++        "recheck 3: typed on after the other window sent the first text, the second one is nowhere",
++    ),
++    Mutant(
++        "PU36", "open", "web/static/js/app.js",
++        "mine.objects[id] && !stored.objects[id]) objects[id]",
++        "mine.objects[id]) objects[id]",
++        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_typed_is_shown_before_it_is_replaced",),
++        "recheck 3: what was just typed goes over more than a change that only ended: over a text nobody saw",
++    ),
++    Mutant(
++        "PU37", "revert", "web/static/js/app.js",
++        "state.outboxOps || [], { chosen: ids });",
++        "state.outboxOps || []);",
++        ("tests/test_review3_page.py::test_kept_here_after_the_other_window_took_the_servers",),
++        "recheck 3: Keep my changes does nothing once the other window took the server's text",
++    ),
++    Mutant(
++        "PU38", "revert", "web/static/js/app.js",
++        "        if (!objects[id] && [baseline, mine, stored].some(one => one.objects[id])) delete conflicts[id];\n",
++        "",
++        ("tests/test_review3_page.py::test_a_question_ends_with_the_change_it_is_about",),
++        "recheck 3: a question about a change that is nowhere, which no answer ends",
++    ),
++    Mutant(
++        "PU39", "open", "web/static/js/app.js",
++        "if (!objects[id] && [baseline, mine, stored].some(one => one.objects[id])) delete",
++        "if (!objects[id]) delete",
++        ("tests/test_review3_page.py::test_a_question_about_a_key_alone_stays",),
++        "recheck 3: the question about a folder key from a file, which never had a change beside it, is gone unasked",
++    ),
++    Mutant(
++        "PU40", "open", "web/static/js/app.js",
++        "            if (held && !webChangeBaseCopy(row, [held])) await showWebServerCopy(row, _sodium);\n",
++        "",
++        ("tests/test_review3_page.py::test_what_the_other_window_ended_shows_the_servers_text",),
++        "recheck 3: the window shows a dropped text over a newer copy it holds: the next text goes over that one unseen",
++    ),
++    Mutant(
++        "PU41", "revert", "web/static/js/app.js",
++        "            if (held && !webChangeBaseCopy(row, [held])) await",
++        "            if (held) await",
++        ("tests/test_review3_page.py::test_what_the_other_window_sent_is_shown_until_the_pull",),
++        "recheck 3: a text the other window sent looks gone until the next pull",
++    ),
++    Mutant(
++        "PU42", "revert", "web/static/js/app.js",
++        "            if (held && !webChangeBaseCopy(row, [held])) await",
++        "            if (!webChangeBaseCopy(row, [held])) await",
++        ("tests/test_review3_page.py::test_what_the_other_window_sent_is_shown_until_the_pull",),
++        "recheck 3: a new item the other window sent looks gone until the next pull",
++    ),
++    Mutant(
++        "PU43", "open", "web/static/js/app.js",
++        "    for (const row of Object.values(state.outboxEnded)) if (!state.outbox[row.id]) await showWebServerCopy(row, _sodium);\n",
++        "",
++        ("tests/test_review3_page.py::test_what_the_other_window_ended_shows_the_servers_text",),
++        "recheck 3: after a pull the window shows a dropped text as the server's: the next text goes over the server's unseen",
++    ),
++    Mutant(
++        "PU44", "revert", "web/static/js/app.js",
++        "for (const row of Object.values(state.outboxEnded)) if (!state.outbox[row.id]) await",
++        "for (const row of Object.values(state.outboxEnded)) await",
++        ("tests/test_review3_page.py::test_what_the_other_window_sent_is_shown_until_the_pull",),
++        "recheck 3: a pull shows the server's text over the one typed since",
++    ),
++    Mutant(
++        "PU45", "revert", "web/static/js/app.js",
++        "        state.outboxEnded = { ...state.outboxEnded, ...Object.fromEntries(",
++        "        state.outboxEnded = { ...Object.fromEntries(",
++        ("tests/test_review3_page.py::test_what_the_other_window_dropped_is_gone_with_the_next_pull",),
++        "recheck 3: a new item the other window deleted stays on the screen as one of the server's",
++    ),
++    Mutant(
++        "PU46", "open", "web/static/js/app.js",
++        "        for (const row of dropped) if (!outbox[row.id]) await showWebServerCopy(row, _sodium);\n",
++        "",
++        ("tests/test_review3_page.py::test_the_servers_text_is_shown_when_no_pull_follows",),
++        "recheck 3: Use the server's version with the network lost goes on showing my text as the server's",
++    ),
++    Mutant(
++        "PU47", "revert", "web/static/js/app.js",
++        "        for (const row of dropped) if (!outbox[row.id]) await",
++        "        for (const row of dropped) await",
++        ("tests/test_review3_page.py::test_what_the_other_window_typed_is_shown_when_no_pull_follows",),
++        "recheck 3: the server's text is shown over the one the other window typed, which waits here",
++    ),
++    Mutant(
++        "PU48", "open", "web/static/js/app.js",
++        "(refused?.byTeamLog ? refused.copy : (state.syncObjects || state.fullPullHeld)?.[id])",
++        "(refused?.byTeamLog ? refused.copy : state.syncObjects?.[id])",
++        ("tests/test_review3_page.py::test_the_servers_text_is_shown_when_no_pull_follows",),
++        "recheck 3: while a full pull is due an edit names no copy it was made on",
++    ),
++    Mutant(
++        "PU49", "open", "web/static/js/app.js",
++        "    const outbox = {}, asked = {};  // what another window typed joins these: it is in no file\n",
++        "    let outbox = {}, asked = {};\n"
++        "    queueMicrotask(() => { outbox = {}; asked = {}; });\n",
++        ("tests/test_review3_page.py::test_a_restored_server_taken_in_one_window_keeps_what_the_other_typed",),
++        "recheck 3: the server's state taken in one window, what the other one typed is nowhere",
++    ),
++    Mutant(
++        "PU50", "revert", "web/static/js/app.js",
++        "            if (asked.has(id)) conflicted--; else queued--;\n",
++        "            if (!asked.has(id)) conflicted--; else queued--;\n",
++        ("tests/test_review3_page.py::test_a_file_opened_beside_another_window_counts_what_it_took",),
++        "recheck 3: a file opened beside another window counts a text as taken that was not",
++    ),
++    Mutant(
++        "PU51", "open", "web/static/js/app.js",
++        "        if (beside.length) await exportWebDirtyObjects(beside);\n",
++        "",
++        ("tests/test_review3_page.py::test_set_aside_work_brought_back_beside_another_window",),
++        "recheck 3: set-aside work brought back beside what the other window typed is nowhere",
++    ),
++    Mutant(
++        "PU52", "revert", "web/static/js/app.js",
++        "filter(row => row && !older.includes(row));",
++        "filter(row => row);",
++        ("tests/test_review3_page.py::test_set_aside_work_brought_back_beside_another_window",),
++        "recheck 3: the same set-aside text goes into two files and is counted twice",
++    ),
++    Mutant(
++        "PU53", "revert", "web/static/js/app.js",
++        "!state.outboxSent?.[id]?.length && await waits()) {",
++        "!state.outboxSent?.[id]?.length) {",
++        ("tests/test_review3_page.py::test_a_new_item_the_other_window_sent_is_deleted_there_too",),
++        "recheck 3: a new item deleted here after the other window sent it comes back",
++    ),
++    Mutant(
++        "PU54", "revert", "web/static/js/app.js",
++        "    const waits = () => loadWebDirtyState(_sodium).then(stored => stored.objects[id], () => true);\n",
++        "    const waits = () => loadWebDirtyState(_sodium).then(stored => stored.objects[id]);\n",
++        ("tests/test_review3_page.py::test_a_window_from_before_a_new_password_says_so_at_a_delete",),
++        "recheck 3: a window from before a new password calls the queue damaged instead of locking",
++    ),
++    Mutant(
++        "PU55", "open", "web/static/js/app.js",
++        "    if (row.object_type === 'dek') return null;  // no text: which key opens, a pull decides\n",
++        "",
++        ("tests/test_review3_page.py::test_a_key_the_other_window_sent_is_not_opened_again",),
++        "recheck 3: a key a pull withheld opens again because its row left the queue",
++    ),
++    Mutant(
++        "PU56", "open", "web/static/js/app.js",
++        "        const kept = mine ? await webKeptKeysFor([row], _sodium) : {};\n",
++        "        const kept = await webKeptKeysFor([row], _sodium);\n",
++        ("tests/test_review3_page.py::test_the_servers_copy_is_shown_as_a_pull_shows_it",),
++        "recheck 3: the server's copy is shown with a key a pull no longer opens",
++    ),
++    Mutant(
++        "PU57", "open", "web/static/js/app.js",
++        "{ ...(mine ? state.supersededDeks : {}), ...state.deks }",
++        "{ ...state.supersededDeks, ...state.deks }",
++        ("tests/test_review3_page.py::test_the_servers_copy_is_shown_as_a_pull_shows_it",),
++        "recheck 3: the server's copy is shown under a superseded key, as no pull shows it",
++    ),
++    Mutant(
++        "PU58", "revert", "web/static/js/app.js",
++        "        const content = own || mine ? openWebCopy(row, own?.keys || {}, _sodium)\n",
++        "        const content = true ? openWebCopy(row, own?.keys || {}, _sodium)\n",
++        ("tests/test_review3_page.py::test_the_servers_copy_is_shown_as_a_pull_shows_it",),
++        "recheck 3: a server's copy this account cannot read ends the pull with an error",
++    ),
++    Mutant(
++        "PU59", "open", "web/static/js/app.js",
++        "            signer: mine ? state.userId : row.signer,\n",
++        "            signer: state.userId,\n",
++        ("tests/test_review3_page.py::test_the_servers_copy_is_shown_as_a_pull_shows_it",),
++        "recheck 3: a colleague's copy counts as signed by this account",
++    ),
++    Mutant(
++        "PU60", "revert", "web/static/js/app.js",
++        "            owner_id: mine ? shown[row.id]?.owner_id : row.owner_id, write_policy",
++        "            owner_id: shown[row.id]?.owner_id, write_policy",
++        ("tests/test_review3_page.py::test_the_servers_copy_is_shown_as_a_pull_shows_it",),
++        "recheck 3: a new item the other window sent has no owner here: it is read-only until the next start",
++    ),
++    Mutant(
++        "PU61", "open", "web/static/js/app.js",
++        "{ personal: !!content.personal && (mine || row.signer === state.userId) &&\n",
++        "{ personal: !!content.personal &&\n",
++        ("tests/test_review3_page.py::test_the_servers_copy_is_shown_as_a_pull_shows_it",),
++        "recheck 3: a teammate's folder counts as a personal one of this account",
++    ),
++    Mutant(
 +        "PS1", "open", "web/static/js/app.js",
 +        "    if (area !== (team ? webTeamFolderAbove(state.syncObjects, team, place) : null)) {\n",
 +        "    if (false) {\n",
@@ -1667,7 +1858,7 @@ index de6b2e4..b472938 100644
      Mutant(
          'WB132', 'open', 'web/static/js/app.js',
          '            if (!err?.teamLogRefused && !err?.folderKeyFromFuture) throw err;\n',
-@@ -9156,13 +9426,6 @@ MUTANTS += (
+@@ -9156,13 +9616,6 @@ MUTANTS += (
          ('tests/test_r13_r2_launder.py::test_an_open_page_seals_its_item_for_other_readers_only_on_a_move',),
          "leak: an edit on the page seals an item of Fin for Ops's readers",
      ),
@@ -1681,7 +1872,7 @@ index de6b2e4..b472938 100644
      Mutant(
          "RL26", "open", "src/sezam/vault/misplaced.py",
          '    return name is None or fields is None or name == fields\n',
-@@ -11020,8 +11283,8 @@ MUTANTS += (
+@@ -11020,8 +11473,8 @@ MUTANTS += (
      ),
      Mutant(
          "RN96", "revert", "web/static/js/app.js",
@@ -1692,7 +1883,7 @@ index de6b2e4..b472938 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the old password does not bring back the items that wait',
      ),
-@@ -11055,15 +11318,15 @@ MUTANTS += (
+@@ -11055,15 +11508,15 @@ MUTANTS += (
      ),
      Mutant(
          "RN101", "revert", "web/static/js/app.js",
@@ -1712,7 +1903,7 @@ index de6b2e4..b472938 100644
          ("tests/test_r13_rekey_net_page.py::test_items_in_a_journal_survive_a_password_changed_elsewhere[the removal's request-another device holds them]",),
          'what another device brought meanwhile comes back as a conflict on every item of the folder',
      ),
-@@ -11076,8 +11339,9 @@ MUTANTS += (
+@@ -11076,8 +11529,9 @@ MUTANTS += (
      ),
      Mutant(
          "RN104", "revert", "web/static/js/app.js",
@@ -1724,7 +1915,7 @@ index de6b2e4..b472938 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the next save of the queue drops the items just brought back',
      ),
-@@ -12542,8 +12806,8 @@ MUTANTS += (
+@@ -12542,8 +12996,8 @@ MUTANTS += (
      ),
      Mutant(
          "TK8", "branch", 'web/static/js/app.js',
@@ -1735,7 +1926,7 @@ index de6b2e4..b472938 100644
          (I12 + "test_what_was_typed_under_a_re_key_the_log_lost_arrives",),
          "lost work: what the page wrote under its re-key is refused for good once the log lost that and has another",
      ),
-@@ -14151,10 +14415,12 @@ MUTANTS += (
+@@ -14151,10 +14605,12 @@ MUTANTS += (
      ),
      Mutant(
          "UK8", "revert", KCJ,
@@ -4322,10 +4513,10 @@ index 660b3a6..418facb 100644
          const errors = [await x, await y];
 diff --git a/tests/test_review3_page.py b/tests/test_review3_page.py
 new file mode 100644
-index 0000000..ba501bf
+index 0000000..d27581e
 --- /dev/null
 +++ b/tests/test_review3_page.py
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,317 @@
 +"""Two windows of one browser (recheck of package 3.2): what is typed in one is
 +not lost because of what the other one did with the same item meanwhile."""
 +from __future__ import annotations
@@ -4347,7 +4538,7 @@ index 0000000..ba501bf
 +    _shown,
 +    alone,
 +)
-+from tests.web_tab import WebTab
++from tests.web_tab import TAB, WebTab
 +
 +
 +@pytest.mark.parametrize("then", ["types", "deletes"])
@@ -4375,10 +4566,11 @@ index 0000000..ba501bf
 +        assert then == "deletes" or alone.desk_value() == "second"
 +
 +
-+def test_set_aside_work_brought_back_beside_another_window(alone):  # noqa: F811
++@pytest.mark.parametrize("both", [False, True], ids=["typed in A", "typed in B, then in A"])
++def test_set_aside_work_brought_back_beside_another_window(alone, both):  # noqa: F811
 +    """Typed offline, then a new password sets it aside. Window A types the same item (unsent);
 +    window B, which does not know yet, brings the set-aside work back: A's stays, the older one is
-+    in the file, and opening that file asks."""
++    in the file, once, and opening that file asks."""
 +    item = alone.entry
 +    _edit(alone.tab, item, "before", fail=REQUEST_LOST)
 +    change_keys(alone.laptop, PASSWORD, NEW_PASSWORD)
@@ -4393,6 +4585,10 @@ index 0000000..ba501bf
 +        signed = tab.do("login", username="admin", password=NEW_PASSWORD)
 +        assert signed["error"] is None and signed["view"]["set_aside"], signed
 +    a, b = tabs
++    if both:
++        _edit(b, item, "between", fail=REQUEST_LOST)
++        b.share_storage(a)
++        a.do("refresh")
 +    _edit(a, item, "after", fail=REQUEST_LOST)
 +    a.share_storage(b)
 +    back = b.do("restore_set_aside", password=PASSWORD)
@@ -4476,16 +4672,37 @@ index 0000000..ba501bf
 +    assert item not in met["view"]["dirty"] and _shown(met["view"], item) == "theirs", met
 +
 +
-+def test_what_the_other_window_sent_is_shown_until_the_pull(alone):  # noqa: F811
-+    """B holds only the copy before it: showing that one would look like a text gone."""
++@pytest.mark.parametrize("new", [False, True], ids=["an item of the server", "a new item"])
++def test_what_the_other_window_sent_is_shown_until_the_pull(alone, new):  # noqa: F811
++    """B holds only the copy before it, or none: showing that would look like a text gone.
++    Typed on, it is B's own text again, and a pull shows it. (A new one waits for a pull first.)"""
 +    b, item = alone.tab, alone.entry
-+    _edit(b, item, "mine", fail=REQUEST_LOST)
++    if new:
++        made = b.do("save_object", mode="entry", name="new", parent=alone.folder, fields=_fields("mine"), fail=REQUEST_LOST)
++        (item,) = made["view"]["dirty"]
++    else:
++        _edit(b, item, "mine", fail=REQUEST_LOST)
 +    a = alone.open(b.do("dump_idb")["data"])
 +    assert a.do("retry")["view"]["dirty"] == []
 +    a.share_storage(b)
 +    met = b.do("save_object", mode="entry", name="other", parent=alone.folder, fields=_fields("x"), fail=REQUEST_LOST)
 +    assert item not in met["view"]["dirty"] and _shown(met["view"], item) == "mine", met
++    assert not new or _shown(b.do("refresh")["view"], item) == "mine"
 +    assert _shown(_edit(b, item, "mine on")["view"], item) == "mine on"
++
++
++def test_what_the_other_window_dropped_is_gone_with_the_next_pull(alone):  # noqa: F811
++    """A deletes a new item that never left the browser. The server never had it, so no pull of B brings
++    a word about it: B showed it as an item of the server until its next start."""
++    made = alone.tab.do("save_object", mode="entry", name="new", parent=alone.folder, fields=_fields("n"),
++                        die_at=1)  # queued, and the browser dies before the request
++    a, b = alone.open(made["idb"]), alone.open(made["idb"])
++    (new,) = a.do("view")["view"]["dirty"]
++    assert a.do("delete_entry", id=new)["error"] is None
++    a.share_storage(b)
++    b.do("save_object", mode="entry", name="other", parent=alone.folder, fields=_fields("x"), fail=REQUEST_LOST)
++    view = b.do("refresh")["view"]
++    assert new not in [*view["dirty"], *(e["id"] for e in view["entries"])], view
 +
 +
 +def test_the_servers_text_is_shown_when_no_pull_follows(alone, asked):  # noqa: F811
@@ -4494,18 +4711,33 @@ index 0000000..ba501bf
 +    a, _b, item = asked
 +    took = a.do("use_server", fail=NO_PULL)
 +    assert took["error"] and took["view"]["dirty"] == [] and _shown(took["view"], item) == "theirs", took
-+    assert _edit(a, item, "after", fail=REQUEST_LOST)["view"]["dirty"] == [item]
++    after = _edit(a, item, "after", fail=REQUEST_LOST)["view"]
++    assert after["dirty"] == [item] and after["madeOn"][item], after
 +    alone.desk_edit("theirs again")
 +    asks = a.do("retry")
 +    assert asks["view"]["conflicts"] == [item] and alone.desk_value() == "theirs again", asks
 +
 +
-+def test_a_file_opened_beside_another_window_counts_what_it_took(alone):  # noqa: F811
++def test_what_the_other_window_typed_is_shown_when_no_pull_follows(alone, asked):  # noqa: F811
++    """The same, and B answered "keep" and typed on meanwhile: that one waits here now, and is what the item says."""
++    a, b, item = asked
++    b.do("keep_mine", confirm=True, fail=REQUEST_LOST)
++    _edit(b, item, "mine on", fail=REQUEST_LOST)
++    b.share_storage(a)
++    took = a.do("use_server", fail=NO_PULL)
++    assert took["view"]["dirty"] == [item] and _shown(took["view"], item) == "mine on", took
++
++
++@pytest.mark.parametrize("newer", [False, True], ids=["it would wait", "it would ask"])
++def test_a_file_opened_beside_another_window_counts_what_it_took(alone, newer):  # noqa: F811
 +    """A typed the same item since: its text stays, the one in the file is not taken, and the page says so."""
 +    a, item = alone.tab, alone.entry
 +    b = alone.open(a.do("dump_idb")["data"])
 +    _edit(b, item, "in the file", fail=REQUEST_LOST)
 +    (saved,) = b.do("export_unsent")["downloads"]
++    if newer:
++        alone.desk_edit("theirs")
++        a.do("refresh")
 +    b = alone.open(a.do("dump_idb")["data"])
 +    _edit(a, item, "typed in A", fail=REQUEST_LOST)
 +    a.share_storage(b)
@@ -4525,6 +4757,83 @@ index 0000000..ba501bf
 +    done = b.do("delete_entry", id=new)
 +    assert done["error"] is None and done["view"]["dirty"] == [], done
 +    assert [e["id"] for e in alone.open(b.do("dump_idb")["data"]).do("view")["view"]["entries"]] == [alone.entry]
++
++
++def test_a_window_from_before_a_new_password_says_so_at_a_delete(alone):  # noqa: F811
++    """It cannot read the record any more: not "damaged", but the sentence every other change there ends with."""
++    made = alone.tab.do("save_object", mode="entry", name="new", parent=alone.folder, fields=_fields("n"),
++                        die_at=1)
++    b = alone.open(made["idb"])
++    (new,) = b.do("view")["view"]["dirty"]
++    change_keys(alone.laptop, PASSWORD, NEW_PASSWORD)
++    alone.laptop.unlock(NEW_PASSWORD)
++    _client(alone.laptop, alone.url).push()
++    a = WebTab(alone.url, alone.tmp / "after.log", made["idb"])
++    alone.tabs.append(a)
++    assert a.do("login", username="admin", password=NEW_PASSWORD)["error"] is None
++    _edit(a, alone.entry, "typed", fail=REQUEST_LOST)
++    a.share_storage(b)
++    told = b.do("delete_entry", id=new)
++    assert "sync.stale_tab" in told["error"] and "Invalid encrypted" not in told["error"], told
++
++
++# The page as a pull left it, but for what a test changes in the server's copy `id`, and which keys open.
++SHOWS = TAB + """
++tabActions.show_servers = async step => {
++  const state = page('state');
++  const held = state.syncObjects[step.id] = { ...state.syncObjects[step.id], ...step.copy };
++  if (step.old_keys) { state.supersededDeks = state.deks; state.deks = {}; }
++  const open = page('openWebCopy');
++  if (step.says) context.openWebCopy = (...args) => ({ ...open(...args), ...step.says });
++  await page('showWebServerCopy')(held, await page('ensureSodium')());
++  const { _undecryptable = false, signer, owner_id, personal } = state.entries[step.id] || state.nodes[step.id] || {};
++  stepData = { shown: { _undecryptable, signer, owner_id, personal }, keys: Object.keys(state.deks) };
++  return null;
++};
++"""
++
++
++@pytest.fixture
++def shows(alone):  # noqa: F811
++    tab = WebTab(alone.url, alone.tmp / "shows.log", script=SHOWS)
++    alone.tabs.append(tab)
++    assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
++    return lambda item, **step: tab.do("show_servers", id=item, **step)["data"]
++
++
++def test_a_key_the_other_window_sent_is_not_opened_again(alone, shows):  # noqa: F811
++    """A new folder's key ends in the queue with its folder. Which keys open here a pull decides: one that
++    it withheld (the team log was refused) does not come back with "show the server's copy"."""
++    key = next(row["id"] for row in alone.db._storage["vault_objects"] if row["object_type"] == "dek")
++    assert shows(key, old_keys=True)["keys"] == []
++
++
++def test_the_servers_copy_is_shown_as_a_pull_shows_it(alone, shows):  # noqa: F811
++    """With the signer and the owner it names, and only when a key of today opens it. A folder that calls
++    itself personal is so only when this account signed it."""
++    me = shows(alone.folder, says={"personal": True})["shown"]
++    assert me["personal"] is True and me["signer"], me
++    hers = {"signer": "HER ID", "owner_id": "AN OWNER"}
++    assert shows(alone.folder, copy=hers, says={"personal": True})["shown"] == {
++        "_undecryptable": False, "personal": False, **hers}
++    assert shows(alone.entry, copy=hers, old_keys=True)["shown"] == {"_undecryptable": True, **hers}
++
++
++def test_a_question_about_a_key_alone_stays(alone):  # noqa: F811
++    """A file from before a new password: its new folder went out since, and only the wrap of the folder's
++    key is another one. That question never had a change beside it, so it does not end with one."""
++    made = alone.tab.do("save_object", mode="folder", name="New", parent=alone.folder, fail=REQUEST_LOST)
++    assert made["error"], made
++    (saved,) = alone.tab.do("export_unsent")["downloads"]
++    assert alone.tab.do("retry")["view"]["dirty"] == []
++    change_keys(alone.laptop, PASSWORD, NEW_PASSWORD)
++    alone.laptop.unlock(NEW_PASSWORD)
++    _client(alone.laptop, alone.url).push()
++    tab = WebTab(alone.url, alone.tmp / "new.log", alone.tab.close())
++    alone.tabs.append(tab)
++    assert tab.do("login", username="admin", password=NEW_PASSWORD)["error"] is None
++    done = tab.do("import_unsent", text=saved, confirm=True, takeover_password=PASSWORD, say=True)
++    assert '"queued":0,"conflicted":1,' in done["error"] and len(done["view"]["conflicts"]) == 1, done
 diff --git a/tests/test_review8_web_rekey_h4.py b/tests/test_review8_web_rekey_h4.py
 index d8ea799..8ce3a8e 100644
 --- a/tests/test_review8_web_rekey_h4.py
@@ -5002,7 +5311,7 @@ index cf935d0..2e2f65f 100644
          """,
      )
 diff --git a/tests/test_web_queued_too_large_r5s2.py b/tests/test_web_queued_too_large_r5s2.py
-index 3bb78e2..f805eec 100644
+index 3bb78e2..d11b23c 100644
 --- a/tests/test_web_queued_too_large_r5s2.py
 +++ b/tests/test_web_queued_too_large_r5s2.py
 @@ -12,23 +12,16 @@ name and tags.
@@ -5045,7 +5354,7 @@ index 3bb78e2..f805eec 100644
      i18n = (VENDOR.parent / "i18n.js").read_text(encoding="utf-8")
      for key in ("sync.queued_too_large", "sync.queued_object_too_large",
                  "sync.drop_too_large", "sync.drop_too_large_confirm"):
-@@ -55,44 +47,30 @@ def test_the_bar_offers_to_drop_it_and_the_tombstone_fits():
+@@ -55,44 +47,31 @@ def test_the_bar_offers_to_drop_it_and_the_tombstone_fits():
  
  
  def test_deleting_an_oversized_entry_sends_a_tombstone_that_fits():
@@ -5088,6 +5397,7 @@ index 3bb78e2..f805eec 100644
 +        state.syncObjects = { E: copy };
 +        globalThis.webSignedRow = row => ({ ...row, signature: 'signed' });
 +        globalThis.showQueuedWebChange = async () => {};
++        globalThis.loadWebDirtyState = async () => ({ objects: state.outbox });
          const pushed = [];
 -        globalThis.pushEncryptedVaultObject = async (o) => {
 -            if (Buffer.from(o.payload, 'base64').length > 1024 * 1024) {
