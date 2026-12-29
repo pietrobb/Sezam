@@ -3455,6 +3455,10 @@ class Vault:
                             f"Missing verified encryption key for user {env_user_id}"
                         )
 
+                    if not teamlog.takes_a_key(bytes(key_row["encryption_pk"]).hex()):
+                        logger.warning("The public key of %s cannot be used: no new folder key for them", env_user_id)
+                        continue
+
                     from nacl.public import Box, PublicKey as NaClPublicKey
 
                     recipient_pk = NaClPublicKey(bytes(key_row["encryption_pk"]))

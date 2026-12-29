@@ -33,6 +33,7 @@ from .sync_common import (
     RESEND_LOST_META,
     SyncRollbackWarning,
     TofuKeyChangeError,
+    unusable_key_warnings,
     withdraw_from_removed_members,
 )
 
@@ -453,6 +454,8 @@ class PullMixin:
             result["held_for_retired_key"] = len(held_for_retired_key)
         if rollback_warning is None:
             self._audit_once(last_seq, result)
+        if unusable := unusable_key_warnings(self.team_state(), self._user_id):
+            result["unusable_keys"] = unusable
         conflicts = self.get_pull_conflicts()
         if conflicts:
             result["conflicts"] = conflicts

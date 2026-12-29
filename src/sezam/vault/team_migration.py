@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from .. import teamlog
 from ..models import new_ulid
 from . import oplock, unnamed_removal
-from .sync_common import CONFIRMED_MEMBER_KEYS_META, confirm_member_keys, vouched_access_level
+from .sync_common import CONFIRMED_MEMBER_KEYS_META, UNUSABLE_KEY, confirm_member_keys, vouched_access_level
 from .team_log_local import unlogged_folder_keys
 
 if TYPE_CHECKING:
@@ -305,6 +305,8 @@ def _admin_member(vault: Vault, client: SyncClient, user_id: str):
     member = state.members.get(user_id)
     if user_id == me or member is None or not member.active:
         raise ValueError(f"{user_id} is not another active member of the team log")
+    if user_id in teamlog.without_a_usable_key(state):
+        raise ValueError(f"nothing was handed over: {UNUSABLE_KEY.format(user_id=user_id)}")
     unnamed_removal.refuse_half_a_removal(state, user_id)
     return state, member
 

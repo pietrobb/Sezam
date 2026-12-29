@@ -101,6 +101,8 @@ HELPERS = [
     "noteWebLostRekeys", "webAccountsTheServerLacks",
     # Package 3.1b: a folder whose own key opens nowhere here (SPEC G4).
     "webClosedFolders",
+    # and whether a member's public key takes a folder key.
+    "takesAKey",
 ]
 
 # Top-level constants of the page those helpers read, added the same way.

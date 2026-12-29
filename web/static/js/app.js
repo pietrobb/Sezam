@@ -4235,7 +4235,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.outbox = reconciledDirtyState.outbox;
     state.syncConflicts = reconciledDirtyState.conflicts;
     renderWebSyncConflicts();
-    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
+    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal), teamLog?.team, _sodium);
     state.heldForRetiredKey = heldForRetiredKey;
     renderWebRetiredKeyHeld(heldForRetiredKey);
 
@@ -4429,6 +4429,7 @@ async function sealToRotatedMembers(_sodium, session) {
         const sealKey = `${dekId} ${pkHex} ${level}`;
         if (state.teamKeysSent.has(sealKey)) continue;
         const recipientPk = hexToBytes(pkHex);
+        if (!takesAKey(recipientPk, _sodium)) continue;
         const sealed = Object.values(state.syncObjects || {}).some(env => {
             if (env.object_type !== 'envelope' || env.is_deleted || env.parent_ref !== dekId ||
                     env.target_user_id !== userId || env.access_level !== level ||
@@ -5212,6 +5213,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
                 }, base64ToBytes(envelope.payload)));
             }
             for (const [remainingUserId, recipientPk, accessLevel] of await recipients(oldEnvelopes)) {
+                if (!takesAKey(recipientPk, _sodium)) continue;
                 const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
                 const ciphertext = _sodium.crypto_box_easy(
                     newDek, nonce, recipientPk, state.keypair.encryptionSk
@@ -11665,14 +11667,30 @@ function webTeamLogRefusedAnswer(err) {
 }
 
 /**
+ * Whether anything can be sealed to a member's public key (sezam.teamlog.takes_a_key):
+ * one that takes nothing is left out and named (renderWebNoTeamLog), it stops nobody's sync.
+ */
+function takesAKey(encryptionPk, _sodium) {
+    let taken = false;
+    try {
+        _sodium.crypto_box_beforenm(encryptionPk, new Uint8Array(32).fill(1));
+        taken = true;
+    } catch (err) {
+        console.warn('A public key nothing can be sealed to', err);
+    }
+    return taken;
+}
+
+/**
  * Review f474fc4 R18-M2: an organisation an older server made has members and
  * no team log. The page kept the folders other accounts shared with this one
  * out of view (S6.4: their writes count only through the log) and showed the
  * admin, whom the server takes as admin only once the log exists, nothing
  * either. Both are told why and how out: the admin founds the log on the
- * desktop, the members confirm the founder here and sync.
+ * desktop, the members confirm the founder here and sync. The admin of a log
+ * is told here whose public key takes no folder key.
  */
-function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
+function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog, team, _sodium) {
     let banner = document.getElementById('team-no-log-banner');
     const own = state.userId;
     const signer = obj => obj.signer || obj.owner_id || null;
@@ -11691,6 +11709,9 @@ function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
     const lines = [];
     if (others && state.isAdmin === true) lines.push(t('team.no_log_admin'));
     if (held) lines.push(t('team.no_log_held', { count: held }));
+    const unusable = team && globalThis.SezamTeamLog.isAdmin(team, own) ? Object.keys(team.members).filter(id =>
+        team.members[id].active && !takesAKey(hexToBytes(team.members[id].encryptionPk), _sodium)) : [];
+    if (unusable.length) lines.push(t('team.unusable_key', { users: unusable.sort().join(', ') }));
     state.noTeamLog = lines;
     if (!lines.length) {
         if (banner) banner.remove();

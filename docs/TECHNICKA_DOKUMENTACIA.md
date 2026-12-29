@@ -819,6 +819,16 @@ organizácie. Návrh a formát: `docs/DESIGN_TEAM_LOG.md`.
   Re-key zapečatí nový kľúč presne členom, ktorým denník dáva prístup k priečinku, a na ich úrovni.
   Aktuálny kľúč priečinka je len najvyššia generácia v denníku. Starší sa len číta, neznámy sa
   nepoužije.
+- **Verejný kľúč, ktorým sa nedá nič zapečatiť** (`teamlog.takes_a_key`; naše aplikácie taký
+  nevyrobia): takého člena klienti vynechajú, ostatným kľúče pošlú a adminovi ho menujú pri každom
+  pulle a pushi (`teamlog.without_a_usable_key`, na webe pruh). Zdieľať mu priečinok ani odovzdať
+  rolu admina sa nedá. Predtým ukončil adminovi každý pull chybou. Server taký kľúč nevezme pri
+  registrácii, bootstrape, návrate účtu, zmene vlastných kľúčov ani v novom zázname `member.add` a
+  `member.keys`. Prehratie denníka sa naň nepýta: denník, ktorý ho už má, by inak zavrel celý tím.
+  Cesta von: člen si urobí nové kľúče (`sezam rotate-identity`), alebo ho admin odoberie a pozve
+  znova. Telefón nepečatí nikomu nič. Za čitateľa priečinka sa taký člen počíta ďalej
+  (`teamlog.readers`), lebo kľúč priečinka môže mať z minulosti: čo je zapečatené pre jeho priečinok,
+  je zapečatené aj preňho. Testy: `tests/test_a_public_key_nothing_can_be_sealed_to.py`.
 - **Migrácia existujúcej organizácie:** `sezam team-log init` (admin): genesis tohto admina,
   `member.add` pre každý schválený účet s potvrdeným odtlačkom, `folder.key` gen 0 a `access.set` podľa
   dnešných obálok, všetko v jednom pridaní. Členovia potvrdia odtlačok zakladateľa

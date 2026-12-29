@@ -9,6 +9,7 @@ from typing import Optional
 
 from nacl.signing import VerifyKey
 
+from .. import teamlog
 from . import outbox, pending_states, sync_core
 
 # Kept under the original module name (log filters, review 6 R6-H split).
@@ -425,6 +426,20 @@ def equivocation_warning(ids: list[str]) -> str:
     return sync_core.call("equivocation_warning", ids=list(ids))
 
 
+UNUSABLE_KEY = (
+    "the public key of {user_id} cannot be used, nothing can be sealed to it: they get no folder key and "
+    "open no team folder. They have to make new keys ('sezam rotate-identity'), or remove them "
+    "('sezam revoke-user {user_id}') and invite them again."
+)
+
+
+def unusable_key_warnings(state: Optional[teamlog.TeamState], me: str) -> list[str]:
+    """For the team log's admin ``me``: who was left out, and the way out."""
+    if state is None or not teamlog.is_admin(state, me):
+        return []
+    return ["Warning: " + UNUSABLE_KEY.format(user_id=uid) for uid in teamlog.without_a_usable_key(state)]
+
+
 def pull_warnings(result: dict) -> list[str]:
     """Security warnings of a pull/full-resync result that the user must see."""
     warnings = []
@@ -451,6 +466,7 @@ def pull_warnings(result: dict) -> list[str]:
             "held back until that account syncs the device that changed its key ('sezam status' "
             "says more); the rest of the pull came in."
         )
+    warnings += result.get("unusable_keys", [])
     if result.get("equivocations"):
         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
     for saved_to in sorted({str(r["saved_to"]) for r in result.get("replaced_at_rejoin", [])}):
@@ -592,8 +608,6 @@ def withdraw_from_removed_members(db, team, user_id: str) -> None:
     R12 seed 120506 (@73): only an admin's. A former admin's envelopes are
     the new admin's to re-key (queue_revoked_holders, SM14 R16-Z); queued
     on a member, the re-key never ran and its sync waited for good."""
-    from .. import teamlog
-
     if team is None or not teamlog.is_admin(team, user_id):
         return
     queue = pending_states.revocation_queue(db)

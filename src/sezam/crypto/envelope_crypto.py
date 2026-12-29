@@ -12,6 +12,7 @@ import hashlib
 
 from nacl.public import Box, PrivateKey, PublicKey
 
+from ..teamlog import takes_a_key
 
 
 def create_envelope(
@@ -28,7 +29,14 @@ def create_envelope(
 
     Returns:
         Encrypted envelope (nonce + ciphertext).
+
+    Raises ValueError for a public key that takes none. A list of people leaves
+    such a member out first (``teamlog.key_recipients``, ``takes_a_key``).
     """
+    if not takes_a_key(recipient_pk.hex()):
+        raise ValueError(
+            "This account's public key cannot be used: nothing can be sealed to it. The account has to "
+            "make new keys ('sezam rotate-identity'), or be removed and invited again.")
     box = Box(PrivateKey(bytes(sender_sk)), PublicKey(recipient_pk))
     return box.encrypt(bytes(dek))  # Returns nonce + ciphertext
 

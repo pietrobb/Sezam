@@ -27,6 +27,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
+from ..teamlog import takes_a_key
 from . import key_store, oplock, outbox, pending_states
 from .sealed import open_sealed
 from .sync_common import queued_for_removal, reseal_key_row, vouched_access_level
@@ -146,10 +147,10 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
     ) is None:
         return
     pin = db.fetchone("SELECT encryption_pk FROM known_keys WHERE user_id = ?", (grant["user_id"],))
-    if pin is None:
+    if pin is None or not takes_a_key(bytes(pin["encryption_pk"]).hex()):
         logger.warning(
             "The grant of %s made while the re-key waited was dropped: the member's "
-            "key is not pinned here; share the folder again", grant["user_id"],
+            "key is not pinned here, or cannot be used; share the folder again", grant["user_id"],
         )
         return
     new_id = new_ulid()

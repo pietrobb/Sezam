@@ -11,6 +11,7 @@ import sezam_sync_core
 from argon2 import Type, extract_parameters
 from argon2.exceptions import InvalidHashError
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -20,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..team_log import core as teamlog
 
 MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 MAX_SYNC_OBJECTS = 1_000
@@ -62,6 +64,18 @@ HEX_BYTES = r"^(?:[0-9a-fA-F]{2})+$"
 HEX_KEY = r"^[0-9a-fA-F]{64}$"
 HEX_CHALLENGE = r"^[0-9a-fA-F]{80}$"
 HEX_SIGNATURE = r"^[0-9a-fA-F]{128}$"
+
+
+def usable_key(encryption_pk: str) -> str:
+    """The account's public key as given, refused when nothing can be sealed to it
+    (the team log's rule, server/app/team_log.py asks the same)."""
+    if not teamlog.takes_a_key(encryption_pk):
+        raise ValueError("this public key cannot be used: nothing can be sealed to it")
+    return encryption_pk
+
+
+# A current encryption key of an account. (An archived one is sealed to no more.)
+EncryptionKey = Annotated[str, Field(pattern=HEX_KEY), AfterValidator(usable_key)]
 # Object ids are ULIDs and fit VARCHAR(26) exactly: anything else used to be
 # truncated silently by INSERT IGNORE (review 2052248).
 OBJECT_ID = r"^[0-9A-Za-z]{26}$"
@@ -249,7 +263,7 @@ class IdentityRotation(BaseModel):
     """
 
     new_signing_pk: str = Field(pattern=HEX_KEY)
-    new_encryption_pk: str = Field(pattern=HEX_KEY)
+    new_encryption_pk: EncryptionKey
     rotation_signature: str = Field(pattern=HEX_SIGNATURE)
     authorization_signature: str = Field(pattern=HEX_SIGNATURE)
     # Goal #443: signed by the NEW key; the old key's objects verify under
@@ -312,7 +326,7 @@ class ArchivedIdentityKey(BaseModel):
 class BootstrapRequest(BaseModel):
     username: Username
     signing_pk: str = Field(pattern=HEX_KEY)
-    encryption_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: EncryptionKey
     # Reseed (`sezam server reseed`): keep an existing identity on an empty
     # server. All four ride together and the signature (over a fresh
     # /auth/challenge, see auth.reseed_message) proves the identity key.
@@ -332,7 +346,7 @@ class RejoinRequest(BaseModel):
     username: Username
     user_id: str = Field(pattern=OBJECT_ID)
     signing_pk: str = Field(pattern=HEX_KEY)
-    encryption_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: EncryptionKey
     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     challenge: str = Field(pattern=HEX_CHALLENGE)
     signature: str = Field(pattern=HEX_SIGNATURE)
@@ -349,7 +363,7 @@ class RegisterRequest(BaseModel):
     invitation_token: str = Field(min_length=1, max_length=256)
     username: Username
     signing_pk: str = Field(pattern=HEX_KEY)
-    encryption_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: EncryptionKey
 
 class RegisterResponse(BaseModel):
     user_id: str

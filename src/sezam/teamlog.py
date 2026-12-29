@@ -17,10 +17,12 @@ from __future__ import annotations
 import json
 import weakref
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Optional
 
 import sezam_sync_core
-from nacl.exceptions import BadSignatureError
+from nacl.exceptions import BadSignatureError, CryptoError
+from nacl.public import Box, PrivateKey, PublicKey
 from nacl.signing import SigningKey, VerifyKey
 
 # The core's rules this file was written for (core/Cargo.toml).
@@ -355,9 +357,40 @@ def may_write(state: TeamState, folder: str, user_id: str) -> bool:
     return _ask(state, "may_write", folder, user_id)
 
 
+@lru_cache(maxsize=4096)
+def takes_a_key(encryption_pk: str) -> bool:
+    """Whether anything can be sealed to this public key (hex).
+
+    libsodium refuses to seal to a few 32-byte values that are no usable key.
+    No client of ours makes one. The server takes none (registration,
+    member.add, member.keys); the replay does not ask, since a log that holds
+    one already would shut out the whole team."""
+    try:
+        Box(PrivateKey(b"\1" * PrivateKey.SIZE), PublicKey(bytes.fromhex(encryption_pk)))
+    except (CryptoError, ValueError):
+        return False
+    return True
+
+
 def key_recipients(state: TeamState, folder: str) -> list[tuple[str, str, str]]:
-    """Exactly the members a new key of ``folder`` is sealed to: (user_id, encryption_pk, level)."""
-    return [tuple(r) for r in _ask(state, "key_recipients", folder)]
+    """Exactly the members a new key of ``folder`` is sealed to: (user_id, encryption_pk, level).
+
+    Without a member whose public key takes none (``without_a_usable_key``
+    names them): one of them ended the sync for everybody."""
+    return [tuple(r) for r in _ask(state, "key_recipients", folder) if takes_a_key(r[1])]
+
+
+def readers(state: TeamState, folder: str) -> set[str]:
+    """Everyone the log lets read ``folder``: also a member no new key can be
+    sealed to. He holds the keys he got before, and the next one comes to him
+    with new keys of his own."""
+    return {r[0] for r in _ask(state, "key_recipients", folder)}
+
+
+def without_a_usable_key(state: Optional[TeamState]) -> list[str]:
+    """The active members no folder key can be sealed to."""
+    return sorted(uid for uid, member in (state.members if state else {}).items()
+                  if member.active and not takes_a_key(member.encryption_pk))
 
 
 def may_hold_key(state: TeamState, user_id: str, dek_id: str) -> bool:

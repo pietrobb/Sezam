@@ -120,11 +120,11 @@ def widens(team, old_key: str, target: Optional[str]) -> bool:
     it who may not hold ``old_key``."""
     if team is None or target is None:
         return False
-    readers = {row[0] for row in teamlog.key_recipients(team, target)}
+    readers = teamlog.readers(team, target)
     found = team.dek_index.get(old_key)
     if found is None:
         return True  # a key of this account alone
-    return not readers <= {row[0] for row in teamlog.key_recipients(team, found[0])}
+    return not readers <= teamlog.readers(team, found[0])
 
 
 def leaves_its_folder(team, held_name: bytes, pulled_name: bytes) -> bool:

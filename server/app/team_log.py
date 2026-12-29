@@ -453,6 +453,9 @@ async def _check_against_users(
     refuse = lambda message: ApiError(400, TEAM_LOG_REFUSED, {  # noqa: E731
         "message": message, "seq": body.get("seq"),
     })
+    if kind in ("member.add", "member.keys") and not history and not core.takes_a_key(data["encryption_pk"]):
+        # The replay takes it (a log that holds one must open for the team), a new record does not.
+        raise refuse(f"{kind}: this public key cannot be used, nothing can be sealed to it; invite the account again")
     if kind == "genesis":
         row = await _user_row(cur, data["user_id"])
         if not history and (row is None or row[0] != "active" or not row[1] or not _keys_match(row, data)):

@@ -19,6 +19,7 @@ from .sync_limits import SyncUnitTooLarge
 from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 from .sync_common import (
     ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, queued_for_removal,
+    unusable_key_warnings,
 )
 from .team_log_local import (
     TeamLogMismatch,
@@ -627,6 +628,7 @@ def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
         result["queue_refused"] = refused
     result["handover_rekeyed"] = {**lost, **finish_handover_rekeys(vault, client)}
     result["rekeys_not_here"] = rekeys_this_device_cannot_make(vault)
+    result["unusable_keys"] = unusable_key_warnings(local_team_state(vault.db), client._user_id)
     batch = pending_states.rekey_batch(vault.db)
     if batch and not result.get("rekey_waits") and not result.get("rollback_warning"):
         # Deep run d11 (saq1), plan WP6: a re-key made above (after the
@@ -723,6 +725,7 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     lines += [
         (True, f"Warning: {line}") for line in rekeys_elsewhere_lines(result.get("rekeys_not_here") or {})
     ]
+    lines += [(True, line) for line in result.get("unusable_keys") or []]
     lines += [
         (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")
         for user_id, count in (result.get("rekeyed") or {}).items()

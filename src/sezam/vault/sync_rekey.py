@@ -12,6 +12,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
+from ..teamlog import takes_a_key
 from . import key_wait, oplock, outbox, pending_states, sync_core
 from .dek import KeyUnavailable
 from .misplaced import OtherReaders, newest_held, take_newer_contents
@@ -1092,7 +1093,8 @@ class RekeyMixin:
                 )
                 if key_row is None:
                     continue
-                if env["user_id"] in revoked | withheld or holds_current(env, current):
+                if (env["user_id"] in revoked | withheld or holds_current(env, current)
+                        or not takes_a_key(bytes(key_row["encryption_pk"]).hex())):
                     drop_unsent(env["id"])
                     continue
                 new_id = new_ulid()

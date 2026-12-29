@@ -329,14 +329,14 @@ def waiting_sealed_again(client: "SyncClient", vault: "Vault", new: KeyPair) -> 
         known = db.fetchone("SELECT encryption_pk FROM known_keys WHERE user_id = ?", (row["user_id"],))
         if member is None and known is None:
             continue
+        encryption_pk = bytes.fromhex(member.encryption_pk) if member is not None else bytes(known["encryption_pk"])
+        if not teamlog.takes_a_key(encryption_pk.hex()):
+            continue
         try:
             raw = vault.dek_mgr.unlock_dek(row["dek_id"])
         except (CryptoError, ValueError):
             continue
-        sealed.append((create_envelope(
-            raw, new.to_nacl_private_key().encode(),
-            bytes.fromhex(member.encryption_pk) if member is not None else bytes(known["encryption_pk"]),
-        ), row["id"]))
+        sealed.append((create_envelope(raw, new.to_nacl_private_key().encode(), encryption_pk), row["id"]))
     return sealed
 
 
@@ -569,6 +569,8 @@ def _envelopes(
     unopened: list[str] = []
 
     def seal(dek_id: str, uid: str, encryption_pk: bytes, level: str) -> None:
+        if not teamlog.takes_a_key(encryption_pk.hex()):
+            return  # he stops nobody's change; every pull names him (teamlog.without_a_usable_key)
         objects.append(client._make_sync_object(
             id=new_ulid(), object_type="envelope",
             payload=create_envelope(dek_mgr.unlock_dek(dek_id), sender, encryption_pk),
