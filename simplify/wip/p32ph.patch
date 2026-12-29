@@ -55,10 +55,10 @@ index 50f792b..c4adaf4 100644
      re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
      revokes).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index ecbbd62..381056b 100644
+index ecbbd62..09c6b80 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
-@@ -1012,7 +1012,15 @@ signature = Ed25519_sign(signing_sk, signed_data)
+@@ -1012,7 +1012,18 @@ signature = Ed25519_sign(signing_sk, signed_data)
  - **Re-key s objektom, ktorý server nevezme** (review d150605 S1, R13 rekey-net): položka, ktorá by po novom zapečatení prekročila 1 MiB alebo poslednú verziu, prípadne sa neotvorí, ostane na starom kľúči a je pomenovaná (`rekey_net.stays_because`, `stay_lines`); re-key ide bez nej. Priečinok s názvom, ktorý sa neotvorí, dostane za názov svoje id (`named_by_id`). Staršia dávka s takým objektom odíde bez položiek a tie idú po nej po jednej (`items_go_alone`).
  - Connect (CLI aj GUI) hlási „Data boli synchronizovane“ len vtedy, keď push prešiel bez konfliktov.
  
@@ -70,8 +70,11 @@ index ecbbd62..381056b 100644
 +- *Číslo, kľúč a podpis dáva len odosielateľ* (`VaultService.rowsToSend`, `readyToSend`): súčasný kľúč priečinka podľa denníka, číslo nad základom a nad všetkým, čo už odišlo; s číslom sa v tej istej transakcii zapíše aj to, že odišlo. Úprava s otvorenou otázkou, bez súčasného kľúča alebo v priečinku, ktorý medzitým čítajú iní, ostane a výsledok pushu ju pomenuje.
 +- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
 +- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
++- *Kópiu, ktorú by telefón neukázal* (podpísal ju účet, ktorý tam písať nesmie), pull nevezme na miesto ničoho, čo je tohto účtu: v tímovom priečinku rozhoduje denník, mimo neho to isté pravidlo ako na obrazovke (`hiddenOverMine`). Keď má tá kópia bajty mojej neodoslanej úpravy, moja ide nad ňu a nikto sa nepýta (`_aboveStrangersCopies`).
 +
-+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US75.
++Okno úpravy sa zavrie až vtedy, keď je text uložený. Keď sa uložiť nedal (záznam medzitým zmenil alebo zmazal niekto iný, je nad limit, denník to nedovolí), text v okne ostáva a okno povie prečo; po cudzej zmene ju ďalšie uloženie nahradí.
++
++Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US86.
  
  ### 7.3 Server push processing
  
@@ -163,10 +166,14 @@ index 1d1d412..7656de3 100644
  ## Opravené: re-key, ktorý po sebe nechal mŕtvy desktop, dokončí stránka (R13, I12)
  
 diff --git a/mobile/lib/screens/entry_detail_screen.dart b/mobile/lib/screens/entry_detail_screen.dart
-index a257f6a..9ba6b1b 100644
+index a257f6a..c9f3a7e 100644
 --- a/mobile/lib/screens/entry_detail_screen.dart
 +++ b/mobile/lib/screens/entry_detail_screen.dart
-@@ -10,6 +10,7 @@ import '../services/sync_limits.dart';
+@@ -6,10 +6,10 @@ import '../theme/sezam_theme.dart';
+ import '../models/vault_models.dart';
+ import '../services/vault_service.dart';
+ import '../services/sync_service.dart';
+-import '../services/sync_limits.dart';
  import '../services/totp_service.dart';
  import '../services/share_service.dart';
  import '../services/clipboard_service.dart';
@@ -174,36 +181,118 @@ index a257f6a..9ba6b1b 100644
  import '../widgets/team_log_errors.dart';
  
  class EntryDetailScreen extends StatefulWidget {
-@@ -120,7 +121,8 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
+@@ -119,8 +119,10 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
+     HapticFeedback.lightImpact();
  
      final nameCtrl = TextEditingController(text: _entry!.name);
-     // The version this form shows; saving must not overwrite a newer one.
+-    // The version this form shows; saving must not overwrite a newer one.
 -    final baseVersion = _entry!.version;
-+    final opened = _entry!;
-+    final baseVersion = opened.version;
++    // What this form shows; saving must not overwrite a newer version unseen.
++    var opened = _entry!;
++    // Why the last save stored nothing: what is typed is in this form only.
++    String? notSaved;
      bool shared = _entry!.writePolicy == 'shared';
      final fields = _entry!.fields
          .map(
-@@ -251,6 +253,7 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
-                       fields: updatedFields,
-                       writePolicy: shared ? 'shared' : 'owner_only',
-                       expectedVersion: baseVersion,
-+                      openedOn: opened,
-                     ),
-                   );
-                   if (!saved) return;
-@@ -279,9 +282,7 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
-                 }
+@@ -137,7 +139,20 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
+       context: context,
+       builder: (ctx) => StatefulBuilder(
+         builder: (ctx, setDialogState) => AlertDialog(
+-          title: const Text('Edit Entry'),
++          title: Column(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: [
++              const Text('Edit Entry'),
++              if (notSaved != null)
++                Text(
++                  'Neuložené, text ostáva tu. $notSaved',
++                  style: const TextStyle(
++                    color: SezamColors.error,
++                    fontSize: 13,
++                  ),
++                ),
++            ],
++          ),
+           content: SingleChildScrollView(
+             child: Column(
+               mainAxisSize: MainAxisSize.min,
+@@ -243,52 +258,32 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
+                     .toList();
  
-                 // Push changes
+                 try {
+-                  final saved = await runTeamLogWrite(
+-                    context,
+-                    () => _vault.updateEntry(
+-                      entryId: _entry!.id,
+-                      name: nameCtrl.text,
+-                      fields: updatedFields,
+-                      writePolicy: shared ? 'shared' : 'owner_only',
+-                      expectedVersion: baseVersion,
+-                    ),
++                  await _vault.updateEntry(
++                    entryId: opened.id,
++                    name: nameCtrl.text,
++                    fields: updatedFields,
++                    writePolicy: shared ? 'shared' : 'owner_only',
++                    expectedVersion: opened.version,
++                    openedOn: opened,
++                  );
++                } catch (e) {
++                  if (!mounted || !ctx.mounted) return;
++                  setState(_loadEntry);
++                  final stale = e is StaleEntryEditException;
++                  if (stale) opened = _entry ?? opened;
++                  setDialogState(
++                    () => notSaved = stale
++                        ? 'Záznam bol medzitým zmenený, novšiu verziu vidíš za '
++                              'formulárom. Ďalšie uloženie ju nahradí.'
++                        : teamLogErrorText(e) ?? '$e',
+                   );
+-                  if (!saved) return;
+-                } on SyncObjectTooLargeException catch (e) {
+-                  // Review d150605 N1: not saved, and the user is told why.
+-                  if (mounted) {
+-                    ScaffoldMessenger.of(
+-                      context,
+-                    ).showSnackBar(SnackBar(content: Text(e.toString())));
+-                  }
+-                  return;
+-                } on StaleEntryEditException {
+-                  if (ctx.mounted) Navigator.pop(ctx);
+-                  if (mounted) {
+-                    setState(() => _entry = _vault.readEntry(_entry!.id));
+-                    ScaffoldMessenger.of(context).showSnackBar(
+-                      const SnackBar(
+-                        content: Text(
+-                          'Záznam bol medzitým zmenený. Zobrazujem novšiu '
+-                          'verziu, uprav ju znova.',
+-                        ),
+-                      ),
+-                    );
+-                  }
+                   return;
+                 }
+-
+-                // Push changes
 -                try {
 -                  await _sync.push();
 -                } catch (_) {}
+-
+-                if (mounted) {
+-                  Navigator.pop(ctx);
+-                  setState(() {
+-                    _entry = _vault.readEntry(_entry!.id);
+-                  });
+-                }
++                // It is stored: only now the form may go.
++                if (ctx.mounted) Navigator.pop(ctx);
++                if (mounted) setState(_loadEntry);
 +                await pushAndTell(mounted ? context : null, _sync);
- 
-                 if (mounted) {
-                   Navigator.pop(ctx);
-@@ -709,9 +710,7 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
++                if (mounted) setState(_loadEntry);
+               },
+               child: const Text('Save'),
+             ),
+@@ -709,9 +704,7 @@ class _EntryDetailScreenState extends State<EntryDetailScreen>
                    return;
                  }
                  // Push the deletion
@@ -4258,10 +4347,10 @@ index f283550..3fbef1a 100644
  
    /// Create the root node (top-level folder that contains all other folders).
 diff --git a/mobile/lib/services/write_authority.dart b/mobile/lib/services/write_authority.dart
-index 9b49c24..39d11f3 100644
+index 9b49c24..19aee7b 100644
 --- a/mobile/lib/services/write_authority.dart
 +++ b/mobile/lib/services/write_authority.dart
-@@ -212,6 +212,40 @@ Set<String> unauthorizedWrites(
+@@ -212,6 +212,46 @@ Set<String> unauthorizedWrites(
    return {for (final id in out['blocked'] as List) id as String};
  }
  
@@ -4278,24 +4367,30 @@ index 9b49c24..39d11f3 100644
 +  TeamState? team,
 +  Set<String>? teamAdmins,
 +}) {
-+  final after = {...held, for (final row in pulled) row['id'] as String: row};
++  final mine = {
++    for (final row in pulled)
++      if (row['signer_id'] != ownUserId)
++        if (held[row['id']] case final had?
++            // (Typed here it is mine whomever the server names its owner.)
++            when had['queued'] == 1 || isOwnRow(had, ownUserId))
++          row['id'] as String: had,
++  };
++  if (mine.isEmpty) return const {};
 +  final hidden = unauthorizedWrites(
-+    [...after.values],
++    [
++      ...{...held, for (final row in pulled) row['id'] as String: row}.values,
++    ],
 +    ownUserId,
 +    team: team,
 +    teamAdmins: teamAdmins,
 +  );
 +  return {
-+    for (final row in pulled)
-+      if (held[row['id']] case final mine?
-+          when hidden.contains(row['id']) &&
-+              row['signer_id'] != ownUserId &&
-+              // (Typed here it is mine whomever the server names its owner.)
-+              (mine['queued'] == 1 || isOwnRow(mine, ownUserId)) &&
-+              (team == null ||
-+                  teamFolderAbove(after, team, row['parent_ref'] as String?) ==
-+                      null))
-+        row['id'] as String,
++    for (final MapEntry(key: id, value: had) in mine.entries)
++      if (hidden.contains(id) &&
++          (team == null ||
++              teamFolderAbove(held, team, had['parent_ref'] as String?) ==
++                  null))
++        id,
 +  };
 +}
 +
@@ -4388,6 +4483,28 @@ index b12c175..7113f2a 100644
      expect(
        [
          for (final r in await db.getDirtyObjects())
+diff --git a/mobile/test/entry_too_large_n1_test.dart b/mobile/test/entry_too_large_n1_test.dart
+index 3468f78..369b4fc 100644
+--- a/mobile/test/entry_too_large_n1_test.dart
++++ b/mobile/test/entry_too_large_n1_test.dart
+@@ -35,16 +35,5 @@ void main() {
+     expect(create, contains('return;'));
+   });
+ 
+-  test('the edit dialog tells the user and stays open', () {
+-    final screen =
+-        File('lib/screens/entry_detail_screen.dart').readAsStringSync();
+-    final update = _between(
+-      screen,
+-      '() => _vault.updateEntry(',
+-      'on StaleEntryEditException',
+-    );
+-    expect(update, contains('on SyncObjectTooLargeException catch (e)'));
+-    expect(update, contains('SnackBar(content: Text(e.toString()))'));
+-    expect(update, contains('return;'));
+-  });
++  // The edit dialog: stale_form_keeps_text_test.dart types it and looks.
+ }
 diff --git a/mobile/test/inv7_fault_injection_phone_test.dart b/mobile/test/inv7_fault_injection_phone_test.dart
 index 690c2a6..a76ec37 100644
 --- a/mobile/test/inv7_fault_injection_phone_test.dart
@@ -5172,10 +5289,10 @@ index 0d4853d..3970f0c 100644
          // Review 8595ec1 (R10-F): the team rows stay queued and are reported;
 diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
 new file mode 100644
-index 0000000..c6f83b5
+index 0000000..25ef804
 --- /dev/null
 +++ b/mobile/test/phone_unsent_edit_test.dart
-@@ -0,0 +1,1132 @@
+@@ -0,0 +1,1196 @@
 +// Package 3.2, the phone: what is typed here and not sent yet. One place
 +// gives it number, key and signature (VaultService.rowsToSend), only a pull
 +// ends it or moves what it builds on, and a question about nothing the user
@@ -5206,6 +5323,7 @@ index 0000000..c6f83b5
 +import 'package:sezam_mobile/services/team_log.dart';
 +import 'package:sezam_mobile/services/team_log_client.dart';
 +import 'package:sezam_mobile/services/vault_service.dart';
++import 'package:sezam_mobile/services/write_authority.dart';
 +import 'package:sezam_mobile/widgets/push_told.dart';
 +
 +import 'support/push_only_phone.dart';
@@ -5730,6 +5848,69 @@ index 0000000..c6f83b5
 +    expect(await queued(me), 0);
 +    expect((await row(key['id'] as String))['payload'], other);
 +    expect(await db.getSyncConflictShadows(), isEmpty);
++  });
++
++  test('the pull: a copy this phone would not show takes the place of nothing '
++      'that is mine', () async {
++    final free = (await vault.createPersonalFolder(name: 'Free')).id;
++    await allArrived();
++    await vault.updateEntry(entryId: y, fields: password('mine'));
++    await set(y, {'owner_id': bob});
++    final held = {
++      for (final row in await db.getAllObjects()) row['id'] as String: {...row},
++    };
++    final team = vault.teamLog!.team;
++    Set<String> refused(
++      Map<String, dynamic> row, {
++      TeamState? by,
++      Map<String, Object?> says = const {},
++    }) => hiddenOverMine(
++      [
++        {...row, 'signer_id': bob, ...says},
++      ],
++      held,
++      me,
++      team: by,
++      teamAdmins: by == null ? null : {me},
++    );
++    for (final by in [team, null]) {
++      expect(refused(held[y]!, by: by), {y}, reason: 'typed here');
++      expect(refused(held[free]!, by: by), {free}, reason: 'mine by name');
++      expect(refused(held[y]!, by: by, says: {'signer_id': me}), isEmpty);
++      final his = held[free]!..['signer_id'] = bob;
++      expect(refused(his, by: by), isEmpty, reason: 'his, and not shown');
++      his['signer_id'] = me;
++      expect(
++        refused(his, by: by, says: {'id': newest}),
++        isEmpty,
++        reason: 'nothing of mine is there',
++      );
++    }
++    // A colleague who may write in Fin moves my item out of it: the log says
++    // whether he may, and here it leaves.
++    expect(refused(held[x]!, by: team, says: {'parent_ref': free}), isEmpty);
++  });
++
++  test('mine goes above a stranger\'s copy with its very bytes, but not past '
++      'an open question', () async {
++    await vault.updateEntry(entryId: y, fields: password('mine'));
++    final had = await row(y);
++    final copy = (version: had['version'] as int, hash: had['payload_hash']);
++    await noteRefusedCopies(
++      await db.database,
++      {
++        y: [copy.version, copy.hash],
++      },
++      const {},
++      fullResync: false,
++    );
++    expect(
++      await pulls(y, 9, first, const {}, parent: mine, payload: Uint8List(60)),
++      {y},
++    );
++    expect(await asked(), {y});
++    expect((await row(y))['base_version'], 1);
++    expect(await vault.takeServerVersion(y), isTrue);
 +  });
 +
 +  test('the pull: both deleted is no question', () async {
@@ -7288,7 +7469,7 @@ index 7a85839..cd34e76 100644
  
    test('a delta pull never takes a held copy back', () {
 diff --git a/mobile/test/review2_mobile_test.dart b/mobile/test/review2_mobile_test.dart
-index fc4375b..7080111 100644
+index fc4375b..c9e8793 100644
 --- a/mobile/test/review2_mobile_test.dart
 +++ b/mobile/test/review2_mobile_test.dart
 @@ -177,7 +177,9 @@ void main() {
@@ -7345,89 +7526,150 @@ index fc4375b..7080111 100644
      });
    });
  
-@@ -332,7 +330,9 @@ void main() {
+@@ -332,9 +330,10 @@ void main() {
        final screen = File(
          'lib/screens/entry_detail_screen.dart',
        ).readAsStringSync().replaceAll('\r\n', '\n');
 -      expect(screen, contains('final baseVersion = _entry!.version;'));
-+      expect(screen, contains('final opened = _entry!;'));
-+      expect(screen, contains('final baseVersion = opened.version;'));
+-      expect(screen, contains('expectedVersion: baseVersion,'));
+-      expect(screen, contains('on StaleEntryEditException'));
++      // (What a refused save does with the form: stale_form_keeps_text_test.)
++      expect(screen, contains('var opened = _entry!;'));
 +      expect(screen, contains('openedOn: opened,'));
-       expect(screen, contains('expectedVersion: baseVersion,'));
-       expect(screen, contains('on StaleEntryEditException'));
++      expect(screen, contains('expectedVersion: opened.version,'));
        final update = _body(
+         'lib/services/vault_service.dart',
+         'Future<VaultEntry> updateEntry(',
 diff --git a/mobile/test/stale_form_keeps_text_test.dart b/mobile/test/stale_form_keeps_text_test.dart
 new file mode 100644
-index 0000000..a663644
+index 0000000..8a1b9b1
 --- /dev/null
 +++ b/mobile/test/stale_form_keeps_text_test.dart
-@@ -0,0 +1,69 @@
-+// Review A of package 3.2: the item changes (a sync in the background) while
-+// its edit form is open. What was typed in the form must not be thrown away.
+@@ -0,0 +1,127 @@
++// Review A of package 3.2: what is typed in the form of an item stays there
++// until it is stored, whatever keeps it from being stored: the item changed
++// meanwhile (a sync in the background), was deleted, or is too large to send.
 +import 'dart:io';
 +
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:sezam_mobile/models/vault_models.dart';
 +import 'package:sezam_mobile/screens/entry_detail_screen.dart';
-+import 'package:sezam_mobile/services/auth_service.dart';
 +import 'package:sezam_mobile/services/database_service.dart';
++import 'package:sezam_mobile/services/sync_limits.dart';
 +import 'package:sezam_mobile/services/vault_service.dart';
 +
-+import 'support/real_server_phone.dart';
++import 'support/push_only_phone.dart';
 +
 +void main() {
++  final phone = PushOnlyPhone();
++  final vault = VaultService();
 +  late Directory appDir;
-+  late final VaultService vault;
-+  late final VaultEntry entry;
 +  setUpAll(() async {
 +    appDir = await Directory.systemTemp.createTemp('sezam_form_');
-+    await setUpPhone(appDir.path);
-+    final auth = AuthService();
-+    vault = VaultService();
-+    initPhoneCrypto();
-+    await vault.init();
-+    expect((await auth.createNewVault(password: 'pw-form')).success, isTrue);
-+    entry = await vault.createEntry(
-+      parentRef: vault.rootNodeId!,
-+      name: 'db',
-+      fields: [EntryField(key: 'user', value: 'v1', sensitive: false)],
-+    );
++    await phone.open(appDir.path);
 +  });
 +  tearDownAll(() async {
 +    await DatabaseService().close();
 +    await appDir.delete(recursive: true);
 +  });
 +
-+  testWidgets('a form the item changed under keeps what was typed in it', (
-+    tester,
-+  ) async {
++  List<EntryField> user(String value) => [
++    EntryField(key: 'user', value: value, sensitive: false),
++  ];
++  String says(String id) => vault.readEntry(id)!.fields.single.value;
++  Finder form(String text) => find.widgetWithText(TextField, text);
++
++  /// The form of a new item, with [text] typed in it.
++  Future<String> typed(WidgetTester tester, String text) async {
++    final id = (await tester.runAsync(
++      () => vault.createEntry(
++        parentRef: vault.rootNodeId!,
++        name: 'db',
++        fields: user('v1'),
++      ),
++    ))!.id;
 +    await tester.pumpWidget(
-+      MaterialApp(home: EntryDetailScreen(entryArgs: {'entryId': entry.id})),
++      MaterialApp(
++        key: Key(id),
++        home: EntryDetailScreen(entryArgs: {'entryId': id}),
++      ),
 +    );
 +    await tester.pump(const Duration(seconds: 1));
 +    await tester.tap(find.byIcon(Icons.edit_rounded).first);
 +    await tester.pump(const Duration(seconds: 1));
-+    await tester.enterText(find.widgetWithText(TextField, 'v1'), 'typed here');
-+    // Another device's text arrives.
++    await tester.enterText(form('v1'), text);
++    return id;
++  }
++
++  Future<void> save(WidgetTester tester) async {
++    await tester.runAsync(() async {
++      await tester.tap(find.text('Save'));
++      await Future<void>.delayed(const Duration(milliseconds: 500));
++    });
++    await tester.pump();
++    await tester.pump(const Duration(seconds: 1));
++  }
++
++  testWidgets('the item changed meanwhile: the form says so, and the next '
++      'save is the user\'s word', (tester) async {
++    final id = await typed(tester, 'typed here');
 +    await tester.runAsync(
-+      () => vault.updateEntry(
-+        entryId: entry.id,
-+        fields: [EntryField(key: 'user', value: 'theirs', sensitive: false)],
-+      ),
++      () => vault.updateEntry(entryId: id, fields: user('theirs')),
 +    );
-+    for (var tap = 0; tap < 2; tap++) {
-+      await tester.runAsync(() async {
-+        await tester.tap(find.text('Save'));
-+        await Future<void>.delayed(const Duration(milliseconds: 500));
-+      });
-+      await tester.pump(const Duration(seconds: 1));
-+      final said = vault.readEntry(entry.id)!.fields.single.value;
-+      final forms = find.widgetWithText(TextField, 'typed here').evaluate();
-+      expect(said == 'typed here' || forms.isNotEmpty, isTrue,
-+          reason: 'what was typed is in no form and in no item: $said');
-+      if (forms.isEmpty) break;
-+    }
++    await save(tester);
++    expect(form('typed here'), findsOneWidget);
++    expect(find.textContaining('zmenený'), findsOneWidget);
++    expect(find.textContaining('theirs'), findsOneWidget, reason: 'behind it');
++    expect(says(id), 'theirs');
++    await save(tester);
++    expect(says(id), 'typed here');
++    expect(find.text('Save'), findsNothing);
++    expect(form('typed here'), findsNothing);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('it was deleted, or is too large to send: the form says why', (
++    tester,
++  ) async {
++    final id = await typed(tester, 'typed here');
++    await tester.runAsync(() => vault.deleteEntry(id));
++    await save(tester);
++    expect(form('typed here'), findsOneWidget);
++    expect(find.textContaining('Entry not found: $id'), findsOneWidget);
++
++    final large = 'x' * (maxObjectPayloadBytes + 1);
++    final other = await typed(tester, large);
++    await save(tester);
++    expect(form(large), findsOneWidget);
++    expect(find.textContaining('Shorten the note'), findsOneWidget);
++    expect(says(other), 'v1');
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('it is gone once the text is stored, before anything is sent: '
++      'nobody types into a form that is about to close', (tester) async {
++    final id = await typed(tester, 'typed here');
++    final sent = Future<void>.delayed(const Duration(milliseconds: 400));
++    var out = false;
++    phone.during = () async {
++      out = true;
++      await sent;
++    };
++    await tester.runAsync(() async {
++      await tester.tap(find.text('Save'));
++      while (!out) {
++        await Future<void>.delayed(const Duration(milliseconds: 10));
++      }
++    });
++    await tester.pump();
++    await tester.pump(const Duration(seconds: 1));
++    expect(find.text('Save'), findsNothing);
++    expect(says(id), 'typed here');
++    expect(find.text('typed here'), findsOneWidget, reason: 'the screen');
++    await tester.runAsync(
++      () => Future<void>.delayed(const Duration(milliseconds: 600)),
++    );
 +    await tester.pumpWidget(const SizedBox.shrink());
 +  });
 +}
@@ -7848,7 +8090,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..3b4628d 100644
+index de6b2e4..7949c18 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -7859,7 +8101,7 @@ index de6b2e4..3b4628d 100644
  KCDS = "mobile/lib/services/sync_service.dart"
  KCDA = "mobile/lib/services/auth_service.dart"
  KCDK = "mobile/lib/services/key_rotation.dart"
-@@ -172,13 +173,15 @@ INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
+@@ -172,13 +173,16 @@ INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
  INT9RM = "tests/test_r13_int9_rekey_leaves_a_real_move.py"
  # R13 phone-check: a member's phone in a folder shared with them.
  PHONE_SHARED = "tests/test_r13_phone_member_shared_folder.py"
@@ -7872,12 +8114,13 @@ index de6b2e4..3b4628d 100644
 -UNSENT_DELETE_KEY = f"{UNSENT_DELETE}::test_which_key_an_unsent_delete_goes_under"
 +UE = "tests/test_phone_unsent_edit.py::"
 +PHONE_RULES = UE + "test_the_phones_rules[phone_unsent_edit]"
++FORM_RULES = UE + "test_the_phones_rules[stale_form_keeps_text]"
 +PHONE_PUSH_RULES = UE + "test_the_phones_rules[push_edit_during_push]"
 +PHONE_REVIEW13 = UE + "test_the_phones_rules[review13_phone_sync]"
  
  RESTORE_REKEY = "tests/test_r13_restore_requeued_rekey.py"
  ABSENT = "tests/test_r13_rekey_without_absent_members.py"
-@@ -573,10 +576,10 @@ MUTANTS = (
+@@ -573,10 +577,10 @@ MUTANTS = (
      ),
      Mutant(
          "KX3", "revert", "mobile/lib/services/vault_service.dart",
@@ -7891,7 +8134,7 @@ index de6b2e4..3b4628d 100644
      ),
      # R13 phone-check: a member's phone in a folder shared with them.
      Mutant(
-@@ -595,28 +598,28 @@ MUTANTS = (
+@@ -595,28 +599,28 @@ MUTANTS = (
      ),
      Mutant(
          "PC3", "revert", "mobile/lib/services/vault_service.dart",
@@ -7926,7 +8169,7 @@ index de6b2e4..3b4628d 100644
          '      if (unauthorized',
          (f"{PHONE_SHARED}::test_an_admins_phone_makes_no_second_root[False]",),
          "phone-check: every folder with a key of its own loses its name",
-@@ -791,8 +794,8 @@ MUTANTS = (
+@@ -791,8 +795,8 @@ MUTANTS = (
      ),
      Mutant(
          "PC31", "revert", "mobile/lib/services/sync_service.dart",
@@ -7937,7 +8180,7 @@ index de6b2e4..3b4628d 100644
          (f"{PHONE_SHARED}::test_the_phone_names_a_conflict_the_pull_before_its_root_met",),
          "phone-check: a conflict met by the pull before the root goes out is never shown",
      ),
-@@ -832,82 +835,12 @@ MUTANTS = (
+@@ -832,82 +836,12 @@ MUTANTS = (
          "phone-check review 2 N1: a laptop keeps the folder 'Personal' as its root and never shows what is in the account's",
      ),
      # R13 I8: the phone's unsent delete after a removal.
@@ -8024,7 +8267,7 @@ index de6b2e4..3b4628d 100644
      ),
      # R11-P0-4: one unsigned reply is no rollback; taking one needs the password.
      Mutant(
-@@ -1098,8 +1031,8 @@ MUTANTS = (
+@@ -1098,8 +1032,8 @@ MUTANTS = (
      ),
      Mutant(
          "N7c", "revert", "mobile/lib/services/vault_service.dart",
@@ -8035,7 +8278,7 @@ index de6b2e4..3b4628d 100644
          ("tests/test_r11_phone_export_keys.py",),
          "R12-N7: the phone's import does not try the KEKs before a password change",
      ),
-@@ -1134,8 +1067,8 @@ MUTANTS = (
+@@ -1134,8 +1068,8 @@ MUTANTS = (
      ),
      Mutant(
          "R409b", "revert", "mobile/lib/services/sync_service.dart",
@@ -8046,7 +8289,16 @@ index de6b2e4..3b4628d 100644
          ("tests/test_r11_phone_rollback_one_reply.py",),
          "R12 (phone): one 409 history_changed marks the server as gone back",
      ),
-@@ -4362,9 +4295,9 @@ MUTANTS = (
+@@ -4300,7 +4234,7 @@ MUTANTS = (
+     ),
+     Mutant(
+         'PQ2', 'revert', 'mobile/lib/services/sync_service.dart',
+-        '          refusedHeld[pullObj.id] = [pullObj.version, pullObj.payloadHash];\n',
++        '        refusedHeld[pullObj.id] = [pullObj.version, pullObj.payloadHash];\n',
+         '',
+         (PHONE_KEEP,),
+         'web-p7 review 2 B1: the phone keeps no refused copy: nothing is below a refused folder, stuck',
+@@ -4362,9 +4296,9 @@ MUTANTS = (
          'web-p7 review 2 B1: a full resync keeps the refused copies of the state it replaced',
      ),
      Mutant(
@@ -8059,7 +8311,7 @@ index de6b2e4..3b4628d 100644
          (f"{PHONE_KEEP}[False]",),
          "web-p7 review 2 B1: Keep does not build the edit on Carol's refused copy: it conflicts on every push (stuck)",
      ),
-@@ -4390,9 +4323,9 @@ MUTANTS = (
+@@ -4390,9 +4324,9 @@ MUTANTS = (
          'web-p7 review 2 B1: a conflict with a server copy held aside is listed twice',
      ),
      Mutant(
@@ -8072,7 +8324,7 @@ index de6b2e4..3b4628d 100644
          (f"{PHONE_R3}::test_an_honest_edit_below_a_folder_refused_in_place_is_a_conflict_either_way[mine]",),
          'web-p7 review 2 B1: Keep below a refused folder ignores the server copy held aside: the edit conflicts again',
      ),
-@@ -4404,9 +4337,9 @@ MUTANTS = (
+@@ -4404,9 +4338,9 @@ MUTANTS = (
          "web-p7 review 2 B1: the app's conflict dialog is never shown for a change below a refused folder (stuck)",
      ),
      Mutant(
@@ -8085,7 +8337,7 @@ index de6b2e4..3b4628d 100644
          (PHONE_USUAL_ORDER, f"{PHONE_STATE_HASH}::test_a_pull_after_an_edit_at_the_same_seq_passes"),
          'web-p7 review 3 B2: a queued edit counts with its new payload: STATE MISMATCH at every pull at the same seq (stuck)',
      ),
-@@ -4425,8 +4358,8 @@ MUTANTS = (
+@@ -4425,8 +4359,8 @@ MUTANTS = (
          'web-p7 review 3 B2: what was counted before a Keep stands after the row was sent and edited again: STATE MISMATCH',
      ),
      Mutant(
@@ -8096,7 +8348,7 @@ index de6b2e4..3b4628d 100644
          "      final kept = <String, Map<String, dynamic>>{};\n      for (final row in await _db.getAllObjects()) {\n",
          (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
          'web-p7 review 3 B2: a Keep built on refused copies counts as those copies: STATE MISMATCH after a push refused again',
-@@ -4439,11 +4372,11 @@ MUTANTS = (
+@@ -4439,11 +4373,11 @@ MUTANTS = (
          'web-p7 review 3 B1: the second Keep below a folder the first one put back leaves the refused path (stuck)',
      ),
      Mutant(
@@ -8112,7 +8364,7 @@ index de6b2e4..3b4628d 100644
      ),
      Mutant(
          'PQ23', 'revert', 'mobile/lib/services/below_refused.dart',
-@@ -4513,15 +4446,8 @@ MUTANTS = (
+@@ -4513,15 +4447,8 @@ MUTANTS = (
          "web-p7 review 4 B1: the phone's pull stops re-judging early and applies a forged move it did not judge (x gone, a new item dropped)",
      ),
      Mutant(
@@ -8130,7 +8382,7 @@ index de6b2e4..3b4628d 100644
          "    'is_deleted': row['is_deleted'],\n",
          (f"{PHONE_DELETE_R4}::test_a_delete_the_server_refuses_at_the_same_seq_then_the_pull_passes",),
          'web-p7 review 4 B3 (AH5): a queued delete of a confirmed row counts as deleted: STATE MISMATCH after a refused push',
-@@ -4542,9 +4468,9 @@ MUTANTS = (
+@@ -4542,9 +4469,9 @@ MUTANTS = (
          "web-p7 review 7 B1: no copy held for an edit: the drop loses the item on this phone (x2 gone)",
      ),
      Mutant(
@@ -8143,7 +8395,7 @@ index de6b2e4..3b4628d 100644
          (f"{PHONE_DROP}::test_use_server_drops_the_change_and_ends_synced[keep_then_server-x2_forged]",),
          "web-p7 review 7 B1: Keep's requeue forgets the copy the change was made on: the drop loses the item",
      ),
-@@ -4678,13 +4604,13 @@ MUTANTS = (
+@@ -4678,13 +4605,13 @@ MUTANTS = (
      ),
      Mutant(
          "KP13", "open", "mobile/lib/services/vault_service.dart",
@@ -8164,7 +8416,7 @@ index de6b2e4..3b4628d 100644
          (PHONE_KEY_STORE_GUARDS,),
          "Review C5a: an own-KEK copy of another author's key is kept under that author's record and opens as theirs",
      ),
-@@ -8505,8 +8431,8 @@ MUTANTS += (
+@@ -8505,8 +8432,8 @@ MUTANTS += (
      # R13 b3: what the phone's account sent before the folder's next key.
      Mutant(
          "PW1", "revert", "mobile/lib/services/vault_service.dart",
@@ -8175,7 +8427,7 @@ index de6b2e4..3b4628d 100644
          (f"{OWN_WRITES}::test_what_the_phone_sent_before_the_next_key_is_not_lost[laptop-sync-dave]",),
          "B3: what the phone sent before the folder's next key is gone from its list after the sync that brings the key",
      ),
-@@ -8519,15 +8445,15 @@ MUTANTS += (
+@@ -8519,15 +8446,15 @@ MUTANTS += (
      ),
      Mutant(
          "PW3", "open", "mobile/lib/services/vault_service.dart",
@@ -8195,7 +8447,7 @@ index de6b2e4..3b4628d 100644
          (OWN_SEALS,),
          'INV-3: the same for a row with no verified signer: its signature is not checked',
      ),
-@@ -8610,25 +8536,18 @@ MUTANTS += (
+@@ -8610,25 +8537,18 @@ MUTANTS += (
      ),
      Mutant(
          "PW16", "branch", "mobile/lib/services/vault_service.dart",
@@ -8225,7 +8477,7 @@ index de6b2e4..3b4628d 100644
      Mutant(
          "PW19", "open", "mobile/lib/services/queued_base.dart",
          "  'value': '$version:$hash',\n",
-@@ -8639,9 +8558,9 @@ MUTANTS += (
+@@ -8639,9 +8559,9 @@ MUTANTS += (
      Mutant(
          "PW20", "open", "mobile/lib/services/queued_base.dart",
          "      where: 'key = ? AND value = ?',\n      whereArgs: [\n        '$keyOnlyPrefix${row['id']}',\n        '${row['version']}:${row['payload_hash']}',\n",
@@ -8237,7 +8489,7 @@ index de6b2e4..3b4628d 100644
      ),
      Mutant(
          "PW21", "revert", "mobile/lib/services/database_service.dart",
-@@ -11292,51 +11211,51 @@ MUTANTS += (
+@@ -11292,51 +11212,51 @@ MUTANTS += (
          'a sign-in the phone refused leaves it signed in: a sync without an account throws',
      ),
      Mutant(
@@ -8314,7 +8566,7 @@ index de6b2e4..3b4628d 100644
          ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
          'one lied hash holds back everything the phone sends (422)',
      ),
-@@ -11348,25 +11267,25 @@ MUTANTS += (
+@@ -11348,25 +11268,25 @@ MUTANTS += (
          'a change built on a collected copy and refused closes the next pull (STATE MISMATCH)',
      ),
      Mutant(
@@ -8350,7 +8602,7 @@ index de6b2e4..3b4628d 100644
      ),
  )
  
-@@ -14156,6 +14075,583 @@ MUTANTS += (
+@@ -14156,6 +14076,660 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -8863,7 +9115,7 @@ index de6b2e4..3b4628d 100644
 +    ),
 +    Mutant(
 +        "US72", "revert", "mobile/lib/services/vault_service.dart",
-+        "      await _aboveStrangersDeletes();\n      await _resealOwnSent();\n",
++        "      await _aboveStrangersCopies();\n      await _resealOwnSent();\n",
 +        "      await _resealOwnSent();\n",
 +        (UE + "test_a_delete_over_a_strangers_delete",),
 +        "my delete stays unsent for good under a stranger's with the same number and bytes",
@@ -8877,17 +9129,94 @@ index de6b2e4..3b4628d 100644
 +    ),
 +    Mutant(
 +        "US74", "revert", "mobile/lib/services/vault_service.dart",
-+        "    await _aboveStrangersDeletes();\n    final why",
++        "    await _aboveStrangersCopies();\n    final why",
 +        "    final why",
 +        (UE + "test_a_delete_over_a_strangers_delete",),
 +        "the user is asked about a stranger's delete of what he deletes",
 +    ),
 +    Mutant(
 +        "US75", "open", "mobile/lib/services/sync_service.dart",
-+        "            if (row['queued'] == 1)\n              if (await queuedBaseOf(",
-+        "            if (row['queued'] == 2)\n              if (await queuedBaseOf(",
++        "                if (row['queued'] == 1)\n                  if (await queuedBaseOf(",
++        "                if (row['queued'] == 2)\n                  if (await queuedBaseOf(",
 +        (UE + "test_a_delete_over_a_strangers_delete",),
 +        "a stranger's delete ends mine: gone here, and there for everybody else",
++    ),
++    Mutant(
++        "US76", "revert", "mobile/lib/services/sync_service.dart",
++        "    refused.addAll(\n      hiddenOverMine(\n",
++        "    <String>{}.addAll(\n      hiddenOverMine(\n",
++        (UE + "test_my_very_bytes_under_a_strangers_name",),
++        "my private text ends and is hidden once the server shows its very bytes under another account's name",
++    ),
++    Mutant(
++        "US77", "branch", "mobile/lib/services/write_authority.dart",
++        "            when had['queued'] == 1 || isOwnRow(had, ownUserId))\n",
++        "            when isOwnRow(had, ownUserId))\n",
++        (PHONE_RULES,),
++        "the same, where the server names another owner of what is typed here",
++    ),
++    Mutant(
++        "US78", "branch", "mobile/lib/services/write_authority.dart",
++        "            when had['queued'] == 1 || isOwnRow(had, ownUserId))\n",
++        "            when had['queued'] == 1)\n",
++        (PHONE_RULES, UE + "test_my_very_bytes_under_a_strangers_name"),
++        "a private item that had arrived is hidden by a stranger's copy of it",
++    ),
++    Mutant(
++        "US79", "branch", "mobile/lib/services/write_authority.dart",
++        "      if (row['signer_id'] != ownUserId)\n        if (held[row['id']]",
++        "      if (true)\n        if (held[row['id']]",
++        (UE + "test_my_very_bytes_under_a_strangers_name",),
++        "my own item is refused because a stranger's copy of its folder came with it",
++    ),
++    Mutant(
++        "US80", "branch", "mobile/lib/services/write_authority.dart",
++        "              teamFolderAbove(held, team, had['parent_ref'] as String?) ==\n                  null))\n",
++        "              true))\n",
++        (PHONE_RULES,),
++        "an item a colleague moved out of a team folder, as the log lets him, stays there on this phone",
++    ),
++    Mutant(
++        "US81", "branch", "mobile/lib/services/vault_service.dart",
++        "          theirs.hash != row['payload_hash'] ||\n          await _db.getSyncConflict(id) != null) {\n",
++        "          theirs.hash != row['payload_hash']) {\n",
++        (PHONE_RULES,),
++        "an open question is dropped unasked, and mine goes over what it was about",
++    ),
++    Mutant(
++        "US82", "open", "mobile/lib/services/vault_service.dart",
++        "          row['payload_hash'] == row['base_hash'] &&\n          (await refusedCopyOf(db, id))?.version != base;\n",
++        "          row['payload_hash'] == row['base_hash'];\n",
++        (UE + "test_my_very_bytes_under_a_strangers_name",),
++        "text above a stranger's copy with its bytes counts as nothing typed: the push ends it",
++    ),
++    Mutant(
++        "US83", "revert", "mobile/lib/screens/entry_detail_screen.dart",
++        "                  if (stale) opened = _entry ?? opened;\n",
++        "                  if (stale) return Navigator.pop(ctx);\n",
++        (FORM_RULES,),
++        "the edit form closes over an item that changed meanwhile: what was typed is gone",
++    ),
++    Mutant(
++        "US84", "revert", "mobile/lib/screens/entry_detail_screen.dart",
++        "                  if (stale) opened = _entry ?? opened;\n",
++        "",
++        (FORM_RULES,),
++        "what was typed over an item that changed meanwhile can never be saved",
++    ),
++    Mutant(
++        "US85", "revert", "mobile/lib/screens/entry_detail_screen.dart",
++        "                        : teamLogErrorText(e) ?? '$e',\n",
++        "                        : null,\n",
++        (FORM_RULES,),
++        "Save does nothing visible and nobody says the item is not saved",
++    ),
++    Mutant(
++        "US86", "revert", "mobile/lib/screens/entry_detail_screen.dart",
++        "                if (ctx.mounted) Navigator.pop(ctx);\n                if (mounted) setState(_loadEntry);\n                await pushAndTell(mounted ? context : null, _sync);\n",
++        "                await pushAndTell(mounted ? context : null, _sync);\n                if (ctx.mounted) Navigator.pop(ctx);\n",
++        (FORM_RULES,),
++        "the form stays open while the text is sent: what is typed on goes with it",
 +    ),
 +    Mutant(
 +        "US69", "revert", "mobile/lib/services/sync_service.dart",
@@ -11757,10 +12086,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..62da3b1
+index 0000000..c8b3504
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,532 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -11926,7 +12255,8 @@ index 0000000..62da3b1
 +        assert self.view["dirty"] == [] and self.view["conflicts"] == [], self.view
 +
 +
-+@pytest.mark.parametrize("rules", ["phone_unsent_edit", "push_edit_during_push", "review13_phone_sync"])
++@pytest.mark.parametrize(
++    "rules", ["phone_unsent_edit", "push_edit_during_push", "review13_phone_sync", "stale_form_keeps_text"])
 +def test_the_phones_rules(tmp_path, rules):
 +    _flutter_test("http://127.0.0.1:9", tmp_path, {}, {}, f"test/{rules}_test.dart")
 +
@@ -12225,6 +12555,8 @@ index 0000000..62da3b1
 +        assert not p.writer.db.fetchall("SELECT 1 FROM entries WHERE id = ? AND is_deleted = 0", (deleted,))
 +        p.do("sync")
 +        p.settled()
++        p.do("full_resync")
++        assert p.shows(arrived) == "old"
 +
 +
 +def test_who_types_all_the_time_gets_three_rounds(server, tmp_path):  # noqa: F811
