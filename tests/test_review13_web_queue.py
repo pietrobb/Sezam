@@ -7,7 +7,6 @@
 * The queue went out in the order it was made, not folders first.
 * An edit after a push whose reply was lost was a conflict with itself:
   the browser now remembers what it sent (own_earlier_push).
-* A change an older version queued without its base was never sent.
 * A delta pull took an object back to an older version (app.js:2925).
 * An old teamlog.js from the browser's cache broke the login: the server
   now versions every asset URL by its content.
@@ -158,7 +157,7 @@ def test_what_was_sent_is_kept_with_its_write_only():
 
 
 RECONCILE = [name for name in (
-    "syncCoreVersion", "withLegacyWebBase", "webOwnEarlierPush", "reconcileWebDirtyState",
+    "syncCoreVersion", "webOwnEarlierPush", "reconcileWebDirtyState",
 ) if f"function {name}(" in APP]
 
 
@@ -181,19 +180,6 @@ def test_an_edit_after_a_push_whose_reply_was_lost_is_no_conflict():
     assert result["outbox"]["X"]["base_version"] == 5 and result["outbox"]["X"]["base_payload_hash"] == "h5"
     # Another device's v5 is still a conflict.
     assert _reconcile(outbox, server, {"X": [[6, "h6"]]})["conflicts"] == ["X"]
-
-
-def test_a_change_queued_before_the_upgrade_gets_its_base():
-    outbox = {"X": {"id": "X", "object_type": "node", "version": 5, "payload_hash": "h5",
-                    "parent_ref": "F", "is_deleted": 0}}
-    on_base = [{"id": "X", "object_type": "node", "version": 4, "payload_hash": "h4",
-                "parent_ref": "F", "is_deleted": 0}]
-    result = _reconcile(outbox, on_base)
-    assert result["conflicts"] == []  # c78fd19: refused as a new object for good
-    assert result["outbox"]["X"]["base_version"] == 4 and result["outbox"]["X"]["base_payload_hash"] == "h4"
-    # The server moved on past it: a conflict, as before.
-    ahead = [{**on_base[0], "version": 5, "payload_hash": "other"}]
-    assert _reconcile(outbox, ahead)["conflicts"] == ["X"]
 
 
 def test_a_delta_pull_never_takes_an_object_back():

@@ -3997,6 +3997,15 @@ MUTANTS = (
         'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
     ),
     Mutant(
+        "WG1", "open", "web/static/js/app.js",
+        "        const local = nextDirtyObjects[server.id];\n",
+        "        const mine = nextDirtyObjects[server.id];\n"
+        "        const local = mine && mine.base_version == null && server.version === mine.version - 1\n"
+        "            ? { ...mine, base_version: server.version, base_payload_hash: server.payload_hash } : mine;\n",
+        ("tests/test_web_unsent_until_pulled.py::test_what_a_colleague_typed_in_my_new_item_is_asked_about",),
+        "a change that says nothing of what it was made on takes the copy one number below it: hers is overwritten",
+    ),
+    Mutant(
         "WB131", "open", 'web/static/js/app.js',
         "    return (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || null;\n",
         "    return (refused ? refused.copy : state.syncObjects?.[id]) || null;\n",

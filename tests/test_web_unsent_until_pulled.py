@@ -229,6 +229,25 @@ def test_a_colleagues_later_text_is_asked_about(alone):
     assert alone.desk_value() == "typed"
 
 
+def test_what_a_colleague_typed_in_my_new_item_is_asked_about(alone):
+    """The answer to my new item was lost, a colleague changed it, and I typed
+    on. Nothing here says what mine was made on, so nobody guesses it from the
+    numbers: hers is a question. (Red on the parent: "one number below mine"
+    was taken for that copy, and mine went over hers without a word.)"""
+    made = alone.tab.do("save_object", mode="entry", name="new", parent=alone.folder, fields=_fields("first"),
+                        fail=ANSWER_LOST)
+    (alone.entry,) = made["view"]["dirty"]
+    for value in ("second", "third"):
+        _edit(alone.tab, alone.entry, value, fail=REQUEST_LOST)
+    alone.desk_edit("theirs")
+    view = alone.reopen()
+    assert view["conflicts"] == view["dirty"] == [alone.entry] and _shown(view, alone.entry) == "third", view
+    alone.tab.do("retry")
+    assert alone.desk_value() == "theirs"
+    kept = alone.tab.do("keep_mine", confirm=True)
+    assert kept["error"] is None and kept["view"]["dirty"] == [] and alone.desk_value() == "third", kept
+
+
 def test_a_new_item_and_its_folder_stay_until_a_pull(alone):
     """A new folder's key goes with it and stays queued with it."""
     made = alone.tab.do("save_object", mode="folder", name="New", parent="ROOT", fail=NO_PULL)

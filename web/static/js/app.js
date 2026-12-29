@@ -2678,23 +2678,6 @@ function webSignedByMe(obj) {
 }
 
 /**
- * A queued folder or entry an older version saved without its base (review
- * c78fd19, web): sent as a new object, the server refused it on every Retry.
- * The edit was made one version above the copy it changed, so the server's
- * copy one below it is that base.
- */
-function withLegacyWebBase(localObject, serverObject) {
-    if (localObject.base_version != null || !['node', 'entry'].includes(localObject.object_type) ||
-            !serverObject.payload_hash || Number(serverObject.version) !== Number(localObject.version) - 1) {
-        return localObject;
-    }
-    return {
-        ...localObject,
-        base_version: Number(serverObject.version), base_payload_hash: serverObject.payload_hash,
-    };
-}
-
-/**
  * N4 review 6 B1: the top object version the server takes (server/app/models/
  * schemas.py SyncObject.version and .base_version: le=2**31-1). A write above
  * it, or on a base outside [0, it], is refused (HTTP 422) on every Retry.
@@ -2814,7 +2797,7 @@ function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, hel
     // page holds it (verified when pulled, or kept by the question before).
     // Only the copy of the change's own base (version and hash).
     const met = serverObjects.filter(obj => nextDirtyObjects[obj.id]).map(server => {
-        const local = nextDirtyObjects[server.id] = withLegacyWebBase(nextDirtyObjects[server.id], server);
+        const local = nextDirtyObjects[server.id];
         return { server, local, base: webChangeBaseCopy(local, [priorConflicts?.[server.id]?.base_object,
             held?.[server.id], state.refusedCopies?.[server.id]?.copy]) };
     });
