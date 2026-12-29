@@ -264,6 +264,18 @@ index 0000000..c2c26fe
 +        assert_eq!(out, json!({"ok": c["expect"]}), "{}", c["name"]);
 +    }
 +}
+diff --git a/docs/AUTHORITY_MAP.md b/docs/AUTHORITY_MAP.md
+index 8b0faeb..e04bea4 100644
+--- a/docs/AUTHORITY_MAP.md
++++ b/docs/AUTHORITY_MAP.md
+@@ -390,6 +390,7 @@ Keyed `module:function` under `sezam.vault`.
+ | `trash:list_history` | — | — | — | test_trash_history_review_m2.py |
+ | `trash:list_trash` | — | — | — | test_trash_history_review_m2.py |
+ | `trash:read_history` | — | — | — | test_trash_history_review_m2.py |
++| `trash:read_history_name` | — | — | — | test_a_delete_carries_the_servers_text.py |
+ | `trash:restore_entry` | an entry back from the trash | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |
+ | `trash:restore_history` | an older version of an entry | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |
+ | `trash:restore_node` | a folder back from the trash | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |
 diff --git a/docs/SIMPLIFICATION.md b/docs/SIMPLIFICATION.md
 index f2f5f20..f4f41a2 100644
 --- a/docs/SIMPLIFICATION.md
@@ -1851,8 +1863,20 @@ index 50008bb..20cb376 100644
  PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
  # Review 11 R11-P2-4: and these after the python job's suite on every push.
  PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
+diff --git a/src/sezam/authority.py b/src/sezam/authority.py
+index 365d74c..dfbeb5c 100644
+--- a/src/sezam/authority.py
++++ b/src/sezam/authority.py
+@@ -384,6 +384,7 @@ FUNCTIONS: dict[str, Op] = {
+     "trash:list_history": read("tests/test_trash_history_review_m2.py"),
+     "trash:list_trash": read("tests/test_trash_history_review_m2.py"),
+     "trash:read_history": read("tests/test_trash_history_review_m2.py"),
++    "trash:read_history_name": read("tests/test_a_delete_carries_the_servers_text.py"),
+     "trash:restore_entry": pushed("an entry back from the trash", "tests/test_trash_history_review_m2.py"),
+     "trash:restore_history": pushed("an older version of an entry", "tests/test_trash_history_review_m2.py"),
+     "trash:restore_node": pushed("a folder back from the trash", "tests/test_trash_history_review_m2.py"),
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
-index eb318fa..375f558 100644
+index eb318fa..eccfd2b 100644
 --- a/src/sezam/cli.py
 +++ b/src/sezam/cli.py
 @@ -2917,7 +2917,6 @@ def push(server: Optional[str]):
@@ -1876,6 +1900,25 @@ index eb318fa..375f558 100644
          _check_org_recovery_registration(vault)
      except RuntimeError as e:
          click.echo(f"Push failed: {e}", err=True)
+@@ -3120,7 +3113,7 @@ def trash_restore(object_id: str):
+ @click.option("--restore", "restore_id", help="Put the fields of one earlier version back")
+ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
+     """List earlier versions of an entry; show or restore one of them."""
+-    from .vault.trash import TrashError, list_history, read_history, restore_history
++    from .vault.trash import TrashError, list_history, read_history, read_history_name, restore_history
+ 
+     vault = _open_vault()
+     _unlock_vault(vault)
+@@ -3135,6 +3128,9 @@ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
+                 "run 'sezam push' to sync it."
+             )
+         elif show_id:
++            named = read_history_name(vault, entry["id"], show_id)
++            if named:
++                click.echo(f"  Name: {named['name']}\n  Tags: {', '.join(named['tags']) or '-'}")
+             for field in read_history(vault, entry["id"], show_id):
+                 value = "****" if field.get("sensitive") else field["value"]
+                 click.echo(f"  {field['key']}: {value}")
 diff --git a/src/sezam/mcp/broker.py b/src/sezam/mcp/broker.py
 index d44791a..6a76545 100644
 --- a/src/sezam/mcp/broker.py
@@ -2022,7 +2065,7 @@ index b571dd5..d6d2480 100644
      def get_field(self, key: str) -> Optional[EntryField]:
          for f in self.fields:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..84826aa 100644
+index b0b7171..1290f81 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -10,7 +10,7 @@ import json
@@ -2506,7 +2549,7 @@ index b0b7171..84826aa 100644
 +            log = confirmed_team(self._db)
 +            to_others = moved_to_others(self._db, log, node_id, old_parent_id, name_key)
 +            changes = without_what_waits(
-+                self._db, self.dek_mgr, changes, for_the_sender(self._db, self.dek_mgr) - {node_id, *to_others})
++                self._db, self.dek_mgr, changes, for_the_sender(self._db, self.dek_mgr) - to_others.keys())
 +            reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes, typed_too=True)
 +            take_strays_along(self._db, self.dek_mgr, log, node_id, to_others)
          # Every item below has a new path and maybe a new key (R11-P2-6m).
@@ -3899,19 +3942,27 @@ index d70445a..1100b66 100644
          # R13 d12-sa1 (review): not a key made here as interim admin that
          # the server refused and the team log has moved past.
 diff --git a/src/sezam/vault/sync_held_edits.py b/src/sezam/vault/sync_held_edits.py
-index 8614487..64a7ae0 100644
+index 8614487..67657b2 100644
 --- a/src/sezam/vault/sync_held_edits.py
 +++ b/src/sezam/vault/sync_held_edits.py
-@@ -10,7 +10,7 @@ import time
+@@ -5,13 +5,14 @@ Split from sync_rekey.py (review d615826 R6-H, MAX_LINES)."""
+ from __future__ import annotations
+ 
+ import hashlib
++import json
+ import struct
+ import time
  
  from nacl.exceptions import CryptoError
  
 -from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
+-from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 +from ..crypto.aead import BlobKind, encrypt, parse_envelope
- from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
++from ..models import EntryMeta, bytes_to_ulid, new_ulid, ulid_to_bytes
  from . import outbox, pending_states
  from .rekey_net import as_the_server_has_it, unit_ids
-@@ -30,10 +30,8 @@ class HeldEditsMixin:
+ from .sealed import open_sealed
+@@ -30,10 +31,13 @@ class HeldEditsMixin:
          raw_dek_id = parse_envelope(blob).dek_id
          dek_id = bytes_to_ulid(raw_dek_id)
          dek = self._dek_mgr.unlock_dek(dek_id)
@@ -3921,10 +3972,15 @@ index 8614487..64a7ae0 100644
 -        )
 +        plain = open_sealed(
 +            blob, dek, entry_id, int(edit["version"]), BlobKind.ENTRY_DATA, deleted=bool(edit.get("is_deleted")))[0]
++        if edit.get("named"):
++            meta = EntryMeta.from_json(open_sealed(
++                bytes.fromhex(edit["named"]), dek, entry_id, int(edit["version"]), BlobKind.ENTRY_META,
++                deleted=bool(edit.get("is_deleted")))[0])
++            plain = json.dumps({**json.loads(plain), "was_named": {"name": meta.name, "tags": meta.tags}}).encode()
          snapshot_id = new_ulid()
          self._db.execute(
              "INSERT INTO entry_history (id, entry_id, encrypted_snapshot, dek_id, changed_at) "
-@@ -49,19 +47,34 @@ class HeldEditsMixin:
+@@ -49,19 +53,35 @@ class HeldEditsMixin:
          )
          logger.warning("Kept the replaced fields of %s in its history", entry_id)
  
@@ -3934,14 +3990,15 @@ index 8614487..64a7ae0 100644
          another folder, stay in its history (vault/misplaced.py): 'sezam
          history' shows and restores them. A copy that does not open here (a
 -        folder this account lost) leaves none."""
-+        folder this account lost) leaves none: False."""
++        folder this account lost) leaves none: False. Its name and tags stay
++        with them when both of us deleted it."""
          if self._dek_mgr is None:
 -            return
 +            return False
          try:
              self._archive_held_edit(entry_id, {
                  "kind": "entry", "data": bytes(row["encrypted_data"]).hex(), "version": row["version"],
-+                "is_deleted": deleted,
++                "is_deleted": deleted, "named": bytes(row["encrypted_meta"]).hex() if deleted else None,
              })
          except (CryptoError, KeyError, ValueError):
              logger.info("The copy of %s replaced here does not open; nothing goes into its history", entry_id)
@@ -3950,8 +4007,8 @@ index 8614487..64a7ae0 100644
 +
 +    def _keep_typed_before_delete(self, obj: dict, row, typed: bool) -> bool:
 +        """A colleague and I deleted ``obj``, and the server's delete takes the
-+        place of mine. What I had ``typed`` into the item before goes to its
-+        older versions first; False when it does not open here (then the user
++        place of mine. What I had ``typed`` into the item before (fields, name,
++        tags) goes to its older versions first; False when it does not open here (then the user
 +        is asked). In the pull's transaction."""
 +        is_node = obj["object_type"] == "node"  # a folder has no history: its name here goes
 +        if typed and not is_node and not self._keep_replaced_fields(obj["id"], row, deleted=True):
@@ -4086,7 +4143,7 @@ index 1ccc6f1..b4f2912 100644
  
      def _rebase_local(
 diff --git a/src/sezam/vault/sync_push.py b/src/sezam/vault/sync_push.py
-index 3155d23..27ad7ee 100644
+index 3155d23..7bf93fb 100644
 --- a/src/sezam/vault/sync_push.py
 +++ b/src/sezam/vault/sync_push.py
 @@ -12,8 +12,7 @@ from typing import Optional
@@ -4150,28 +4207,34 @@ index 3155d23..27ad7ee 100644
          """
          snapshot = self._fetch_pull_pages(0, full_resync=True) or {}
          parents = {obj["id"]: obj.get("parent_ref") or "" for obj in snapshot.get("objects") or []}
-@@ -207,19 +201,31 @@ class PushMixin:
+@@ -207,19 +201,37 @@ class PushMixin:
          ]
          served = snapshot.get("objects") or []
          self._refresh_team_log()  # R13 i9: who writes where, as of now
++        live = {obj["id"] for obj in served if not obj.get("is_deleted")}
++
++        def counted(copies) -> list[dict]:
++            # A delete too, where the server has it alive again: it was deleted on this device alone, and nothing said so.
++            return [{**copy, "is_deleted": 0} for copy in copies if copy["id"] in live or not copy["is_deleted"]]
++
++        sent = counted(dict(row) for row in sent)
 +        # What an unsent change was made on can be lost too, though it was not sent itself.
-+        known = {row["id"] for row in sent if not row["is_deleted"]}.union(pending_states.rekey_batch(self._db).get("object_ids") or [])
++        known = {row["id"] for row in sent}.union(pending_states.rekey_batch(self._db).get("object_ids") or [])
 +        made_on = [{"id": i, "version": row["base_version"], "is_deleted": 0, "payload_hash": row["base_hash"]}
 +                   for i, row in unsent_rows(self._db).items() if row["base_version"] and i not in known]
-+        # (Nothing of it there: the change goes up as it is, a delete with the text it was made on.)
++        # (Nothing left of what it was made on: the change goes up as it is, a delete with the text it was made on.)
          lost = lost_by_server(sent, served) + [
 -            copy for copy in lost_by_server(confirmed_copies(self, {row["id"] for row in sent}, served), served)
 -            if not copy["conflict"]
 -        ]
-+            copy for copy in lost_by_server(confirmed_copies(self, known, served), served) if not copy["conflict"]
++            copy for copy in lost_by_server(counted(confirmed_copies(self, known, served)), served) if not copy["conflict"]
 +        ] + [copy for copy in lost_by_server(made_on, served) if copy["base"]]
 +        there = {obj["id"]: (obj["version"], obj.get("payload_hash")) for obj in served}
          with self._db.transaction():
 +            # A question about a copy the server lost: "keep mine" would build on that one, and nobody takes it.
 +            for row in self._db.fetchall("SELECT object_id, server_version, server_payload_hash FROM sync_conflicts"):
-+                theirs = there.get(row["object_id"], (0, None))
-+                if theirs[0] <= row["server_version"] and theirs != (row["server_version"], row["server_payload_hash"]):
-+                    self._question_ends(row["object_id"])
++                if there.get(row["object_id"]) != (row["server_version"], row["server_payload_hash"]):
++                    self._question_ends(row["object_id"])  # the pull asks about what is there now
              for copy in lost:
 -                base = copy.get("base")
 -                if base is None:
@@ -4192,7 +4255,7 @@ index 3155d23..27ad7ee 100644
              # C3: and the archives, envelopes and keys that open what it sent.
              key_resend.requeue_keys_lost_by_restore(
                  self._db, self._dek_mgr, self._user_id, snapshot.get("objects") or [], self._push_cache)
-@@ -320,8 +326,6 @@ class PushMixin:
+@@ -320,8 +332,6 @@ class PushMixin:
                      result = self._push_once()
              except _RekeyBatchConflict as exc:
                  return self._rekey_batch_conflict(exc)
@@ -4201,7 +4264,7 @@ index 3155d23..27ad7ee 100644
          return result
  
      def _push_once(self) -> dict:
-@@ -366,10 +370,7 @@ class PushMixin:
+@@ -366,10 +376,7 @@ class PushMixin:
          # such folders, so the push now does it too before collecting.
          with self._db.transaction():
              self._revive_folders_of_unsent()
@@ -4213,7 +4276,7 @@ index 3155d23..27ad7ee 100644
          atomic_batch = bool(pending_rekey)
          required_ids = unit_ids(self._db, pending_rekey)
          missing_ids = required_ids - {obj["id"] for obj in objects}
-@@ -496,7 +497,7 @@ class PushMixin:
+@@ -496,7 +503,7 @@ class PushMixin:
                  }
  
          if deferred:
@@ -4222,7 +4285,7 @@ index 3155d23..27ad7ee 100644
              resp = {
                  **resp,
                  "accepted": list(resp.get("accepted", [])) + list(rest.get("accepted", [])),
-@@ -517,17 +518,12 @@ class PushMixin:
+@@ -517,17 +524,12 @@ class PushMixin:
          roots = set(personal_root_ids(self._db, self._dek_mgr))
          key_nodes = {row["id"]: row["node_id"] for row in self._db.fetchall("SELECT id, node_id FROM deks")}
  
@@ -4245,7 +4308,7 @@ index 3155d23..27ad7ee 100644
          too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
          resp = {"accepted": [], "conflicts": [
              {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in too_large
-@@ -546,6 +542,16 @@ class PushMixin:
+@@ -546,6 +548,16 @@ class PushMixin:
              raise refusal
          return {**resp, "team_log_refused": str(refusal)}
  
@@ -4262,7 +4325,7 @@ index 3155d23..27ad7ee 100644
      def _put_back_log_for_push(self) -> bool:
          """Once per push: put back the log the server lost from this device's
          copy; True when the server holds a log afterwards."""
-@@ -760,13 +766,18 @@ class PushMixin:
+@@ -760,13 +772,18 @@ class PushMixin:
          # was marked pushed too and never reached the server.
          sent = {obj["id"]: obj for obj in objects}
          accepted_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
@@ -4282,7 +4345,7 @@ index 3155d23..27ad7ee 100644
                      continue
                  self._hold_signed(obj, self._user_id, bytes(self._keypair.signing_pk))
                  if obj["object_type"] in ("node", "entry"):
-@@ -823,16 +834,6 @@ class PushMixin:
+@@ -823,16 +840,6 @@ class PushMixin:
                              "AND t.is_deleted = 1)",
                              (obj["id"], obj["id"], obj["version"]),
                          )
@@ -4299,7 +4362,7 @@ index 3155d23..27ad7ee 100644
                  elif (
                      obj and obj["object_type"] in ("node", "entry")
                      and conflict.get("code") == COLLECTED_OBJECT
-@@ -840,11 +841,7 @@ class PushMixin:
+@@ -840,11 +847,7 @@ class PushMixin:
                      # A delete tombstone GC collected: no server copy is left to
                      # pick, so this change builds on the collected (version,
                      # hash) and brings the object back, as before the delete.
@@ -4312,7 +4375,7 @@ index 3155d23..27ad7ee 100644
                  elif obj and obj["object_type"] in ("node", "entry") and refused_server_copy(
                      self._db, obj["id"], conflict
                  ):
-@@ -855,11 +852,7 @@ class PushMixin:
+@@ -855,11 +858,7 @@ class PushMixin:
                      # copy and supersedes it, as a re-key's copy does
                      # (sync_rekey onto_refused_copy).
                      take_newer_contents(self, confirmed_team(self._db), {obj["id"]})
@@ -4875,7 +4938,7 @@ index 6574342..ee1b891 100644
              except CryptoError:
                  # #513 (stateful-deep 46519984300): the key is a former
 diff --git a/src/sezam/vault/trash.py b/src/sezam/vault/trash.py
-index 2107ef0..103b334 100644
+index 2107ef0..76e17a3 100644
 --- a/src/sezam/vault/trash.py
 +++ b/src/sezam/vault/trash.py
 @@ -15,7 +15,7 @@ from nacl.exceptions import CryptoError
@@ -4898,6 +4961,41 @@ index 2107ef0..103b334 100644
          db.executemany(
              "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = 0 "
              "WHERE id = ?",
+@@ -260,6 +262,18 @@ def list_history(vault: Vault, entry_id: str) -> list[dict]:
+ 
+ def read_history(vault: Vault, entry_id: str, snapshot_id: str) -> list[dict]:
+     """Fields of one history version of the entry."""
++    fields = _history_version(vault, entry_id, snapshot_id).fields
++    vault._audit_log("read", json.dumps({"target": entry_id, "history": snapshot_id}).encode())
++    return [field.to_dict() for field in fields]
++
++
++def read_history_name(vault: Vault, entry_id: str, snapshot_id: str) -> dict:
++    """The name and the tags kept with a history version, {} for most: only
++    where two people deleted the item and one had typed them before."""
++    return _history_version(vault, entry_id, snapshot_id).others.get("was_named") or {}
++
++
++def _history_version(vault: Vault, entry_id: str, snapshot_id: str) -> EntryData:
+     vault._require_unlocked()
+     row = vault.db.fetchone(
+         "SELECT id, encrypted_snapshot, dek_id FROM entry_history WHERE id = ? AND entry_id = ?",
+@@ -275,10 +289,11 @@ def read_history(vault: Vault, entry_id: str, snapshot_id: str) -> list[dict]:
+         )
+     except (KeyError, ValueError, CryptoError) as exc:
+         raise TrashError(f"History version {snapshot_id} cannot be opened on this device") from exc
+-    vault._audit_log("read", json.dumps({"target": entry_id, "history": snapshot_id}).encode())
+-    return [field.to_dict() for field in EntryData.from_json(plaintext).fields]
++    return EntryData.from_json(plaintext)
+ 
+ 
+ def restore_history(vault: Vault, entry_id: str, snapshot_id: str) -> None:
+-    """Put the fields of a history version back; the current ones go to history."""
+-    vault.update_entry(entry_id, fields=read_history(vault, entry_id, snapshot_id))
++    """Put the fields of a history version back, with the name and the tags
++    where it has them; the current fields go to history."""
++    vault.update_entry(entry_id, fields=read_history(vault, entry_id, snapshot_id),
++                       **read_history_name(vault, entry_id, snapshot_id))
 diff --git a/tests/model/not_yet.json b/tests/model/not_yet.json
 index f4c0082..0af4c92 100644
 --- a/tests/model/not_yet.json
@@ -5356,10 +5454,10 @@ index 0000000..4a2bd46
 +    assert (_value(t.admin, item), _value(t.admin, new)) == ("typed", "typed new")
 diff --git a/tests/test_a_delete_carries_the_servers_text.py b/tests/test_a_delete_carries_the_servers_text.py
 new file mode 100644
-index 0000000..84bfb72
+index 0000000..efbbc56
 --- /dev/null
 +++ b/tests/test_a_delete_carries_the_servers_text.py
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,360 @@
 +"""The request for a delete carries the text and the folder of the copy it was
 +made on, never what was typed since (package 3.2, part B2;
 +vault/sync_collect.py ``_carries``).
@@ -5373,8 +5471,9 @@ index 0000000..84bfb72
 +import base64
 +
 +import pytest
++from click.testing import CliRunner
 +
-+from sezam import key_vouchers
++from sezam import cli, key_vouchers
 +from sezam.vault import oplock, outbox, pending_states, revocation, trash
 +from sezam.vault.schema import row_payload
 +from sezam.vault.sync_writers import REFUSED_COPIES_META
@@ -5679,6 +5778,35 @@ index 0000000..84bfb72
 +    kept = [_value(t.admin, t.own)] + [
 +        trash.read_history(t.admin, t.own, one["id"])[0]["value"] for one in trash.list_history(t.admin, t.own)]
 +    assert "typed, then deleted" in kept
++
++
++@pytest.mark.parametrize("typed", [{"name": "typed name"}, {"tags": ["typed"]}, {"name": "typed name", "tags": ["typed"]}],
++                         ids=lambda typed: " and ".join(typed))
++def test_a_colleagues_delete_in_place_of_mine_keeps_the_name_and_the_tags_i_had_typed(team, monkeypatch, typed):  # noqa: F811
++    """Decided on 29 December: kept among the older versions like the fields, without a question."""
++    t = team
++    before = t.admin.read_entry(t.own)["name"]
++    t.admin.update_entry(t.own, fields=_typed("v2"))
++    assert t.client.push()["conflicts"] == []
++    t.second_client.pull()
++    t.second.delete_entry(t.own)
++    assert t.second_client.push()["conflicts"] == []
++    t.admin.update_entry(t.own, **typed)
++    t.admin.delete_entry(t.own)
++    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
++
++    trash.restore_entry(t.admin, t.own)
++    [kept] = [h["id"] for h in trash.list_history(t.admin, t.own) if trash.read_history_name(t.admin, t.own, h["id"])]
++    monkeypatch.setattr(cli, "_open_vault", lambda *a, **k: t.admin)
++    monkeypatch.setattr(cli, "_unlock_vault", lambda *a, **k: None)
++    monkeypatch.setattr(t.admin, "lock", lambda: None)
++    path, name, tags = f"Mine/{before}", typed.get("name", before), typed.get("tags") or []
++    shown = CliRunner().invoke(cli.main, ["history", path, "--show", kept]).output.splitlines()
++    assert shown[:2] == [f"  Name: {name}", f"  Tags: {', '.join(tags) or '-'}"]
++    assert CliRunner().invoke(cli.main, ["history", path, "--restore", kept]).exit_code == 0
++    now = t.admin.read_entry(t.own)
++    assert (now["name"], now["tags"], _value(t.admin, t.own)) == (name, tags, "v2")
++    monkeypatch.undo()
 +
 +
 +def test_a_delete_that_arrived_is_in_the_lists_of_a_new_identity(team):  # noqa: F811
@@ -10038,6 +10166,419 @@ index 4cf8707..3bb78e2 100644
          globalThis.t = (key) => key;
          const el = () => ({ classList: { add() {}, remove() {} }, dataset: { entryId: 'E' } });
          const els = {};
+diff --git a/tests/test_what_the_saved_copy_brings_back.py b/tests/test_what_the_saved_copy_brings_back.py
+new file mode 100644
+index 0000000..a7af1e0
+--- /dev/null
++++ b/tests/test_what_the_saved_copy_brings_back.py
+@@ -0,0 +1,176 @@
++"""After the server lost data: every kind of change in the saved copy, against
++everything the server can have now (recheck of package 3.2, a table).
++
++Each change ends in one of two ways, and none waits for good:
++
++- it is on the server, and everybody has it;
++- I am asked, once: the server has a text or a delete there that this device
++  never saw or that is not mine. Until I answer it stands there untouched.
++
++``test_the_saved_copy_goes_up_after_a_restore.py`` has single stories.
++"""
++
++from __future__ import annotations
++
++import copy
++
++import pytest
++
++from tests.test_integration_client_server import server  # noqa: F401
++from tests.test_only_a_pull_ends_an_unsent_edit import _asked, _no_pull
++from tests.test_only_the_sender_gives_the_key import _opened, _typed, _unsent, _value, requests, team  # noqa: F401
++from tests.test_the_saved_copy_goes_up_after_a_restore import _opened_from_the_saved_copy, _went_back
++
++NEVER_SENT = "typed, then deleted, never sent"
++HOW = ("confirmed", "sent, no pull after it", "not sent")
++CHANGES = {
++    "an edit": lambda v, i, t: v.update_entry(i, fields=_typed("mine")),
++    "a move": lambda v, i, t: v.move_entry(i, t.other),
++    "a delete": lambda v, i, t: v.delete_entry(i),
++    "typed and deleted": lambda v, i, t: (v.update_entry(i, fields=_typed(NEVER_SENT)), v.delete_entry(i)),
++    "a new item": None,
++    "a folder's new name": lambda v, i, t: v.rename_node(i, "mine"),
++    "a folder's move": lambda v, i, t: v.move_node(i, t.other),
++    "a folder's delete": lambda v, i, t: v.delete_node(i),
++}
++# The item is mine or Bob's. Each has two versions, "one" and "two", before the change; I had seen both.
++KINDS = [(whose, change, how) for whose in ("mine", "Bob's") for change in CHANGES for how in HOW
++         if whose == "mine" or "folder" not in change and change != "a new item"] + [
++    (whose, what, "") for whose in ("mine", "Bob's")
++    for what in ("nothing", "his delete, confirmed", "an open question", "an open question about a delete")]
++
++
++def _looks(vault, i):
++    for table, parent in (("entries", "node_id"), ("nodes", "parent_id")):
++        row = vault.db.fetchone(f"SELECT is_deleted, {parent} AS parent FROM {table} WHERE id = ?", (i,))
++        if row is not None:
++            return "deleted" if row["is_deleted"] else (
++                _value(vault, i) if table == "entries" else vault.read_node(i)["name"], row["parent"])
++    return "deleted"  # nobody has it
++
++
++def _asks(kind, there):
++    """Whether I am to be asked; what is not asked is on the server at the end."""
++    whose, change, how = kind
++    if change == "a new item" or there == "nothing":
++        return False
++    delete = "delete" in change
++    if there == "the older version":  # Bob's older one: no pull told this copy which version that is
++        return whose == "Bob's"
++    if there == "the version it was made on":  # a confirmed change is its own version: Bob's "two" is an older one
++        return whose == "Bob's" and (how == "confirmed" or change == "his delete, confirmed")
++    if there == "the version I was asked about":
++        return "question" in change or whose == "Bob's" and how == "confirmed"
++    if there == "somebody's delete" and delete:
++        return False  # both of us deleted it
++    if change == "his delete, confirmed" or (change, whose) == ("nothing", "Bob's"):
++        return False  # nothing of mine: his newer one counts
++    return True
++
++
++@pytest.mark.parametrize("there, answer", [
++    ("nothing", None), ("the version it was made on", "local"), ("the version I was asked about", "server"),
++    ("the older version", "local"), ("the older version", "server"),
++    ("somebody's text, one number up", "local"), ("somebody's text, two up", "server"),
++    ("somebody's text, three up", "local"), ("somebody's text, three up", "server"),
++    ("somebody's delete", "local"), ("somebody's delete", "server"),
++])
++def test_each_change_is_sent_or_asked_about(team, server, monkeypatch, requests, there, answer):  # noqa: F811
++    t, storage, items, backups = team, server[1]._storage, {}, {}
++    t.other = t.admin.create_node("Other", parent_id=t.ops)
++    t.client.push(), t.bobs.pull(), t.second_client.pull()
++    # Who else writes it: for my own items my other desktop, for Bob's items Bob.
++    makers = {"mine": (t.admin, t.client), "Bob's": (t.bob, t.bobs)}
++    others = {"mine": (t.second, t.second_client), "Bob's": (t.bob, t.bobs)}
++
++    def everybody_syncs():
++        for client in (t.client, t.bobs, t.second_client, t.client, t.bobs, t.second_client):
++            assert client.push()["conflicts"] == []
++            client.pull()
++
++    def write(vault, kind, text):
++        (vault.rename_node(items[kind], text) if "folder" in kind[1]
++         else vault.update_entry(items[kind], fields=_typed(text)))
++
++    backups["nothing"] = copy.deepcopy(storage)
++    for kind in KINDS:
++        vault = makers[kind[0]][0]
++        if "folder" in kind[1]:
++            items[kind] = vault.create_node("one", parent_id=t.ops)
++        elif kind[1] != "a new item":
++            items[kind] = vault.create_entry(t.ops, "item", _typed("one"))
++    everybody_syncs()
++    backups["the older version"] = copy.deepcopy(storage)
++    for kind in items:
++        write(makers[kind[0]][0], kind, "two")
++    everybody_syncs()
++    backups["the version it was made on"] = copy.deepcopy(storage)
++
++    for whose, (vault, client) in others.items():
++        vault.delete_entry(items[whose, "his delete, confirmed", ""])
++        for change in ("an open question", "an open question about a delete"):
++            write(vault, (whose, change, ""), "what I am asked about")
++        assert client.push()["conflicts"] == []
++        CHANGES["an edit"](t.admin, items[whose, "an open question", ""], t)
++        CHANGES["a delete"](t.admin, items[whose, "an open question about a delete", ""], t)
++    t.client.pull()
++    assert set(_asked(t.client)) == {i for kind, i in items.items() if "question" in kind[1]}
++    backups["the version I was asked about"] = copy.deepcopy(storage)
++    for how in HOW:
++        for kind in [kind for kind in KINDS if kind[2] == how]:
++            if kind[1] == "a new item":
++                items[kind] = t.admin.create_entry(t.ops, "item", _typed("mine"))
++            else:
++                CHANGES[kind[1]](t.admin, items[kind], t)
++        if how != "not sent":
++            back = _no_pull(t.client, monkeypatch) if how != "confirmed" else lambda: None
++            t.client.push(), back()
++
++    _went_back(storage, backups.get(there) or backups["the older version"])
++    typed_there = {}
++    if there.startswith("somebody"):
++        for vault, client in others.values():
++            client.full_resync(confirmed=True)
++            for n in range({"one": 1, "two": 2, "three": 3}.get(there.split(", ")[-1].split()[0], 1)):
++                for kind in [kind for kind in items if others[kind[0]][0] is vault and kind[1] != "a new item"]:
++                    if there == "somebody's delete":
++                        (vault.delete_node if "folder" in kind[1] else vault.delete_entry)(items[kind])
++                    else:
++                        write(vault, kind, f"typed there {n}")
++                assert client.push()["conflicts"] == []
++            typed_there |= {kind: _looks(vault, items[kind]) for kind in items if others[kind[0]][0] is vault}
++
++    def stands(kind):
++        return "one" if there == "the older version" else "what I am asked about" if "question" in kind[1] else "two"
++
++    before = {kind: _looks(t.admin, i) for kind, i in items.items()}
++    requests.clear()
++
++    vault, client = _opened_from_the_saved_copy(t)
++    client.pull(), client.push()
++    asked = set(_asked(client))
++    assert {kind for kind, i in items.items() if i in asked} == {kind for kind in KINDS if _asks(kind, there)}
++    assert _unsent(vault) == asked
++    t.second_client.full_resync(confirmed=True)
++    ended = {kind: _looks(vault, i) for kind, i in items.items()}
++    for kind, i in items.items():
++        if i in asked:
++            assert ended[kind] == before[kind], kind
++            assert _looks(t.second, i) == typed_there.get(kind, (stands(kind), t.ops)), kind
++        else:
++            assert _looks(t.second, i) == ended[kind], kind
++            assert ended[kind] == before[kind] or (
++                kind[1] in ("nothing", "his delete, confirmed") and ended[kind] == typed_there[kind]), kind
++
++    for i in asked:
++        client.resolve_conflict(i, answer)
++    client.push()
++    assert client.push()["conflicts"] == [] and _unsent(vault) == set() and _asked(client) == []
++    t.second_client.full_resync(confirmed=True)
++    for kind, i in items.items():
++        assert _looks(t.second, i) == _looks(vault, i), kind
++        if answer == "local":
++            assert _looks(vault, i) == ended[kind], kind
++    ops_key = t.key(vault, t.ops)[1]
++    assert not [o["id"] for o in requests if NEVER_SENT.encode() in _opened(o, ops_key)]
++    vault.lock()
+diff --git a/tests/test_who_reads_it_before_and_after.py b/tests/test_who_reads_it_before_and_after.py
+new file mode 100644
+index 0000000..a429f9e
+--- /dev/null
++++ b/tests/test_who_reads_it_before_and_after.py
+@@ -0,0 +1,225 @@
++"""Who can read a folder or item before and after this desktop seals it again
++(recheck of package 3.2). Two rules:
++
++- only a move the person makes gives something new readers, and then everything
++  in what he moves goes along;
++- a folder that waits, because it is sealed for others than who reads the
++  folder it is in, stays as it is with everything in it, whatever is moved
++  above it, by him, by his other devices or by the server.
++
++``PLACES`` names every function that seals an existing folder or item again. The
++second test drives the moves among them over a private folder in a shared one.
++"""
++
++from __future__ import annotations
++
++import ast
++from pathlib import Path
++
++import pytest
++
++from sezam.vault import revocation, trash
++from tests.test_integration_client_server import _client, _share_with_logged_member, server  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, _unsent, requests, team  # noqa: F401
++from tests.test_typed_text_stays_in_its_area import TEXT, readers, shown
++
++SAME = "the same people"
++FEWER = "the same people without somebody the owner took out"
++MOVED = "who reads the folder he moves it into: he chose that folder"
++ME = "me alone"
++PLACES = {
++    # What the person does.
++    "crud.update_entry": (SAME, "a change in place"),
++    "crud.rename_node": (SAME, "a change in place"),
++    "crud.move_entry": (MOVED, "the item he moves"),
++    "crud.move_node": (MOVED, "the folder he moves with everything in it; what waits in it only when the move "
++                              "takes it to another shared folder, or when he moves the waiting folder itself"),
++    "crud._rekey_rows": (FEWER, "somebody is removed from the folder"),
++    "trash._resealed_entry": (SAME, "back from the trash, in place"),
++    "trash._resealed_node": (SAME, "back from the trash, in place"),
++    "personal_root.make_prejoin_root_personal": (ME, "a member's own tree when he joins a team"),
++    # What the program does by itself.
++    "sync_send._made_ready": (SAME, "the sender: the key that shared folder has now; for others it waits"),
++    "personal_root.reseal_moved_subtree": (SAME, "what lies in a folder that got another key, without what waits; "
++                                                 "called for a move of the person's it does what move_node says"),
++    "personal_root.follow_pulled_move": (SAME, "another device moved the folder: what its new readers could not "
++                                               "read before goes home instead, and what waits stays"),
++    "personal_root._fold_key": (ME, "one key for my own tree"),
++    "misplaced.put_home": (SAME, "back into the folder its key is of"),
++    "misplaced.undo_foreign_move": (ME, "my own folder back where it was"),
++    "misplaced._under_the_queued_change": (SAME, "a colleague's newer text under my move, under the key it lies under"),
++    "move_back.move_back_refused": (SAME, "a move the server refused, back to where the server has the folder"),
++    "bring_home._sealed_home": (FEWER, "back into the folder its key is of, under the key that folder has now"),
++    "team_folders_home.bring_team_folders_home": (ME, "the name of a shared folder, below the admin's own root"),
++    "team_folders_home.bring_removed_members_folders_home": (ME, "the same after the owner of the tree left"),
++    "sync_rekey._reseal_under_successors": (FEWER, "the key the same folder has now"),
++    "sync_rekey._rebase_pending_rekey": (FEWER, "what a waiting re-key names, over a newer copy (until 3.3)"),
++    "sync_pull._rebase_local": (FEWER, "'keep mine': the key the same folder has now"),
++    "sync_state._revive_round": (SAME, "a deleted folder with unsent work in it, under the same key"),
++    "sync_held_edits._restore_held_edits": (SAME, "an edit a re-key held, back under the folder's key (until 3.3)"),
++    "rekey_trash.trash_below_deleted_folder": (SAME, "deleted with its folder (until 3.3)"),
++    "rekey_abandon.abandon_pending_rekey": (SAME, "a re-key is given up: under the key of before (until 3.3)"),
++    "rekey_net.named_by_id": (SAME, "a name nobody here can open becomes the folder's id"),
++}
++# Makes something new, or a copy that stays on this device (history, a check of the sync state).
++NEW = {
++    "crud.create", "crud.create_node", "crud.create_entry", "crud.create_personal_folder", "crud.new_org_recovery",
++    "crud._org_recovery_wrap", "crud._create_history_snapshot", "personal_root.new_pristine_root",
++    "personal_root._resealer",  # used by the ones named above
++    "sync_held_edits._archive_held_edit", "sync_org_recovery.adopt_logged_org_recovery", "audit._append",
++    "sync_state._save_sync_checkpoint", "sync_rekey._reseal_team_rekey",
++}
++
++
++def test_every_place_that_seals_something_again_says_who_reads_it():
++    """A new one goes into PLACES with who reads it after, and why that is what the person asked for."""
++    found = set()
++
++    def walk(node, function, module):
++        for child in ast.iter_child_nodes(node):
++            inside = function or (child.name if isinstance(child, ast.FunctionDef) else None)
++            if isinstance(child, ast.Call) and getattr(child.func, "attr", getattr(child.func, "id", None)) == "encrypt":
++                found.add(f"{module}.{function}")
++            walk(child, inside, module)
++
++    for path in Path(revocation.__file__).parent.glob("*.py"):
++        walk(ast.parse(path.read_text()), None, path.stem)
++    assert found == PLACES.keys() | NEW
++
++
++@pytest.mark.parametrize("own_key", [True, False], ids=["own key", "no own key"])
++@pytest.mark.parametrize("last", ["to where they are", "home", "Sub to another shared folder", "Carol leaves"])
++def test_a_private_folder_in_a_shared_one_waits_whatever_is_moved_above_it(  # noqa: F811
++        team, requests, caplog, last, own_key):
++    """``put``: my private folder, which I put into Sub before I knew that Sub is Ops's. ``made``: a new one, in a
++    folder of mine my other desktop moved into Ops meanwhile. Bob and Carol read Ops, Carol reads Fin."""
++    t = team
++    box, theirs = t.admin.create_node("Box", parent_id=t.mine), t.admin.create_node("Theirs", parent_id=t.mine)
++    put = t.admin.create_node("Put", parent_id=t.mine, create_dek=own_key)
++    below = t.admin.create_node("Below", parent_id=put, create_dek=own_key)
++    texts = {t.admin.create_entry(folder, "sent before", _typed(TEXT)): folder for folder in (put, below)}
++    deep, group = t.admin.create_node("Deep", parent_id=t.ops), t.admin.create_node("Group")
++    fin = t.admin.create_node("Fin")
++    assert t.client.push()["conflicts"] == []
++    _share_with_logged_member(t.url, t.admin, t.carol_id, fin, "read")
++    carols = _client(t.carol, t.url)
++    t.second_client.pull(), carols.pull()
++    requests.clear()
++
++    t.second.move_node(box, t.sub)
++    t.second.move_node(theirs, t.sub)
++    assert t.second_client.push()["conflicts"] == []
++    made = t.admin.create_node("Made", parent_id=theirs, create_dek=own_key)
++    texts[t.admin.create_entry(made, "never sent", _typed(TEXT))] = made
++    t.admin.move_node(t.sub, box)  # crossed: it goes back
++    t.admin.move_node(put, t.sub)
++
++    def moved_by_the_other_desktop(folder, into):
++        t.second_client.pull()
++        t.second.move_node(folder, into)
++        assert t.second_client.push()["conflicts"] == []
++
++    def typed_in_both():
++        for outer in (put, made):  # and in a new folder in each
++            for folder in (outer, t.admin.create_node("Inner", parent_id=outer)):
++                texts[t.admin.create_entry(folder, "typed there", _typed(TEXT))] = folder
++        t.admin.rename_node(put, "Put, renamed"), t.admin.rename_node(t.sub, "Sub, renamed")
++
++    def deleted_and_restored(folder, while_it_is_in_the_trash):
++        t.admin.delete_node(folder)
++        assert t.client.push()["conflicts"] == []
++        while_it_is_in_the_trash()
++        trash.restore_node(t.admin, folder)
++
++    def nobody_got_anything(after):
++        said = t.client.push()
++        assert readers(requests, bob=t.bob, carol=t.carol) == [], after
++        assert said["conflicts"] == [] and {put, made} <= said["reseal_waits"].keys(), after
++        assert {shown(t.admin, i) for i in texts} == {TEXT}, after
++        assert {i: t.admin.read_entry(i)["node_id"] for i in texts} == texts, after  # item -> the folder it is in
++        assert "takes its parent's key" not in caplog.text, after
++
++    for after, do in {
++        "the server refused my move of Sub": lambda: None,
++        "I typed in both and renamed them": typed_in_both,
++        "I moved Sub within Ops": lambda: t.admin.move_node(t.sub, deep),
++        "I moved Ops": lambda: t.admin.move_node(t.ops, group),
++        "my other desktop moved Sub within Ops": lambda: moved_by_the_other_desktop(t.sub, t.ops),
++        "deleted, Sub moved, restored": lambda: deleted_and_restored(put, lambda: t.admin.move_node(t.sub, deep)),
++        "Sub deleted and restored": lambda: deleted_and_restored(t.sub, lambda: None),
++        "and moved again": lambda: t.admin.move_node(t.sub, t.ops),
++    }.items():
++        do()
++        nobody_got_anything(after)
++        texts[t.admin.create_entry(put, f"typed when {after}", _typed(TEXT))] = put
++
++    if last == "Carol leaves":
++        revocation.revoke_member(t.admin, t.client, t.carol_id)
++        t.bobs.pull()
++        return nobody_got_anything(last)
++    if last == "Sub to another shared folder":
++        t.admin.move_node(t.sub, fin)  # with everything in it
++    else:
++        for folder, home in ((put, t.mine), (made, t.mine)):
++            t.admin.move_node(folder, home if last == "home" else t.admin.read_node(folder)["parent_id"])
++    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
++    who = {"home": [], "to where they are": ["bob", "carol"], "Sub to another shared folder": ["carol"]}[last]
++    assert readers(requests, bob=t.bob, carol=t.carol) == who
++    t.second_client.pull(), t.bobs.pull(), carols.pull()
++    for name, vault in (("me", t.second), ("bob", t.bob), ("carol", t.carol)):
++        assert {shown(vault, i) for i in texts} == {TEXT if name in ["me", *who] else None}, name
++
++
++def test_a_folder_renamed_here_and_moved_by_my_other_desktop_is_where_that_one_put_it(team):  # noqa: F811
++    """Only its new name waits. It is in Ops for everybody, so what I type in it after that is for who reads Ops."""
++    t = team
++    box = t.admin.create_node("Box", parent_id=t.mine)
++    inner = t.admin.create_node("Inner", parent_id=box, create_dek=False)
++    assert t.client.push()["conflicts"] == []
++    t.second_client.pull()
++    t.second.move_node(box, t.sub)
++    assert t.second_client.push()["conflicts"] == []
++    t.admin.rename_node(inner, "typed for me alone")
++    t.client.pull()
++    item = t.admin.create_entry(inner, "item", _typed(TEXT))
++    said = t.client.push()
++    print("STATE", inner, item, said)
++    said = t.client.push()
++    print("STATE", said)
++    assert said["conflicts"] == [] and said["reseal_waits"].keys() == {inner}
++    t.bobs.pull()
++    assert (t.bob.read_node(inner)["name"], shown(t.bob, item)) == ("Inner", TEXT)
++
++
++def test_what_a_colleague_wrote_in_a_folder_i_took_out_goes_home_with_it(team):  # noqa: F811
++    """I moved R out of Ops into my folder P, and P waits in Sub. Bob still has R in Ops and writes in it."""
++    t = team
++    p, r = t.admin.create_node("P", parent_id=t.mine), t.admin.create_node("R", parent_id=t.ops)
++    box = t.admin.create_node("Box", parent_id=t.mine)
++    assert t.client.push()["conflicts"] == []
++    t.second_client.pull(), t.bobs.pull()
++    t.second.move_node(box, t.sub)
++    assert t.second_client.push()["conflicts"] == []
++    t.admin.move_node(t.sub, box), t.admin.move_node(p, t.sub), t.admin.move_node(r, p)
++    assert {p, r} & t.client.push()["reseal_waits"].keys()
++    bobs = t.bob.create_entry(r, "Bob's", _typed("Bob's"))
++    assert t.bobs.push()["conflicts"] == []
++    t.client.pull()
++    import json
++    def st(w):
++        print("STATE", w, json.dumps({n: i for n, i in dict(p=p, r=r, bobs=bobs, ops=t.ops, sub=t.sub, box=box).items()}))
++        for i in (p, r, bobs):
++            for tab, par in (("nodes", "parent_id"), ("entries", "node_id")):
++                x = t.admin.db.fetchone(f"SELECT id, {par} AS par, dek_id, version, base_version, base_parent, is_deleted FROM {tab} WHERE id=?", (i,))
++                if x: print("STATE  ", dict(x), i in _unsent(t.admin))
++    st("pulled")
++    x = t.client.push(); print("STATE push", x["accepted"], list(x.get("reseal_waits", ())), x.get("held"))
++    t.admin.move_node(p, t.mine)
++    st("moved")
++    said = t.client.push()
++    st("pushed"); print("SAID", list(said.get("reseal_waits", ())), {k: v for k, v in said.items() if k not in ("reseal_waits",)})
++    for n in range(2):
++        said = t.client.push(); t.client.pull(); st(f"again {n}"); print("SAID", list(said.get("reseal_waits", ())), {k: v for k, v in said.items() if k not in ("reseal_waits",)})
++    assert said["conflicts"] == [] and _unsent(t.admin) == set()
++    t.second_client.pull(), t.bobs.pull()
++    assert shown(t.second, bobs) == "Bob's" and shown(t.bob, bobs) is None
 diff --git a/tests/test_zz_e2.py b/tests/test_zz_e2.py
 new file mode 100644
 index 0000000..d4e07d1
@@ -10301,6 +10842,57 @@ index 0000000..eb2098c
 +    print("# push", t.client.push()); print("# pushed", state(t, p, secret))
 +    trash.restore_node(t.admin, t.sub); print("# restored", state(t, p, secret))
 +    t.client.push(); print("# end", state(t, p, secret))
+diff --git a/tests/test_zz_wait.py b/tests/test_zz_wait.py
+new file mode 100644
+index 0000000..2fc04cc
+--- /dev/null
++++ b/tests/test_zz_wait.py
+@@ -0,0 +1,45 @@
++"""What arrives for a folder that waits here."""
++import pytest
++from tests.test_integration_client_server import server  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, _unsent, _value, requests, team  # noqa: F401
++from tests.test_only_a_pull_ends_an_unsent_edit import _asked, _no_pull
++
++@pytest.mark.parametrize("own_key", [True, False], ids=["own", "none"])
++@pytest.mark.parametrize("how", ["other desktop edits", "my edit sent, reply lost"])
++@pytest.mark.parametrize("last", ["home", "ops"])
++def test_wait(team, monkeypatch, how, last, own_key):  # noqa: F811
++    t = team
++    p = t.admin.create_node("P", parent_id=t.mine, create_dek=own_key)
++    e = t.admin.create_entry(p, "e", _typed("one"))
++    box = t.admin.create_node("Box", parent_id=t.mine)
++    assert t.client.push()["conflicts"] == []
++    t.second_client.pull()
++    t.second.move_node(box, t.sub)
++    t.second_client.push()
++    if how.startswith("my"):
++        t.admin.update_entry(e, fields=_typed("two"))
++        back = _no_pull(t.client, monkeypatch); t.client.push(); back()
++    t.admin.move_node(t.sub, box)
++    t.admin.move_node(p, t.sub)
++    t.client.push()
++    if how.startswith("other"):
++        t.second.update_entry(e, fields=_typed("two"))
++        t.second_client.push()
++        print("# other has", _value(t.second, e), t.second.db.fetchone("SELECT version FROM entries WHERE id=?", (e,))["version"])
++        t.client.pull()
++    print("# waits", list(t.client.push().get("reseal_waits", ())), "e unsent", e in _unsent(t.admin), _value(t.admin, e))
++    t.admin.move_node(p, t.mine if last == "home" else t.sub)
++    for n in range(2):
++        s = t.client.push()
++        t.client.pull()
++        print("# after", n, [c["id"] for c in s["conflicts"]], "unsent", _unsent(t.admin), "asked", _asked(t.client), _value(t.admin, e))
++    t.admin.update_entry(e, fields=_typed("three"))
++    for n in range(2):
++        s = t.client.push(); t.client.pull()
++        print("# typed on", n, [c["id"] for c in s["conflicts"]], "unsent", _unsent(t.admin), "asked", _asked(t.client), _value(t.admin, e))
++    t.second_client.pull(); t.bobs.pull()
++    from sezam.vault import trash
++    for n, v in (("second", t.second), ("admin", t.admin)):
++        h = v.db.fetchall("SELECT id FROM entry_history WHERE entry_id=?", (e,)) if v.db.fetchone("SELECT 1 FROM sqlite_master WHERE name='entry_history'") else []
++        print("# history", n, [(trash.read_history(v, e, x["id"])) for x in h])
++    print("# other", _value(t.second, e), t.second.db.fetchone("SELECT version FROM entries WHERE id=?", (e,))["version"], "e", e, "p", p)
 diff --git a/tests/vectors/decide_pulled.json b/tests/vectors/decide_pulled.json
 new file mode 100644
 index 0000000..ad1f420
