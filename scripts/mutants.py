@@ -14441,6 +14441,21 @@ MUTANTS += (
         (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
         "an item deleted on the page comes back from another device's trash without its notes and AI settings",
     ),
+    Mutant(
+        "UF9", "revert", "mobile/lib/services/vault_service.dart",
+        "    final (metaJson, dataJson) = _openedEntry(storedRow!);\n",
+        "    final metaJson = <String, dynamic>{if (existing.tier != null) 'tier': existing.tier};\n"
+        "    final dataJson = <String, dynamic>{'fields': _openedEntry(storedRow!).$2['fields']};\n",
+        (UKT + "test_an_edit_on_the_phone_keeps_what_the_desktop_wrote",),
+        "an edit on the phone deletes the item's AI settings and its time of creation",
+    ),
+    Mutant(
+        "UF10", "revert", "mobile/lib/services/vault_service.dart",
+        "        {...?_takeFirst(left, (f) => f['key'] == field.key), ...field.toJson()},\n",
+        "        {...field.toJson()},\n",
+        (UKT + "test_an_edit_on_the_phone_keeps_what_the_desktop_wrote",),
+        "an edit on the phone forgets that a field is a TOTP seed",
+    ),
     # Package 3.2, part 0: what a pulled copy does to an unsent change (tests/vectors/decide_pulled.json).
     Mutant(
         "DP1", "revert", "core/src/pull.rs",

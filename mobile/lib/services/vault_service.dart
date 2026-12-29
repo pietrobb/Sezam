@@ -2052,6 +2052,16 @@ class VaultService {
     // [rebaseOn]: keep a conflicting local change on top of the server's.
     final newVersion = (rebaseOn?.version ?? existing.version) + 1;
 
+    final storedRow = await _db.getObject(entryId);
+    // R16-M1: a sync awaited above stored another version: not replaced.
+    if (rebaseOn == null && storedRow?['version'] != existing.version) {
+      throw StaleEntryEditException(
+        entryId,
+        expectedVersion: existing.version,
+        currentVersion: storedRow?['version'] as int? ?? existing.version,
+      );
+    }
+
     final dekId = _writeDekId(
       existing.parentRef,
       existingDekId: existing.dekId,
@@ -2059,16 +2069,21 @@ class VaultService {
     );
     final dek = _deks[dekId]!;
 
-    // Keep the desktop tier: it marks a tier-2 entry DEK, never a folder DEK.
-    final metaJson = <String, dynamic>{
-      'name': updatedName,
-      'tags': updatedTags,
-      if (existing.tier != null) 'tier': existing.tier,
-    };
-    final dataJson = {
-      'fields': updatedFields.map((f) => f.toJson()).toList(),
-      if (updatedNotes != null) 'notes': updatedNotes,
-    };
+    // The change starts from the item as it lies here, opened whole: what
+    // another program wrote into it and the phone has no name for (the
+    // desktop's AI settings and tier, its time of creation, a field's type)
+    // stays.
+    final (metaJson, dataJson) = _openedEntry(storedRow!);
+    metaJson
+      ..['name'] = updatedName
+      ..['tags'] = updatedTags;
+    if (metaJson.containsKey('modified_at')) {
+      metaJson['modified_at'] = DateTime.now().millisecondsSinceEpoch;
+    }
+    if (updatedNotes != null) dataJson['notes'] = updatedNotes;
+    if (fields != null) {
+      dataJson['fields'] = _changedFields(fields, dataJson['fields']);
+    }
 
     final payload = _crypto.encryptEntryPayload(
       metaJson,
@@ -2098,7 +2113,6 @@ class VaultService {
       signingSecretKey: _signingSecretKey!,
     );
 
-    final storedRow = await _db.getObject(entryId);
     try {
       await _db.upsertObject(
         id: entryId,
@@ -2109,14 +2123,14 @@ class VaultService {
         version: newVersion,
         // Keep the last server-confirmed sequence: a local edit is not a new
         // never-synced object (see SyncService._computeStateHash).
-        commitSeq: storedRow?['commit_seq'] as int?,
+        commitSeq: storedRow['commit_seq'] as int?,
         payloadHash: payloadHash,
         clientSignature: signature,
         queued: true,
         writePolicy: updatedPolicy,
-        accessLevel: storedRow?['access_level'] as String?,
+        accessLevel: storedRow['access_level'] as String?,
         rebaseOn: rebaseOn,
-        // R16-M1: a sync awaited above stored another version: not replaced.
+        // R16-M1, for a sync that came in since the row was read above.
         replacesVersion: rebaseOn == null ? existing.version : null,
       );
     } on StaleRowException catch (e) {
@@ -2144,6 +2158,55 @@ class VaultService {
     _entries[entryId] = updated;
     return updated;
   });
+
+  /// The item [row] opened, its two parts apart (older rows are one part).
+  (Map<String, dynamic>, Map<String, dynamic>) _openedEntry(
+    Map<String, dynamic> row,
+  ) {
+    final payload = row['payload'] as Uint8List;
+    final id = row['id'] as String;
+    final version = row['version'] as int;
+    if (_crypto.isCanonicalEntryPayload(payload)) {
+      return _crypto.decryptEntryParts(payload, id, version, _deks);
+    }
+    final whole = _crypto.isEncryptedEnvelope(payload)
+        ? _crypto.decryptEnvelope(
+            payload,
+            id,
+            version,
+            _deks,
+            expectedBlobKind: BlobKind.entryData,
+          )
+        : jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
+    return (
+      whole,
+      {
+        for (final part in const ['fields', 'notes'])
+          if (whole.containsKey(part)) part: whole.remove(part),
+      },
+    );
+  }
+
+  /// The fields as the user left them. A field that was there under the same
+  /// key keeps what the phone has no name for (that it is a TOTP seed).
+  static List<Map<String, dynamic>> _changedFields(
+    List<EntryField> typed,
+    Object? held,
+  ) {
+    final left = [
+      for (final f in held is List ? held : const [])
+        if (f is Map<String, dynamic>) f,
+    ];
+    return [
+      for (final field in typed)
+        {...?_takeFirst(left, (f) => f['key'] == field.key), ...field.toJson()},
+    ];
+  }
+
+  static T? _takeFirst<T>(List<T> from, bool Function(T) fits) {
+    final at = from.indexWhere(fits);
+    return at < 0 ? null : from.removeAt(at);
+  }
 
   /// R13 small-ends 2: this phone's change of [objectId], deleted on another
   /// device, goes on the tombstone the server collected ([over]), whose copy

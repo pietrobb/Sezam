@@ -141,12 +141,16 @@ void main() {
           final root = vault.rootNodeId;
           String parentOf(Object? p) =>
               p == null || p == 'ROOT' ? root! : p as String;
+          // As the edit dialog sends them (entry_detail_screen.dart).
           List<EntryField> fields() => [
-            EntryField(
-              key: 'password',
-              value: cmd['value'] as String,
-              sensitive: true,
-            ),
+            for (final f in cmd['fields'] as List? ?? const [])
+              EntryField.fromJson(f as Map<String, dynamic>),
+            if (cmd['fields'] == null)
+              EntryField(
+                key: 'password',
+                value: cmd['value'] as String,
+                sensitive: true,
+              ),
           ];
           switch (cmd['action']) {
             case 'connect':

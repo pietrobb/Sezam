@@ -5,7 +5,8 @@ notes into its data beside the fields, the desktop notes a folder's and an
 item's AI settings and that a field is a TOTP seed. The desktop built an item
 it edited or moved again from the names it knows, so the phone's notes were
 gone on every device; the page did the same to the notes, to a field's type
-and to a folder's AI setting.
+and to a folder's AI setting. The phone, last, dropped with every edit the
+item's AI settings, its time of creation and that a field is a TOTP seed.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from sezam.vault import outbox
 from sezam.vault.crud import Vault
 from sezam.vault.sealed import open_sealed
 from sezam.vault.trash import restore_entry
+from tests.phone_device import PhoneDevice, flutter
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_review_web import pytestmark  # noqa: F401
 from tests.web_tab import WebTab
@@ -154,4 +156,30 @@ def test_the_page_keeps_what_its_form_does_not_show(server, tmp_path):  # noqa: 
     assert laptop.read_node(folder)["name"] == "Network" and laptop.read_node(folder)["ai_read_secret"] is False
     restore_entry(laptop, deleted)
     _item_kept(laptop, deleted)
+    laptop.lock()
+
+
+@pytest.mark.skipif(flutter() is None, reason="flutter is not installed")
+def test_an_edit_on_the_phone_keeps_what_the_desktop_wrote(server, tmp_path):  # noqa: F811
+    url, _db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    entry = laptop.create_entry(laptop.create_node("Net"), "Router", [{"key": "password", "value": "x"}])
+    _written_elsewhere(laptop, entry, encrypted_meta=(BlobKind.ENTRY_META, {**META, "tier": 1, "allowed_actions": ["ssh"]}),
+                       encrypted_data=(BlobKind.ENTRY_DATA, DATA))
+    cli._server_connect_flow(url, laptop, PASSWORD)
+
+    phone = PhoneDevice(url, tmp_path / "phone")
+    try:
+        assert phone.do("connect", username="admin", password=PASSWORD)["error"] is None
+        fields = [{**DATA["fields"][0], "value": "new"}, DATA["fields"][1]]
+        assert phone.do("edit_entry", id=entry, name="Router 2", fields=fields)["error"] is None
+        assert phone.do("push")["error"] is None
+    finally:
+        phone.close()
+
+    _client(laptop, url).pull()
+    shown = laptop.read_entry(entry)
+    assert (shown["name"], shown["tier"], shown["allowed_actions"]) == ("Router 2", 1, ["ssh"])
+    assert shown["modified_at"] > 5
+    _item_kept(laptop, entry, fields=fields)
     laptop.lock()

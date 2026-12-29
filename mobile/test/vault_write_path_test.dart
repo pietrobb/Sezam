@@ -158,7 +158,7 @@ void main() {
       final update = source
           .split('Future<VaultEntry> updateEntry(')[1]
           .split('Future<void> _softDeleteObject(')[0];
-      expect(update, contains("commitSeq: storedRow?['commit_seq']"));
+      expect(update, contains("commitSeq: storedRow['commit_seq']"));
     });
   });
 }

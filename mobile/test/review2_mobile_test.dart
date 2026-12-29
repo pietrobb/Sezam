@@ -177,7 +177,9 @@ void main() {
       ).readAsStringSync().replaceAll('\r\n', '\n');
       expect(vault, contains('folderDekIds: _folderDekIds,'));
       expect(vault, contains("entry.tier == 2"));
-      expect(vault, contains("'tier': existing.tier"));
+      // An edit starts from the whole item, its tier too
+      // (tests/test_unknown_fields_are_kept.py).
+      expect(vault, contains('= _openedEntry(storedRow!);'));
       final entry = VaultEntry.fromJson('E', {'name': 'x', 'tier': 2});
       expect(entry.tier, 2);
     });
