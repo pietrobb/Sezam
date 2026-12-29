@@ -1,11 +1,13 @@
-"""Org recovery endpoints — store/retrieve Shamir-wrapped KEK blob.
+"""Org recovery — store/retrieve Shamir-wrapped KEK blob.
 
 The server is content-blind: it stores the wrapped KEK blob without
 being able to decrypt it. The actual Shamir splitting and
 reconstruction happens entirely on the client side.
 
+The admin's client stores the blob with POST /api/sync (``org_recovery``;
+check_recovery_blob, write_recovery_blob).
+
 Endpoints:
-  POST /api/org-recovery/store   — admin stores wrapped KEK blob
   GET  /api/org-recovery/blob    — returns the wrapped KEK blob (public)
   GET  /api/org-recovery/status  — returns whether org recovery is configured
 """
@@ -29,9 +31,9 @@ from ..auth import (
     verify_challenge_signature,
 )
 from ..config import ServerConfig
-from ..database import Database, run_transaction
-from ..dependencies import get_config, get_current_user, get_db, get_optional_reader
-from ..errors import ORG_RECOVERY_SUPERSEDED, WRONG_CURRENT_PASSWORD, ApiError
+from ..database import Database
+from ..dependencies import get_config, get_db, get_optional_reader
+from ..errors import ORG_RECOVERY_SUPERSEDED, ApiError
 from ..models.schemas import (
     ChallengeResponse,
     OrgRecoveryBlobResponse,
@@ -40,30 +42,9 @@ from ..models.schemas import (
     OrgRecoveryStatusResponse,
     OrgRecoveryStoreRequest,
 )
-from .auth import key_gate_wait_s, record_wrong_account_proof
+from .auth import key_gate_wait_s
 
 router = APIRouter(prefix="/api/org-recovery", tags=["org-recovery"])
-
-
-@router.post("/store")
-async def store_recovery_blob(
-    req: OrgRecoveryStoreRequest,
-    db: Database = Depends(get_db),
-    user: dict = Depends(get_current_user),
-    config: ServerConfig = Depends(get_config),
-):
-    """Store wrapped KEK blob for organizational recovery. Admin only."""
-    try:
-        await _store_recovery_blob(db, config, req, user)
-    except WrongStoreProof:
-        async with db.transaction() as conn:
-            async with conn.cursor() as cur:
-                locked = await record_wrong_account_proof(cur, config, user["sub"])
-        if locked:
-            raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
-        raise ApiError(status.HTTP_403_FORBIDDEN, WRONG_CURRENT_PASSWORD,
-                       "Wrong current account password")
-    return {"status": "ok"}
 
 
 class WrongStoreProof(Exception):
@@ -86,8 +67,6 @@ def _rewrap_signature_ok(
     from nacl.exceptions import BadSignatureError
     from nacl.signing import VerifyKey
 
-    if req.key_epoch is None:
-        return False
     message = org_recovery_rewrap_message(
         user_id, req.key_epoch, req.threshold, req.total_shares, wrapped_kek
     )
@@ -136,25 +115,6 @@ async def _require_current_password(
     computed = compute_auth_proof_hash(bytes(row[0]), bytes.fromhex(proof_hex))
     if not hmac.compare_digest(computed, row[1]):
         raise WrongStoreProof()
-
-
-async def _store_recovery_blob(
-    db: Database, config: ServerConfig, req: OrgRecoveryStoreRequest, user: dict,
-) -> None:
-    async def _store(conn) -> None:
-        async with conn.cursor() as cur:
-            # Review e443cbc, goal #440: the lock a team log append takes, before
-            # any read. The blob ranks by the log head read below (log_seq); an
-            # org.recovery append committing after this store's snapshot left the
-            # blob one record short, so the log's key, with no blob, was current.
-            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
-            await cur.fetchone()
-            await check_recovery_blob(cur, config, req, user["sub"], bool(user.get("is_admin")))
-            await write_recovery_blob(cur, req, user["sub"])
-
-    # Review 8595ec1: run_transaction, because MariaDB 11.6+ (compose) aborts
-    # a racing store with 1020 at the locking reads.
-    await run_transaction(db, _store)
 
 
 async def check_recovery_blob(
@@ -263,14 +223,6 @@ async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -
     # a later password change makes it stale (lockout review #3).
     # Taking the server's epoch instead stored a blob wrapping an
     # older KEK as current (review 688edcb #3b).
-    if req.key_epoch is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "This client does not report which key epoch it wrapped; "
-                "update it to set up org recovery"
-            ),
-        )
     if req.key_epoch != account_epoch:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -284,7 +236,8 @@ async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -
     if existing:
         await cur.execute("DELETE FROM org_recovery_blobs WHERE id = 1")
     # Review 4acfdde R11 #2: newer than every team-log record so far
-    # (_current_recovery).
+    # (_current_recovery): the caller holds the commit_counter lock an append
+    # takes too, or this would be one record short (goal #440).
     state = await team_log.load_state(cur)
     log_seq = state.head_seq if state is not None else -1
     try:
@@ -307,16 +260,13 @@ async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -
 
 
 async def _blob_is_stale(cur, created_by: str, blob_epoch) -> bool:
-    """True when the owner's KEK changed after the blob was stored.
-
-    Blobs from before the epoch column count as epoch 0.
-    """
+    """True when the owner's KEK changed after the blob was stored."""
     await cur.execute(
         "SELECT key_epoch FROM sync_state WHERE user_id = %s", (created_by,)
     )
     row = await cur.fetchone()
     owner_epoch = int(row[0]) if row else 0
-    return owner_epoch != int(blob_epoch or 0)
+    return owner_epoch != int(blob_epoch)
 
 
 async def _stored_blob(cur) -> dict | None:
@@ -329,7 +279,7 @@ async def _stored_blob(cur) -> dict | None:
         "wrapped_kek": bytes(row[0]), "created_by": row[1], "key_epoch": row[2],
         "recovery_signing_pk": bytes(row[3]).hex() if row[3] is not None else None,
         "threshold": row[4], "total_shares": row[5], "created_at": row[6],
-        "log_seq": -1 if row[7] is None else int(row[7]),
+        "log_seq": int(row[7]),
     }
 
 

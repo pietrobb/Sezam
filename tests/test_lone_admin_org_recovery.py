@@ -21,7 +21,7 @@ from sezam.crypto.kdf import Argon2Params, derive_kek_and_proof
 from sezam.vault.crud import Vault
 from sezam.vault.key_rotation import org_recovery_rewrap_message
 from sezam.vault.sync_client import SyncClient
-from tests.key_changes import page_stores_recovery, print_shares
+from tests.key_changes import page_stores_recovery, print_shares, recovery_push
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_grant_folder_access import team  # noqa: F401  (fixture)
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -65,15 +65,15 @@ def test_a_new_recovery_key_needs_the_current_password(team):  # noqa: F811
     admin_id = admin.db.get_meta("user_id")
     # A JWT from the identity key alone (what a thief of the keypair has).
     try:
-        admin_client._request("POST", "/api/org-recovery/store", _store_body(), auth=True)
+        admin_client._request("POST", "/api/sync", recovery_push(_store_body()), auth=True)
         raise AssertionError("stored without the password")
     except RuntimeError as exc:
         assert "403" in str(exc)
     assert not db._storage.get("org_recovery_blobs")
     try:
         admin_client._request(
-            "POST", "/api/org-recovery/store",
-            _store_body(current_auth_proof=os.urandom(32).hex()), auth=True,
+            "POST", "/api/sync",
+            recovery_push(_store_body(current_auth_proof=os.urandom(32).hex())), auth=True,
         )
         raise AssertionError("stored with a wrong proof")
     except RuntimeError as exc:
@@ -93,8 +93,8 @@ def test_a_new_recovery_key_needs_the_current_password(team):  # noqa: F811
         org_recovery_rewrap_message(admin_id, 0, 2, 3, garbage)).signature.hex()}):
         try:
             admin_client._request(
-                "POST", "/api/org-recovery/store",
-                {**body, "wrapped_kek": garbage.hex(), **extra}, auth=True,
+                "POST", "/api/sync",
+                recovery_push({**body, "wrapped_kek": garbage.hex(), **extra}), auth=True,
             )
             raise AssertionError("re-stored without the password or the recovery key")
         except RuntimeError as exc:
@@ -103,15 +103,15 @@ def test_a_new_recovery_key_needs_the_current_password(team):  # noqa: F811
     # ...and taken when the recovery key itself signed it (a re-wrapped KEK).
     rewrapped = os.urandom(72)
     admin_client._request(
-        "POST", "/api/org-recovery/store",
-        {**body, "wrapped_kek": rewrapped.hex(), "recovery_signature": recovery_key.sign(
-            org_recovery_rewrap_message(admin_id, 0, 2, 3, rewrapped)).signature.hex()},
+        "POST", "/api/sync",
+        recovery_push({**body, "wrapped_kek": rewrapped.hex(), "recovery_signature": recovery_key.sign(
+            org_recovery_rewrap_message(admin_id, 0, 2, 3, rewrapped)).signature.hex()}),
         auth=True,
     )
     assert db._storage["org_recovery_blobs"][0]["wrapped_kek"] == rewrapped
     # Another key does.
     try:
-        admin_client._request("POST", "/api/org-recovery/store", _store_body(), auth=True)
+        admin_client._request("POST", "/api/sync", recovery_push(_store_body()), auth=True)
         raise AssertionError("replaced without the password")
     except RuntimeError as exc:
         assert "403" in str(exc)

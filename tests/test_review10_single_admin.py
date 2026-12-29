@@ -36,7 +36,7 @@ from sezam.vault.key_rotation import (
 )
 from sezam.vault.pending_states import key_reset_way_out, pending_states
 from sezam.vault.team_migration import hand_over_admin
-from tests.key_changes import page_stores_recovery
+from tests.key_changes import page_stores_recovery, recovery_push
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.node_support import requires_node
@@ -278,7 +278,7 @@ def test_a_restored_server_takes_only_the_recovery_key_the_log_names(team, serve
             org_recovery_rewrap_message(admin_id, epoch, 2, 3, wrapped)).signature.hex(),
     }
     with pytest.raises(RuntimeError, match="403"):
-        admin_client._request("POST", "/api/org-recovery/store", body, auth=True)
+        admin_client._request("POST", "/api/sync", recovery_push(body), auth=True)
     assert not db._storage.get("org_recovery_blobs")
     # Nor does a challenge signed by a key the log does not name count.
     challenge = admin_client._request("POST", "/api/org-recovery/challenge", {})["challenge"]

@@ -330,7 +330,6 @@ FIELDS: dict[str, Field] = {
     "OrgRecoveryKeypairResponse.user_id": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.username": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.signing_pk": Field(UNREAD, "not read by the desktop"),
-    "POST /api/org-recovery/store .status": Field(UNREAD),
     # ── AI policy and anchor ────────────────────────────────────────────────
     "AIPolicyResponse.policy": Field(HINT, "none is withholding; one present is checked (AIPolicy)"),
     "AIPolicy.user_id": _signed("mcp.remote_policy:verify_policy"),
@@ -528,7 +527,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "DELETE /api/share/{share_id} .status", "DELETE /api/users/{user_id} .status", "GET /health .status",
             "PATCH /api/share/{share_id} .status", "PATCH /api/users/{user_id}/approve .status",
             "PATCH /api/users/{user_id}/reactivate .status", "POST /api/auth/logout .status",
-            "POST /api/me/key-material-archive/purge .status", "POST /api/org-recovery/store .status",
+            "POST /api/me/key-material-archive/purge .status",
             "POST /api/share .status", "POST /api/users/{user_id}/allow-key-reset .status",
             "POST /api/users/{user_id}/unlock-recovery .status", "PUT /api/me/kdf-params .status",
             "PUT /api/me/keypair .status")},

@@ -84,6 +84,7 @@ async def test_org_recovery_challenge_is_rate_limited(app_client, mock_db):
     mock_db._storage.setdefault("org_recovery_blobs", []).append({
         "id": 1, "wrapped_kek": b"\x01" * 80, "recovery_signing_pk": b"\x02" * 32,
         "threshold": 3, "total_shares": 5, "created_by": ADMIN_ID, "created_at": 1,
+        "key_epoch": 0, "log_seq": -1,
     })
     statuses = [
         (await app_client.post("/api/org-recovery/challenge")).status_code

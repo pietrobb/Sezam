@@ -12,7 +12,7 @@ INV-9, S3, docs/CORE_UNIFICATION.md); the named checks gather inputs and act on 
 answer. `tests/test_core_ratchet.py` fails when a core rule is written again outside
 a thin wrapper on the desktop, the server, the page or the phone.
 
-Server: 57 routes, 35 of them change something.
+Server: 56 routes, 34 of them change something.
 
 ## Server routes
 
@@ -46,7 +46,7 @@ Server: 57 routes, 35 of them change something.
 | `DELETE /api/users/{user_id}` | revokes an account: status, write_acl, re-key | the team admin (authority:team_admin: the team log; users.is_admin only without a log), never the last admin | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_team_log_server.py |
 | `PATCH /api/users/{user_id}/reactivate` | undoes a revocation (status only) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_revoke_admins_review12.py<br>test_review9_server_reactivate.py |
 | `POST /api/sync/stage` | stages objects of the caller's next all-or-nothing push | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user`<br>`routers.sync:_check_objects` | test_review7_staged_push_memory_h7.py |
-| `POST /api/sync` | objects, key material (rotation, password change), team log records | a signed-in account, or a retired key's session that proved the log's current key; each object by its signer's write access (team folders: the log), team records by the log, key material by the account's current key or a reset grant | `dependencies:get_rotation_user`<br>`routers.sync:_verify_sync_signature`<br>`routers.sync:_has_write_authority`<br>`routers.sync:_team_log_refusal`<br>`routers.sync:_authorize_key_material_change`<br>`team_log:append` | test_server_spec.py<br>test_sync_state_machine.py |
+| `POST /api/sync` | objects, key material (rotation, password change), team log records, the wrapped KEK of the organisation's recovery | a signed-in account, or a retired key's session that proved the log's current key; each object by its signer's write access (team folders: the log), team records by the log, key material by the account's current key or a reset grant; the recovery's KEK by the team admin with the current password (or, for the same recovery key, its signature), over another admin's only when asked to | `dependencies:get_rotation_user`<br>`routers.sync:_verify_sync_signature`<br>`routers.sync:_has_write_authority`<br>`routers.sync:_team_log_refusal`<br>`routers.sync:_authorize_key_material_change`<br>`team_log:append`<br>`routers.recovery:check_recovery_blob` | test_server_spec.py<br>test_sync_state_machine.py<br>test_lone_admin_org_recovery.py |
 | `GET /api/sync` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_server_spec.py |
 | `GET /api/meta` | — (unknown names get a fake salt) | anyone | — | test_legacy_account_kdf_review_n2.py |
 | `POST /api/objects/held` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_r15_rekey_landed_on_server.py |
@@ -62,7 +62,6 @@ Server: 57 routes, 35 of them change something.
 | `POST /api/audit/log` | stores a client event | a signed-in account (full session), signed by the account key | `dependencies:require_full_jwt` | test_server_spec.py |
 | `GET /api/audit` | — | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
 | `GET /api/audit/csv` | — | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_review_server_medium.py |
-| `POST /api/org-recovery/store` | stores the wrapped KEK of the organisation's recovery (the admin check is inline in the handler (user['is_admin']), not a dependency) | the team admin (authority:team_admin: the team log; users.is_admin only without a log), with the current password (or, re-storing the same recovery key, its signature); replacing another admin's setup only when asked to | `dependencies:get_current_user`<br>`routers.recovery:store_recovery_blob`<br>`routers.recovery:_require_current_password`<br>`routers.recovery:_rewrap_signature_ok` | test_org_recovery_epoch.py<br>test_lone_admin_org_recovery.py |
 | `GET /api/org-recovery/status` | — | anyone; who set it up, when and its key: a signed-in account, or any retired key's session | `dependencies:get_optional_reader` | test_review13_server_perf.py<br>test_r17_r9s_server.py |
 | `GET /api/org-recovery/blob` | — (the blob is encrypted with the recovery key) | anyone | — | test_org_recovery_epoch.py |
 | `POST /api/org-recovery/challenge` | stores a one-time challenge | anyone, within the recovery budget | `routers.recovery:_consume_recovery_budget` | test_review_server_medium.py |

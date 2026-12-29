@@ -20,6 +20,7 @@ from nacl.signing import SigningKey
 
 pytest.importorskip("aiomysql")
 
+from tests.key_changes import store_recovery  # noqa: E402
 from tests.test_review2_server_mariadb import _add_user, mariadb  # noqa: E402,F401
 from tests.test_server_spec import team_log_exists  # noqa: E402,F401  (fixture)
 
@@ -111,6 +112,7 @@ async def test_parallel_first_probes_of_locked_names_never_deadlock(mariadb):  #
     assert refused.value.status_code == 429
 
 
+@pytest.mark.usefixtures("team_log_exists")  # S6.3: a log names the admins
 @pytest.mark.asyncio
 async def test_two_admins_first_org_recovery_store_is_one_setup_and_409s(
     mariadb, monkeypatch,  # noqa: F811
@@ -120,7 +122,6 @@ async def test_two_admins_first_org_recovery_store_is_one_setup_and_409s(
     from fastapi import HTTPException
 
     from server.app.config import ServerConfig
-    from server.app.models.schemas import OrgRecoveryStoreRequest
     from server.app.routers import recovery
 
     async def password_checked(*_args, **_kwargs):
@@ -128,16 +129,12 @@ async def test_two_admins_first_org_recovery_store_is_one_setup_and_409s(
 
     monkeypatch.setattr(recovery, "_require_current_password", password_checked)
     admins = [(await _add_user(mariadb, f"admin{i}"))[0] for i in range(6)]
-    req = OrgRecoveryStoreRequest(
-        wrapped_kek="00" * 60, recovery_signing_pk="11" * 32, key_epoch=0,
-    )
+    config = ServerConfig(hmac_server_secret="r7h-test-secret-0123456789")
+    blob = {"wrapped_kek": "00" * 60, "recovery_signing_pk": "11" * 32, "key_epoch": 0}
 
     async def store(admin_id: str):
         try:
-            await recovery._store_recovery_blob(
-                mariadb, ServerConfig(hmac_server_secret="r7h-test-secret-0123456789"),
-                req, {"sub": admin_id, "is_admin": True},
-            )
+            await store_recovery(mariadb, config, admin_id, blob)
         except HTTPException as exc:
             return exc.status_code
         return 200

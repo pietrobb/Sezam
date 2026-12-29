@@ -1,6 +1,6 @@
 """Review 688edcb #3b: the org recovery blob took its epoch from the server.
 
-/api/org-recovery/store recorded the account's key epoch at the time of the
+The server recorded the account's key epoch at the time of the
 upload, not the epoch of the KEK the client actually wrapped. A web session
 still holding the KEK from before a password change elsewhere stored a blob
 that wraps the old KEK, and /status reported it current until recovery failed
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.key_changes import recovery_push
 from tests.test_org_recovery_epoch import ADMIN, _auth, _set_epoch, _store_body
 from tests.test_review_web import _function, _run, pytestmark  # noqa: F401
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
@@ -30,7 +31,7 @@ async def test_blob_wrapping_an_older_kek_is_refused_not_stored_as_current(
     _set_epoch(mock_db, ADMIN, 3)  # the password was changed on another device
 
     stale = await app_client.post(
-        "/api/org-recovery/store", json=_store_body(key_epoch=2), headers=_auth(ADMIN, "admin")
+        "/api/sync", json=recovery_push(_store_body(key_epoch=2), key_epoch=3), headers=_auth(ADMIN, "admin")
     )
 
     assert stale.status_code == 409, stale.text
@@ -38,7 +39,7 @@ async def test_blob_wrapping_an_older_kek_is_refused_not_stored_as_current(
     assert mock_db._storage["org_recovery_blobs"] == []
 
     current = await app_client.post(
-        "/api/org-recovery/store", json=_store_body(key_epoch=3), headers=_auth(ADMIN, "admin")
+        "/api/sync", json=recovery_push(_store_body(key_epoch=3)), headers=_auth(ADMIN, "admin")
     )
     assert current.status_code == 200, current.text
     assert mock_db._storage["org_recovery_blobs"][0]["key_epoch"] == 3
@@ -51,10 +52,10 @@ async def test_blob_without_its_epoch_is_refused(app_client, mock_db):  # noqa: 
     body = _store_body()
     del body["key_epoch"]
 
-    resp = await app_client.post("/api/org-recovery/store", json=body, headers=_auth(ADMIN, "admin"))
+    resp = await app_client.post("/api/sync", json=recovery_push(body, key_epoch=0), headers=_auth(ADMIN, "admin"))
 
-    assert resp.status_code == 400
-    assert "key epoch" in resp.json()["detail"]
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"][-2:] == ["org_recovery", "key_epoch"]
     assert mock_db._storage["org_recovery_blobs"] == []
 
 

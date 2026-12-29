@@ -374,8 +374,8 @@ CREATE TABLE IF NOT EXISTS org_recovery_blobs (
     total_shares    INTEGER NOT NULL DEFAULT 5,
     created_by      VARCHAR(26) NOT NULL,
     created_at      BIGINT NOT NULL,
-    key_epoch       BIGINT NULL,
-    log_seq         BIGINT NULL
+    key_epoch       BIGINT NOT NULL,
+    log_seq         BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 -- What this database is. instance_id: a random id, the JWT key is derived

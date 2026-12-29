@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from sezam.crypto.aead import decrypt_keypair_wrap
 from sezam.crypto.keys import KeyPair
 from sezam.models import ulid_to_bytes
@@ -26,10 +28,24 @@ def print_shares(vault: Vault, password: str, **options) -> list[tuple[int, byte
     return setup_and_register(vault, password, 2, 3, **options).shares
 
 
+def recovery_push(blob: dict, key_epoch: Optional[int] = None) -> dict:
+    """The body of a POST /api/sync that brings a recovery blob alone, from a
+    program at ``key_epoch`` (the blob's own, when not given)."""
+    return {"objects": [], "key_epoch": blob["key_epoch"] if key_epoch is None else key_epoch, "org_recovery": blob}
+
+
 def page_stores_recovery(client: SyncClient, blob: dict, current_auth_proof: bytes) -> None:
     """The web page's setup of recovery shares: the blob alone, in its own request."""
-    client._request("POST", "/api/org-recovery/store", {
-        **blob, "current_auth_proof": bytes(current_auth_proof).hex()}, auth=True)
+    client._request("POST", "/api/sync", recovery_push(
+        {**blob, "current_auth_proof": bytes(current_auth_proof).hex()}), auth=True)
+
+
+async def store_recovery(db, config, user_id: str, blob: dict) -> None:
+    """The same past the HTTP layer, on a real MariaDB."""
+    from server.app.models.schemas import PushRequest
+    from server.app.routers.sync import sync_push
+
+    await sync_push(PushRequest(**recovery_push(blob)), None, db, {"sub": user_id, "is_admin": True}, config, None)
 
 
 def server_has_the_keys_of(db, vault: Vault) -> bool:

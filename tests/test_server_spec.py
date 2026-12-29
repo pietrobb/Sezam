@@ -1293,12 +1293,13 @@ class TestScopedJWT:
             scope="keypair_upload",
         )
 
-        response = await app_client.post("/api/org-recovery/store", json={
+        response = await app_client.post("/api/sync", json={"objects": [], "org_recovery": {
             "wrapped_kek": os.urandom(72).hex(),
             "recovery_signing_pk": os.urandom(32).hex(),
             "threshold": 3,
             "total_shares": 5,
-        }, headers={"Authorization": f"Bearer {scoped_token}"})
+            "key_epoch": 0,
+        }}, headers={"Authorization": f"Bearer {scoped_token}"})
 
         assert response.status_code == 403
         assert mock_db._storage["org_recovery_blobs"] == []
@@ -1633,6 +1634,8 @@ class TestOrgRecoveryProof:
             "total_shares": 5,
             "created_by": "ADMIN000000000000000000001",
             "created_at": int(time.time() * 1000),
+            "key_epoch": 0,
+            "log_seq": -1,
         })
 
     @pytest.mark.asyncio

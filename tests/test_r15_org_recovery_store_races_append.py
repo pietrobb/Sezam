@@ -22,6 +22,7 @@ import pytest
 
 pytest.importorskip("aiomysql")
 
+from tests.key_changes import store_recovery  # noqa: E402
 from tests.team_log_vectors import A, R1, R2, Log  # noqa: E402
 from tests.test_review2_server_mariadb import mariadb  # noqa: E402,F401
 
@@ -48,13 +49,9 @@ async def _append(db, records: list[dict]):
 
 async def _store(db, pk: str) -> None:
     from server.app.config import ServerConfig
-    from server.app.models.schemas import OrgRecoveryStoreRequest
-    from server.app.routers import recovery
 
-    req = OrgRecoveryStoreRequest(wrapped_kek="00" * 60, recovery_signing_pk=pk, key_epoch=0)
-    await recovery._store_recovery_blob(
-        db, ServerConfig(hmac_server_secret=_SECRET), req, {"sub": A.uid, "is_admin": True},
-    )
+    await store_recovery(db, ServerConfig(hmac_server_secret=_SECRET), A.uid, {
+        "wrapped_kek": "00" * 60, "recovery_signing_pk": pk, "key_epoch": 0})
 
 
 async def _current(db) -> dict | None:

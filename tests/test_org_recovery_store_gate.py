@@ -1,4 +1,4 @@
-"""Review 526419e V6: /api/org-recovery/store was a password oracle.
+"""Review 526419e V6: storing a recovery key was a password oracle.
 
 Planting a new recovery key needs the current password's proof (e4cd15a #1),
 and a wrong one counts towards the name lock - but every proof was verified,
@@ -14,6 +14,7 @@ import os
 
 import pytest
 
+from tests.key_changes import page_stores_recovery
 from tests.test_grant_folder_access import team  # noqa: F401  (fixture)
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -23,10 +24,7 @@ from tests.test_lone_admin_org_recovery import _store_body, _user
 
 
 def _store(client, proof: bytes):
-    return client._request(
-        "POST", "/api/org-recovery/store",
-        _store_body(current_auth_proof=bytes(proof).hex()), auth=True,
-    )
+    page_stores_recovery(client, _store_body(), proof)
 
 
 def test_locked_name_gets_one_checked_store_proof_per_window(team):  # noqa: F811

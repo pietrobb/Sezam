@@ -478,9 +478,8 @@ class OrgRecoveryStoreRequest(BaseModel):
     total_shares: int = Field(ge=2, le=255, default=5)
     # Replacing another admin's setup voids every share they handed out.
     replace_other_admin: bool = False
-    # Key epoch of the KEK the client wrapped (review 688edcb #3b); None
-    # from a client that does not report it.
-    key_epoch: Optional[int] = Field(default=None, ge=0)
+    # Key epoch of the KEK the client wrapped (review 688edcb #3b).
+    key_epoch: int = Field(ge=0)
     # Review e4cd15a #1: a recovery key authorizes replacing the key material,
     # so registering a NEW one proves the current account password; the
     # identity key alone (a stolen one) must not plant its own.
@@ -505,8 +504,7 @@ class PushRequest(BaseModel):
     # batch and the epoch advance, so the server applies all three in one
     # transaction (never a new password with DEKs still under the old KEK).
     key_rotation: Optional[KeyRotationRequest] = None
-    # The admin's printed recovery shares: the blob of POST
-    # /api/org-recovery/store with the same checks, in this transaction with
+    # The admin's printed recovery shares: the blob, in this transaction with
     # its org.recovery and org.recovery.wrap records (and, after a reset with
     # the shares, with the new password it wraps).
     org_recovery: Optional[OrgRecoveryStoreRequest] = None
