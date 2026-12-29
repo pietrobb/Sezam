@@ -2448,7 +2448,7 @@ index 552c7bb..2af7400 100644
          (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")
          for user_id, count in (result.get("rekeyed") or {}).items()
 diff --git a/src/sezam/vault/sync_apply.py b/src/sezam/vault/sync_apply.py
-index 251f0cd..f38a45a 100644
+index 251f0cd..d2c8368 100644
 --- a/src/sezam/vault/sync_apply.py
 +++ b/src/sezam/vault/sync_apply.py
 @@ -21,7 +21,6 @@ from .schema import row_payload_hash
@@ -2464,7 +2464,7 @@ index 251f0cd..f38a45a 100644
              "SELECT version, encrypted_dek FROM deks WHERE id = ?", (obj_id,)
          )
 +        opens = self._dek_mgr is not None and self._dek_mgr.can_unwrap(obj_id, payload, version)
-+        mine = self._signer_id(obj) == self._user_id
++        mine = obj.get("signature_user_id") == self._user_id  # checked before; the unsigned owner_id says nothing
          # A rotation that lost the race (another device pushed its own from
          # the same epoch first) left this DEK unpushed at the version the
          # winner's wrap holds on the server. Once the device adopted the
@@ -4581,6 +4581,20 @@ index 8fecbbd..3f912f1 100644
  
  
  def test_pull_keeps_the_signer_of_an_unreadable_node():
+diff --git a/tests/test_review_vault_medium.py b/tests/test_review_vault_medium.py
+index 987a6b1..f390801 100644
+--- a/tests/test_review_vault_medium.py
++++ b/tests/test_review_vault_medium.py
+@@ -86,6 +86,9 @@ class _AuditDEK:
+     def get_audit_dek(self):
+         return self.dek_id, self.dek
+ 
++    def unopened(self):
++        return set()
++
+     def _wrapping_kek_id(self):
+         return self.dek_id  # the fake KEK is always the vault's current one
+ 
 diff --git a/tests/test_review_web.py b/tests/test_review_web.py
 index 33b92b4..129efbf 100644
 --- a/tests/test_review_web.py

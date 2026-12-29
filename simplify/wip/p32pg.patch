@@ -6023,7 +6023,7 @@ index 6381a25..1684373 100644
      }
      // 'always': every matching request of the step fails (a server down for
 diff --git a/tests/web_tab.py b/tests/web_tab.py
-index 32988ae..3648f49 100644
+index 32988ae..755ab39 100644
 --- a/tests/web_tab.py
 +++ b/tests/web_tab.py
 @@ -314,6 +314,11 @@ const tabActions = {
@@ -6052,7 +6052,19 @@ index 32988ae..3648f49 100644
      selectedPassword: ((state.selectedEntry?.fields || []).find(f => f.key === 'password') || {}).value ?? null,
      detailFields: document.getElementById('entry-fields').innerHTML,
    })`, context);
-@@ -424,6 +436,7 @@ async function runCommand(step) {
+@@ -408,6 +420,11 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
+ let sessionPassword = null;
+ // What a read-only action hands back besides the view (read_set_aside).
+ let stepData = null;
++// The page does not wait for its audit note of an action: the step does, so the
++// note's request always belongs to the step that made it.
++const notes = [];
++const noted = context.logFieldAccess;
++context.logFieldAccess = (...args) => { notes.push(noted(...args)); };
+ async function runCommand(step) {
+   await context.sodium.ready;
+   await context.SezamSyncCore.ready;
+@@ -424,6 +441,7 @@ async function runCommand(step) {
    const failure = step.fail ? { ...step.fail } : null;
    stepData = null;
    failNext = failure;
@@ -6060,6 +6072,15 @@ index 32988ae..3648f49 100644
    dieAt = step.die_at ?? null;
    onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
    confirmAnswer = !!step.confirm;
+@@ -439,7 +457,7 @@ async function runCommand(step) {
+   try {
+     const action = actions[step.action] || tabActions[step.action];
+     const out = await Promise.race([
+-      action(step),
++      (async () => { try { return await action(step); } finally { await Promise.all(notes.splice(0)); } })(),
+       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('step never settled')), 60000); }),
+     ]);
+     error = out && out.classList ? (out.classList.contains('hidden') ? null : out.textContent) : (out || null);
 diff --git a/web/static/css/app.css b/web/static/css/app.css
 index 4dcf3d1..29d9e6f 100644
 --- a/web/static/css/app.css
