@@ -10161,10 +10161,10 @@ index 0000000..2f99a17
 +    print("  READERS", readers(requests, **vaults), "bob shows", shown(t.bob, secret))
 diff --git a/tests/test_zz_loss.py b/tests/test_zz_loss.py
 new file mode 100644
-index 0000000..b33f2e7
+index 0000000..1c8173b
 --- /dev/null
 +++ b/tests/test_zz_loss.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,108 @@
 +import copy, pytest
 +from tests.test_integration_client_server import server  # noqa
 +from tests.test_only_a_pull_ends_an_unsent_edit import _asked, _no_pull
@@ -10173,7 +10173,7 @@ index 0000000..b33f2e7
 +
 +HOW = ("confirmed", "sent, no pull", "not sent")
 +WHAT = ("edit", "delete", "typed and deleted", "move", "new", "rename folder", "move folder", "delete folder")
-+KINDS = [f"{w}, {h}" for h in HOW for w in WHAT] + ["question", "question, delete", "nothing"]
++KINDS = [f"{w}, {h}" for h in HOW for w in WHAT] + ["question", "question, delete", "nothing", "deleted by him"]
 +
 +def text(vault, i):
 +    r = vault.db.fetchone("SELECT is_deleted, node_id FROM entries WHERE id=?", (i,))
@@ -10192,6 +10192,8 @@ index 0000000..b33f2e7
 +    other = t.admin.create_node("Other", parent_id=t.ops)
 +    assert t.client.push()["conflicts"] == []; t.bobs.pull()
 +    maker, mc = (t.admin, t.client) if first == "me" else (t.bob, t.bobs)
++    bob, bobs_ = (t.second, t.second_client) if first == "me" else (t.bob, t.bobs)
++    bobs_.pull()
 +    backups = {"nothing": copy.deepcopy(storage)}
 +    kinds = [k for k in KINDS if first == "me" or "folder" not in k]
 +    ids = {}
@@ -10201,17 +10203,18 @@ index 0000000..b33f2e7
 +        elif not k.startswith("new"):
 +            ids[k] = maker.create_entry(t.ops, "i", _typed("one"))
 +    assert mc.push()["conflicts"] == [] and t.client.push()["conflicts"] == []
-+    t.bobs.pull(); t.client.pull()
++    bobs_.pull(); t.client.pull()
 +    backups["older"] = copy.deepcopy(storage)
 +    for k, i in ids.items():
 +        if "folder" in k: t.admin.rename_node(i, "f2")
-+        else: t.bob.update_entry(i, fields=_typed("two"))
-+    assert t.client.push()["conflicts"] == [] and t.bobs.push()["conflicts"] == []
-+    t.client.pull(); t.bobs.pull()
++        else: maker.update_entry(i, fields=_typed("two"))
++    assert t.client.push()["conflicts"] == [] and mc.push()["conflicts"] == []
++    t.client.pull(); bobs_.pull()
 +    backups["base"] = copy.deepcopy(storage)
 +    for k in ("question", "question, delete"):
-+        t.bob.update_entry(ids[k], fields=_typed("Bob's")) 
-+    assert t.bobs.push()["conflicts"] == []
++        bob.update_entry(ids[k], fields=_typed("Bob's"))
++    bob.delete_entry(ids["deleted by him"])
++    assert bobs_.push()["conflicts"] == []
 +    t.admin.update_entry(ids["question"], fields=_typed("mine")); t.admin.delete_entry(ids["question, delete"])
 +    t.client.pull(); assert set(_asked(t.client)) == {ids["question"], ids["question, delete"]}
 +    backups["with the question"] = copy.deepcopy(storage)
@@ -10236,13 +10239,17 @@ index 0000000..b33f2e7
 +    if bobs and first == "bob" or True:
 +        _went_back(storage, backups["older" if bobs else state])
 +    if bobs:
-+        t.bobs.full_resync(confirmed=True)
++        bobs_.full_resync(confirmed=True)
 +        for n in range(int(state[-1]) if state[-1].isdigit() else 1):
 +            for k, i in ids.items():
-+                if "folder" in k or k.startswith("new"): continue
-+                if "deletes" in state: t.bob.delete_entry(i)
-+                else: t.bob.update_entry(i, fields=_typed(f"restored{n}"))
-+            r = t.bobs.push(); assert r["conflicts"] == [], r
++                if k.startswith("new"): continue
++                if "folder" in k:
++                    if "deletes" in state: bob.delete_node(i)
++                    else: bob.rename_node(i, f"restored{n}")
++                    continue
++                if "deletes" in state: bob.delete_entry(i)
++                else: bob.update_entry(i, fields=_typed(f"restored{n}"))
++            r = bobs_.push(); assert r["conflicts"] == [], r
 +    requests.clear()
 +    vault, client = _opened_from_the_saved_copy(t)
 +    names = {i: k for k, i in ids.items()}
@@ -10251,19 +10258,19 @@ index 0000000..b33f2e7
 +    asked = _asked(client)
 +    stuck = _unsent(vault) - set(asked)
 +    waits = said.get("reseal_waits") or {}
-+    t.bobs.full_resync(confirmed=True)
++    bobs_.full_resync(confirmed=True)
 +    out = {}
 +    for k, i in ids.items():
-+        out[k] = ["asked" if i in asked else "UNSENT" if i in stuck else "sent", "named" if i in waits or i in [c["id"] for c in said["conflicts"]] else "", text(vault, i), text(t.bob, i)]
++        out[k] = ["asked" if i in asked else "UNSENT" if i in stuck else "sent", "named" if i in waits or i in [c["id"] for c in said["conflicts"]] else "", text(vault, i), text(bob, i)]
 +    leaked = {names.get(o["id"]) for o in requests if b"never sent" in _opened(o, t.key(vault, t.ops)[1])}
 +    for i in asked: client.resolve_conflict(i, keep)
 +    s2 = client.push(); s3 = client.push()
-+    t.bobs.full_resync(confirmed=True)
++    bobs_.full_resync(confirmed=True)
 +    print(f"\n# === {state} | first {first} | keep {keep} | leaked {leaked} | after answers: conflicts {[(names.get(c['id']), c.get('error')) for c in s3['conflicts']]} unsent {[names.get(i) for i in _unsent(vault)]} asked {[names.get(i) for i in _asked(client)]}")
 +    n2 = {t.ops: "Ops", other: "Other"}
 +    sh = lambda x: x if isinstance(x, str) else f"{x[0]} in {n2.get(x[1], x[1])}"
 +    for k, i in ids.items():
-+        a, b = text(vault, i), text(t.bob, i)
++        a, b = text(vault, i), text(bob, i)
 +        print(f"#  {k:34s} {out[k][0]:7s}{out[k][1]:6s} me: {sh(out[k][2]):22s} bob: {sh(out[k][3]):22s} -> {'SAME' if a == b else 'DIFFER'} {sh(a)} | {sh(b)}")
 +    vault.lock()
 diff --git a/tests/test_zz_trace.py b/tests/test_zz_trace.py
