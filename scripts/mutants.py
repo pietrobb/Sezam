@@ -1436,7 +1436,7 @@ MUTANTS = (
         "AO1", "revert", "src/sezam/mcp/control.py",
         "        return str(exc) or type(exc).__name__\n    return None\n",
         "        return None\n    return None\n",
-        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_counterexample[TeamLogMachine@69]",),
+        ("tests/test_review14_ai_off_anchored.py::test_an_unreachable_server_does_not_hold_back_the_brake",),
         "INV-7 (R11-P0-5): an 'off' the server did not take is reported, never silently dropped",
     ),
     # Review 11 R11-P2-4: the review's mutants no test killed at de4a8891.

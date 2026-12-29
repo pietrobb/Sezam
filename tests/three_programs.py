@@ -36,9 +36,13 @@ def secret(value: str) -> list[dict]:
 
 
 def read(vault: Vault) -> set[tuple[str, str]]:
-    """Every item the vault opens: (name, password)."""
-    return {(entry["name"], vault.get_field_value(entry["id"], "password"))
-            for node in vault.list_nodes() for entry in vault.list_entries(node["id"])}
+    """Every item the vault opens, in folders below folders too: (name, password)."""
+    found, folders = set(), vault.list_nodes()
+    while folders:
+        folder = folders.pop()["id"]
+        folders += vault.list_nodes(folder)
+        found |= {(entry["name"], vault.get_field_value(entry["id"], "password")) for entry in vault.list_entries(folder)}
+    return found
 
 
 class Desktop:
