@@ -12086,10 +12086,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..c8b3504
+index 0000000..5a28332
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,533 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -12483,10 +12483,10 @@ index 0000000..c8b3504
 +    """The server took what was typed, the pull after it failed. Now it shows
 +    those very copies signed by Carol, who may not write there. No device takes
 +    hers, so nothing has arrived: each text stays unsent and readable, in the
-+    private area as in Fin, and the next push puts it above hers. A delete too:
-+    else the item lives on on every other device. And what had arrived before
-+    stays in sight."""
-+    with Phone(server, tmp_path, user=user) as p:
++    private area as in Fin, and the next push puts it above hers, also above her
++    delete with those bytes. A delete too: else the item lives on on every other
++    device. And what had arrived before stays in sight."""
++    with Phone(server, tmp_path, user=user, items=2) as p:
 +        me = p.t[f"{user}_id"]
 +        [counter] = p.db._storage["commit_counter"]
 +        carol = p.t["carol"].keypair.to_nacl_signing_key()
@@ -12522,7 +12522,8 @@ index 0000000..c8b3504
 +        assert p.do("push", fault=CUTS["accepted, and the pull fails"])["not_confirmed"]
 +        took = {}
 +        for obj_id in (*waits, arrived):
-+            row = shows_again(obj_id, signature_user_id=p.t["carol_id"])
++            deleted_too = obj_id in (deleted, p.items[1])
++            row = shows_again(obj_id, signature_user_id=p.t["carol_id"], is_deleted=int(deleted_too))
 +            took[obj_id] = row["version"]
 +            row["client_signature"] = carol.sign(key_vouchers.signed_message(
 +                obj_id, row["object_type"], row["parent_ref"], None, row["is_deleted"], row["version"],
