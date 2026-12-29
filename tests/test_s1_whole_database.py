@@ -25,6 +25,7 @@ from fastapi import HTTPException  # noqa: E402
 from server.app import dependencies, main, team_log  # noqa: E402
 from server.app.config import ServerConfig  # noqa: E402
 from server.app.database import Database  # noqa: E402
+from server.app.whole import NotWhole  # noqa: E402
 from tests.schema_double import Maria  # noqa: E402
 from tests.test_server_spec import app_client, mock_db  # noqa: E402,F401  (fixtures)
 from tests.test_team_log_server import ADMIN, BOB, CAROL, FOLDER, K1, K2, Team, _append, _auth  # noqa: E402
@@ -244,18 +245,15 @@ async def test_a_table_dropped_under_a_running_server_is_found_by_the_request_th
 
 
 @pytest.mark.asyncio
-async def test_a_log_an_older_sezam_went_on_with_is_taken(running):
-    """The program put back for a while (it does not know the recorded end)
-    lost nothing: the start takes the longer log, once."""
-    counter = running.maria.storage["commit_counter"][0]
-    end = counter["log_seq"], counter["log_hash"]
+async def test_a_log_that_goes_on_after_its_recorded_end_is_not_taken(running):
+    """Whoever added the records was not this server: every writer moves the end with them."""
     earlier = sorted(running.maria.storage["team_log"], key=lambda r: r["seq"])[3]
     for recorded in ((-1, ""), (3, earlier["hash"])):
-        counter["log_seq"], counter["log_hash"] = recorded
-        await running.start()
-        counter = running.maria.storage["commit_counter"][0]
-        assert (counter["log_seq"], counter["log_hash"]) == end
-        assert (await running.push(ITEMS[2 if recorded[0] < 0 else 3])).status_code == 200
+        running.maria.storage["commit_counter"][0].update(log_seq=recorded[0], log_hash=recorded[1])
+        before = copy.deepcopy(running.maria.storage)
+        with pytest.raises(NotWhole, match=f"goes on to number 5; .* is number {recorded[0]}"):
+            await running.start()
+        assert running.maria.storage == before
 
 
 @pytest.mark.asyncio

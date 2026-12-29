@@ -11,7 +11,7 @@ What is compared (``check``), on one snapshot:
 * the tables and columns of this program are there (``Database``),
 * the last push of ``commit_counter`` is the last one of ``commit_log``, and
   something of it is in ``vault_objects``,
-* ``team_log`` reaches the end recorded in ``commit_counter`` (``log_seq``,
+* ``team_log`` ends at the end recorded in ``commit_counter`` (``log_seq``,
   ``log_hash``), has no gap and replays,
 * every account that ever sent anything is in ``users`` and in ``sync_state``.
 
@@ -27,8 +27,6 @@ whole and still may not take writes: "waiting for a new start" after a restore
 """
 
 from __future__ import annotations
-
-from typing import Optional
 
 from fastapi import HTTPException
 
@@ -70,17 +68,13 @@ def _end(state) -> tuple[int, str]:
     return (-1, "") if state is None or state.head_seq < 0 else (state.head_seq, state.head_hash)
 
 
-async def move_end(cur, old: tuple[int, str], new: tuple[int, str]) -> bool:
-    await cur.execute(
-        "UPDATE commit_counter SET log_seq = %s, log_hash = %s WHERE id = 1 AND log_seq = %s AND log_hash = %s",
-        (*new, *old))
-    return cur.rowcount == 1
-
-
 async def log_grew(cur, before, after) -> None:
     """``team_log`` went from ``before`` to ``after`` in this transaction, whose
     first lock is the ``commit_counter`` row: record its new end."""
-    if not await move_end(cur, _end(before), _end(after)):
+    await cur.execute(
+        "UPDATE commit_counter SET log_seq = %s, log_hash = %s WHERE id = 1 AND log_seq = %s AND log_hash = %s",
+        (*_end(after), *_end(before)))
+    if cur.rowcount != 1:
         raise NotWhole(f"the team log ended at record {_end(before)[0]}, not where the server had left it")
 
 
@@ -104,13 +98,9 @@ async def _ids(cur, sql: str) -> set:
     return {row[0] for row in await cur.fetchall()}
 
 
-async def check(cur) -> Optional[tuple]:
+async def check(cur) -> None:
     """Raises NotWhole unless log, commits and accounts belong together. In one
-    transaction, so that a push meanwhile is seen whole or not at all.
-
-    Returns (recorded end, end of the log) when the log goes on after the
-    recorded end: nothing is lost then. An older Sezam that knows no recorded
-    end wrote it (before the upgrade, or put back for a while)."""
+    transaction, so that a push meanwhile is seen whole or not at all."""
     from . import team_log
 
     await cur.execute("SELECT next_seq, gc_floor_seq, log_seq, log_hash FROM commit_counter WHERE id = 1")
@@ -138,6 +128,9 @@ async def check(cur) -> Optional[tuple]:
         raise NotWhole(f"the team log (team_log) is damaged at record {exc.detail['seq']}") from exc
     if records != end[0] + 1:
         raise NotWhole(f"the team log (team_log) has {records} record(s) and ends with number {end[0]}: some are gone")
+    if end != recorded:
+        raise NotWhole(f"the team log (team_log) goes on to number {end[0]}; "
+                       f"the last one the server had stored is number {recorded[0]}")
 
     accounts = await _ids(cur, "SELECT id FROM users")
     senders = await _ids(cur, "SELECT user_id FROM sync_state")
@@ -148,4 +141,3 @@ async def check(cur) -> Optional[tuple]:
         raise NotWhole("there is a team log and users has no account")
     if lost := owners - senders:
         raise NotWhole(f"{len(lost)} account(s) that sent something are not in sync_state")
-    return (recorded, end) if end != recorded else None

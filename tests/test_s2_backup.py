@@ -928,8 +928,8 @@ async def test_a_restore_that_worked_says_so_when_the_readable_file_cannot_be_wr
 
 @pytest.mark.asyncio
 async def test_a_write_past_the_stopped_service_stops_the_restore(running, keeper):  # noqa: F811
-    """An older Sezam knows nothing of a restore and goes on after its
-    connections were cut; what it took meanwhile would be lost without a word."""
+    """A second program on the database that knows nothing of a restore goes on
+    after its connections were cut; what it took meanwhile would be lost without a word."""
     from server.app import backup
     maria = running.maria
     await keeper.look()

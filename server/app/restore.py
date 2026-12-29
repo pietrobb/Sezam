@@ -179,7 +179,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = 
             if kept is not None and (was := Backup(kept, 0, "").head)["next_seq"] is not None:
                 await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1")
                 if (await cur.fetchone())[0] != was["next_seq"]:
-                    raise BackupError("something still writes to the database (an older Sezam?). Nothing was changed. "
+                    raise BackupError("something still writes to the database. Nothing was changed. "
                                       "Stop it ('docker compose stop sezam-api') and run this again")
             await _swap(cur, OLD, NEW)
             try:

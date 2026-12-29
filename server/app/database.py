@@ -488,16 +488,16 @@ async def _lacking(cur) -> list[str]:
     return lacking
 
 
-async def look(cur) -> tuple[bytes, int, Optional[tuple]]:
-    """Id and version of a whole database, in this transaction, and what
-    whole.check found after the recorded end. NotWhole when it is not whole."""
+async def look(cur) -> tuple[bytes, int]:
+    """Id and version of a whole database, in this transaction. NotWhole when it is not whole."""
     if lacking := await _lacking(cur):
         raise NotWhole(f"the database lacks {', '.join(lacking)}")
     await cur.execute("SELECT instance_id, schema_version FROM server_instance WHERE id = 1")
     row = await cur.fetchone()
     if row is None:
         raise NotWhole("server_instance has lost its row")
-    return bytes(row[0]), row[1], await whole.check(cur)
+    await whole.check(cur)
+    return bytes(row[0]), row[1]
 
 
 async def table_names(cur) -> list[str]:
@@ -656,9 +656,7 @@ class Database:
         Returns who got back a newer password than the one in it; the accounts
         ``keep`` keep that one."""
         await self._bring_up_to_date(conn, cur, backed_up)
-        moved = await self._look(conn)
-        if moved is not None:
-            await whole.move_end(cur, *moved)
+        await self._look(conn)
         await trim_stored_usernames(cur)
         return await self._newer_logins(conn, keep)
 
@@ -708,7 +706,7 @@ class Database:
                 (secrets.token_bytes(32), upgrade.SCHEMA_VERSION))
             await conn.commit()
 
-    async def _look(self, conn) -> Optional[tuple]:
+    async def _look(self, conn) -> None:
         """Is the database behind this connection whole, and the one this worker
         started on? Before anything is served over it (app/whole.py)."""
         await conn.begin()
@@ -718,14 +716,13 @@ class Database:
                 await cur.execute("SELECT IS_USED_LOCK(%s) <> CONNECTION_ID()", (RESTORE_LOCK_NAME,))
                 if (await cur.fetchone())[0]:
                     raise NotWhole("a backup is being restored", whole.REPLACED)
-                *found, moved = await look(cur)
-                if self.instance_id is not None and found != [self.instance_id, upgrade.SCHEMA_VERSION]:
+                found = await look(cur)
+                if self.instance_id is not None and found != (self.instance_id, upgrade.SCHEMA_VERSION):
                     raise NotWhole("the database was replaced by another one while the server ran", whole.REPLACED)
         finally:
             await conn.rollback()
         self.instance_id = found[0]
         self._seen_whole.add(conn)
-        return moved
 
     def require_whole(self) -> None:
         if self.refusal is not None:

@@ -6398,8 +6398,8 @@ MUTANTS = (
     ),
     Mutant(
         "DBW4", "revert", WHOLE,
-        '    if not await move_end(cur, _end(before), _end(after)):\n',
-        '    if not await move_end(cur, _end(before), _end(after)) and False:\n',
+        '    if cur.rowcount != 1:\n        raise NotWhole(f"the team log ended',
+        '    if False:\n        raise NotWhole(f"the team log ended',
         (f"{S1W}::test_records_put_back_onto_a_cut_log_are_not_the_new_truth",),
         'R1: records put onto a log cut by hand make it the truth',
     ),
@@ -6496,8 +6496,8 @@ MUTANTS = (
     ),
     Mutant(
         "DBW18", "open", DATABASE,
-        '                if self.instance_id is not None and found != [',
-        '                if False and found != [',
+        '                if self.instance_id is not None and found != (',
+        '                if False and found != (',
         (f"{S1W}::test_a_reconnect_to_another_database_waits_for_a_new_start",),
         "another database under a running worker is served with the old one's keys",
     ),
@@ -6509,11 +6509,11 @@ MUTANTS = (
         'a table dropped under a running server: 500 for good, no reason said',
     ),
     Mutant(
-        "DBW20", "branch", DATABASE,
-        '            await whole.move_end(cur, *moved)\n',
-        '            pass\n',
-        (f"{S1W}::test_a_log_an_older_sezam_went_on_with_is_taken",),
-        'lockout: an upgraded database knows no end of its log, every push is refused',
+        "DBW20", "revert", WHOLE,
+        '    if end != recorded:\n',
+        '    if False:\n',
+        (f"{S1W}::test_a_log_that_goes_on_after_its_recorded_end_is_not_taken",),
+        'a log somebody made longer by hand is served, and every push then refused',
     ),
     Mutant(
         "UP1", "open", DATABASE,
@@ -6940,7 +6940,7 @@ MUTANTS += (
         '                if (await cur.fetchone())[0] != was["next_seq"]:\n',
         '                if False:\n',
         (f"{S2}::test_a_write_past_the_stopped_service_stops_the_restore",),
-        'what an older Sezam took during the restore is lost without a word',
+        'what another program wrote during the restore is lost without a word',
     ),
     Mutant(
         "BR6", "open", S2R,
@@ -7142,13 +7142,6 @@ MUTANTS += (
         '            seen = await _found(cur, lines)\n            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")\n            first = next_seq = int((await cur.fetchone())[0])\n            now_ms, who = int(time.time() * 1000), []\n            for now, new, keys in seen:\n',
         (f"{LR}::test_a_password_changed_while_the_file_is_looked_at_stays",),
         'a password changed this moment is overwritten',
-    ),
-    Mutant(
-        "LR17", "branch", S2C,
-        'if (same and "sum" in last) or',
-        'if same or',
-        (f"{LR}::test_a_file_of_an_older_sezam_gets_the_whole_logins",),
-        'after the upgrade the file knows no password until somebody changes his',
     ),
     Mutant(
         "LR18", "open", S2C,

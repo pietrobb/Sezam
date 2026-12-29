@@ -2595,7 +2595,7 @@ JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zm
 
 | Dôvod v logu | Čo sa stalo | Čo spraviť |
 |--------------|-------------|------------|
-| `the team log … lacks number N`, `… has lost its row`, `… are not in users`, `nothing of the last push …`, `the database lacks table …` a podobné | databáza prišla o tabuľku alebo jej časť | obnoviť **celú** zálohu (vyššie), nie jednu tabuľku |
+| `the team log … lacks number N`, `… goes on to number N`, `… has lost its row`, `… are not in users`, `nothing of the last push …`, `the database lacks table …` a podobné | databáza prišla o tabuľku alebo jej časť, alebo do nej niekto zapísal mimo servera | obnoviť **celú** zálohu (vyššie), nie jednu tabuľku |
 | `a newer Sezam made this database` | na databáze už bežala novšia verzia; nič sa nezmenilo | spustiť novšiu verziu, alebo obnoviť zálohu spred aktualizácie |
 | `a trial version of Sezam made this database` | databáza vznikla pred prvým vydaním; nič sa nezmenilo | začať s prázdnou databázou (príkazy pri novom stroji, bez posledného) |
 | `another version of Sezam began this database and never finished it` | inej verzii niečo zabilo prvé vytváranie; údaje v nej nie sú, server v nej len vytvoril chýbajúce tabuľky | to isté |

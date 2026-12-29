@@ -281,14 +281,14 @@ def _not_as_it_was_written(entry):
     return {**entry, "argon2_salt": "no hex"}
 
 
-def _of_an_older_sezam(entry):
-    return {name: entry[name] for name in ("at", "account", "name", "key", "epoch", "login")}
+def _without_its_sum(entry):
+    return {name: part for name, part in entry.items() if name != "sum"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", (
     _without_a_key, _an_older_key, _a_key_somebody_wrote, _other_identity_keys, _another_encryption_key,
-    _no_password_yet, _not_as_it_was_written, _of_an_older_sezam))
+    _no_password_yet, _not_as_it_was_written, _without_its_sum))
 async def test_a_login_that_does_not_fit_changes_nothing_and_is_named(server, change):
     await _set_password(server, NEW)
     _rewrite(server.maria, lambda entry: change(entry) if entry["epoch"] == 2 and entry["account"] == ADMIN else entry)
@@ -566,19 +566,6 @@ async def test_a_hanging_disk_stops_no_password_change_and_holds_one_thread(serv
         if len(_logins(server.maria)) > 1 and backup.LOCK not in server.maria.locks:
             break
     assert bytes.fromhex(_logins(server.maria)[-1]["encrypted_keypair"]) == _keypair(NEWER + "!")
-
-
-@pytest.mark.asyncio
-async def test_a_file_of_an_older_sezam_gets_the_whole_logins(server):
-    """Its lines have no keys in them: the first look writes them."""
-    maria = server.maria
-    _rewrite(maria, _of_an_older_sezam)
-    server.keeper.noted = None  # a new start
-    await server.keeper.look()
-    assert ["sum" in entry for entry in _logins(maria)] == [False, True]
-    await _set_password(server, NEW)
-    await _by_command(server)
-    await _is(server, NEW, OLD)
 
 
 @pytest.mark.asyncio

@@ -184,10 +184,9 @@ async def write_new(conn, directory: Path, settled: Optional[Collection[str]] = 
             last = before.get(user_id, {})
             same = last.get("login") == account["login"]
             older = account["login"] in hashes or account["epoch"] < last.get("epoch", 0)
-            if (same and "sum" in last) or (older and settled is not None and user_id not in settled):
+            if same or (older and settled is not None and user_id not in settled):
                 continue
             said = ("has an account" if not last
-                    else "has the same password and keys as before" if same  # an older Sezam wrote no record
                     else "has a new password or new keys" if account["epoch"] >= last["epoch"]
                     else "has an earlier password or earlier keys again")
             entry = {"at": now_ms, **account, "keys": await _own_keys(cur, user_id)}
@@ -220,7 +219,7 @@ async def lost(cur, lines: list[tuple[str, dict]], since: float) -> list[str]:
 # -- A newer login, back into an older database --------------------------------
 
 def _login(entry: dict) -> Optional[Login]:
-    """None: an older Sezam wrote no record there, or it is not as it was written."""
+    """None: it is not as it was written."""
     try:
         return Login(**entry) if entry.get("sum") == _sum(entry) else None
     except ValueError:
