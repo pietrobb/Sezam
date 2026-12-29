@@ -32897,7 +32897,7 @@ index a1ff250..9fab002 100644
 -test_sync_state_machine.py SecondAdminMachine 6.170.15 AXicY3C0dlRncGRgcGRytGB0lAQy3BkYGB0ZHMGCvFBaDEwyALE6UI0jI4MjA0wJGpuRAcKTAAvIg0wDCzACAIEeC4s=  R12 manual stateful-deep 47685226648 on b9fabba SA2: B yields the admin role and takes it back; m7 sync audit DAG record references missing parent(s)
  test_inv2_restore_within_append.py test_restore_takes_nothing_the_normal_path_refuses 6.170.15 AXicc2RyZHVkdmRwZHNkBJIQyASlmYFizGCIkAOpZQAAxMwHAA==  R12 manual stateful-deep 47685226648 on b9fabba INV2: restore by B took records the normal path refuses (member.add must name an approved account with its current keys)
 diff --git a/tests/test_full_resync_unsent_r5v6.py b/tests/test_full_resync_unsent_r5v6.py
-index 292b987..89b3e7a 100644
+index 292b987..3daf952 100644
 --- a/tests/test_full_resync_unsent_r5v6.py
 +++ b/tests/test_full_resync_unsent_r5v6.py
 @@ -1,4 +1,4 @@
@@ -32936,15 +32936,27 @@ index 292b987..89b3e7a 100644
  
      # Meanwhile the laptop worked offline.
      laptop.create_entry(folder, "db02", [{"key": "password", "value": "new", "sensitive": True}])
-@@ -57,7 +55,7 @@ def _assert_all_there(vault) -> None:
+@@ -55,9 +53,9 @@ def _assert_all_there(vault) -> None:
+     assert _entry_value(vault, "Servers", "db01", "password") == "edited"
  
- def test_full_resync_after_410_takes_the_servers_state(server, tmp_path):  # noqa: F811
+ 
+-def test_full_resync_after_410_takes_the_servers_state(server, tmp_path):  # noqa: F811
++def test_full_resync_takes_the_servers_state(server, tmp_path):  # noqa: F811
      url, db = server
 -    laptop = _offline_work_then_gc(url, db, tmp_path)
 +    laptop = _offline_work_while_the_phone_deletes(url, db, tmp_path)
      client = _client(laptop, url)
  
      result = client.full_resync(confirmed=True)
+@@ -71,7 +69,7 @@ def test_full_resync_after_410_takes_the_servers_state(server, tmp_path):  # noq
+ 
+ 
+ def test_an_ordinary_pull_of_the_folder_tombstone_keeps_the_offline_entry(server, tmp_path):  # noqa: F811
+-    """The same without a 410: the pulled tombstone buried the unsent entry."""
++    """An ordinary pull: the pulled tombstone buried the unsent entry."""
+     url, _db = server
+     laptop = _vault(tmp_path / "laptop", "admin")
+     folder = laptop.create_node("Shared")
 @@ -103,7 +101,7 @@ def test_an_ordinary_pull_of_the_folder_tombstone_keeps_the_offline_entry(server
  
  def test_export_dirty_is_an_encrypted_vault_copy_that_opens(server, tmp_path):  # noqa: F811
