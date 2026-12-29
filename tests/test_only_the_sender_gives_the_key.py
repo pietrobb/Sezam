@@ -188,6 +188,57 @@ def test_the_new_key_of_the_folder_is_given_by_the_sender_in_one_push(team, requ
     assert (_value(t.admin, t.x), _value(t.admin, new)) == ("bobs change", "bobs new value")
 
 
+def test_everything_that_waits_goes_out_once(team, requests, monkeypatch):
+    """All that can wait on a desktop at once: a changed item, one whose answer
+    was lost, a deleted one, a private one, and a new folder with a new item in
+    it and one that was moved there. The admin removes Carol meanwhile. One pull
+    and one push: each went out once, all of it is on the server, and nobody is
+    asked. (tests/test_phone_unsent_edit.py and test_web_sender.py: the same.)"""
+    t = team
+    mine = t.bob.create_personal_folder("Bobs own")
+    changed, lost, moved, gone = (t.bob.create_entry(t.ops, name, _typed("old"))
+                                  for name in ("changed", "lost", "moved", "gone"))
+    private = t.bob.create_entry(mine, "private", _typed("old"))
+    assert t.bobs.push()["conflicts"] == []
+    requests.clear()
+    send = t.bobs._send_push
+
+    def no_answer(*args, **kwargs):
+        send(*args, **kwargs)
+        raise ConnectionError("no answer")
+
+    t.bob.update_entry(lost, fields=_typed("answer lost"))
+    with monkeypatch.context() as cut:
+        cut.setattr(t.bobs, "_send_push", no_answer)
+        with pytest.raises(ConnectionError):
+            t.bobs.push()
+    for item, value in ((changed, "changed"), (private, "private"), (gone, "typed and then deleted")):
+        t.bob.update_entry(item, fields=_typed(value))
+    t.bob.delete_entry(gone)
+    folder = t.bob.create_node("New folder", parent_id=t.ops)
+    t.bob.move_entry(moved, folder)
+    new = t.bob.create_entry(folder, "new", _typed("new"))
+    waited = {changed, lost, moved, gone, private, folder, new}
+    assert _unsent(t.bob) == waited
+    revocation.revoke_member(t.admin, t.client, t.carol_id)
+
+    assert [o["id"] for o in requests].count(lost) == 2, "Bob's request and the admin's new key"
+    requests.clear()
+    t.bobs.pull()
+    assert _unsent(t.bob) == waited - {lost}
+    result = t.bobs.push()
+    assert result["conflicts"] == [] and "reseal_waits" not in result and t.bobs.get_pull_conflicts() == []
+    assert _unsent(t.bob) == set() and sorted(o["id"] for o in requests) == sorted(waited - {lost})
+    texts = {changed: "changed", lost: "answer lost", moved: "old", new: "new"}
+    now = t.key(t.bob, t.ops)[0]
+    t.client.pull()
+    for item, value in texts.items():
+        assert _value(t.bob, item) == _value(t.admin, item) == value
+        assert {header_key(blob) for blob, _kind in _parts(_held(t.admin, t.url, item))} == {now}
+    assert t.admin.read_entry(moved)["node_id"] == t.admin.read_entry(new)["node_id"] == folder
+    assert _held(t.admin, t.url, gone)["is_deleted"] and _value(t.bob, private) == "private"
+
+
 def test_the_note_of_the_key_an_item_was_left_on_goes_when_it_gets_another(team):
     """A re-key that could not seal an item notes its old key, and the item is read under the key noted."""
     t = team
