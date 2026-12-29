@@ -236,6 +236,10 @@ Je to zámerne bezpečnostné opatrenie. Proces premeny vášho hesla na šifrov
 - **Desktop a mobilná appka:** Áno, vaše dáta sú uložené lokálne na zariadení. Môžete ich používať bez internetu. Synchronizácia so serverom prebehne, keď sa pripojíte.
 - **Webový prehliadač:** Nie, webové rozhranie vyžaduje pripojenie na server.
 
+### Pri priečinku je napísané „(neotvára sa)“. Prišiel som o heslá?
+
+Nie. Vaše heslo je správne a všetko ostatné funguje. Len kľúč tohto jedného priečinka sa na tomto zariadení nedá otvoriť. Nič sa nezmazalo. Keď máte iné zariadenie, na ktorom sa priečinok otvára, zmeňte na ňom heslo; ak je to tímový priečinok, požiadajte správcu, nech vám ho sprístupní znova. Po najbližšej synchronizácii sa otvorí. Keď také zariadenie nemáte, pomôže uložená kópia trezoru na počítači (`sezam snapshot list` ich vypíše, `sezam snapshot restore NÁZOV` jednu vráti).
+
 ### Ako funguje zdieľanie hesiel v tíme?
 
 Administrátor vám pridelí prístup k priečinkom. Vy uvidíte len tie priečinky, ku ktorým máte prístup. Všetko je šifrované — ani server nevidí, čo je v priečinku.

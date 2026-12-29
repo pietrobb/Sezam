@@ -28,8 +28,9 @@ from .password import estimate_strength, generate_passphrase, generate_password
 from .securefile import csv_escape, private_output
 from .usernames import normalize_username
 from .vault import ai_access, oplock
-from .vault.crud import Vault, require_usable_password
+from .vault.crud import DOES_NOT_OPEN, Vault, require_usable_password
 from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
+from .vault.dek import KeyDoesNotOpen
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +352,7 @@ class _SezamGroup(click.Group):
         except oplock.VaultBusy as exc:
             # R16-M3: a message, not a traceback; nothing was written.
             raise click.ClickException(str(exc)) from exc
-        except VaultSchemaRefused as exc:
+        except (VaultSchemaRefused, KeyDoesNotOpen) as exc:
             raise click.ClickException(str(exc)) from exc
         except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
             # Review 18c300f R16-L7: an unreachable server was a traceback
@@ -1065,7 +1066,8 @@ def get_entry(path: str, field: Optional[str], clip: bool):
 
     entry = vault.find_entry_by_path(path)
     if entry is None:
-        click.echo(f"Entry not found: {path}", err=True)
+        folder, _ = vault.resolve_path(path.strip("/").rpartition("/")[0])
+        click.echo((folder and vault.why_closed(folder)) or f"Entry not found: {path}", err=True)
         vault.lock()
         sys.exit(1)
 
@@ -1211,11 +1213,15 @@ def list_tree(path: str):
         node_id = None
 
     lines = vault.get_tree(node_id)
-    if lines:
-        for line in lines:
-            click.echo(line)
-    else:
+    for line in lines:
+        click.echo(line)
+    closed = vault.why_closed(node_id or vault.db.get_meta("root_node_id"))
+    if closed:
+        click.echo(closed, err=True)
+    elif not lines:
         click.echo("(empty)")
+    elif any(line.endswith(DOES_NOT_OPEN) for line in lines):
+        click.echo("'sezam status' says why a folder does not open and what brings it back.", err=True)
 
     vault.lock()
 
@@ -1842,7 +1848,12 @@ def revoke_user(user_id: str, server: Optional[str]):
             raise click.ClickException(f"Server authentication failed: {exc}") from exc
 
     from .vault.rekey_net import stay_lines
-    from .vault.revocation import RekeyPending, revoke_member
+    from .vault.revocation import (
+        RekeyPending,
+        rekeys_elsewhere_lines,
+        rekeys_this_device_cannot_make,
+        revoke_member,
+    )
 
     try:
         rekey_count = revoke_member(vault, client, user_id)
@@ -1854,14 +1865,15 @@ def revoke_user(user_id: str, server: Optional[str]):
         raise click.ClickException(f"Revocation failed: {exc}") from exc
     if client:
         click.echo(f"Server notified: user {user_id} revoked.")
-    for line in stay_lines(vault.db):
+    elsewhere = rekeys_elsewhere_lines(rekeys_this_device_cannot_make(vault))
+    for line in [*stay_lines(vault.db), *elsewhere]:
         click.echo(f"Warning: {line}", err=True)
 
     vault.lock()
 
     if rekey_count > 0:
         click.echo(f"Re-keyed {rekey_count} folder(s) after revoking user {user_id}.")
-    else:
+    elif not elsewhere:
         click.echo(f"User {user_id} had no access envelopes. No re-keying needed.")
 
 

@@ -98,6 +98,11 @@ void main() {
             ],
             // The folder bar (vault_screen.dart).
             'top': [for (final n in vault.listNodes(root)) n.id],
+            // SPEC G4: those shown as "does not open", the root as ROOT.
+            'closed': [
+              for (final n in vault.allNodes)
+                if (vault.doesNotOpen(n.id)) n.id == root ? 'ROOT' : n.id,
+            ],
             'entries': [
               for (final e in vault.allEntries)
                 {
@@ -431,6 +436,7 @@ void main() {
             'resolved': resolved,
             'pulled_conflicts': pulledConflicts,
             'told': told,
+            'from_zero': net.fromZero,
           });
           File('$dir/res$n.json.tmp').writeAsStringSync(out);
           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');

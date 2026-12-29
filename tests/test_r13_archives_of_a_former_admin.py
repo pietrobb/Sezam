@@ -280,7 +280,10 @@ def test_which_copy_a_full_resync_leaves_to_the_other_account(interim, signer, w
     served = {"id": key, "object_type": "dek", "version": version,
               "signature_user_id": own if signer == "own" else team.ids[signer]}
     _client(vault, team.url)._restore_own_dek_wraps({key: (wrap, version)}, [served])
-    assert (_wraps(vault)[key] == (wrap, version)) is stays_ours
+    left, at = _wraps(vault)[key]
+    assert vault.dek_mgr.can_unwrap(key, left, at) is stays_ours
+    # SPEC G4: this account's own copy on the server opens nowhere, so ours goes back above it.
+    assert at == version + (signer == "own")
 
 
 def _wraps(vault) -> dict:

@@ -608,7 +608,13 @@ class _VaultScreenState extends State<VaultScreen>
     }
 
     final nameCtrl = TextEditingController();
-    String? parentId = _selectedFolderId ?? _vault.allNodes.first.id;
+    final folders = [
+      for (final n in _vault.allNodes)
+        if (!_vault.doesNotOpen(n.id)) n,
+    ];
+    String? parentId = folders.any((n) => n.id == _selectedFolderId)
+        ? _selectedFolderId
+        : folders.firstOrNull?.id;
     bool shared = false;
     final fields = <Map<String, TextEditingController>>[
       {
@@ -639,7 +645,7 @@ class _VaultScreenState extends State<VaultScreen>
                 DropdownButtonFormField<String>(
                   value: parentId,
                   decoration: const InputDecoration(labelText: 'Folder'),
-                  items: _vault.allNodes
+                  items: folders
                       .map(
                         (n) =>
                             DropdownMenuItem(value: n.id, child: Text(n.name)),
@@ -1002,7 +1008,9 @@ class _VaultScreenState extends State<VaultScreen>
           return Padding(
             padding: const EdgeInsets.only(right: 8),
             child: FolderChip(
-              label: folder.name,
+              label: _vault.doesNotOpen(folder.id)
+                  ? '${folder.name} (does not open)'
+                  : folder.name,
               icon: _iconForFolder(folder.icon),
               count: _entryCountForFolder(folder.id),
               selected: _selectedFolderId == folder.id,
@@ -1022,6 +1030,7 @@ class _VaultScreenState extends State<VaultScreen>
     final entries = _filteredEntries;
 
     if (entries.isEmpty) {
+      final closed = _vault.doesNotOpen(_selectedFolderId);
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1034,11 +1043,19 @@ class _VaultScreenState extends State<VaultScreen>
               color: SezamColors.textMuted,
             ),
             const SizedBox(height: 12),
-            Text(
-              _searchQuery.isNotEmpty ? 'No entries found' : 'Vault is empty',
-              style: Theme.of(context).textTheme.bodyMedium,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                _searchQuery.isNotEmpty
+                    ? 'No entries found'
+                    : closed
+                    ? VaultService.folderDoesNotOpen
+                    : 'Vault is empty',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
             ),
-            if (_searchQuery.isEmpty) ...[
+            if (_searchQuery.isEmpty && !closed) ...[
               const SizedBox(height: 8),
               Text(
                 'Tap + to create your first entry',

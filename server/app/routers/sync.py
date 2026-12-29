@@ -881,10 +881,12 @@ async def _sync_push(
                     continue
                 if not is_admin and stored_type == "dek":
                     # Who gave the admin role away still owns the keys he made for
-                    # the team's folders: with a new password he seals them again.
+                    # his folders: with a new password he seals them again, and a
+                    # device of his that still opens one replaces the copy here
+                    # that opens nowhere (SPEC G4; refused, every push was).
                     # Without a log nobody did (S6.3): the reason stays that one.
                     kept = existing[5] if (
-                        rotation is not None and admin_code is None and existing and existing[2] == user_id
+                        admin_code is None and not obj.is_deleted and existing and existing[2] == user_id
                     ) else None
                     if _not_a_personal_dek(obj, kept):
                         conflicts.append(PushObjectResult(

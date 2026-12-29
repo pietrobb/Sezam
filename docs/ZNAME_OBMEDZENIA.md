@@ -715,6 +715,20 @@ Presúvanie a zdieľanie:
 - Ak sa dve zariadenia nového účtu pripoja v tej istej chvíli, každé ukazuje
   priečinky len jedného z nich; nič sa nestratí.
 
+Vlastný kľúč, ktorý sa neotvára (poškodený riadok alebo kópia pod iným heslom):
+
+- Poškodený záznam súkromných kľúčov sa od zlého hesla rozoznať nedá; pomôže iné
+  zariadenie, nové prihlásenie na server alebo uložená kópia trezoru
+  (`sezam snapshot list`, `sezam snapshot restore NÁZOV`).
+- Kým sa neotvára kľúč koreňa, na tom zariadení sa nedá založiť nový priečinok
+  najvyššej úrovne; do existujúcich sa píše.
+- Admin, ktorému sa neotvára kľúč tímového priečinka, nedostane nové vlastné kľúče,
+  kým ho neotvorí; heslo si zmeniť môže a pri odobratí člena čaká na nový kľúč len
+  tento priečinok.
+- Uložené kópie spred zmeny hesla sa nezmažú, kým sa v trezore niečo neotvára;
+  `sezam status` ich menuje a `sezam snapshot drop-old-passwords` ich zmaže.
+- AI prístup skryje všetko pod priečinkom, ktorého AI pravidlo sa nedá prečítať.
+
 ### Po strate dát na serveri
 
 Túto časť nahradí nový začiatok po strate (`tests/model/RULES.md`, časť 3).

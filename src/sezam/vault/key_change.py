@@ -55,7 +55,6 @@ from .sync_common import (
     KEY_VOUCHERS_INCOMPLETE,
     REVOKED_ENVELOPE,
     STALE_KEY_EPOCH,
-    STALE_OWN_WRAPS_META,
     TEAM_LOG_HEAD_MOVED,
     TEAM_LOG_REQUIRED,
     WRONG_CURRENT_PASSWORD,
@@ -491,17 +490,16 @@ def _request_body(
         sealed, closed = _envelopes(client, vault, new.keypair, absent)
         objects.extend(sealed)
         body["team_log"] = client.identity_record(new.keypair)
-    return body, sorted({*unopened.values(), *closed})
+    return body, sorted({*filter(None, unopened.values()), *closed})
 
 
-def _own_keys(client: "SyncClient", vault: "Vault", new: _New) -> tuple[list[dict], dict[str, str]]:
+def _own_keys(client: "SyncClient", vault: "Vault", new: _New) -> tuple[list[dict], dict[str, Optional[str]]]:
     """Every own key the server holds, sealed again under the new KEK; the ones
     that do not open, with the name of what they lock. A key it does not hold
     yet goes with the next push, under the KEK the device has by then."""
     db, kek = vault.db, vault.dek_mgr._kek
     pushed = db.get_meta_json("pushed_dek_versions") or {}
     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
-    own_unopened = set(db.get_meta_json(STALE_OWN_WRAPS_META) or [])
     detached = db.get_meta_json(DETACHED_DEKS_META) or {}
     roots = set(personal_root_ids(db, vault.dek_mgr))
     signer = new.keypair.to_nacl_signing_key()
@@ -513,12 +511,12 @@ def _own_keys(client: "SyncClient", vault: "Vault", new: _New) -> tuple[list[dic
         try:
             raw = decrypt_dek_wrap(row["encrypted_dek"], kek, ulid_to_bytes(dek_id), row["version"] or 1)
         except (CryptoError, ValueError):
-            if dek_id in foreign and dek_id not in own_unopened:
+            if dek_id in foreign:
                 continue
             try:
                 raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)
             except (CryptoError, ValueError, KeyUnavailable):
-                unopened[dek_id] = _folder_name(vault, row["node_id"]) if row["node_id"] else dek_id
+                unopened[dek_id] = vault.locked_by(dek_id)
                 continue
         version = max(int(row["version"] or 1), int(pushed[dek_id] or 0)) + 1
         try:

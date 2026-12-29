@@ -265,10 +265,10 @@ class ResyncMixin:
         }
 
     def _own_deks_still_in_use(
-        self, own_wraps: dict[str, tuple[bytes, int]], kept_dek_ids: list[str]
+        self, own_deks: list[str], kept_dek_ids: list[str]
     ) -> list[str]:
         """Own DEKs the snapshot left out while what it kept is sealed with them."""
-        missing = [dek_id for dek_id in own_wraps if dek_id not in set(kept_dek_ids)]
+        missing = [dek_id for dek_id in own_deks if dek_id not in set(kept_dek_ids)]
         in_use = []
         for dek_id in missing:
             if self._db.fetchone(
@@ -506,6 +506,7 @@ class ResyncMixin:
             for obj in objects
             if obj["object_type"] == "dek" and not obj.get("is_deleted")
         }
+        signed_here = {obj["id"] for obj in objects if self._signer_id(obj) == self._user_id}
         pushed = self._db.get_meta_json("pushed_dek_versions") or {}
         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
         # I15: a replaced key this account made as the admin for a while, which
@@ -550,6 +551,8 @@ class ResyncMixin:
                     "open with this account's key; the local wrap stays",
                     dek_id, server_versions[dek_id],
                 )
+                if dek_id in signed_here:  # SPEC G4: and goes back above it, for every other device
+                    self._dek_mgr.reseal_own(dek_id, server_versions[dek_id])
         self._db.set_meta_json("pushed_dek_versions", pushed)
         self._db.set_meta_json("foreign_dek_ids", sorted(foreign))
 
@@ -717,6 +720,8 @@ class ResyncMixin:
         # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
         # account's KEK opens is never swapped for a server copy it does not.
         own_wraps = self._own_dek_wraps()
+        # SPEC G4: the row of an own key that opens nowhere here stays, unless the server's copy opens.
+        dead = sorted(self._dek_mgr.unopened()) if self._dek_mgr is not None else []
         audit_versions = {
             row["id"]: row["version"] or 1
             for row in self._db.fetchall("SELECT id, version FROM deks WHERE scope = 'audit'")
@@ -802,7 +807,7 @@ class ResyncMixin:
                 pushed.pop(own_root["dek_id"], None)
                 self._db.set_meta_json("pushed_dek_versions", pushed)
             held_ids = sorted(retired_held)
-            as_they_are = held_ids + (
+            as_they_are = held_ids + dead + (
                 [i for i in (own_root["id"], own_root["dek_id"]) if i] if own_root else [])
             not_held = f" WHERE id NOT IN ({','.join('?' for _ in as_they_are)})" if as_they_are else ""
             for table in ("nodes", "entries", "deks"):
@@ -926,7 +931,7 @@ class ResyncMixin:
             sync_reask.forget(self._db)
             self._detach_orphan_deks()
             kept_dek_ids = list(ids_by_type["dek"]) + ([own_root["dek_id"]] if own_root and own_root["dek_id"] else [])
-            kept_dek_ids += self._own_deks_still_in_use(own_wraps, kept_dek_ids)
+            kept_dek_ids += self._own_deks_still_in_use([*own_wraps, *dead], kept_dek_ids)
             kept_dek_ids += [dek_id for dek_id in [*log_named, *earlier_keys] if dek_id not in kept_dek_ids]
             local_audit_ids = [
                 row["id"] for row in self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'")

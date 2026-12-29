@@ -38,9 +38,6 @@ COMMIT_ANCHOR_META = "commit_anchor"
 # Base of a change built on no server copy (stateful test SM42): version 0
 # names no server copy, so the server takes it only as a new object.
 NO_SERVER_COPY_HASH = "0" * 64
-# DEKs this account signed that arrived wrapped under a KEK it no longer has
-# (an older copy the server kept); a delta pull never sends the current one.
-STALE_OWN_WRAPS_META = "stale_own_dek_wraps"
 # RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
 # manual, nothing is merged back automatically.
 FULL_RESYNC_HINT = (

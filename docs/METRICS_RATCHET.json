@@ -41,7 +41,7 @@
   },
   "stored_side_notes": {
     "what": "names the desktop keeps notes under in vault_meta (*_META constants and every other key it writes)",
-    "baseline": 106,
+    "baseline": 105,
     "exceptions": []
   },
   "stored_operations": {

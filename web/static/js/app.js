@@ -1264,7 +1264,7 @@ function setupEventListeners() {
 
     // Entry detail action buttons
     document.getElementById('edit-entry-btn')?.addEventListener('click', () => {
-        if (state.selectedEntry && canEditObject(state.selectedEntry)) openEntryModal(state.selectedEntry);
+        if (canEditObject(state.selectedEntry) && !state.selectedEntry._undecryptable) openEntryModal(state.selectedEntry);
     });
     document.getElementById('delete-entry-btn')?.addEventListener('click', () => {
         if (state.selectedEntry && canEditObject(state.selectedEntry)) openDeleteModal(state.selectedEntry);
@@ -5730,12 +5730,13 @@ function renderTree(tree) {
         return;
     }
     container.innerHTML = '';
+    const closed = webClosedFolders();
     for (const node of tree) {
-        container.appendChild(renderTreeNode(node, 0));
+        container.appendChild(renderTreeNode(node, 0, closed));
     }
 }
 
-function renderTreeNode(node, depth) {
+function renderTreeNode(node, depth, closed = webClosedFolders()) {
     const fragment = document.createDocumentFragment();
 
     // Render folder
@@ -5764,6 +5765,7 @@ function renderTreeNode(node, depth) {
             : (node.name || t('tree.folder'));
         displayName = escapeHtml(nodeName);
     }
+    if (closed.has(node.id)) displayName += ` ${escapeHtml(t('tree.does_not_open'))}`;
 
     folderEl.innerHTML = `<span class="icon">${folderIcon}</span>${displayName}`;
     folderEl.addEventListener('click', () => {
@@ -5774,6 +5776,12 @@ function renderTreeNode(node, depth) {
         folderEl.classList.add('folder-selected');
     });
     fragment.appendChild(folderEl);
+    if (closed.has(node.id) && !closed.has(node.parent_ref)) {
+        const why = document.createElement('p');
+        why.className = 'tree-note';
+        why.textContent = t('tree.why_closed');
+        fragment.appendChild(why);
+    }
 
     // Render entries under this node
     if (node.entries) {
@@ -5796,7 +5804,7 @@ function renderTreeNode(node, depth) {
     // Render child folders
     if (node.children) {
         for (const child of node.children) {
-            fragment.appendChild(renderTreeNode(child, depth + 1));
+            fragment.appendChild(renderTreeNode(child, depth + 1, closed));
         }
     }
 
@@ -5946,7 +5954,7 @@ function renderEntry(entry) {
 
     // Ownership ACL: hide edit/delete for non-editable entries, show badge.
     const canEdit = canEditObject(entry);
-    document.getElementById('edit-entry-btn')?.classList.toggle('hidden', !canEdit);
+    document.getElementById('edit-entry-btn')?.classList.toggle('hidden', !canEdit || !!entry._undecryptable);
     document.getElementById('delete-entry-btn')?.classList.toggle('hidden', !canEdit);
     document.getElementById('entry-readonly-badge')?.classList.toggle('hidden', canEdit);
 
@@ -8182,17 +8190,20 @@ async function ownDeksUnder(kek, _sodium) {
     const unopened = [];
     for (const obj of Object.values(state.syncObjects || {})) {
         if (obj.object_type !== 'dek' || obj.is_deleted) continue;
-        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium);
+        const own = (obj.signer || obj.owner_id || state.userId) === state.userId;
+        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium, own && state.deks?.[obj.id]);
         if (again) objects.push(again);
-        else if ((obj.signer || obj.owner_id || state.userId) === state.userId) unopened.push(obj.id);
+        else if (own) unopened.push(obj.id);
     }
     return { objects, unopened };
 }
 
-/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when `oldKek` does not open it. */
-async function rewrappedDek(obj, version, oldKek, newKek, _sodium) {
-    if (!kekOpensKey(obj, oldKek, _sodium)) return null;
-    const raw = unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium);
+/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when neither `oldKek` nor what is `held` of it here opens it. */
+async function rewrappedDek(obj, version, oldKek, newKek, _sodium, held = null) {
+    const opens = kekOpensKey(obj, oldKek, _sodium);
+    if (!opens && !held) return null;
+    const raw = opens ? unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium)
+        : Uint8Array.from(held);
     try {
         return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
     } finally {
@@ -9819,6 +9830,8 @@ async function bringWebFoldersOfRemovedHome(_sodium, left) {
     const root = state.allNodes.find(node => !node.parent_ref && !node.personal && !node._undecryptable &&
         node.signer === state.userId && state.kekDekIds.includes(node.dekId));
     if (!root) {
+        // SPEC G4: a root of its own whose key does not open here is its root.
+        if (state.allNodes.some(node => !node.parent_ref && node._undecryptable && node.signer === state.userId)) return 0;
         if (state.ownRootMade) return 0;  // once, whatever the server shows after it
         state.ownRootMade = true;
         await createRootFolderLocked();
@@ -12746,14 +12759,50 @@ function closeEntryModal() {
 function webFolderTakesItems(node) {
     const team = state.teamLog?.team || null;
     const shared = team ? webTeamFolderAbove(state.syncObjects, team, node.id) : null;
-    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId) : !node._undecryptable;
+    if (webClosedFolders().has(node.id)) return false;
+    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId)
+        : !node._undecryptable || node.signer === state.userId;
 }
 
-/** What the page calls a folder whose name it cannot read; one shared with this account by its id, as the desktop does. */
+/** What the page calls a folder whose name it cannot read; its own and one shared with this account by its id, as the desktop does. */
 function webUnreadableFolderName(node) {
     const team = state.teamLog?.team || null;
     const shared = team && globalThis.SezamTeamLog.keyRecipients(team, node.id).some(([user]) => user === state.userId);
-    return shared ? t('tree.shared_folder', { id: node.id.slice(-8) }) : t('tree.other_personal');
+    const id = node.id.slice(-8);
+    if (shared) return t('tree.shared_folder', { id });
+    return node.signer === state.userId ? t('tree.unnamed_folder', { id }) : t('tree.other_personal');
+}
+
+/**
+ * SPEC G4: the folders whose key is this account's own and opens with nothing
+ * this browser has, and those below them without a key of their own. Each is
+ * named and stops nothing; it opens again as soon as a pull brings a copy of
+ * the key that opens. A top folder's key names no folder: its name is sealed
+ * with it. A tier-2 item's key says nothing of its folder (the label is the
+ * server's word: at worst the folder is shown open and empty, as before).
+ */
+function webClosedFolders() {
+    const closed = new Set();
+    if (state.teamLogRefusal) return closed;  // that names itself, and its own way out
+    const keys = {};
+    for (const obj of Object.values(state.syncObjects || {})) {
+        if (obj.object_type !== 'dek' || obj.is_deleted || !obj.parent_ref || obj.scope === 'tier2') continue;
+        (keys[obj.parent_ref] ??= []).push(obj);
+    }
+    const own = obj => !obj.signer || obj.signer === state.userId;
+    for (const node of Object.values(state.nodes || {})) {
+        const seen = new Set();
+        for (let at = node; at && !seen.has(at.id); at = state.nodes[at.parent_ref]) {
+            seen.add(at.id);
+            const its = keys[at.id];
+            if (its?.some(obj => state.deks?.[obj.id])) break;
+            if (its ? its.some(own) : !at.parent_ref && at._undecryptable && own(at)) {
+                closed.add(node.id);
+                break;
+            }
+        }
+    }
+    return closed;
 }
 
 /** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
@@ -12859,10 +12908,15 @@ function trashedNode(nodeId, objects = state.syncObjects) {
     return null;
 }
 
-function resolveInheritedPersonalDekId(parentRef) {
+function resolveInheritedPersonalDekId(parentRef, existing = null) {
     // INV-7: outside the personal tree a refused log names itself and its way out.
     if (state.teamLogRefusal && parentRef && !webPersonalTree(state.nodes || {}, state.syncObjects || {}).tree.includes(parentRef)) {
         throw state.teamLogRefusal;
+    }
+    if (webClosedFolders().has(parentRef)) {
+        // An item in there with a key of its own that opens keeps it, as on the desktop.
+        if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return existing.dekId;
+        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });
     }
     const visited = new Set();
     let nodeId = parentRef;
@@ -12879,12 +12933,12 @@ function resolveInheritedPersonalDekId(parentRef) {
         if (node._undecryptable) {
             // Review 2052248 #8: a team member cannot read the admin's folders
             // above a shared one. Another user's folder is never OUR personal
-            // folder, so keep walking; our own unreadable folder fails closed.
+            // folder, so keep walking.
             // INV-3: "another user's" is who signed it (a personal folder is
             // signed by its author only, TL7), never the server's owner_id.
-            if (!node.signer || node.signer === state.userId) {
-                throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });
-            }
+            // SPEC G4: a folder of ours has only its name under the key above
+            // it: with a key of its own that opens, what is in it is ours to
+            // write (webClosedFolders asked above).
             nodeId = node.parent_ref;
             continue;
         }
@@ -13141,7 +13195,7 @@ function nearestFolderDekId(folderId) {
  * H3: sealed under the new folder's key, its tier 2 took that key out).
  */
 function resolveWriteDekId(parentRef, existing = null) {
-    const personalDekId = resolveInheritedPersonalDekId(parentRef);
+    const personalDekId = resolveInheritedPersonalDekId(parentRef, existing);
     if (personalDekId) return personalDekId;
     const team = state.teamLog?.team || null;
     const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
@@ -13464,7 +13518,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null) 
 
         // Every descendant of a personal root inherits its private DEK;
         // otherwise the key comes from the ciphertext header / folder DEK.
-        const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
+        const isPersonal = !!resolveInheritedPersonalDekId(parentRef, existingEntry);
         const entryDekId = resolveWriteDekId(parentRef, existingEntry);
 
         const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked

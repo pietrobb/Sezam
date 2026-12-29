@@ -31,7 +31,6 @@ from .sync_common import (
     logger,
     SERVER_ROLLBACK_META,
     RESEND_LOST_META,
-    STALE_OWN_WRAPS_META,
     SyncRollbackWarning,
     TofuKeyChangeError,
     withdraw_from_removed_members,
@@ -223,9 +222,10 @@ class PullMixin:
         # this delta does not bring: the list from 0 instead (sync_reask).
         asked_for = sync_reask.ask_from_zero(
             self._db, {o.get("id") for o in resp["objects"]}, _seq(resp.get("gc_floor_seq")) or 0) if since else None
-        if since and asked_for is None and not self._own_wraps_asked and self._stale_own_wraps():
-            # SPEC G4: an own key the server sent in a copy this password does
-            # not open (from before a change). The current copy lies below the
+        if since and asked_for is None and not self._own_wraps_asked and self._dek_mgr is not None and (
+                self._dek_mgr.unopened()):
+            # SPEC G4: an own key nothing here opens (its row damaged, or a
+            # copy from before a change). The server's copy lies below the
             # checkpoint, no delta brings it. Asked once; what still does not
             # open is named (pending_states, a key change) and stops nothing.
             self._own_wraps_asked = True
@@ -580,22 +580,6 @@ class PullMixin:
                 logger.warning("Checking folders applied before H4 failed (next pull retries): %s", exc)
         return result
 
-    def _stale_own_wraps(self) -> list[str]:
-        """Own DEKs still held only in a copy this device's KEK does not open."""
-        if self._dek_mgr is None or self._db.get_meta(STALE_OWN_WRAPS_META) is None:
-            return []
-        marked = self._db.get_meta_json(STALE_OWN_WRAPS_META) or []
-        stale = []
-        for dek_id in marked:
-            row = self._db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,))
-            if row is not None and not self._dek_mgr.can_unwrap(
-                dek_id, bytes(row["encrypted_dek"]), row["version"]
-            ):
-                stale.append(dek_id)
-        if stale != marked:
-            self._db.set_meta_json(STALE_OWN_WRAPS_META, stale)
-        return stale
-
     def get_pull_conflicts(self) -> list[dict]:
         """Return all unresolved pull conflicts, including persisted shadows."""
         rows = self._db.fetchall(
@@ -861,7 +845,7 @@ class PullMixin:
                 continue
             if not dek_row["node_id"]:
                 named = team is not None and dek_id in team.dek_index
-                if dek_id not in foreign and (
+                if dek_id not in foreign and not self._dek_mgr.does_not_open(dek_id) and (
                     dek_id in self._new_unbound_dek_ids or named and dek_row["scope"] == "audit"
                 ):
                     self._derive_unbound_scope(dek_id, named)

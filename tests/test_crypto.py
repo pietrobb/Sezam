@@ -1408,6 +1408,9 @@ class TestRollbackCheckpointFailClosed:
         def _wrapping_kek_id(self):
             return self.dek_id  # the fake KEK is always the vault's current one
 
+        def unopened(self):
+            return set()
+
     def _client(self):
         from sezam.vault.sync_client import SyncClient
 
@@ -1582,6 +1585,9 @@ class TestDesktopPullConflicts:
 
         def _wrapping_kek_id(self):
             return self.dek_id  # the fake KEK is always the vault's current one
+
+        def unopened(self):
+            return set()
 
     def test_pull_preserves_dirty_objects_and_stores_server_shadows(self, tmp_path):
         import base64
@@ -1817,8 +1823,14 @@ class TestExplicitFullResync:
         def _wrapping_kek_id(self):
             return self.dek_id  # the fake KEK is always the vault's current one
 
+        def unopened(self):
+            return set()
+
         def can_unwrap(self, dek_id, wrapped, version):
             return False  # the fake wraps open with no KEK
+
+        def mend_rows(self):
+            pass  # and nothing seals one again
 
     def _client_with_dirty_root(self, tmp_path):
         from sezam.vault.db import VaultDB
@@ -3446,9 +3458,9 @@ class TestWebPersonalDekInheritance:
         )[1].split("// ── Delete modal", 1)[0]
 
         assert "const folderDekId = isPersonalRoot" in save
-        assert "resolveInheritedPersonalDekId(parentRef)" in save
+        assert "resolveInheritedPersonalDekId(parentRef, existingEntry)" in save
         assert "dekId: folderDekId" in save
-        assert "const isPersonal = !!resolveInheritedPersonalDekId(parentRef);" in save
+        assert "const isPersonal = !!resolveInheritedPersonalDekId(parentRef, existingEntry);" in save
         assert "const entryDekId = resolveWriteDekId(parentRef, existingEntry);" in save
         assert "const writePolicy = !isPersonal" in save
         assert "state.deks[dekId] || state.deks[state.rootDekId]" not in src
@@ -3465,7 +3477,7 @@ class TestWebPersonalDekInheritance:
         )[1].split("// ── Auto-lock", 1)[0]
         bases = "\n".join(
             name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-            for name in ("function webBase(", "function webBaseNow(")
+            for name in ("function webBase(", "function webBaseNow(", "function webClosedFolders(")
         )
         script = f"""
 const assert = require('assert');
@@ -3616,7 +3628,12 @@ class TestDesktopForeignPersonalDeks:
                 "VALUES (?, NULL, 'folder', ?, 1)",
                 (broken_owned_id, b"corrupt owned wrap"),
             )
-            with pytest.raises((CryptoError, ValueError)):
-                manager.unlock_all_deks()
+            # SPEC G4 (step 3.1b): it is named, keeps nothing shut and goes nowhere.
+            manager.unlock_all_deks()
+            assert manager.unopened() == {broken_owned_id}
+            with pytest.raises(CryptoError, match="does not open"):
+                manager.unlock_dek(broken_owned_id)
+            client.set_dek_manager(manager)
+            assert broken_owned_id not in {obj["id"] for obj in client._collect_dirty_objects()}
         finally:
             db.close()

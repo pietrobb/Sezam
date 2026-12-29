@@ -40,7 +40,7 @@ from .db import (
     set_aside_unfinished,
     unfinished_vault,
 )
-from .dek import DEKManager
+from .dek import DEKManager, KeyDoesNotOpen
 from .key_rotation import (
     ORG_RECOVERY_VERSIONS,
     org_recovery_box_key,
@@ -69,7 +69,6 @@ from .snapshots import (
     take_snapshot,
 )
 from .sync_common import (
-    STALE_OWN_WRAPS_META,
     queued_for_removal,
     reseal_key_row,
     server_error,
@@ -314,9 +313,13 @@ class RekeyBlockedByConflicts(RuntimeError):
         self.object_ids = object_ids
 
 
-def _sealed_folder_name(node_id: str) -> str:
-    """A shared folder whose name is sealed under a key this account lacks (R18-L7)."""
-    return f"(shared folder {node_id[-8:]})"
+DOES_NOT_OPEN = " (does not open)"  # after the name of such a folder, wherever folders are listed
+
+
+def _sealed_folder_name(node_id: str, shared: bool = True) -> str:
+    """A shared folder whose name is sealed under a key this account lacks
+    (R18-L7), or an own one below a folder that does not open (SPEC G4)."""
+    return f"({'shared ' if shared else ''}folder {node_id[-8:]})"
 
 
 class Vault:
@@ -863,12 +866,7 @@ class Vault:
         audit_dek_id = None
         if detail_plaintext and self._dek_mgr:
             try:
-                row = self._db.fetchone(
-                    "SELECT id FROM deks WHERE scope = 'audit' LIMIT 1"
-                )
-                if row:
-                    audit_dek_id = row["id"]
-                    audit_dek = self._dek_mgr.unlock_dek(audit_dek_id)
+                audit_dek_id, audit_dek = self._dek_mgr.get_audit_dek()
             except Exception:
                 if strict:
                     raise
@@ -1079,6 +1077,8 @@ class Vault:
 
         The root's folders include this account's personal roots (TL7): they
         are top-level, but shown, found by path and tree-listed as the root's.
+        One whose name is under a key that opens nowhere here is listed
+        without it (SPEC G4): what is in it may open.
         """
         self._require_unlocked()
 
@@ -1086,18 +1086,18 @@ class Vault:
         if parent_id is None:
             parent_id = root_id
 
-        rows = self._db.fetchall(
+        rows = [row for place in self._same_place(parent_id) for row in self._db.fetchall(
             "SELECT id, parent_id, encrypted_meta, dek_id, version "
-            "FROM nodes WHERE parent_id = ? AND is_deleted = 0",
-            (parent_id,),
-        )
+            "FROM nodes WHERE parent_id = ? AND is_deleted = 0", (place,))]
         shared_tops: set[str] = set()
         if parent_id == root_id:
-            personal = [i for i in personal_root_ids(self._db, self.dek_mgr) if i != root_id]
+            own_tops = set(personal_root_ids(self._db, self.dek_mgr))
+            own_tops |= {r["id"] for r in self._db.fetchall(
+                "SELECT id FROM nodes WHERE parent_id IS NULL AND is_deleted = 0") if self.does_not_open(r["id"])}
             shared_tops = set(self._shared_top_ids(root_id))
-            extra = personal + sorted(shared_tops)
+            extra = sorted(own_tops - {root_id}) + sorted(shared_tops)
             if extra:
-                rows = list(rows) + self._db.fetchall(
+                rows += self._db.fetchall(
                     "SELECT id, parent_id, encrypted_meta, dek_id, version FROM nodes "
                     f"WHERE id IN ({','.join('?' * len(extra))})",
                     tuple(extra),
@@ -1118,9 +1118,9 @@ class Vault:
                     "parent_id": row["parent_id"],
                 })
             except Exception:
-                if row["id"] in shared_tops:
+                if row["id"] in shared_tops or self.does_not_open(row["parent_id"] or row["id"]):
                     results.append({
-                        "id": row["id"], "name": _sealed_folder_name(row["id"]), "tier": None,
+                        "id": row["id"], "name": _sealed_folder_name(row["id"], row["id"] in shared_tops), "tier": None,
                         "ai_read_secret": None, "parent_id": row["parent_id"],
                     })
                 continue  # Skip nodes we can't decrypt
@@ -1926,14 +1926,20 @@ class Vault:
     def list_entries(self, node_id: str) -> list[dict]:
         """List entries in a node (decrypted meta only, values on-demand)."""
         self._require_unlocked()
+        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place)]
+        return sorted(found, key=lambda x: x["name"].lower())
 
+    def _entries_in(self, node_id: str) -> list[dict]:
         rows = self._db.fetchall(
             "SELECT id, node_id, encrypted_meta, dek_id, version "
             "FROM entries WHERE node_id = ? AND is_deleted = 0",
             (node_id,),
         )
 
-        dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
+        try:
+            _, dek = self.dek_mgr.get_dek_for_node(node_id)
+        except (CryptoError, KeyError):
+            dek = None  # SPEC G4: what has a key of its own in there still opens (why_closed says the rest)
         results = []
         for row in rows:
             try:
@@ -1949,6 +1955,7 @@ class Vault:
                 )
                 results.append({
                     "id": row["id"],
+                    "node_id": row["node_id"],
                     "name": meta.name,
                     "tier": meta.tier,
                     "tags": meta.tags,
@@ -1957,7 +1964,18 @@ class Vault:
             except Exception:
                 continue
 
-        return sorted(results, key=lambda x: x["name"].lower())
+        return results
+
+    def _same_place(self, folder_id: str) -> list[str]:
+        """``folder_id``; for the root also the account's other roots. A device
+        that got the root's key in a copy that does not open made a root of its
+        own; once the key opened, all below the first one was out of sight."""
+        if folder_id != self._db.get_meta("root_node_id"):
+            return [folder_id]
+        return [folder_id, *(row["id"] for row in self._db.fetchall(
+            "SELECT n.id FROM nodes n JOIN deks d ON d.id = n.dek_id AND d.scope = 'root' "
+            "WHERE n.parent_id IS NULL AND n.is_deleted = 0 AND n.id != ? ORDER BY n.id", (folder_id,))
+            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]
 
     def get_field_value(self, entry_id: str, field_key: str) -> Optional[str]:
         """Get a single field value from an entry (on-demand decryption)."""
@@ -2352,7 +2370,8 @@ class Vault:
     def _drop_old_password_snapshots(
         self, spare: Optional[Path], keep: Optional[Path] = None
     ) -> None:
-        """After the vault's password changed: no snapshot opens with the old one.
+        """After the vault's password changed: no snapshot opens with the old one,
+        unless something here opens with none ('sezam status' names both).
 
         ``spare`` (taken by the change) stays until the new password has
         opened the vault once (``unlock``), as a way back from a mistyped one.
@@ -2361,6 +2380,8 @@ class Vault:
         vault_dir = self._db.path.parent
         kept = spare or keep
         try:
+            if self.closed():
+                return  # SPEC G4: such a copy may be the last one that opens what this vault does not
             drop_snapshots_of_other_passwords(
                 vault_dir, self._db.get_meta("argon2_salt"), kept.name if kept else None, unsent=False
             )
@@ -2374,6 +2395,8 @@ class Vault:
         if not name:
             return
         try:
+            if self.closed():
+                return  # as above
             drop_snapshot_of_other_password(
                 self._db.path.parent, name, self._db.get_meta("argon2_salt")
             )
@@ -3069,9 +3092,7 @@ class Vault:
         # A key sealed here, or an own key whose copy is stale (a server kept
         # it from before a password change), stays in: it must not pass as
         # re-keyed.
-        foreign = set(self._db.get_meta_json("foreign_dek_ids") or []) - set(
-            self._db.get_meta_json(STALE_OWN_WRAPS_META) or []
-        )
+        foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
         rows = [r for r in rows if r["sealed_here"] or r["dek_id"] not in foreign]
         # Stateful test SM24a: a key the member knew through a grant of this
         # account withdrawn without a re-key, that a folder here still uses.
@@ -3098,21 +3119,17 @@ class Vault:
                         "SELECT 1 FROM deks WHERE id = ?", (dek_id,)
                     ):
                         continue
-                    if not self.opens_key(dek_id):
-                        # R13 d15-sa review 5 B1: a row this vault holds but
-                        # cannot open (another account's, its only envelope
-                        # withdrawn): every push raised CryptoError and nothing
-                        # of this device went out. The folder waits for a
-                        # device that opens the key (hand_over_admin lets the
-                        # role go to a member who may hold it).
-                        logger.warning(
-                            "Folder %s waits for its re-key after removing %s: this device does not open "
-                            "its key %s", folder, revoked_user_id, dek_id,
-                        )
-                        continue
                     rows.append({"dek_id": dek_id, "sealed_here": 1})
                     listed.add(dek_id)
-        return self._rekey_rows(rows, revoked_user_id, team, withheld)
+        # R13 d15-sa review 5 B1, SPEC G4: a row this vault holds but cannot
+        # open (another account's, its only envelope withdrawn; or an own key
+        # that opens nowhere here): every push raised CryptoError and nothing
+        # of this device went out. The member's envelope stays, so the folder
+        # is asked for again (queue_revoked_holders) and waits for a device
+        # that opens the key (rekeys_this_device_cannot_make names it).
+        makes = [r for r in rows if self.opens_key(r["dek_id"]) or not self._db.fetchone(
+            "SELECT 1 FROM nodes WHERE dek_id = ?", (r["dek_id"],))]
+        return self._rekey_rows(makes, revoked_user_id, team, withheld)
 
     def _rekey_rows(
         self, rows: list, revoked_user_id: str, team, withheld: set, handover: bool = False,
@@ -3568,9 +3585,8 @@ class Vault:
         lines = []
         children = self.list_nodes(node_id)
         entries = self.list_entries(node_id)
-
         all_items = (
-            [(c["name"], c["id"], True) for c in children]
+            [(c["name"] + (DOES_NOT_OPEN if self.why_closed(c["id"]) else ""), c["id"], True) for c in children]
             + [(e["name"], e["id"], False) for e in entries]
         )
 
@@ -3651,14 +3667,20 @@ class Vault:
 
     def _opens_node(self, node_id: Optional[str]) -> bool:
         """Whether this account holds the key of the folder ``node_id``."""
-        from nacl.exceptions import CryptoError
+        return self.why_closed(node_id) is None
+
+    def why_closed(self, node_id: Optional[str]) -> Optional[str]:
+        """What to tell a person about a folder that does not open; None: it opens."""
         from .team_log_state import TeamLogMismatch
 
+        self._require_unlocked()
         try:
             self.dek_mgr.get_dek_for_node(node_id)
+        except KeyDoesNotOpen as exc:
+            return str(exc)
         except (KeyError, CryptoError, ValueError, TeamLogMismatch, teamlog.TeamLogError):
-            return False
-        return True
+            return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
+        return None
 
     def _shared_top_ids(self, root_id: str) -> list[str]:
         """Review f474fc4 R18-L7: folders this account opens below a folder
@@ -3668,7 +3690,31 @@ class Vault:
             "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
             (root_id,),
         )
-        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])]
+        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])
+                and not self.does_not_open(r["parent_id"])]  # below an own one: listed there
+
+    def locked_by(self, dek_id: str) -> Optional[str]:
+        """What a key locks, as a person knows it; None when nothing (a folder's earlier key)."""
+        for what, found in (
+            ("", "SELECT id FROM nodes WHERE dek_id = ? AND is_deleted = 0 ORDER BY id"),
+            ("an item in ", "SELECT node_id FROM entries WHERE dek_id = ? AND is_deleted = 0"),
+            ("earlier versions in ", "SELECT e.node_id FROM entry_history h JOIN entries e ON e.id = h.entry_id "
+                                     "WHERE h.dek_id = ? AND e.is_deleted = 0"),
+        ):
+            row = self._db.fetchone(found, (dek_id,))
+            if row is not None:
+                return what + (self._build_node_path(row[0]) or "the top folder")
+        return "the details of earlier log records" if self._db.fetchone(
+            "SELECT 1 FROM audit_log WHERE substr(encrypted_details, 4, 26) = ?", (ulid_to_bytes(dek_id),)) else None
+
+    def closed(self) -> set[str]:
+        """What in this vault does not open here (SPEC G4), as a person knows it."""
+        return {what for key in self.dek_mgr.unopened() if (what := self.locked_by(key))}
+
+    def does_not_open(self, node_id: Optional[str]) -> bool:
+        """A folder of this account's own whose key opens nowhere here (SPEC G4)."""
+        row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
+        return row is not None and self.dek_mgr.does_not_open(row["dek_id"])
 
     def _build_node_path(self, node_id: str) -> str:
         """Build full path for a node (e.g. 'servers/hetzner')."""
@@ -3690,7 +3736,7 @@ class Vault:
 
             parent_id = row["parent_id"]
             # A personal root (top-level, TL7) is named like a folder of the root.
-            if parent_id or is_personal_root(self._db, self.dek_mgr, current):
+            if parent_id or is_personal_root(self._db, self.dek_mgr, current) or self.does_not_open(current):
                 try:
                     meta_dek_id, meta_dek = self._node_meta_dek(
                         {**dict(row), "id": current}
@@ -3700,10 +3746,13 @@ class Vault:
                     )
                     parts.append(meta.name)
                 except Exception:
-                    if self._opens_node(current) and not self._opens_node(parent_id):
+                    if self.does_not_open(parent_id or current):
+                        parts.append(_sealed_folder_name(current, shared=False))
+                    elif self._opens_node(current) and not self._opens_node(parent_id):
                         parts.append(_sealed_folder_name(current))  # R18-L7: a shared top
                         break
-                    parts.append("?")
+                    else:
+                        parts.append("?")
 
             current = parent_id
 

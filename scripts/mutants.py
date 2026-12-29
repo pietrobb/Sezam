@@ -65,6 +65,9 @@ KCD = "tests/test_phone_password_change.py::"
 KCDS = "mobile/lib/services/sync_service.dart"
 KCDA = "mobile/lib/services/auth_service.dart"
 KCDK = "mobile/lib/services/key_rotation.dart"
+DOKF = "tests/test_dead_own_key_shuts_nothing.py::"
+DOKP = "tests/test_page_dead_own_key.py::"
+DOKD = "tests/test_phone_dead_own_key.py::"
 DATABASE = "server/app/database.py"
 WHOLE = "server/app/whole.py"
 S1W = "tests/test_s1_whole_database.py"
@@ -597,21 +600,21 @@ MUTANTS = (
     ),
     Mutant(
         "PC3", "revert", "mobile/lib/services/vault_service.dart",
-        "    for (final row in nodeRows) {\n      final id = row['id'] as String;\n      if (_nodes.containsKey(id) ||",
-        "    for (final row in nodeRows.take(0)) {\n      final id = row['id'] as String;\n      if (_nodes.containsKey(id) ||",
+        "      ...nodeRows,\n    ]..sort((a, b)",
+        "      ...nodeRows.take(0),\n    ]..sort((a, b)",
         (f"{PHONE_SHARED}::test_a_members_phone_writes_in_a_folder_shared_with_them[desktop]",),
         "phone-check: a shared folder does not show, only its items",
     ),
     Mutant(
         "PC4", "open", "mobile/lib/services/vault_service.dart",
-        '          unauthorized.contains(id) ||\n          !_folderDekIds',
-        '          !_folderDekIds',
+        '          unauthorized.contains(id) ||\n          !own && !_folderDekIds',
+        '          !own && !_folderDekIds',
         (f"{PHONE_SHARED}::test_a_folder_copy_the_log_refuses_is_not_shown",),
         "phone-check: a folder copy the log refuses shows and takes writes this phone then hides",
     ),
     Mutant(
         "PC5", "open", "mobile/lib/services/vault_service.dart",
-        '          !_folderDekIds.containsKey(id)) {\n        continue;',
+        '          !own && !_folderDekIds.containsKey(id)) {\n        continue;',
         '          false) {\n        continue;',
         (f"{PHONE_SHARED}::test_a_members_phone_writes_in_a_folder_shared_with_them[desktop]",),
         "phone-check: a folder whose key the account does not hold shows",
@@ -3799,8 +3802,8 @@ MUTANTS = (
     ),
     Mutant(
         "IF8", "revert", "web/static/js/app.js",
-        "                throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });\n",
-        "                throw new Error('Parent folder is unavailable.');\n",
+        "        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });\n",
+        "        throw new Error(t('tree.why_closed'));\n",
         (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
         "int7-fix: this account's own folder it cannot read fails the rebase and its pull",
     ),
@@ -5614,8 +5617,8 @@ MUTANTS = (
     ),
     Mutant(
         "DT35", "revert", "src/sezam/vault/crud.py",
-        "                    if not self.opens_key(dek_id):\n",
-        "                    if False:\n",
+        "        makes = [r for r in rows if self.opens_key(r[\"dek_id\"]) or not self._db.fetchone(\n",
+        "        makes = [r for r in rows if True or not self._db.fetchone(\n",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "x1 (d15-sa review 5 B1): a re-key the admin cannot make raises CryptoError out of every push",
     ),
@@ -11159,15 +11162,15 @@ MUTANTS += (
     ),
     Mutant(
         'SE1', 'branch', 'web/static/js/app.js',
-        '    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId) : !node._undecryptable;\n',
-        '    return shared ? true : !node._undecryptable;\n',
+        '    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId)\n',
+        '    return shared ? true\n',
         ('tests/test_r13_page_window_shared_folder.py::test_a_reader_is_offered_no_folder_to_write_in',),
         'the window offers a reader a folder the log lets them write nothing in',
     ),
     Mutant(
         'SE2', 'revert', 'web/static/js/app.js',
-        '    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId) : !node._undecryptable;\n',
-        '    return !node._undecryptable;\n',
+        '    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId)\n',
+        '    return false ? null\n',
         ('tests/test_r13_page_window_shared_folder.py::test_a_member_works_in_a_shared_folder_from_the_pages_screens',),
         'the window leaves out a folder shared with the member',
     ),
@@ -11194,15 +11197,15 @@ MUTANTS += (
     ),
     Mutant(
         'SE6', 'branch', 'web/static/js/app.js',
-        "    return shared ? t('tree.shared_folder', { id: node.id.slice(-8) }) : t('tree.other_personal');\n",
-        "    return t('tree.other_personal');\n",
+        "    if (shared) return t('tree.shared_folder', { id });\n",
+        "",
         ('tests/test_r13_page_window_shared_folder.py::test_a_member_works_in_a_shared_folder_from_the_pages_screens',),
         "a folder shared with the member is called another user's personal one",
     ),
     Mutant(
         'SE7', 'branch', 'web/static/js/app.js',
-        "    return shared ? t('tree.shared_folder', { id: node.id.slice(-8) }) : t('tree.other_personal');\n",
-        "    return t('tree.shared_folder', { id: node.id.slice(-8) });\n",
+        "    if (shared) return t('tree.shared_folder', { id });\n",
+        "    return t('tree.shared_folder', { id });\n",
         ('tests/test_r13_page_window_shared_folder.py::test_a_member_works_in_a_shared_folder_from_the_pages_screens',),
         'a folder nobody shared with the account is called shared',
     ),
@@ -12377,7 +12380,7 @@ MUTANTS += (
     ),
     Mutant(
         "IN29", "revert", 'src/sezam/vault/personal_root.py',
-        '            if team is None:\n                raise  # a rejoin goes on; the folder waits for a key that opens\n',
+        '            continue  # the folder waits for a key that opens; the others go on\n',
         '            raise\n',
         (I9 + "test_a_rejoin_shows_no_one_a_private_folder_and_does_not_fail_on_one",),
         "lockout: a member whose folder's key does not open can never rejoin",
@@ -13679,8 +13682,8 @@ MUTANTS += (
     ),
     Mutant(
         "KC17", "open", KC,
-        '            if dek_id in foreign and dek_id not in own_unopened:\n                continue\n',
-        '            if True:\n                continue\n',
+        '            if dek_id in foreign:\n                continue\n            try:\n                raw = bytearray',
+        '            if True:\n                continue\n            try:\n                raw = bytearray',
         (KCT + "test_an_own_key_that_does_not_open_is_named_and_stops_nothing",),
         "SPEC G4: a key that does not open is not named, and the server refuses every change",
     ),
@@ -13956,7 +13959,7 @@ MUTANTS += (
     ),
     Mutant(
         "KC49", "open", KCJ,
-        '        else if ((obj.signer || obj.owner_id || state.userId) === state.userId) unopened.push(obj.id);\n',
+        '        else if (own) unopened.push(obj.id);\n',
         "",
         (KCP + "test_a_key_that_does_not_open_does_not_stop_the_change",),
         "one own key that opens under no known password refuses every password change and every recovery, for "
@@ -14055,7 +14058,7 @@ MUTANTS += (
     Mutant(
         "KC61", "open", "server/app/routers/sync.py",
         "kept = existing[5] if (\n"
-        "                        rotation is not None and admin_code is None and existing and existing[2] == user_id\n"
+        "                        admin_code is None and not obj.is_deleted and existing and existing[2] == user_id\n"
         "                    ) else None\n",
         'kept = obj.parent_ref\n',
         (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
@@ -14063,8 +14066,8 @@ MUTANTS += (
     ),
     Mutant(
         "KC86", "revert", "server/app/routers/sync.py",
-        'rotation is not None and admin_code is None and existing and',
-        'rotation is not None and existing and',
+        'admin_code is None and not obj.is_deleted and existing and',
+        'not obj.is_deleted and existing and',
         ("tests/test_review11_lone_admin_without_log.py",),
         "the admin of an organisation without a log is told that only the password works, not that the log is missing",
     ),
@@ -14372,6 +14375,406 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
 # Review 11 R11-P2-4: and these after the python job's suite on every push.
 PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
 
+
+MUTANTS += (
+    # SPEC G4: one own key that opens nowhere keeps nothing else shut.
+    Mutant(
+        "DK01", "revert", "src/sezam/vault/dek.py",
+        '        closed, and only an open vault can ask the server for the keys."""\n'
+        '        self.unopened()\n',
+        '        closed, and only an open vault can ask the server for the keys."""\n'
+        '        if self.unopened() and len(self.unopened()) == len(self._db.fetchall("SELECT id FROM deks")):\n'
+        '            raise KeyDoesNotOpen()\n',
+        (DOKF + "test_a_vault_whose_keys_are_all_damaged_opens_and_says_so[damaged]", DOKF + "test_a_vault_with_a_server_opens_with_no_key_and_heals[all of them-damaged]",),
+        "lockout: a vault in which no key opens stays shut with the right password and cannot ask the server for them",
+    ),
+    Mutant(
+        "DK02", "revert", "src/sezam/vault/dek.py",
+        '        closed, and only an open vault can ask the server for the keys."""\n'
+        '        self.unopened()\n',
+        '        closed, and only an open vault can ask the server for the keys."""\n'
+        '        if self.unopened():\n'
+        '            raise KeyDoesNotOpen()\n',
+        (DOKF + "test_the_right_password_opens_everything_else[root-another password]",),
+        "lockout: one own key that opens nowhere shuts the whole vault",
+    ),
+    Mutant(
+        "DK03", "revert", "src/sezam/vault/dek.py",
+        '        except (CryptoError, ValueError) as failed:',
+        '        except CryptoError as failed:',
+        (DOKF + "test_the_right_password_opens_everything_else[folder-no key at all]",),
+        "lockout: a row that is no wrapped key at all shuts the whole vault",
+    ),
+    Mutant(
+        "DK04", "revert", "src/sezam/vault/dek.py",
+        '            except KeyDoesNotOpen:\n'
+        '                continue\n'
+        '        return self.create_dek("audit")\n',
+        '            except KeyDoesNotOpen:\n'
+        '                raise\n'
+        '        return self.create_dek("audit")\n',
+        (DOKF + "test_dead_on_the_server_too_another_device_of_the_account_brings_it[audit]",),
+        "nothing can be typed beside an audit key that does not open",
+    ),
+    Mutant(
+        "DK05", "revert", "src/sezam/vault/dek.py",
+        '                foreign_dek_ids |= {dek_id} & was_foreign\n',
+        '                foreign_dek_ids.add(dek_id)\n',
+        (DOKF + "test_the_right_password_opens_everything_else[folder-another password]",),
+        "a new password calls the dead own key another account's: it is not named and not asked for any more",
+    ),
+    Mutant(
+        "DK06", "revert", "src/sezam/vault/sync_collect.py",
+        '            self._dek_mgr.mend_rows()\n',
+        '            pass\n',
+        (DOKF + "test_a_key_that_opens_only_from_the_kept_copy_is_sent[False]",
+         DOKF + "test_a_full_resync_keeps_a_key_that_opens_only_from_the_kept_copy"),
+        "a folder goes to the server without its key, and no device but this one ever opens it",
+    ),
+    Mutant(
+        "DK07", "revert", "src/sezam/vault/sync_apply.py",
+        '        if existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (\n',
+        '        if False and existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (\n',
+        (DOKF + "test_a_copy_that_does_not_open_replaces_no_key_that_does",),
+        "a dead copy the server serves is written over the row that opens",
+    ),
+    Mutant(
+        "DK08", "open", "src/sezam/vault/sync_apply.py",
+        '            self._dek_mgr.reseal_own(obj_id, version)\n'
+        '            return\n',
+        '            return\n',
+        (DOKF + "test_a_copy_that_does_not_open_replaces_no_key_that_does",),
+        "the device that still opens the key never sends it: every other device waits for good",
+    ),
+    Mutant(
+        "DK09", "revert", "src/sezam/vault/sync_apply.py",
+        '            foreign = not opens and not mine\n',
+        '            foreign = not opens\n',
+        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[folder-None]",),
+        "a new device calls the account's own dead key another account's and never names it",
+    ),
+    Mutant(
+        "DK10", "open", "src/sezam/vault/sync_collect.py",
+        '            if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, row["encrypted_dek"], row["version"]):\n'
+        '                continue  # SPEC G4: a copy that opens nothing goes nowhere\n',
+        '',
+        (DOKF + "test_a_key_that_was_damaged_before_it_was_ever_sent",),
+        "a dead row goes to the server over the copy other devices open",
+    ),
+    Mutant(
+        "DK11", "revert", "src/sezam/vault/sync_pull.py",
+        '                self._dek_mgr.unopened()):\n',
+        '                False):\n',
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies_about_a_new_key[check_token]",),
+        "the server's good copy lies below the checkpoint and is never asked for",
+    ),
+    Mutant(
+        "DK12", "revert", "src/sezam/vault/sync_pull.py",
+        '                if dek_id not in foreign and not self._dek_mgr.does_not_open(dek_id) and (\n',
+        '                if dek_id not in foreign and (\n',
+        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[personal-None]",),
+        "a personal folder's key pulled in a copy that does not open is taken for the account's root key, for good",
+    ),
+    Mutant(
+        "DK13", "open", "src/sezam/vault/sync_resync.py",
+        '            as_they_are = held_ids + dead + (\n',
+        '            as_they_are = held_ids + (\n',
+        (DOKF + "test_a_full_resync_beside_a_dead_key[opens nowhere]",),
+        "a full resync writes over the row of a dead own key",
+    ),
+    Mutant(
+        "DK14", "open", "src/sezam/vault/sync_resync.py",
+        '            kept_dek_ids += self._own_deks_still_in_use([*own_wraps, *dead], kept_dek_ids)\n',
+        '            kept_dek_ids += self._own_deks_still_in_use(list(own_wraps), kept_dek_ids)\n',
+        (DOKF + "test_a_full_resync_beside_a_dead_key[opens nowhere]",),
+        "a full resync deletes the row of a dead own key the server does not list",
+    ),
+    Mutant(
+        "DK15", "open", "src/sezam/vault/sync_resync.py",
+        '                    self._dek_mgr.reseal_own(dek_id, server_versions[dek_id])\n',
+        '                    pass\n',
+        (DOKF + "test_a_full_resync_beside_a_dead_key[opens here]",),
+        "after a full resync no other device ever gets the key only this one opens",
+    ),
+    Mutant(
+        "DK16", "revert", "src/sezam/vault/sync_state.py",
+        '            if obj_id in dead:\n'
+        '                continue',
+        '            if False:\n'
+        '                continue',
+        (DOKF + "test_new_own_keys_beside_a_row_that_is_not_the_servers",),
+        "one dead own key refuses new own keys for good",
+    ),
+    Mutant(
+        "DK17", "revert", "src/sezam/vault/personal_root.py",
+        '    except KeyDoesNotOpen:  # SPEC G4: what this device called it while it opened\n'
+        '        personal = ',
+        '    except KeyDoesNotOpen:\n'
+        '        personal = False and ',
+        (DOKF + "test_a_member_changes_his_password_beside_a_personal_folder_that_does_not_open",),
+        "a member whose personal folder does not open can change no password while an item in it has its own key",
+    ),
+    Mutant(
+        "DK18", "revert", "src/sezam/vault/personal_root.py",
+        '            closed = closed or row\n'
+        '            continue\n',
+        '            continue\n',
+        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[root-None]",),
+        "a new device sends a second root beside the account's own, whose key does not open yet: everything below it is out of sight for good",
+    ),
+    Mutant(
+        "DK19", "open", "src/sezam/vault/personal_root.py",
+        '    return closed if team is None or teamlog.is_admin(team, db.get_meta("user_id")) else None\n',
+        '    return closed\n',
+        (DOKF + "test_a_members_new_device_takes_no_folder_that_does_not_open_for_its_root",),
+        "a member takes for his root a top folder no key of his opens",
+    ),
+    Mutant(
+        "DK20", "revert", "src/sezam/vault/dek.py",
+        '                self.reseal_own(row["id"], max(row["version"], sent.get(row["id"]) or 0))\n',
+        '                self.reseal_own(row["id"], row["version"])\n',
+        (DOKF + "test_a_key_that_opens_here_again_goes_above_the_servers_dead_copy",),
+        "a key that opens again is sent at the version of the server's dead copy and refused at every push",
+    ),
+    Mutant(
+        "DK21", "revert", "src/sezam/vault/crud.py",
+        '                if row["id"] in shared_tops or self.does_not_open(row["parent_id"] or row["id"]):\n',
+        '                if row["id"] in shared_tops:\n',
+        (DOKF + "test_the_right_password_opens_everything_else[root-another password]",),
+        "below a top folder that does not open every folder disappears",
+    ),
+    Mutant(
+        "DK22", "revert", "src/sezam/vault/crud.py",
+        '            own_tops |= {',
+        '            _ = {',
+        (DOKF + "test_a_new_device_gets_a_dead_key_and_then_one_that_opens[personal-None]",),
+        "a top folder of this account's that does not open is not listed",
+    ),
+    Mutant(
+        "DK23", "revert", "src/sezam/vault/crud.py",
+        '            dek = None  # SPEC G4',
+        '            raise  # SPEC G4',
+        (DOKF + "test_the_right_password_opens_everything_else[folder-another password]",),
+        "the list of a folder that does not open is an error, not what still opens in it",
+    ),
+    Mutant(
+        "DK24", "revert", "src/sezam/vault/crud.py",
+        '        makes = [r for r in rows if self.opens_key(r["dek_id"]) or not self._db.fetchone(\n',
+        '        makes = [r for r in rows if True or not self._db.fetchone(\n',
+        (DOKF + "test_a_member_is_removed_beside_a_team_folder_that_does_not_open",),
+        "after a member is removed one dead team key stops every sync of the admin",
+    ),
+    Mutant(
+        "DK25", "revert", "src/sezam/vault/team_folders_home.py",
+        '    except KeyDoesNotOpen:  # SPEC G4: they stay where they are\n'
+        '        return []\n',
+        '    except KeyDoesNotOpen:\n'
+        '        raise\n',
+        (DOKF + "test_team_folders_stay_where_they_are_while_the_top_key_does_not_open",),
+        "a server restored from nothing is not filled again while the admin's top key does not open",
+    ),
+    Mutant(
+        "DK26", "open", "src/sezam/mcp/broker.py",
+        '            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}\n',
+        '            return {"id": node_id, "parent_id": None, "tier": 0, "ai_read_secret": False}\n',
+        (DOKF + "test_ai_access_sees_the_rest_and_nothing_it_may_not",),
+        "security: a folder whose rule cannot be read counts as open to AI programs",
+    ),
+    Mutant(
+        "DK27", "revert", "src/sezam/mcp/broker.py",
+        '        except (CryptoError, KeyError, ValueError):\n'
+        '            return {"id": node_id,',
+        '        except KeyError:\n'
+        '            return {"id": node_id,',
+        (DOKF + "test_ai_access_sees_the_rest_and_nothing_it_may_not",),
+        "one folder that does not open stops AI access to everything",
+    ),
+    Mutant(
+        "DK28", "revert", "src/sezam/cli.py",
+        '        except (VaultSchemaRefused, KeyDoesNotOpen) as exc:\n',
+        '        except VaultSchemaRefused as exc:\n',
+        (DOKF + "test_a_session_the_shares_and_the_programs_open_it",),
+        "the terminal answers with a traceback instead of the reason",
+    ),
+    Mutant(
+        "DK29", "revert", "server/app/routers/sync.py",
+        '                        admin_code is None and not obj.is_deleted and existing and existing[2] == user_id\n',
+        '                        rotation is not None and admin_code is None and existing and existing[2] == user_id\n',
+        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
+        "a former admin's device that still opens his folder's key cannot replace the copy that opens nowhere, and every push of it is refused",
+    ),
+    Mutant(
+        "DK30", "open", "web/static/js/app.js",
+        '    if (webClosedFolders().has(parentRef)) {\n',
+        '    if (false) {\n',
+        (DOKP + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
+        "the page seals into a folder that does not open with another key, where no device looks for it",
+    ),
+    Mutant(
+        "DK31", "open", "web/static/js/app.js",
+        '    if (webClosedFolders().has(node.id)) return false;\n',
+        '',
+        (DOKP + "test_a_folder_that_does_not_open_is_not_offered",),
+        "the window offers a folder that does not open",
+    ),
+    Mutant(
+        "DK32", "revert", "web/static/js/app.js",
+        '        : !node._undecryptable || node.signer === state.userId;\n',
+        '        : !node._undecryptable;\n',
+        (DOKP + "test_a_folder_that_does_not_open_is_not_offered",),
+        "below a top folder that does not open the window offers none of the folders that do",
+    ),
+    Mutant(
+        "DK33", "revert", "web/static/js/app.js",
+        "classList.toggle('hidden', !canEdit || !!entry._undecryptable);",
+        "classList.toggle('hidden', !canEdit);",
+        (DOKP + "test_an_item_that_does_not_open_is_not_typed_over",),
+        "the page offers an empty form over an item that does not open; saved, the item is gone",
+    ),
+    Mutant(
+        "DK34", "revert", "web/static/js/app.js",
+        '    if (!opens && !held) return null;\n',
+        '    if (!opens) return null;\n',
+        (DOKP + "test_a_key_the_page_still_has_goes_with_the_new_password",),
+        "a key only this tab still opens is lost with the new password",
+    ),
+    Mutant(
+        "DK35", "revert", "web/static/js/app.js",
+        '        if (state.allNodes.some(node => !node.parent_ref && node._undecryptable && node.signer === state.userId)) return 0;\n',
+        '',
+        (DOKP + "test_no_second_root_is_made_beside_one_that_does_not_open",),
+        "the page makes a second root beside the admin's own that does not open",
+    ),
+    Mutant(
+        "DK36", "revert", "web/static/js/app.js",
+        "    if (closed.has(node.id)) displayName += ` ${escapeHtml(t('tree.does_not_open'))}`;\n",
+        '',
+        (DOKP + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
+        "the page shows a folder that does not open as an empty one",
+    ),
+    Mutant(
+        "DK37", "open", "mobile/lib/services/vault_service.dart",
+        '    if (doesNotOpen(parentRef)) {\n      // What is in there',
+        '    if (false) {\n      // What is in there',
+        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
+        "the phone seals into a folder that does not open with another key",
+    ),
+    Mutant(
+        "DK38", "open", "mobile/lib/services/vault_service.dart",
+        '    if (doesNotOpen(nodeId)) throw StateError(folderDoesNotOpen);\n',
+        '',
+        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
+        "the phone deletes a folder with what is in it unseen",
+    ),
+    Mutant(
+        "DK39", "revert", "mobile/lib/services/vault_service.dart",
+        '          !own && !_folderDekIds.containsKey(id)) {\n',
+        '          !_folderDekIds.containsKey(id)) {\n',
+        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[root]",),
+        "the phone does not show a top folder that does not open, nor what lies in it",
+    ),
+    Mutant(
+        "DK40", "revert", "mobile/lib/services/vault_service.dart",
+        '      _rootNodeId ??= id;\n',
+        '',
+        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[root]",),
+        "the phone has no root while its own does not open: nothing below it shows",
+    ),
+    Mutant(
+        "DK41", "revert", "mobile/lib/services/sync_service.dart",
+        '        _vault.hasDeadOwnKeys;\n',
+        '        false;\n',
+        (DOKD + "test_a_key_damaged_on_the_phone_comes_from_the_server[folder]",),
+        "the phone never asks for the server's good copy of a key damaged on it",
+    ),
+    Mutant(
+        "DK42", "branch", "mobile/lib/services/sync_service.dart",
+        '    if (ownKeysToo) _ownKeysAsked = true;\n',
+        '',
+        (DOKD + "test_everything_else_is_read_and_typed_and_the_folder_opens_again[folder]",),
+        "the phone asks for everything from 0 at every sync while a key stays dead",
+    ),
+    Mutant(
+        "DK43", "open", "web/static/js/app.js",
+        "    const own = obj => !obj.signer || obj.signer === state.userId;\n    for (const node",
+        "    const own = obj => obj.signer === state.userId;\n    for (const node",
+        ("tests/test_review2_web_crit.py::test_own_unreadable_ancestor_still_fails_closed",),
+        "a folder that does not open and whose signer is unknown is passed over, and what is typed goes under another key",
+    ),
+    Mutant(
+        "DK44", "open", "web/static/js/app.js",
+        '        if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return existing.dekId;\n',
+        '',
+        ("tests/test_page_dead_own_key.py::test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open[folder]",),
+        'the page changes and deletes no item that opens in a folder that does not',
+    ),
+    Mutant(
+        "DK45", "open", "web/static/js/app.js",
+        'if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return',
+        'if (Number(existing?.tier) === 2 && state.deks?.[existing.dekId]) return',
+        ("tests/test_review_web.py::test_write_dek_follows_header_then_folder_then_root",),
+        'an item moved into a folder that does not open takes its old key along',
+    ),
+    Mutant(
+        "DK46", "open", "mobile/lib/services/vault_service.dart",
+        "      if (_deks.containsKey(existingDekId)) return existingDekId!;\n",
+        "",
+        (DOKD + "test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open[folder]",),
+        "the phone changes no item that opens in a folder that does not",
+    ),
+    Mutant(
+        "DK47", "open", "web/static/js/app.js",
+        "if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return",
+        "if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return",
+        ("tests/test_r13_web_rebase_trials_throw_page_faults.py::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "a waiting change is sealed again though nothing says which key its folder has",
+    ),
+    Mutant(
+        "DK48", "revert", "src/sezam/vault/crud.py",
+        '        return [folder_id, *(row["id"] for row in self._db.fetchall(\n',
+        '        return [folder_id, *(row["id"] for row in [] and self._db.fetchall(\n',
+        (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
+        "everything below the account's first top folder is out of sight for good once its key opens again",
+    ),
+    Mutant(
+        "DK49", "open", "src/sezam/vault/crud.py",
+        '            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]\n',
+        '            if not is_personal_root(self._db, self.dek_mgr, row["id"]))]\n',
+        (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
+        "what lies below a top folder that does not open is listed twice",
+    ),
+    Mutant(
+        "DK50", "revert", "src/sezam/vault/crud.py",
+        '            if self.closed():\n'
+        '                return  # SPEC G4: such a copy may be the last one that opens what this vault does not\n',
+        '',
+        (DOKF + "test_a_new_password_keeps_the_saved_copy_that_still_opens_the_key[before]",),
+        "a new password deletes the last copy that opens a folder this vault does not open",
+    ),
+    Mutant(
+        "DK51", "revert", "src/sezam/vault/crud.py",
+        '            if self.closed():\n'
+        '                return  # as above\n',
+        '',
+        (DOKF + "test_a_new_password_keeps_the_saved_copy_that_still_opens_the_key[after]",),
+        "the first unlock with the new password deletes the last copy that opens a folder",
+    ),
+    Mutant(
+        "DK52", "open", "src/sezam/vault/crud.py",
+        '                    "node_id": row["node_id"],\n'
+        '                    "name": meta.name,\n',
+        '                    "name": meta.name,\n',
+        (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
+        "an AI program is told the names of what lies in a top folder whose rule nobody can read",
+    ),
+    Mutant(
+        "DK53", "open", "src/sezam/vault/crud.py",
+        '            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]\n',
+        '            if not self.does_not_open(row["id"]))]\n',
+        ("tests/test_r13_phone_member_shared_folder.py::test_a_root_that_became_a_personal_folder_is_no_root_of_the_laptops[last]",),
+        "a root that became a personal folder is listed as that folder and, a second time, as part of the root",
+    ),
+)
 
 def _apply(work: Path, mutant: Mutant) -> bytes:
     """The file's bytes before the mutant (b'' when it no longer fits). Its

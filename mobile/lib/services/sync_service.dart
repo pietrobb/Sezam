@@ -2189,6 +2189,8 @@ class SyncService {
     );
   });
 
+  bool _ownKeysAsked = false;
+
   /// What the pull before a root went out ([_push]) has to tell the user; the
   /// pull after it reports it.
   PullResult? _pulledForRoot;
@@ -2211,7 +2213,15 @@ class SyncService {
     final lastSeq = fullResync
         ? 0
         : (checkpoint?['last_sync_seq'] as int? ?? storedSeq);
-    var query = fullResync
+    // SPEC G4: an own key nothing on this phone opens. The server's copy of
+    // it lies below the checkpoint, no delta brings it: asked for once.
+    final ownKeysToo =
+        !fullResync &&
+        lastSeq > 0 &&
+        !_ownKeysAsked &&
+        _vault.isUnlocked &&
+        _vault.hasDeadOwnKeys;
+    var query = fullResync || ownKeysToo
         ? 'since_commit_seq=0&full_resync=true'
         : 'since_commit_seq=$lastSeq';
     // Review 7c10379 (as desktop SM7 and web SM71): a server restored from a
@@ -2251,7 +2261,7 @@ class SyncService {
     // are kept), not that it went back. The pull asks from 0, gated as any
     // other; the queue stays and is sent, and what the list from 0 leaves
     // out of what it held stays and is named (R12-N1, notServedRows below).
-    final fromZero =
+    final gone =
         !fullResync &&
         response.statusCode == 410 &&
         pullGate(
@@ -2263,7 +2273,8 @@ class SyncService {
               gone: true,
             ) ==
             'from_zero';
-    if (fromZero) {
+    final fromZero = gone || ownKeysToo;
+    if (gone) {
       query = 'since_commit_seq=0&full_resync=true';
       response = await _http.get(
         Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
@@ -2277,6 +2288,7 @@ class SyncService {
     }
 
     _checkResponse(response, 'pull');
+    if (ownKeysToo) _ownKeysAsked = true;
 
     var data = jsonDecode(response.body) as Map<String, dynamic>;
     // May the reply be applied: the shared sync core decides

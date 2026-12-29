@@ -119,9 +119,11 @@ async def test_a_named_key_that_does_not_open_stops_no_change(app_client, mock_d
 
 
 @pytest.mark.asyncio
-async def test_a_former_admin_seals_the_folder_keys_he_made_again(app_client, mock_db):  # noqa: F811
+@pytest.mark.parametrize("with_change", [True, False])
+async def test_a_former_admin_seals_the_folder_keys_he_made_again(app_client, mock_db, with_change):  # noqa: F811
     """With his new password, each for the folder it is for already: refused,
-    he could never change his password again, nor set one with the printed shares."""
+    he could never change his password again, nor set one with the printed shares.
+    And without: a device of his replaces a copy here that opens nowhere."""
     sk, _admin_token = await _seeded(app_client, mock_db)
     (row,) = mock_db._storage["users"]
     row["is_admin"] = 0
@@ -136,10 +138,12 @@ async def test_a_former_admin_seals_the_folder_keys_he_made_again(app_client, mo
     again = _dek(sk, 2, b"dek under new KEK")
     other = {**again, "parent_ref": FOLDER}
     other["signature"] = _sign_sync_object(sk, DEK_ID, "dek", FOLDER, None, 0, 2, other["payload_hash"])
-    for dek, change in ((other, True), (again, False)):
+    gone = {**again, "is_deleted": 1}
+    gone["signature"] = _sign_sync_object(sk, DEK_ID, "dek", again["parent_ref"], None, 1, 2, again["payload_hash"])
+    for dek, change in ((other, True), (other, False), (gone, False)):
         assert _errors(await push(dek, change)) == ["invalid personal DEK metadata"]
         assert _server_dek(mock_db)["version"] == 1
-    taken = await push(again, True)
+    taken = await push(again, with_change)
     assert taken.status_code == 200, taken.text
     assert (_server_dek(mock_db)["version"], _server_dek(mock_db)["parent_ref"]) == (2, again["parent_ref"])
 

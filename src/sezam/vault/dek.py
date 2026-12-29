@@ -85,6 +85,19 @@ class TeamKeyRefused(CryptoError, RuntimeError):
     """A stored key no longer has authority in the trusted team log."""
 
 
+class KeyDoesNotOpen(CryptoError, RuntimeError):
+    """SPEC G4: an own key whose row, and whatever else this device has of it,
+    opens with nothing. It is named and stops nothing (``unopened``)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This folder does not open on this device: your password is right, but this folder's key does not "
+            "open with it. Nothing was deleted, and what does open works as before. It opens again as soon as "
+            "'sezam pull' brings a copy of the key that opens: from the server, from another device of yours "
+            "(change the password there), or, for a team folder, from the admin (he shares it with you again). "
+            "Or take back a saved copy of the vault ('sezam snapshot list', 'sezam snapshot restore NAME').")
+
+
 class KeyUnavailable(KeyError):
     """Plan WP6 (d11-saq1): nothing on this device opens ``key`` - no row of
     it, no envelope or archive that opens it, nothing kept in key_store - and
@@ -347,20 +360,23 @@ class DEKManager:
                 dek_archive_id=ulid_to_bytes(dek_id),
                 version=version,
             )
-        except CryptoError as exc:
+        except (CryptoError, ValueError) as failed:  # ValueError: the row is no wrapped key at all
             # Stateful test SM79: a DEK made by the process that changed the
             # password is under the new KEK; this one failed with a bare
             # "Decryption failed" instead of saying to unlock again.
             self._wrapping_kek_id()
+            own = dek_id not in self._foreign()
             if team is None or self._identity is None:
-                return self._kept(dek_id, team, exc)
+                return self._kept(dek_id, team, KeyDoesNotOpen() if own else failed)
             try:
                 raw_dek = self._open_team_envelope(dek_id, team)
             except CryptoError:
                 try:
                     raw_dek = self._open_through_archive(dek_id, team)
-                except (KeyError, CryptoError) as missing:
+                except KeyError as missing:
                     return self._kept(dek_id, team, missing)
+                except CryptoError as missing:
+                    return self._kept(dek_id, team, KeyDoesNotOpen() if own else missing)
                 self._opened[dek_id] = "archive"
                 return raw_dek
             self._box_keys.add(dek_id)
@@ -576,6 +592,31 @@ class DEKManager:
             raw[i] = 0
         return True
 
+    def reseal_own(self, dek_id: str, above: int) -> bool:
+        """The row of an own key again under this KEK, a version ``above``
+        that of a copy that does not open, from whatever opens the key here:
+        the next push replaces that copy. False when nothing opens it."""
+        try:
+            raw = self.unlock_dek(dek_id)
+        except (CryptoError, KeyError):
+            return False
+        wrap = encrypt_dek_wrap(
+            dek_to_wrap=raw, wrapping_key=self._kek, wrapping_key_id=ulid_to_bytes(self._wrapping_kek_id()),
+            dek_archive_id=ulid_to_bytes(dek_id), version=above + 1)
+        self._db.execute("UPDATE deks SET encrypted_dek = ?, version = ? WHERE id = ?", (wrap, above + 1, dek_id))
+        return True
+
+    def mend_rows(self) -> None:
+        """The row of an own key that does not open, while the key does (from
+        what key_store kept): sealed again, whenever it is asked what the
+        server does not have (a push, a full resync). Only a row reaches the
+        server and outlives a full resync; this device read on and said
+        nothing, and no other one ever had the key."""
+        sent, foreign = self._db.get_meta_json("pushed_dek_versions") or {}, self._foreign()
+        for row in self._db.fetchall("SELECT id, encrypted_dek, version FROM deks"):
+            if row["id"] not in foreign and not self.can_unwrap(row["id"], row["encrypted_dek"], row["version"]):
+                self.reseal_own(row["id"], max(row["version"], sent.get(row["id"]) or 0))
+
     def classify_legacy_foreign_deks(self, store: bool = True) -> None:
         """Upgrade old sync databases that predate explicit foreign-DEK metadata.
         ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
@@ -594,21 +635,33 @@ class DEKManager:
         else:
             self._unstored_foreign_dek_ids = foreign_dek_ids
 
-    def unlock_all_deks(self) -> None:
-        """Unlock every locally owned DEK; foreign personal wraps stay opaque."""
-        from .team_log_local import team_key_ids
-
+    def _foreign(self) -> set[str]:
+        """The rows that are other accounts' keys: this KEK never opens them."""
         stored = self._db.get_meta_json("foreign_dek_ids")
-        foreign_dek_ids = set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
-        team_keys = team_key_ids(self._db)
-        rows = self._db.fetchall("SELECT id FROM deks")
-        for row in rows:
-            if row["id"] not in foreign_dek_ids:
-                try:
-                    self.unlock_dek(row["id"])
-                except CryptoError:
-                    if row["id"] not in team_keys:
-                        raise  # A refused team key must not lock personal data.
+        return set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
+
+    def does_not_open(self, dek_id: Optional[str]) -> bool:
+        """An own key that nothing on this device opens (SPEC G4). Not one the
+        team log does not let this account open, nor one that is not here."""
+        try:
+            self.unlock_dek(dek_id)
+        except KeyDoesNotOpen:
+            return True
+        except (CryptoError, KeyError, ValueError):
+            pass
+        return False
+
+    def unopened(self) -> set[str]:
+        """Every one of them."""
+        foreign = self._foreign()
+        return {row["id"] for row in self._db.fetchall("SELECT id FROM deks")
+                if row["id"] not in foreign and self.does_not_open(row["id"])}
+
+    def unlock_all_deks(self) -> None:
+        """Open what opens. A key that does not keeps nothing shut, nor do all
+        of them (SPEC G4): the password is right, each folder says why it is
+        closed, and only an open vault can ask the server for the keys."""
+        self.unopened()
 
     def get_dek_for_node(self, node_id: str) -> tuple[str, bytearray]:
         """Get the DEK for a given node. Returns (dek_id, raw_dek)."""
@@ -643,13 +696,17 @@ class DEKManager:
         return row["id"], self.unlock_dek(row["id"])
 
     def get_audit_dek(self) -> tuple[str, bytearray]:
-        """Get the audit DEK (scope='audit')."""
-        row = self._db.fetchone(
-            "SELECT id FROM deks WHERE scope = 'audit'"
-        )
-        if row is None:
+        """An audit DEK (scope='audit') that opens; a new one when none does:
+        nothing could be synced or written down with it any more, and what it
+        sealed stays as it is (SPEC G4)."""
+        if self._db.fetchone("SELECT id FROM deks WHERE scope = 'audit'") is None:
             raise KeyError("Audit DEK not found")
-        return row["id"], self.unlock_dek(row["id"])
+        for row in self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'"):
+            try:
+                return row["id"], self.unlock_dek(row["id"])
+            except KeyDoesNotOpen:
+                continue
+        return self.create_dek("audit")
 
     def rekey_folder(
         self, old_dek_id: str, node_id: str, removed_user_id: Optional[str] = None
@@ -773,8 +830,9 @@ class DEKManager:
         self._wrapping_kek_id()  # a stale process would keep only its cached DEKs
         new_kek_dek_id = new_ulid()
         # Ownership is what the current KEK opens, not the foreign list: a
-        # stale list entry would leave our DEK under the old KEK for good.
-        foreign_dek_ids = set()
+        # stale list entry would leave our DEK under the old KEK for good. An
+        # own row that does not open stays own, and as it is (``unopened``).
+        foreign_dek_ids, was_foreign = set(), self._foreign()
         rows = self._db.fetchall("SELECT id, version, encrypted_dek FROM deks")
         for row in rows:
             dek_id = row["id"]
@@ -783,7 +841,7 @@ class DEKManager:
                 raw_dek = decrypt_dek_wrap(row["encrypted_dek"], self._kek,
                                            ulid_to_bytes(dek_id), row["version"] or 1)
             except (CryptoError, ValueError):
-                foreign_dek_ids.add(dek_id)
+                foreign_dek_ids |= {dek_id} & was_foreign
                 continue
             try:
                 new_encrypted = encrypt_dek_wrap(

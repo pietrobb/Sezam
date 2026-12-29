@@ -109,13 +109,14 @@ def test_unreadable_foreign_ancestor_is_skipped():
 
 def test_own_unreadable_ancestor_still_fails_closed():
     script = """(() => {
+      t = key => key;
       try { resolveInheritedPersonalDekId('TEAM'); return 'resolved'; }
       catch (e) { return e.message; }
     })()"""
-    assert _run(_function("resolveInheritedPersonalDekId"), script, _nodes(ME)) == "Parent folder is unavailable."
+    assert _run(_function("resolveInheritedPersonalDekId"), script, _nodes(ME)) == "tree.why_closed"
     unknown = _nodes(ADMIN)
     del unknown["nodes"]["ROOT"]["signer"]
-    assert _run(_function("resolveInheritedPersonalDekId"), script, unknown) == "Parent folder is unavailable."
+    assert _run(_function("resolveInheritedPersonalDekId"), script, unknown) == "tree.why_closed"
 
 
 def test_pull_keeps_the_signer_of_an_unreadable_node():

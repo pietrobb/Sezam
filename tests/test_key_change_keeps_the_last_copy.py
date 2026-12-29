@@ -19,11 +19,10 @@ from sezam.models import new_ulid, ulid_to_bytes
 from sezam.vault import oplock
 from sezam.vault.revocation import grant_member, push_with_queued_revocations
 from sezam.vault.sync_client import SyncClient
-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
 from tests.test_integration_client_server import (  # noqa: F401
     PASSWORD, _client, _logged_member, _vault, server,
 )
-from tests.test_key_change_cut_everywhere import NEW, _change, _syncs, _wrap_instead, pair  # noqa: F401
+from tests.test_key_change_cut_everywhere import NEW, _change, _never_kept, _syncs, _wrap_instead, pair  # noqa: F401
 
 
 def _reads(vault, title: str) -> str | None:
@@ -48,14 +47,13 @@ def _new_device_reads(url, path, name, password, title) -> str | None:
 
 
 @pytest.mark.parametrize("kind", ["password", "own keys"])
-@pytest.mark.parametrize(("bad", "flagged"), [
-    ("stale", False), ("stale", True), ("damaged", False), ("damaged", True), ("no key at all", True),
-    ("ahead", True)])
-def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, flagged, kind):  # noqa: F811
-    """``flagged``: a pull marked the row here as one that does not open;
-    ``no key at all``: the key this device kept (key_store.py) is not used
-    then, so only the server's copy opens; ``ahead``: the row that does not
-    open has a later version than the server's."""
+@pytest.mark.parametrize(("bad", "kept"), [
+    ("stale", True), ("stale", False), ("damaged", True), ("damaged", False), ("no key at all", False),
+    ("ahead", False)])
+def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, kept, kind):  # noqa: F811
+    """``kept``: this device has a copy of its own beside the row (key_store.py);
+    without one only the server's opens. ``no key at all``: the row is no wrapped
+    key; ``ahead``: the row that does not open has a later version than the server's."""
     url, _db, laptop, _desktop = pair
     folder = laptop.create_node("Old lab")
     laptop.create_entry(folder, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
@@ -68,9 +66,8 @@ def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, 
     }.get(bad) or _under_another_password(row["id"], version)
     with oplock.exclusive(laptop.db.path):
         laptop.db.execute("UPDATE deks SET encrypted_dek = ?, version = ? WHERE id = ?", (wrap, version, row["id"]))
-        if flagged:
-            for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
-                laptop.db.set_meta_json(meta, [row["id"]])
+        if not kept:
+            _never_kept(laptop, row["id"])
     laptop.lock()
     laptop.unlock(PASSWORD)
     assert _new_device_reads(url, tmp_path / "before", "admin", PASSWORD, "gone") == "treasure"

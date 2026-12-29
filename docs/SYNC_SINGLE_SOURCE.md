@@ -71,7 +71,7 @@ Each row: where, what is duplicated, which point removes it.
 | 3.1 | `nodes.is_dirty`, `entries.is_dirty` (`schema.py:134,147`); ≈140 uses in `crud.py`, `sync_*.py`, `personal_root.py`, `rekey_abandon.py`, `reseed.py`, `trash.py` | "Must be sent" is a flag on the data row; the row's content and "what was queued" are one copy. | 3 |
 | 3.2 | `audit_sync_state`, `envelope_sync_state`, `withdrawn_envelopes`, `pulled_envelopes` (`schema.py:21-37`) | Sent/unsent of audit records and envelopes, each its own table. | 3 |
 | 3.3 | `object_sent_version`, `object_sent_base` (`schema.py:51-67`) | "What was sent" kept apart from "what is queued". | 3 (with 1) |
-| 3.4 | `src/sezam/vault/pending_states.py` (`pending_key_rotation` + `last_pushed_key_epoch`, `pending_rekey_batch` with `held_edits`, `queued_revocations`, `org_recovery_*`, `pending_server_reseed`, `pending_bootstrap_keypair_upload`), `sync_common.py` (`STALE_OWN_WRAPS_META`, `LOST_WITHDRAWALS_META`, `DETACHED_DEKS_META`, `REFUSED_DEKS_META`, `REATTACHED_META`, `REVIVED_FOLDERS_META`), `sync_rekey.py:28` (`ROTATION_SEALED_META`), `team_log_local.py:29` (`PENDING_META`) | Pending operations as JSON in `vault_meta`, each with its own ordering rules. | 3 |
+| 3.4 | `src/sezam/vault/pending_states.py` (`pending_key_rotation` + `last_pushed_key_epoch`, `pending_rekey_batch` with `held_edits`, `queued_revocations`, `org_recovery_*`, `pending_server_reseed`, `pending_bootstrap_keypair_upload`), `sync_common.py` (`LOST_WITHDRAWALS_META`, `DETACHED_DEKS_META`, `REFUSED_DEKS_META`, `REATTACHED_META`, `REVIVED_FOLDERS_META`), `sync_rekey.py:28` (`ROTATION_SEALED_META`), `team_log_local.py:29` (`PENDING_META`) | Pending operations as JSON in `vault_meta`, each with its own ordering rules. | 3 |
 | 3.5 | `src/sezam/vault/crud.py` re-seal on identity rotation (patched in `ab815d0`) | Re-seals from the current `deks`/`access_envelopes`, not from the state after the queued revocation. | 3 |
 | 3.6 | `mobile/lib/services/database_service.dart:216` `vault_objects.is_dirty`; `sync_service.dart:248,274,2136,2146`; `vault_service.dart` (14 uses); `key_rotation.dart`; `unsent_changes.dart` | Same flag model; key rotations are dirty rows too. | 3 |
 | 3.7 | `web/static/js/app.js` `state.dirtyObjects` + `state.syncConflicts` (`saveWebDirtyState` 4909), `state.sentWrites` (`loadWebSentWrites` 5010) | Dirty map in IndexedDB, sent writes in another. | 3 |
@@ -225,7 +225,7 @@ writes are the server copies it signed. Left in `vault_meta`, because none is
 an operation waiting for the server: `last_pushed_key_epoch` (the key epoch
 the server acknowledged), `team_rotation_sealed_seq` (how far this device
 sealed envelopes for rotated members), and what pulls and refusals showed —
-`stale_own_dek_wraps`, `detached_dek_folders`, `refused_folder_deks`,
+`detached_dek_folders`, `refused_folder_deks`,
 `reattached_parents`.
 **S3 projected state (done):** the desktop decides on
 `team_log_local.projected_team_state` — the local log with the queued re-key

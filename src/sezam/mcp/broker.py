@@ -27,6 +27,8 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
+from nacl.exceptions import CryptoError
+
 from ..vault import ai_access, oplock
 from ..vault.crud import Vault
 from .approval import ApprovalManager
@@ -397,7 +399,7 @@ class MCPBroker:
         from the decrypted policies only (no secret fields)."""
 
         def walk(node_id: str, prefix: str) -> Iterator[tuple[str, dict, int]]:
-            if self._get_effective_node_tier(self._vault.read_node(node_id)) >= 2:
+            if self._get_effective_node_tier(self._node_policy(node_id)) >= 2:
                 return  # a tier 2 folder hides everything below it
             for listed in self._vault.list_entries(node_id):
                 policy = self._vault.read_entry_policy(listed["id"])
@@ -426,10 +428,18 @@ class MCPBroker:
             self._close_connections()
             raise MCPError("ai_disabled", "AI access is turned off ('sezam ai on').")
 
+    def _node_policy(self, node_id: str) -> dict:
+        """A folder's policy; one that does not open here may hide what is
+        below it, so it does (tier 2)."""
+        try:
+            return self._vault.read_node(node_id)
+        except (CryptoError, KeyError, ValueError):
+            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}
+
     def _iter_node_policy(self, node_id: Optional[str]):
         """Yield decrypted folder policies from nearest folder to root."""
         while node_id is not None:
-            node = self._vault.read_node(node_id)
+            node = self._node_policy(node_id)
             yield node
             node_id = node["parent_id"]
 
@@ -639,7 +649,7 @@ class MCPBroker:
         else:
             node_id = self._vault.db.get_meta("root_node_id")
 
-        current_node = self._vault.read_node(node_id)
+        current_node = self._node_policy(node_id)
         if self._get_effective_node_tier(current_node) >= 2:
             return {"nodes": [], "entries": []}
 
@@ -649,7 +659,7 @@ class MCPBroker:
         visible_nodes = [
             {"name": node["name"]}
             for node in nodes
-            if self._get_effective_node_tier(node) < 2
+            if self._get_effective_node_tier(self._node_policy(node["id"])) < 2
         ]
         visible_entries = [
             {"name": entry["name"], "path": f"{path}/{entry['name']}".strip("/")}

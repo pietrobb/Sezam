@@ -551,16 +551,19 @@ def pending_states(vault: "Vault") -> list[PendingState]:
     read = read_team(db)
 
     from .sync_common import (
-        FULL_RESYNC_HINT, NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META,
+        FULL_RESYNC_HINT, NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META,
     )
 
-    if connected and db.get_meta_json(STALE_OWN_WRAPS_META):
+    closed = vault.closed() if vault.is_unlocked else ()
+    if closed:
         states.append(PendingState(
             "stale_own_wraps",
-            f"{len(db.get_meta_json(STALE_OWN_WRAPS_META))} key(s) of this account do not open on this "
-            "device; the folders they lock stay closed here, everything else works.",
-            "Another device that opens them sends them again; 'sezam pull --full-resync' asks the "
-            "server for its current copies.",
+            f"Does not open on this device: {', '.join(sorted(closed))}. Its key does not open with your "
+            "password; nothing was deleted, and what does open works as before.",
+            ("It opens again as soon as 'sezam pull' brings a copy of the key that opens: change the password on a "
+             "device that still opens it, or, for a team folder, ask the admin to share it with you again. "
+             if connected else "")
+            + "A saved copy of this vault may still open it ('sezam snapshot list', 'sezam snapshot restore NAME').",
             None,
         ))
 

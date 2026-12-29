@@ -58,6 +58,9 @@ class Net extends http.BaseClient {
   /// The next POST to this path reaches the server, its answer never comes.
   String? dropResponsePath;
 
+  /// How many pulls asked for everything from 0.
+  int fromZero = 0;
+
   /// Called with each request's path as it is sent (e.g. to lock the app
   /// while a flow waits on the network).
   void Function(String path)? onSend;
@@ -93,6 +96,7 @@ class Net extends http.BaseClient {
 
   Future<http.StreamedResponse> _send(http.BaseRequest request) async {
     paths.add(request.url.path);
+    if (request.url.queryParameters['full_resync'] == 'true') fromZero++;
     onSend?.call(request.url.path);
     if (refusePath != null &&
         request.url.path == refusePath &&

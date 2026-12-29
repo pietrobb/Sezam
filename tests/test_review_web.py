@@ -99,6 +99,8 @@ HELPERS = [
     "webKeepWidens",
     # R13 restore-2: the lost re-keys the page notes, the accounts the server lost.
     "noteWebLostRekeys", "webAccountsTheServerLacks",
+    # Package 3.1b: a folder whose own key opens nowhere here (SPEC G4).
+    "webClosedFolders",
 ]
 
 # Top-level constants of the page those helpers read, added the same way.
@@ -255,12 +257,13 @@ DEK_STATE = {
         "TEAM": {"id": "TEAM", "parent_ref": "ROOT"},
         "SUB": {"id": "SUB", "parent_ref": "TEAM"},
         "PLAIN": {"id": "PLAIN", "parent_ref": "ROOT"},
+        "DARK": {"id": "DARK", "parent_ref": "ROOT"},
         "ME": {"id": "ME", "parent_ref": "ROOT", "personal": True, "dekId": "PERSONALDEK"},
     },
     "syncObjects": {
         "00SHAREDDEK000000000000000": {"id": "00SHAREDDEK000000000000000", "object_type": "dek", "parent_ref": "TEAM", "is_deleted": 0,
                                        "signer": "ADMIN"},
-        "01G0NEDEK00000000000000000": {"id": "01G0NEDEK00000000000000000", "object_type": "dek", "parent_ref": "PLAIN", "is_deleted": 0,
+        "01G0NEDEK00000000000000000": {"id": "01G0NEDEK00000000000000000", "object_type": "dek", "parent_ref": "DARK", "is_deleted": 0,
                                        "signer": "ADMIN"},
         # Review 7c10379 H3: folder keys count from the admin (top-level folder signer).
         "ROOT": {"id": "ROOT", "object_type": "node", "parent_ref": None, "signer": "ADMIN"},
@@ -269,14 +272,21 @@ DEK_STATE = {
 
 
 def test_write_dek_follows_header_then_folder_then_root():
-    script = """({
+    script = """(() => {
+      t = key => key;
+      const refused = (...args) => { try { return resolveWriteDekId(...args); } catch (e) { return e.message; } };
+      return {
       newInShared: resolveWriteDekId('TEAM'),
       newInSubfolder: resolveWriteDekId('SUB'),
-      newInPlainFolderWithoutHeldDek: resolveWriteDekId('PLAIN'),
+      newInPlainFolder: resolveWriteDekId('PLAIN'),
+      newInFolderWhoseKeyDoesNotOpen: refused('DARK'),
+      movedThere: refused('DARK', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000', tier: 2 }),
+      itsOwnKeyThere: refused('DARK', { parent_ref: 'DARK', dekId: 'OLDDEK', tier: 2 }),
       editKeepsHeaderDek: resolveWriteDekId('TEAM', { parent_ref: 'TEAM', dekId: 'OLDDEK' }),
       moveUsesDestination: resolveWriteDekId('PLAIN', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000' }),
       personalWins: resolveWriteDekId('ME', { parent_ref: 'ME', dekId: 'ROOTDEK' }),
-    })"""
+      };
+    })()"""
 
     result = _run(
         ["resolveInheritedPersonalDekId", "nearestFolderDekId", "provenDekSuccessors",
@@ -288,7 +298,10 @@ def test_write_dek_follows_header_then_folder_then_root():
     assert result == {
         "newInShared": "00SHAREDDEK000000000000000",
         "newInSubfolder": "00SHAREDDEK000000000000000",
-        "newInPlainFolderWithoutHeldDek": "ROOTDEK",
+        "newInPlainFolder": "ROOTDEK",
+        "newInFolderWhoseKeyDoesNotOpen": "tree.why_closed",
+        "movedThere": "tree.why_closed",
+        "itsOwnKeyThere": "OLDDEK",
         "editKeepsHeaderDek": "OLDDEK",
         "moveUsesDestination": "ROOTDEK",
         "personalWins": "PERSONALDEK",

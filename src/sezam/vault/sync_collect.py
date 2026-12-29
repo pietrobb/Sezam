@@ -111,6 +111,8 @@ class CollectMixin:
         # Root, audit and tier-2 DEKs have no dirty owner node, so track which
         # DEK versions the server already holds instead of relying on nodes.
         pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
+        if self._dek_mgr is not None:
+            self._dek_mgr.mend_rows()
         rows = self._db.fetchall(
             "SELECT d.id, d.node_id, d.scope, d.encrypted_dek, d.version, "
             f"{outbox.queued('n')} AS node_dirty "
@@ -125,6 +127,8 @@ class CollectMixin:
                 continue
             if row["node_dirty"] != 1 and pushed_dek_versions.get(obj_id) == row["version"]:
                 continue
+            if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, row["encrypted_dek"], row["version"]):
+                continue  # SPEC G4: a copy that opens nothing goes nowhere
             cached = self._push_cache.get(obj_id)
             if cached is not None and cached["version"] == row["version"]:
                 objects.append(cached)

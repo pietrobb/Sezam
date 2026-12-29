@@ -975,14 +975,20 @@ class TeamDialog(QDialog):
             vault = self._vault
 
             from ..vault.rekey_net import stay_lines
-            from ..vault.revocation import RekeyPending, revoke_member
+            from ..vault.revocation import (
+                RekeyPending,
+                rekeys_elsewhere_lines,
+                rekeys_this_device_cannot_make,
+                revoke_member,
+            )
 
             def revoke():
                 revoke_member(vault, self._get_server_client(), user_id)
 
             def revoked(_result):
-                QMessageBox.information(
-                    self, "Revoked", "\n".join([f"Access revoked for '{user_name}'.", *stay_lines(vault.db)]))
+                QMessageBox.information(self, "Revoked", "\n".join([
+                    f"Access revoked for '{user_name}'.", *stay_lines(vault.db),
+                    *rekeys_elsewhere_lines(rekeys_this_device_cannot_make(vault))]))
                 self._refresh_users()
 
             def failed(exc):

@@ -1049,6 +1049,8 @@ body.resizing-tree-panel {
     border-left: 2px solid var(--brass);
 }
 
+.tree-note { padding: 0 0.5rem 0.5rem 2.2rem; font-size: 0.8rem; font-style: italic; color: var(--text-muted); }
+
 .tree-node .icon { margin-right: 0.5rem; width: 1.2em; color: var(--gold-muted); }
 .tree-children { padding-left: 1.2rem; }
 

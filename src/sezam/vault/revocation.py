@@ -666,6 +666,17 @@ def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
     return waiting
 
 
+def rekeys_elsewhere_lines(waiting: dict[str, dict]) -> list[str]:
+    """``rekeys_this_device_cannot_make`` in words, with the way out."""
+    return [
+        f"team folder {folder} waits for a re-key this device cannot make (it does not open the folder's "
+        f"key {wait['dek_id']}). If another device of yours opens the folder, sync that one; else hand the "
+        "admin role to a member who holds it ('sezam team-log hand-over USER_ID'; the team log lets "
+        f"{', '.join(wait['holders']) or 'nobody else'} hold it); their next push re-keys it."
+        for folder, wait in waiting.items()
+    ]
+
+
 def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     """What ``push_with_queued_revocations`` did and what waits, as
     (is_warning, line): one list for 'sezam push' and the GUI's Finish
@@ -710,11 +721,7 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
         for user_id, reason in too_large.items()
     ]
     lines += [
-        (True, f"Warning: team folder {folder} waits for a re-key this device cannot make (it does not "
-               f"open the folder's key {wait['dek_id']}). Hand the admin role to a member who holds it "
-               f"('sezam team-log hand-over USER_ID'; the team log lets "
-               f"{', '.join(wait['holders']) or 'nobody else'} hold it); their next push re-keys it.")
-        for folder, wait in (result.get("rekeys_not_here") or {}).items()
+        (True, f"Warning: {line}") for line in rekeys_elsewhere_lines(result.get("rekeys_not_here") or {})
     ]
     lines += [
         (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")

@@ -105,5 +105,6 @@ def test_a_new_version_of_a_pushed_dek_is_pushed_again(vault, client):
     client._request = _server()
     client.push()
     root = next(d for d, s in _scopes(vault).items() if s == "root")
-    vault.db.execute("UPDATE deks SET version = version + 1 WHERE id = ?", (root,))
+    held = vault.db.fetchone("SELECT version FROM deks WHERE id = ?", (root,))["version"]
+    vault.dek_mgr.reseal_own(root, held)  # one version up, as a change of the password seals it
     assert _dek_ids(client) == {root}

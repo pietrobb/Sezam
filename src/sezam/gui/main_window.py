@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..vault.crud import Vault
+from ..vault.crud import DOES_NOT_OPEN, Vault
 from .ai_switch import AIAccessSwitch
 from .unlock_dialog import UnlockDialog
 from ..vault.db import unfinished_vault
@@ -451,7 +451,7 @@ class MainWindow(QMainWindow):
 
         for node in nodes:
             item = QTreeWidgetItem()
-            item.setText(0, f"  {node['name']}")
+            item.setText(0, f"  {node['name']}" + (DOES_NOT_OPEN if self._vault.why_closed(node["id"]) else ""))
             item.setData(0, Qt.UserRole, {"type": "node", "id": node["id"]})
             item.setFont(0, QFont("Segoe UI", 12, QFont.DemiBold))
             if parent_item:

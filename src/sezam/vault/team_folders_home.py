@@ -31,6 +31,7 @@ from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import NodeMeta, bytes_to_ulid, ulid_to_bytes
 from . import outbox, rekey_net
+from .dek import KeyDoesNotOpen
 from .misplaced import OTHER_KEY_WRITES_META, row_of
 from .reseal_plan import confirmed_team
 from .schema import row_payload_hash
@@ -60,6 +61,10 @@ def bring_team_folders_home(db, dek_mgr) -> list[str]:
     root = db.get_meta("root_node_id")
     if team is None or not teamlog.is_admin(team, db.get_meta("user_id")):
         return []
+    try:
+        key_id, key = dek_mgr.get_dek_for_node(root)
+    except KeyDoesNotOpen:  # SPEC G4: they stay where they are
+        return []
     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
     moved = []
     for folder in sorted(team.folders):
@@ -73,7 +78,6 @@ def bring_team_folders_home(db, dek_mgr) -> list[str]:
         name, opened = _name(dek_mgr, blob, folder, row["version"])
         if not opened:
             rekey_net.note_stay(db, {**(db.get_meta_json(rekey_net.STAY_META) or {}), folder: version})
-        key_id, key = dek_mgr.get_dek_for_node(root)
         db.execute(
             "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
             (root, encrypt(name, key, ulid_to_bytes(key_id), ulid_to_bytes(folder), version,

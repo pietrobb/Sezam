@@ -21,7 +21,6 @@ from .schema import row_payload_hash
 
 from .sync_common import (
     DETACHED_DEKS_META,
-    STALE_OWN_WRAPS_META,
     logger,
 )
 from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
@@ -437,6 +436,8 @@ class ApplyMixin:
         existing = self._db.fetchone(
             "SELECT version, encrypted_dek FROM deks WHERE id = ?", (obj_id,)
         )
+        opens = self._dek_mgr is not None and self._dek_mgr.can_unwrap(obj_id, payload, version)
+        mine = obj.get("signature_user_id") == self._user_id  # checked before; the unsigned owner_id says nothing
         # A rotation that lost the race (another device pushed its own from
         # the same epoch first) left this DEK unpushed at the version the
         # winner's wrap holds on the server. Once the device adopted the
@@ -446,8 +447,7 @@ class ApplyMixin:
         # may be the last one that does (SPEC section 2, "takes the keys along").
         superseded_local_wrap = (
             existing is not None
-            and self._dek_mgr is not None
-            and self._dek_mgr.can_unwrap(obj_id, payload, version)
+            and opens
             and (
                 (existing["version"] == version
                  and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version)
@@ -466,10 +466,23 @@ class ApplyMixin:
             return
 
         foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
+        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
+        pushed_dek_versions[obj_id] = version
+        self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
+        if existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (
+                obj_id not in foreign_dek_ids):
+            # SPEC G4: a copy no key of this account opens replaces no row of
+            # its own key (version 0: a full resync takes the server's). Does
+            # the key open here, it goes back sealed again; else the row stays
+            # until a copy that opens comes.
+            self._dek_mgr.reseal_own(obj_id, version)
+            return
         # owner_id is unsigned server metadata; a server could use it to hide
-        # our own DEKs. Ours is exactly what our KEK can unwrap.
+        # our own DEKs. Ours is what our KEK can unwrap, or what this account
+        # signed (checked): a copy of it no KEK opens stays this account's
+        # own key, named and asked for again (DEKManager.unopened).
         if self._dek_mgr is not None:
-            foreign = not self._dek_mgr.can_unwrap(obj_id, payload, version)
+            foreign = not opens and not mine
         else:
             signer = obj.get("signature_user_id") or obj.get("owner_id")
             foreign = bool(signer) and signer != self._user_id
@@ -478,22 +491,6 @@ class ApplyMixin:
         else:
             foreign_dek_ids.discard(obj_id)
         self._db.set_meta_json("foreign_dek_ids", sorted(foreign_dek_ids))
-        # Stateful test (review 7c10379 R7-G): signed by this account (the
-        # signature was checked) at the key epoch this device holds, yet its
-        # KEK does not open it - the copy from before a password change that a
-        # server kept and sent into a full resync. The current copy sits at a
-        # commit_seq the checkpoint has passed, so no delta pull brings it and
-        # the folder stayed unreadable here for good.
-        stale_own = set(self._db.get_meta_json(STALE_OWN_WRAPS_META) or [])
-        if foreign and self._dek_mgr is not None and self._signer_id(obj) == self._user_id:
-            stale_own.add(obj_id)
-        else:
-            stale_own.discard(obj_id)
-        if stale_own:
-            self._db.set_meta_json(STALE_OWN_WRAPS_META, sorted(stale_own))
-        else:
-            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (STALE_OWN_WRAPS_META,))
-
         # The scope label is unsigned. A DEK's role never changes after it is
         # made, and this device derives the changes it knows of from its own
         # facts (tier 2 from a second key under a folder, see
@@ -506,11 +503,14 @@ class ApplyMixin:
         # folder can open (run 149). root / audit / personal need a key that
         # names no folder and that this user's KEK opens.
         scope = obj.get("scope")
-        if node_id is not None or foreign or scope not in ("root", "audit", "personal"):
+        if node_id is not None or not opens or scope not in ("root", "audit", "personal"):
             scope = None
         if existing:
             if self._dek_mgr is not None:
                 key_store.keep_opened(self._dek_mgr, obj_id)  # R1: before its wrap is replaced
+            if node_id is None and superseded_local_wrap and self._db.fetchone(
+                    "SELECT 1 FROM deks WHERE id = ? AND scope = 'folder'", (obj_id,)):
+                self._new_unbound_dek_ids.add(obj_id)  # it came in a copy that did not open: what it is, now
             self._db.execute(
                 "UPDATE deks SET node_id = ?, encrypted_dek = ?, version = ? WHERE id = ?",
                 (node_id, payload, version, obj_id),
@@ -524,9 +524,6 @@ class ApplyMixin:
             if node_id is None:
                 self._new_unbound_dek_ids.add(obj_id)
 
-        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
-        pushed_dek_versions[obj_id] = version
-        self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
         # Node binding is resolved after the whole batch is applied, see
         # _bind_pulled_deks: a second DEK under a folder is tier-2 unless an
         # archive marks it as the folder's re-key replacement.

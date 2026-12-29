@@ -172,6 +172,7 @@ Local changes; the push sends them and the server decides there.
 | `adopt_account_kek` | this device's KEK wrap: the account KEK after a password recovery | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review7_stale_kek_pull.py |
 | `bind_taken_over_identity` | the server's account keypair, at the end of a takeover of rotated key material | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.adopt_rotated_key_material` |
 | `change_password` | the KEK wrap of a vault without a server (with one: SyncClient.change_password) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_key_change_cut_everywhere.py |
+| `closed` | — (what does not open here) | — | — | test_dead_own_key_shuts_nothing.py |
 | `create_entry` | a new entry | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_e2e_scenarios.py |
 | `create_node` | a new folder | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_e2e_scenarios.py |
 | `create_personal_folder` | a personal folder with a key of its own (no admin envelope) | the signed-in account, for itself | `POST /api/sync` | test_team_log_personal_root_desktop.py |
@@ -179,6 +180,7 @@ Local changes; the push sends them and the server decides there.
 | `deep_search` | — | — | — | test_gui_e2e_flow.py |
 | `delete_entry` | deletes an entry (trash) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `delete_node` | deletes a folder (trash) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_trash_history_review_m2.py |
+| `does_not_open` | — | — | — | test_dead_own_key_shuts_nothing.py |
 | `find_entry_by_path` | — | — | — | test_trash_history_review_m2.py |
 | `get_field_value` | — | — | — | test_review9_team_identity.py |
 | `get_tree` | — | — | — | test_vault.py |
@@ -188,6 +190,7 @@ Local changes; the push sends them and the server decides there.
 | `list_entries` | — | — | — | test_gui_e2e_flow.py |
 | `list_nodes` | — | — | — | test_gui_e2e_flow.py |
 | `lock` | forgets the unlocked keys | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
+| `locked_by` | — (what an own key that opens nowhere here locks) | — | — | test_dead_own_key_shuts_nothing.py |
 | `move_entry` | moves an entry (re-sealed to the target folder's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `move_node` | moves a folder (re-sealed to the target's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review9_move_node_reseal.py |
 | `new_org_recovery` | — (makes printed shares in memory) | — | — | run by `org_recovery_server:setup_and_register` |
@@ -215,6 +218,7 @@ Local changes; the push sends them and the server decides there.
 | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `verify_password` | — | — | — | test_review2_desktop_crit.py |
 | `waits_for_a_move` | — | — | — | test_r13_r2_launder_review2.py |
+| `why_closed` | — | — | — | test_dead_own_key_shuts_nothing.py |
 | `withdraw_unsent_grant` | drops an envelope the server refused (never shared) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.revocation:grant_member` |
 
 ## SyncClient (`sezam.vault.sync_client.SyncClient`)
@@ -348,6 +352,8 @@ Keyed `module:function` under `sezam.vault`.
 | `revocation:grant_member` | a member's access to a folder: envelope and access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py |
 | `revocation:push_report` | — | — | — | test_r17_r9c_gui_finish_rekeys.py |
 | `revocation:push_with_queued_revocations` | local changes; for the log admin also the queued removals' and a hand-over's re-keys | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review13_handover_rekey.py<br>test_r17_n4_admin_push_while_refused.py |
+| `revocation:rekeys_elsewhere_lines` | — | — | — | test_dead_own_key_shuts_nothing.py |
+| `revocation:rekeys_this_device_cannot_make` | — | — | — | test_dead_own_key_shuts_nothing.py |
 | `revocation:revoke_member` | removes a member: member.remove, revocation on the server, re-keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log`<br>`DELETE /api/users/{user_id}`<br>`POST /api/sync` | test_grant_under_rekeyed_key_sm62.py |
 | `snapshots:discard_staged` | drops a staged restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:drop_restored_unsent_copy` | deletes a full resync's copy once restored | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:restore_backup` |

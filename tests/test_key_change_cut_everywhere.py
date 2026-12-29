@@ -27,7 +27,6 @@ from sezam.vault import oplock
 from sezam.vault.crud import Vault
 from sezam.vault.revocation import grant_member, push_with_queued_revocations, revoke_member
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
 from tests.key_changes import server_has_the_keys_of
 from tests.node_support import node_cmd
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -610,6 +609,15 @@ def _wrap_instead(db, vault: Vault, url: str, key: str, wrap: bytes) -> None:
     row.update(payload=wrap, payload_hash=sent["payload_hash"], client_signature=bytes.fromhex(sent["signature"]))
 
 
+def _never_kept(vault, *keys: str) -> None:
+    """As a device that never opened ``keys``: no copy of them in key_store."""
+    kept = vault.db.fetchone("SELECT sql FROM sqlite_master WHERE name = 'key_store_no_delete'")["sql"]
+    vault.db.execute("DROP TRIGGER key_store_no_delete")
+    for key in keys:
+        vault.db.execute("DELETE FROM key_store WHERE id = ?", (key,))
+    vault.db.execute(kept)
+
+
 def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path):
     """It stays sealed as it was; everything else moves to the new password.
     One the server's copy still opens is taken along: test_key_change_keeps_the_last_copy.py."""
@@ -619,8 +627,9 @@ def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path
     _syncs(laptop, url)
     key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (lost,))["dek_id"]
     _wrap_instead(db, laptop, url, key, b"\1" * 72)
-    for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):  # as the pull of such a wrap leaves it
-        laptop.db.set_meta_json(meta, [key])
+    with oplock.exclusive(laptop.db.path):
+        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (b"\1" * 72, key))
+        _never_kept(laptop, key)
     laptop.lock()
     laptop.unlock(PASSWORD)
 

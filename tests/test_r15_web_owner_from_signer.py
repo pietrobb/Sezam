@@ -32,6 +32,7 @@ def _state(root_owner: str, root_signer: str) -> dict:
 
 
 RESOLVE = """(() => {
+  t = key => key;
   try { return resolveInheritedPersonalDekId('TEAM') ?? 'none'; }
   catch (e) { return e.message; }
 })()"""
@@ -39,8 +40,7 @@ RESOLVE = """(() => {
 
 def test_own_unreadable_folder_the_server_gives_to_another_fails_closed():
     source = _function("resolveInheritedPersonalDekId")
-    assert _run_source(source, RESOLVE, _state(root_owner=ADMIN, root_signer=ME)) == (
-        "Parent folder is unavailable.")
+    assert _run_source(source, RESOLVE, _state(root_owner=ADMIN, root_signer=ME)) == "tree.why_closed"
 
 
 def test_another_accounts_unreadable_folder_the_server_gives_to_me_is_walked_past():

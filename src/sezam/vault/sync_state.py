@@ -84,9 +84,12 @@ class SyncStateMixin:
                 (row["version"], row["payload_hash"], row["digest"])
             )
         bases = self._all_bases() if unsent else {}
+        dead = self._dek_mgr.unopened() if self._dek_mgr is not None else ()
         out = set()
         local = set()
         for obj_id, version, payload, *_signed in self._local_objects():
+            if obj_id in dead:
+                continue  # SPEC G4: its row stayed as it was; what the server has is the copy that verified
             local.add(obj_id)
             if obj_id not in signed:
                 continue
@@ -100,7 +103,7 @@ class SyncStateMixin:
                 (obj_id, version, digest) for held_version, held_hash, digest in signed[obj_id]
                 if held_version == version and held_hash == payload_hash
             )
-        # A copy with no row left here is held as the message it verified or
+        # A copy with no such row here is held as the message it verified or
         # the server took: an envelope withdrawn here (that digest names the
         # deleted flag, no live version matches it; it keeps the live version
         # it withdrew, _hold_signed), or one the cache lost. Review 10

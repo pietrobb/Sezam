@@ -86,6 +86,9 @@ class _AuditDEK:
     def get_audit_dek(self):
         return self.dek_id, self.dek
 
+    def unopened(self):
+        return set()
+
     def _wrapping_kek_id(self):
         return self.dek_id  # the fake KEK is always the vault's current one
 

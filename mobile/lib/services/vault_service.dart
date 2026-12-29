@@ -311,6 +311,8 @@ class VaultService {
   Uint8List? _kek;
   final Map<String, Uint8List> _deks = {};
   final Map<String, String> _folderDekIds = {};
+  final Set<String> _closedFolders = {};
+  final Set<String> _deadOwnKeys = {};
   String? _rootDekId;
   String? _kekDekId;
   Uint8List? _signingSecretKey;
@@ -332,6 +334,20 @@ class VaultService {
   Map<String, VaultNode> get nodes => Map.unmodifiable(_nodes);
   Map<String, VaultEntry> get entries => Map.unmodifiable(_entries);
   String? get rootNodeId => _rootNodeId;
+
+  /// SPEC G4: a folder whose key is this account's own and opens with nothing
+  /// this phone has, or one below it without a key of its own. It is named
+  /// and stops nothing.
+  bool doesNotOpen(String? folderId) => _closedFolders.contains(folderId);
+  static const folderDoesNotOpen =
+      'This folder does not open on this phone: its key does not open with '
+      'your password. Nothing was deleted and everything else works. It opens '
+      'again as soon as a sync brings a copy of the key that opens: from '
+      'another device of yours (change the password on it), or from the admin '
+      '(who shares the folder with you again).';
+
+  /// An own key is dead here: the next pull asks for the server's copy of it.
+  bool get hasDeadOwnKeys => _deadOwnKeys.isNotEmpty;
   String? get kekDekId => _kekDekId;
   String? get userId => _userId;
 
@@ -483,6 +499,8 @@ class VaultService {
     unopenedDeletedFolders = const [];
     _deks.clear();
     _folderDekIds.clear();
+    _closedFolders.clear();
+    _deadOwnKeys.clear();
     _nodes.clear();
     _entries.clear();
   }
@@ -1170,11 +1188,12 @@ class VaultService {
       if (!_nodes.containsKey(_rootNodeId)) _rootNodeId = null;
     }
 
+    final dekRows = await _db.getObjectsByType('dek');
     _folderDekIds
       ..clear()
       ..addAll(
         folderDekIdsFrom(
-          dekRows: await _db.getObjectsByType('dek'),
+          dekRows: dekRows,
           heldDekIds: _deks.keys.toSet(),
           team: teamLog?.team,
           userId: _userId,
@@ -1189,19 +1208,79 @@ class VaultService {
     // sealed under a parent's key this account lacks, is shown under the
     // desktop's placeholder (crud.py _sealed_folder_name): without it a
     // member could neither see the folder nor write in it.
-    for (final row in nodeRows) {
+    // SPEC G4: so is an own one whose name is sealed under a dead key. The
+    // oldest such at the top is the root when none opened.
+    final team = teamLog?.team;
+    _closedFolders.clear();
+    _deadOwnKeys
+      ..clear()
+      ..addAll([
+        // A refused log names itself and its own way out.
+        if (teamLogRefusal == null)
+          for (final row in dekRows)
+            if (!_deks.containsKey(row['id']) &&
+                isOwnRow(row, _userId) &&
+                (team == null ||
+                    !team.dekIndex.containsKey(row['id']) ||
+                    TeamLog.mayHoldKey(team, _userId!, row['id'] as String)))
+              row['id'] as String,
+      ]);
+    for (final row in [
+      ...nodeRows,
+    ]..sort((a, b) => (a['id'] as String).compareTo(b['id'] as String))) {
       final id = row['id'] as String;
+      final payload = row['payload'] as Uint8List;
+      final own =
+          isOwnRow(row, _userId) &&
+          _crypto.isEncryptedEnvelope(payload) &&
+          _deadOwnKeys.contains(_crypto.envelopeDekId(payload));
       if (_nodes.containsKey(id) ||
           unauthorized.contains(id) ||
-          !_folderDekIds.containsKey(id)) {
+          !own && !_folderDekIds.containsKey(id)) {
         continue;
       }
+      final parentRef = row['parent_ref'] as String?;
+      final top = parentRef == null || parentRef.isEmpty;
       _nodes[id] = VaultNode(
         id: id,
-        name: '(shared folder ${id.substring(id.length - 8)})',
-        parentRef: row['parent_ref'] as String?,
+        name: '(${own ? '' : 'shared '}folder ${id.substring(id.length - 8)})',
+        parentRef: parentRef,
         version: row['version'] as int,
+        personal: own && top && _rootNodeId != null && _rootNodeId != id,
       );
+      if (!own || !top) continue;
+      _rootNodeId ??= id;
+      _closedFolders.add(id); // what is in it is sealed with the same key
+    }
+    _findClosedFolders(dekRows);
+  }
+
+  void _findClosedFolders(List<Map<String, dynamic>> dekRows) {
+    if (_deadOwnKeys.isEmpty) return;
+    final dead = {
+      for (final row in dekRows)
+        if (_deadOwnKeys.contains(row['id'])) row['parent_ref'] as String?,
+    };
+    // A key that names a folder may be a tier-2 item's in it: then what else
+    // is in the folder opens.
+    final open = {
+      ..._folderDekIds.keys,
+      for (final e in _entries.values)
+        if (e.tier != 2) e.parentRef,
+      for (final n in _nodes.values)
+        if (n.dekId != null) n.parentRef,
+    };
+    for (final node in _nodes.values) {
+      final seen = <String>{};
+      for (VaultNode? at = node; at != null && seen.add(at.id);) {
+        final closed = _closedFolders.contains(at.id);
+        if (!closed && open.contains(at.id)) break;
+        if (closed || dead.contains(at.id)) {
+          _closedFolders.add(node.id);
+          break;
+        }
+        at = _nodes[at.parentRef];
+      }
     }
   }
 
@@ -1257,16 +1336,24 @@ class VaultService {
     String? parentRef, {
     String? existingDekId,
     String? existingParentRef,
-  }) => resolveWriteDekId(
-    parentRef: parentRef,
-    nodes: _nodes,
-    heldDekIds: _deks.keys.toSet(),
-    rootDekId: _rootDekId!,
-    folderDekIds: _folderDekIds,
-    existingDekId: existingDekId,
-    existingParentRef: existingParentRef,
-    team: teamLog?.team,
-  );
+  }) {
+    if (doesNotOpen(parentRef)) {
+      // What is in there under another key, that opens, keeps it, as on the
+      // desktop (in a team folder _assertTeamLogAllows has the last word).
+      if (_deks.containsKey(existingDekId)) return existingDekId!;
+      throw StateError(folderDoesNotOpen);
+    }
+    return resolveWriteDekId(
+      parentRef: parentRef,
+      nodes: _nodes,
+      heldDekIds: _deks.keys.toSet(),
+      rootDekId: _rootDekId!,
+      folderDekIds: _folderDekIds,
+      existingDekId: existingDekId,
+      existingParentRef: existingParentRef,
+      team: teamLog?.team,
+    );
+  }
 
   /// Verify cached signatures and continuity before any local key is used.
   /// Corruption must not downgrade the vault to the rules of a vault without one.
@@ -3283,6 +3370,8 @@ class VaultService {
   /// Soft-delete a node (folder) and all its children.
   Future<void> deleteNode(String nodeId) async {
     _ensureUnlocked();
+    // What is in it does not show: the user would delete it unseen.
+    if (doesNotOpen(nodeId)) throw StateError(folderDoesNotOpen);
 
     // Delete all entries in this folder
     final childEntries = _entries.values

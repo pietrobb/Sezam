@@ -15,6 +15,7 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import NodeMeta, bytes_to_ulid, ulid_to_bytes
 from . import key_store, outbox, sync_core
+from .dek import KeyDoesNotOpen
 from .sync_common import REFUSED_DEKS_META
 
 
@@ -66,6 +67,8 @@ def is_personal_root(db, dek_mgr, node_id: str) -> bool:
         plain = decrypt(blob, dek, ulid_to_bytes(node_id), row["version"],
                         expected_blob_kind=BlobKind.NODE_META)
         personal = NodeMeta.from_json(plain).personal
+    except KeyDoesNotOpen:  # SPEC G4: what this device called it while it opened
+        personal = db.fetchone("SELECT 1 FROM deks WHERE id = ? AND scope = 'personal'", (dek_id,)) is not None
     except (CryptoError, KeyError, ValueError, TypeError):
         return False
     team_keys = team_key_ids(db) | ({dek_id} if dek_mgr.opened_by_envelope(dek_id) else set())
@@ -152,8 +155,7 @@ def fold_personal_tree_keys(db, dek_mgr, team=None) -> int:
         try:
             _fold_key(db, dek_mgr, row["id"], row["node_id"])
         except (CryptoError, KeyError):
-            if team is None:
-                raise  # a rejoin goes on; the folder waits for a key that opens
+            continue  # the folder waits for a key that opens; the others go on
     return len(rows)
 
 
@@ -210,7 +212,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
 
 def served_root_to_adopt(db, dek_mgr, rows):
     """The top-level node a device takes as its root among those the server
-    serves: one its keys open, never a personal root (TL7).
+    serves: one its keys open (else the account's own), never a personal root (TL7).
 
     With several admins the server holds several roots, and an admin envelope
     opens the others' too. The account's own root is the one under its KEK; a
@@ -219,19 +221,30 @@ def served_root_to_adopt(db, dek_mgr, rows):
     is served too and opens for nobody else: it is never a candidate.
 
     ``rows`` are local rows (``id``, ``dek_id``) of served top-level nodes.
-    Returns the row, or None when none of them opens here. One rule for a
+    Returns the row, or None when none of them is it. One rule for a
     pull's adoption and for a full resync (INV-2).
     """
+    from .. import teamlog
+    from .reseal_plan import confirmed_team
+
     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+    closed = None
     for row in sorted(rows, key=lambda row: (row["dek_id"] in foreign, row["id"])):
         if is_personal_root(db, dek_mgr, row["id"]):
             continue  # TL7: the account's personal root is never its root.
         try:
             dek_mgr.unlock_dek(row["dek_id"])
+        except KeyDoesNotOpen:
+            closed = closed or row
+            continue
         except (CryptoError, KeyError, ValueError):
             continue  # Not our tree (e.g. a member without an envelope yet).
         return row
-    return None
+    # SPEC G4: this account's own root, though its key does not open here yet.
+    # The root this device made for itself instead went up beside it, and once
+    # the key opened, everything below the account's root stayed out of sight.
+    team = confirmed_team(db) if closed else None
+    return closed if team is None or teamlog.is_admin(team, db.get_meta("user_id")) else None
 
 
 def take_root_made_meanwhile(client) -> None:

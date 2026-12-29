@@ -19,7 +19,6 @@ import pytest
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
 from tests.test_review9_team_log_restore import _pull_confirming
@@ -74,6 +73,6 @@ def test_a_lost_rotation_goes_out_again_under_the_kek_the_other_device_holds(
     assert any(o["id"] == folder for o in db._storage["vault_objects"])
     laptop_client = _client(laptop, url)
     _pull_confirming(laptop_client)
-    assert not laptop.db.get_meta_json(STALE_OWN_WRAPS_META)
+    assert not laptop.dek_mgr.unopened()
     assert "Written on the desktop" in {n["name"] for n in laptop.list_nodes()}
     desktop.lock()
