@@ -10637,10 +10637,10 @@ index 0000000..85a815b
 +    vault.lock()
 diff --git a/tests/test_who_reads_it_before_and_after.py b/tests/test_who_reads_it_before_and_after.py
 new file mode 100644
-index 0000000..e360997
+index 0000000..c94cf58
 --- /dev/null
 +++ b/tests/test_who_reads_it_before_and_after.py
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,253 @@
 +"""Who can read a folder or item before and after this desktop seals it again
 +(recheck of package 3.2). Two rules:
 +
@@ -10662,7 +10662,6 @@ index 0000000..e360997
 +import pytest
 +
 +from sezam.vault import revocation, trash
-+from sezam.vault.misplaced import moved_to_others
 +from sezam.vault.reseal_plan import confirmed_team
 +from tests.test_integration_client_server import _client, _share_with_logged_member, server  # noqa: F401
 +from tests.test_only_a_pull_ends_an_unsent_edit import _no_pull
@@ -10886,6 +10885,8 @@ index 0000000..e360997
 +
 +def test_a_move_out_of_another_shared_folder_takes_everything_along(team):  # noqa: F811
 +    """Also when the folder's name was sealed for the readers of where it goes to; not when it stays with them."""
++    from sezam.vault.misplaced import moved_to_others
++
 +    t = team
 +    folder, fin = t.admin.create_node("Folder", parent_id=t.ops), t.admin.create_node("Fin")
 +    assert t.client.push()["conflicts"] == []
