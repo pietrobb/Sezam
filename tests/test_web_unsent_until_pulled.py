@@ -89,16 +89,23 @@ class Alone:
         self.laptop.update_entry(self.entry, fields=_fields(value), **more)
         assert desk.push()["conflicts"] == []
 
-    def desk_same_text(self):
-        """The server's text once more, one number up, as a re-key seals it."""
+    def desk_texts(self):
+        """What the server's copy says, whole."""
+        _client(self.laptop, self.url).pull()
+        row = _row(self.laptop, self.entry)
+        return [(column, kind, open_sealed(
+            row[column], _key(self.laptop, row[column])[1], self.entry, row["version"], kind, deleted=False)[0])
+            for column, kind in (("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA))]
+
+    def desk_same_text(self, texts=None):
+        """The server's text once more (or ``texts``), one number up, as a re-key seals it."""
+        texts = texts or self.desk_texts()
         desk = _client(self.laptop, self.url)
-        desk.pull()
         db, row = self.laptop.db, _row(self.laptop, self.entry)
         with db.transaction():
             outbox.queue_write(db, self.entry)
-            for column, kind in (("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA)):
+            for column, kind, text in texts:
                 raw_id, key = _key(self.laptop, row[column])
-                text = open_sealed(row[column], key, self.entry, row["version"], kind, deleted=False)[0]
                 db.execute(f"UPDATE entries SET {column} = ?, version = ? WHERE id = ?", (encrypt(
                     text, key, raw_id, ulid_to_bytes(self.entry), row["version"] + 1, blob_kind=kind),
                     row["version"] + 1, self.entry))

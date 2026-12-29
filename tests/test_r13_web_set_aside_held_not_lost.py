@@ -32,8 +32,7 @@ attack it:
   catches it at that step, before the settle; an honest page passes there.
 
 R13 sadk2 (SecondAdminMachine): the restore queues the held rename again,
-sealed anew from the kept key under the folder's current one, and its push
-meets a newer server copy (re-keyed above the rename's base after the
+and it meets a newer server copy (re-keyed above the rename's base after the
 reseed): a conflict, which the settle's "use the server's version" for that
 very object discards. The check followed the write only between steps, so
 it called that choice a loss. The choice for that object discharges it
@@ -145,10 +144,10 @@ def test_a_record_that_does_not_give_the_edit_back_still_needs_the_download(  # 
     download check still wants it in the file."""
     _patched_page(
         tmp_path, monkeypatch,
-        "            return { oldKek, items, objects: { ...Object.fromEntries(items), ...objects } };\n",
-        "            const all = { ...Object.fromEntries(items), ...objects };\n"
-        "            return { oldKek, items, objects: Object.fromEntries(Object.entries(all).filter(\n"
-        "                ([, o]) => !['node', 'entry'].includes(o.object_type))) };\n",
+        "            return { oldKek, items, conflicts, sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
+        "            return { oldKek, items, conflicts, sent, objects: Object.fromEntries(Object.entries(\n"
+        "                    { ...Object.fromEntries(items), ...objects }).filter(\n"
+        "                    ([, o]) => !['node', 'entry'].includes(o.object_type))) };\n",
     )
     TeamLogMachine.server = loopback_server
     with pytest.raises(AssertionError, match=r"W: the restored server was accepted without \['[0-9A-Z]{26}'\] "
@@ -158,10 +157,10 @@ def test_a_record_that_does_not_give_the_edit_back_still_needs_the_download(  # 
 
 DROP_ON_RESTORE = (
     "        for (const object of Object.values(objects)) {\n"
-    "            if (['node', 'entry'].includes(object.object_type)) {\n",
+    "            if (items.some(([, item]) => item === object)) {\n",
     "        for (const object of Object.values(objects)) {\n"
     "            if (['node', 'entry'].includes(object.object_type)) continue;\n"
-    "            if (['node', 'entry'].includes(object.object_type)) {\n",
+    "            if (items.some(([, item]) => item === object)) {\n",
 )
 GONE = r"held set aside when the restored server was accepted, is gone"
 
@@ -253,41 +252,16 @@ def test_the_settle_restores_what_the_user_left_set_aside(loopback_server):  # n
     assert seen["held_at_end"] == {}, seen
 
 
-# What the page's resealUnderFolderSuccessor did, read from the tab (sadk2).
-RESEAL_WATCH = r"""
-  async watch_reseals() {
-    if (!context.__reseals) {
-      context.__reseals = [];
-      const reseal = context.resealUnderFolderSuccessor;
-      context.resealUnderFolderSuccessor = async (object, ...rest) => {
-        const out = await reseal(object, ...rest);
-        context.__reseals.push({ id: object.id, from: page('payloadDekId')(object),
-                                 to: out ? page('payloadDekId')(out) : null });
-        return out;
-      };
-    }
-    return null;
-  },
-  async reseals() { stepData = context.__reseals || []; context.__reseals = []; return null; },
-"""
-
-
-def _watching_reseals(monkeypatch) -> None:
-    marker = "const tabActions = {\n"
-    assert web_tab.TAB.count(marker) == 1, "the tab no longer has the actions this test adds to"
-    monkeypatch.setattr(web_tab, "TAB", web_tab.TAB.replace(marker, marker + RESEAL_WATCH))
-
-
-def test_sadk2_the_restore_reseals_the_rename_and_the_choice_for_it_discards_it(loopback_server, monkeypatch):  # noqa: F811
+def test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it(loopback_server):  # noqa: F811
     """The sadk2 pin with its own eyes: W's rename is held set aside at the
-    accept (not queued, not downloaded, in the record); the restore seals it
-    again under another key (the folder's current one, from the kept key) and
-    posts it; the server holds a newer copy of that folder, so it waits as a
-    conflict; "use the server's version" is chosen for that very object, and
-    the run passes with the rename discarded by that choice."""
-    _watching_reseals(monkeypatch)
+    accept (not queued, not downloaded, in the record). Package 3.2: the
+    restore puts it back as it lay, shown under the key it was typed under;
+    the server's newer copy of that folder makes it a question, and a change
+    with an open question is not sent; "use the server's version" is chosen
+    for that very object, and the run passes with the rename discarded by that
+    choice."""
     SecondAdminMachine.server = loopback_server
-    seen: dict = {"reseals": [], "chosen": []}
+    seen: dict = {"chosen": []}
 
     class Watched(SecondAdminMachine):
         def _web_accepted_restore(self, result):
@@ -307,14 +281,12 @@ def test_sadk2_the_restore_reseals_the_rename_and_the_choice_for_it_discards_it(
             }
 
         def _web_do(self, action, label, **step):
-            if action == "restore_set_aside":
-                self.web.do("watch_reseals")
             if action == "use_server" and "accept" in seen:
                 seen["chosen"].append(list(self.web_view["conflicts"]))
             result = super()._web_do(action, label, **step)
             if action == "restore_set_aside" and "accept" in seen:
                 obj = seen["accept"]["edit"].obj
-                seen["reseals"] += [r for r in self.web.do("reseals").get("data") or [] if r["id"] == obj]
+                seen["shown"] = self._web_snap(result["view"]).get(obj)
                 seen["posted"] = [c.get("status") for c in result["calls"] if c["method"] == "POST"
                                   and c.get("path") == "/api/sync" and obj in (c.get("objects") or [])]
                 seen["conflict_after_restore"] = obj in result["view"]["conflicts"]
@@ -331,8 +303,8 @@ def test_sadk2_the_restore_reseals_the_rename_and_the_choice_for_it_discards_it(
     accept = seen["accept"]
     assert accept["held"] and not accept["queued"] and not accept["downloaded"] and accept["in_record"], accept
     obj = accept["edit"].obj
-    assert any(r["from"] and r["to"] and r["from"] != r["to"] for r in seen["reseals"]), seen
-    assert seen.get("posted") and seen.get("conflict_after_restore"), seen
+    assert seen["shown"] == tuple(accept["edit"].state), seen
+    assert not seen["posted"] and seen.get("conflict_after_restore"), seen
     assert [obj] in seen["chosen"], seen
     assert seen["end"] == {"held": {}, "traced": True, "on_server": False}, seen
 
@@ -357,7 +329,7 @@ DROP_WITH_ANOTHER_CONFLICT = (
     "                    local_object: { ...other }, server_object: other, detected_at: Date.now() } };\n"
     "                continue;\n"
     "            }\n"
-    "            if (['node', 'entry'].includes(object.object_type)) {\n",
+    "            if (items.some(([, item]) => item === object)) {\n",
 )
 
 
@@ -393,7 +365,7 @@ DROP_WITH_A_CONFLICT_WITHOUT_IT = (
     "                    local_object: { ...mine }, server_object: mine, detected_at: Date.now() } };\n"
     "                continue;\n"
     "            }\n"
-    "            if (['node', 'entry'].includes(object.object_type)) {\n",
+    "            if (items.some(([, item]) => item === object)) {\n",
 )
 
 

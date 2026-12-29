@@ -364,6 +364,8 @@ const page = code => vm.runInContext(code, context);
     lied_no_hash: await keep({ id: E, version: 3, payload_hash: null }),
   };
   // The sender: number, key and signature, right before the request.
+  let folderKey = NEW;  // the key the folder it lies in has now
+  context.resolveWriteDekId = () => folderKey;
   const goes = async (row, { deks = { [NEW]: keys[NEW] }, sent = [], held = null } = {}) => {
     const state = page('state');
     state.deks = deks;
@@ -379,7 +381,7 @@ const page = code => vm.runInContext(code, context);
                base: [out.base_version, out.base_payload_hash] };
     } catch (err) {
       if (!err.webStays) throw err;
-      return { waits: true };
+      return { waits: (err.message.match(/^sync\.\S+/) || ['no number'])[0] };
     }
   };
   context.t = (name, values) => `${name} ${JSON.stringify(values || {})}`;
@@ -394,22 +396,50 @@ const page = code => vm.runInContext(code, context);
       last_number: await goes({ ...current, base_version: 2147483647 }),
     };
     successors = { [OLD]: LATER };  // the folder's newest key is not here yet
+    folderKey = LATER;
     out.goes.waits = await goes(local, { deks: { [OLD]: keys[OLD] } });
-    // The log names the folder's newest key where no archive does; a log not
-    // confirmed names nothing, and the archives count alone.
-    const { webTeamLogJudges } = context;
+    folderKey = NEW;
+    // Whom it was typed for: the key in its header, by the confirmed log; and
+    // the shared folder it lies in now (`above`; null: in none).
+    const { webTeamLogJudges, webTeamFolderAbove } = context;
     context.webTeamLogJudges = () => true;
     context.SezamTeamLog = { mayHoldKey: () => true };
-    successors = {};
+    let above = F;
+    context.webTeamFolderAbove = () => above;
     trusted = true;
-    page('state').teamLog = { team: teamOf([OLD, NEW]) };
-    out.goes.no_archive = await goes(local);
+    successors = { [OLD]: NEW };
+    const logged = async (named, place, options = {}) => {
+      page('state').teamLog = { team: teamOf(named) };
+      above = place;
+      return goes(local, { deks: { [OLD]: keys[OLD], [NEW]: keys[NEW] }, ...options });
+    };
+    out.goes.shared = await logged([OLD, NEW], F);
+    out.goes.shared_text_in_a_private_place = await logged([OLD, NEW], null);
+    out.goes.shared_text_in_another_shared_place = await logged([OLD, NEW], '01JF0000000000000000000009');
+    out.goes.private_text = await logged([OTHER], null);
+    out.goes.private_text_in_a_shared_place = await logged([OTHER], F);
+    out.goes.private_text_whose_key_became_a_folders = await logged([NEW], null);
+    // An item with a key of its own (tier 2) keeps it in every folder, or gets
+    // the one a re-key put in its place; never a shared folder's.
+    page('state').entries = { [E]: { id: E, dekId: OLD, tier: 2 } };
+    folderKey = OTHER;
+    out.goes.own_key = await logged([OTHER], null);
+    out.goes.own_key_became_a_folders = await logged([NEW], null);
+    page('state').entries = {};
+    folderKey = NEW;
+    // The log names the folder's newest key where no archive does; a log not
+    // confirmed names nothing, and the archives count alone.
+    successors = {};
+    out.goes.shared_no_archive = await logged([OLD, NEW], F);
     successors = { [OLD]: NEW };
     trusted = false;
-    page('state').teamLog = { team: teamOf([OLD, LATER]) };
-    out.goes.log_not_confirmed = await goes(local);
+    context.webTeamFolderAbove = () => null;
+    out.goes.log_not_confirmed = await logged([OLD, LATER], F);
+    trusted = true;
+    out.goes.no_key_named = await goes({ ...local, payload: '' });
     page('state').teamLog = null;
-    Object.assign(context, { webTeamLogJudges, SezamTeamLog: undefined });
+    trusted = false;
+    Object.assign(context, { webTeamLogJudges, webTeamFolderAbove, SezamTeamLog: undefined });
   }
   // Review 2 B1: a write of this account held under a replaced key is sealed
   // again under the folder's successor with every key of its data (the
@@ -548,10 +578,27 @@ def test_what_a_change_goes_out_as_is_decided_right_before_the_request():
     assert goes["not_above_its_base"] == {"version": 5, "key": NEW, "sealed": ["web-edit"], "base": [4, "h3"]}, goes
     assert goes["number_used"] == {"version": 8, "key": NEW, "sealed": ["web-edit"], "base": [3, "h3"]}, goes
     # The folder was re-keyed: under the new key, never the one the removed member holds.
-    for case in ("old_key", "no_archive", "log_not_confirmed"):
-        assert goes[case] == {"version": 3, "key": NEW, "sealed": ["web-edit"], "base": MADE_ON}, (case, goes[case])
+    assert goes["old_key"] == {"version": 3, "key": NEW, "sealed": ["web-edit"], "base": MADE_ON}, goes
     # The new key is not here yet, or there is no number above: it stays, named.
-    assert goes["waits"] == goes["last_number"] == {"waits": True}, goes
+    assert goes["waits"] == {"waits": "sync.pending.waits_for_own_key"}, goes
+    assert goes["last_number"] == {"waits": "no number"}, goes
+
+
+def test_a_change_goes_only_where_the_same_people_read():
+    """The key in its header says for whom it was typed. Where others read the
+    folder it lies in now, it stays, named; and a private text never gets the
+    key of a shared folder, whatever key an archive names after its own."""
+    goes = _outcome()["goes"]
+    anew = {"version": 3, "key": NEW, "sealed": ["web-edit"], "base": MADE_ON}
+    assert goes["shared"] == goes["private_text"] == anew, goes
+    assert goes["shared_no_archive"] == goes["log_not_confirmed"] == anew, goes
+    for case in ("shared_text_in_a_private_place", "shared_text_in_another_shared_place",
+                 "private_text_in_a_shared_place"):
+        assert goes[case] == {"waits": "sync.pending.no_place"}, (case, goes[case])
+    as_it_lay = {**anew, "key": OLD, "sealed": []}
+    assert goes["private_text_whose_key_became_a_folders"] == goes["own_key_became_a_folders"] == as_it_lay, goes
+    assert goes["own_key"] == anew, goes
+    assert goes["no_key_named"] == {"waits": "sync.pending.not_opened"}, goes
 
 
 def test_a_folder_is_the_same_only_under_its_own_name():

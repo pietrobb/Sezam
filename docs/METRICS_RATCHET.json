@@ -6,7 +6,7 @@
   },
   "swallowing_catch_js": {
     "what": "JS catches that swallow the error (empty, comment only, or return a constant)",
-    "baseline": 30,
+    "baseline": 29,
     "exceptions": [
       {
         "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",

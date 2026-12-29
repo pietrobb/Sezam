@@ -86,7 +86,9 @@ NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectM
          "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "webOneKeyPayload", "sealingDekId",
          "buildSignedSyncObject", "wrapDEK", "bytesToHex",
          # Review 13 of 06c2adf (4): an earlier key of this account counts too.
-         "unsentSignedByAccount", "webLogMemberSigningPks"]
+         "unsentSignedByAccount", "webLogMemberSigningPks",
+         # Package 3.2: the keys the texts lie under come with the file.
+         "unsentFileKeys", "payloadDekId", "isEncryptedEnvelope"]
 
 
 @pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")

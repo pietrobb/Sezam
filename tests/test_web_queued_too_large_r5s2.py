@@ -38,9 +38,8 @@ def test_the_bar_offers_to_drop_it_and_the_tombstone_fits():
     banner = _function("renderWebSyncConflicts")
     assert "oversizedQueuedObjects()" in banner
     assert "discardWebConflictedChanges(oversized.map(" in banner
-    delete = _function("handleDeleteConfirm")
-    assert "entryPayload.length > MAX_OBJECT_PAYLOAD_BYTES" in delete
-    assert "{ name: entry.name, tags: entry.tags || [], fields: [] }" in delete
+    delete = _function("queueWebDeleteLocked")
+    assert "webCarriedByDelete(madeFrom)" in delete  # package 3.2: the server's bytes, never the big ones
     i18n = (VENDOR.parent / "i18n.js").read_text(encoding="utf-8")
     for key in ("sync.queued_too_large", "sync.queued_object_too_large",
                 "sync.drop_too_large", "sync.drop_too_large_confirm"):
@@ -48,45 +47,30 @@ def test_the_bar_offers_to_drop_it_and_the_tombstone_fits():
 
 
 def test_deleting_an_oversized_entry_sends_a_tombstone_that_fits():
+    """Package 3.2: the delete carries the copy the item was made on (the server
+    took it, so it fits); one made here and never sent only leaves the queue."""
     result = _run(
-        ["handleDeleteConfirm", "webBaseNow", "webBase", "storedPayload"],
-        """
-        globalThis.CLIENT_OBJECT_KEYS = new Set(['id', 'version']);
-        globalThis.t = (key) => key;
-        const el = () => ({ classList: { add() {}, remove() {} }, dataset: { entryId: 'E' } });
-        const els = {};
-        globalThis.document.getElementById = (id) => (els[id] = els[id] || el());
-        globalThis.ensureSodium = async () => ({});
-        globalThis.canEditObject = () => true;
-        globalThis.resolveWriteDekId = () => 'D';
-        globalThis.state.deks = { D: new Uint8Array(32) };
-        globalThis.state.outbox = {};
-        globalThis.state.entries = { E: { id: 'E', name: 'big', version: 3,
-            fields: [{ key: 'note', value: 'x'.repeat(1100 * 1024) }] } };
-        globalThis.encryptEntryPayload = (data) =>
-            new Uint8Array(100 + JSON.stringify(data.fields).length);
-        globalThis.bytesToBase64 = (b) => Buffer.from(b).toString('base64');
-        globalThis.base64ToBytes = (s) => Buffer.from(s, 'base64');
-        globalThis.sha256hexBytes = async () => '00';
-        globalThis.signSyncObject = () => new Uint8Array(64);
-        globalThis.hexToBytes = () => new Uint8Array(1);
-        globalThis.bytesToHex = () => 'ff';
-        globalThis.closeDeleteModal = () => {};
-        globalThis.logFieldAccess = () => {};
-        globalThis.pullAndBuildTree = async () => {};
-        const alerts = [];
-        globalThis.alert = (m) => alerts.push(m);
+        ["queueWebDeleteLocked", "webMadeFrom", "webChangeBaseCopy", "webCarriedByDelete", "webOnBase",
+         "assertNotStackedOnConflict", "webAsks", "syncPayloadBytes", "assertSyncObjectFits", "isEncryptedEnvelope"],
+        STUBS + """
+        const big = Buffer.alloc(1100 * 1024).toString('base64');
+        const hash = 'b'.repeat(64);
+        const copy = { id: 'E', object_type: 'entry', version: 3, payload: 'AAAA', payload_hash: hash, parent_ref: 'F' };
+        state.syncObjects = { E: copy };
+        globalThis.webSignedRow = row => ({ ...row, signature: 'signed' });
+        globalThis.showQueuedWebChange = async () => {};
         const pushed = [];
-        globalThis.sendWebUnsent = async () => {};
-        globalThis.queueWebChangeLocked = async (o) => {
-            if (Buffer.from(o.payload, 'base64').length > 1024 * 1024) {
-                throw new Error('sync.object_too_large');
-            }
-            pushed.push(o.is_deleted);
-        };
-        await handleDeleteConfirm();
-        return { alerts, pushed };
+        globalThis.queueWebChangeLocked = async (o) => { assertSyncObjectFits(o); pushed.push(o); };
+        state.outbox = { E: { ...copy, version: 4, payload: big, payload_hash: 'c'.repeat(64),
+                              base_version: 3, base_payload_hash: hash } };
+        await queueWebDeleteLocked({ id: 'E', version: 4, parent_ref: 'F' }, copy);
+        state.syncObjects = {};
+        state.outbox = { N: { id: 'N', object_type: 'entry', version: 1, payload: big, payload_hash: hash } };
+        await queueWebDeleteLocked({ id: 'N', version: 1 }, null);
+        return { pushed, left: Object.keys(state.outbox) };
         """,
     )
-    assert result["alerts"] == []
-    assert result["pushed"] == [1]
+    (gone,) = result["pushed"]
+    assert gone["is_deleted"] == 1 and gone["version"] == 5 and gone["signature"] == "signed"
+    assert gone["payload"] == "AAAA" and gone["base_version"] == 3 and gone["base_payload_hash"] == "b" * 64
+    assert result["left"] == []

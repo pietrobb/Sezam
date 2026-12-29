@@ -97,7 +97,7 @@ def test_keep_leaves_a_queued_folder_walks_the_tree_taken_and_survives_an_unknow
 
 def test_an_edit_builds_on_a_refused_copy_only_when_the_team_log_refused_it():
     result = _run(
-        ["webBase"],
+        ["webServerCopyOf", "webBase"],
         STUBS + """
         state.outbox = {};
         state.syncObjects = { X: { id: 'X', version: 1, payload_hash: 'b'.repeat(64) } };

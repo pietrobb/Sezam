@@ -203,7 +203,7 @@ def test_keep_builds_on_the_copy_the_page_holds_and_changes_nothing_else():
     version. A new item keeps having no base. The folders the log refused
     above it are put back, and Keep clears the refusal the banner named."""
     result = _run(
-        ["keepWebConflictedChanges"],
+        ["keepWebConflictedChanges", "webServerCopyOf"],
         STUBS + KEEP + """
         const out = {};
         out.created = await keep(created);

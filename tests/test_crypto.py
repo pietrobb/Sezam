@@ -2086,7 +2086,7 @@ class TestWebPushConflictHandling:
         )
         helpers = "function syncCoreVersion" + src.split(
             "function syncCoreVersion", 1
-        )[1].split("function exportWebDirtyObjects", 1)[0]
+        )[1].split("/**\n * The keys the folders and items `rows` lie under", 1)[0]
         core_js = self._repo_root() / "web" / "static" / "js" / "vendor" / "sezam-sync-core.js"
         local = {
             "id": "OBJ", "version": 2, "payload_hash": "local",
@@ -3470,11 +3470,11 @@ class TestWebPersonalDekInheritance:
             "async function handleModalSave", 1
         )[1].split("// ── Delete modal", 1)[0]
 
-        assert "const folderDekId = isPersonalRoot" in save
+        assert "const typing = isPersonalRoot ? { dekId: existingNode.dekId } : await webTypingKey(parentRef, existingNode);" in save
         assert "resolveInheritedPersonalDekId(parentRef, existingEntry)" in save
-        assert "dekId: folderDekId" in save
-        assert "const isPersonal = !!resolveInheritedPersonalDekId(parentRef, existingEntry);" in save
-        assert "const entryDekId = resolveWriteDekId(parentRef, existingEntry);" in save
+        assert "const isPersonal = !typing.dek && !!resolveInheritedPersonalDekId(parentRef, existingEntry);" in save
+        assert "const typing = await webTypingKey(parentRef, existingEntry);" in save
+        assert save.count("            ...typing,\n") == 2
         assert "const writePolicy = !isPersonal" in save
         assert "state.deks[dekId] || state.deks[state.rootDekId]" not in src
 
@@ -3491,7 +3491,8 @@ class TestWebPersonalDekInheritance:
         bases = "\n".join(
             name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
             for name in ("function webBase(", "function webBaseNow(", "function webClosedFolders(",
-                         "function storedPayload(")
+                         "function storedPayload(", "function webServerCopyOf(",
+                         "async function queueWebDeleteLocked(")
         ) + "const CLIENT_OBJECT_KEYS = " + src.split("const CLIENT_OBJECT_KEYS = ", 1)[1].split(");", 1)[0] + ");"
         script = f"""
 const assert = require('assert');
@@ -3535,14 +3536,7 @@ globalThis.alert = (message) => {{ throw new Error(message); }};
 const t = (key) => key;
 const ensureSodium = async () => ({{}});
 const canEditObject = () => true;
-const MAX_OBJECT_PAYLOAD_BYTES = 1024 * 1024;
-const encryptEntryPayload = (_data, dekId) => {{ usedDekId = dekId; return new Uint8Array([1]); }};
-const bytesToBase64 = (bytes) => Buffer.from(bytes).toString('base64');
-const base64ToBytes = (value) => new Uint8Array(Buffer.from(value, 'base64'));
-const sha256hexBytes = async () => '00'.repeat(32);
-const hexToBytes = () => new Uint8Array(32);
-const signSyncObject = () => new Uint8Array(64);
-const bytesToHex = () => '00'.repeat(64);
+const sealVaultObject = async (obj) => {{ usedDekId = obj.dekId; return obj; }};
 const withWebSyncShared = (run) => run();
 const queueWebChangeLocked = async (obj) => {{ pushedObject = obj; }};
 const sendWebUnsent = async () => {{}};

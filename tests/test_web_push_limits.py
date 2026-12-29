@@ -18,7 +18,7 @@ SEND = [
     "queueWebChangeLocked", "withWebBase", "webBase", "assertNotStackedOnConflict", "webAsks", "webQuestionText",
     "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits", "payloadDekId",
     "showQueuedWebChange", "sendWebUnsent", "sendWebRound", "sendWebChangeLocked", "webSendsWith", "webOutgoing",
-    "webSignedRow", "postWebObjects", "webStays", "webRefusal", "webOfferWaysOut", "isSameSyncVersion",
+    "webServerCopyOf", "webMadeFrom", "webCarriedByDelete", "webChangeBaseCopy", "webSignedRow", "postWebObjects", "webStays", "webRefusal", "webOfferWaysOut", "isSameSyncVersion",
     "oversizedQueuedObjects", "isEncryptedEnvelope",
 ]
 # `pulled`: what the next pulls do to the queue (none here: they bring nothing).

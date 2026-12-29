@@ -244,7 +244,8 @@ def test_not_for_the_member_that_re_key_removed(story, monkeypatch):  # noqa: F8
     _types_and_the_log_is_lost(story)
     _revoke(team, team.laptop, "dave")
     assert _levels(team, "carol")  # she holds the key the laptop made
-    assert "does not know" in _changes_the_password(story)["error"]
+    # Package 3.2: said by the sender, before the write rule: it was typed for others.
+    assert "sync.pending.no_place" in _changes_the_password(story)["error"]
     waits = tab.do("retry", confirm=True)
     assert len(waits["view"]["dirty"]) == 2, waits
     typed = next(e["id"] for e in waits["view"]["entries"] if e["name"] == "typed")

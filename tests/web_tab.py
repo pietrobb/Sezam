@@ -323,6 +323,12 @@ const tabActions = {
     for (const rows of Object.values(stores)) rows.clear();
     return tabActions.load_idb(step);
   },
+  // The items the user finds in the tree of folders.
+  async tree() {
+    const under = folder => [...folder.entries, ...folder.children.flatMap(under)];
+    stepData = page('state').tree.flatMap(under).map(entry => entry.id);
+    return null;
+  },
   // The Edit button beside the item shown: the name its form opens with.
   async edit_button() {
     page('setupEventListeners')();
@@ -417,6 +423,13 @@ function pageView() {
     heldForRetiredKey: Object.keys(state.heldForRetiredKey || {}),
     dirty: Object.keys(state.outbox || {}),
     conflicts: Object.keys(state.syncConflicts || {}),
+    // The server's copy each unsent item was made on, opened: what its delete carries (package 3.2).
+    madeOn: Object.fromEntries(Object.values(state.outbox || {}).filter(o => o.object_type === 'entry').map(o => {
+      const copy = webChangeBaseCopy(o, [state.syncConflicts?.[o.id]?.base_object,
+        (state.syncObjects || state.fullPullHeld)?.[o.id], state.refusedCopies?.[o.id]?.copy]);
+      const text = copy && openWebCopyOrNull(copy, { ...state.supersededDeks, ...state.deks }, state.sodium);
+      return [o.id, text ? { name: text.name, parent_ref: copy.parent_ref || null } : null];
+    })),
     selectedPassword: ((state.selectedEntry?.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     detailFields: document.getElementById('entry-fields').innerHTML,
   })`, context);

@@ -62,3 +62,15 @@ def test_a_pull_compares_the_pair():
                  other: Object.keys(other.conflicts) };
     })()""")
     assert result == {"same": [], "sameQueued": ["E"], "other": ["E"]}
+
+
+def test_two_deletes_are_no_question_also_without_the_copy_mine_was_made_on():
+    """Package 3.2: a delete is made on a living copy. The queue of another
+    session comes back without that copy; the colleague's delete ends mine."""
+    source = _function("syncCoreVersion") + _function("webDecideItem") + _function("reconcileWebDirtyState")
+    result = _run_source(source, """(() => {
+        const mine = { id: 'E', version: 2, payload_hash: 'h1', base_version: 1, base_payload_hash: 'h1', is_deleted: 1 };
+        const met = theirs => reconcileWebDirtyState([{ id: 'E', version: 3, payload_hash: 'h3', ...theirs }], { E: mine }, {});
+        return [met({ is_deleted: 1 }), met({})].map(({ outbox, conflicts }) => [Object.keys(outbox), Object.keys(conflicts)]);
+    })()""")
+    assert result == [[[], []], [["E"], ["E"]]]

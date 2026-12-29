@@ -550,7 +550,8 @@ MUTANTS = (
     # Review 11 (de4a8891) R11-P0-1: rule (b) on the web saves before it takes.
     Mutant(
         "RB1", "revert", "web/static/js/app.js",
-        "    if (objects.length) exportWebDirtyObjects(objects);\n    if (queued.length || conflicts.length)",
+        "    if (objects.length) await exportWebDirtyObjects(objects);\n"
+        "    if (queued.length || conflicts.length)",
         "    if (queued.length || conflicts.length)",
         ("tests/test_r11_web_restore_export.py",),
         "R11-P0-1: an accepted server restore on the web takes the server's state with no file",
@@ -2141,10 +2142,11 @@ MUTANTS = (
     ),
     Mutant(
         "SC3", "open", "web/static/js/app.js",
-        "    if (objects.length) exportWebDirtyObjects(objects);\n"
-        "    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);\n",
-        "    if (objects.length) exportWebDirtyObjects(objects.filter(obj => obj.object_type !== 'entry'));\n"
-        "    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);\n",
+        "    if (objects.length) await exportWebDirtyObjects(objects);\n"
+        "    if (queued.length || conflicts.length)",
+        "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== "
+        "'entry'));\n"
+        "    if (queued.length || conflicts.length)",
         ("tests/test_r11_web_restore_export.py", "tests/test_r13_d13_sae1_saved_copy_holds_it.py"),
         "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
         "its entries out; the state machine counts them exported (_check_web_takeover_download)",
@@ -2506,9 +2508,9 @@ MUTANTS = (
     ),
     Mutant(
         "SA3", "open", "web/static/js/app.js",
-        "            return { oldKek, items, objects: { ...Object.fromEntries(items), ...objects } };\n",
-        "            return { oldKek, items, objects: Object.fromEntries(Object.entries(objects)"
-        ".filter(([, o]) => o.object_type !== 'entry')) };\n",
+        "sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
+        "sent, objects: Object.fromEntries(Object.entries(objects).filter(([, o]) => o.object_type "
+        "!== 'entry')) };\n",
         (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
         "R13 set-aside-check: the page's set-aside record drops the edit it set aside (the restore cannot "
         "give it back)",
@@ -3048,11 +3050,12 @@ MUTANTS = (
     ),
     Mutant(
         "WB1", "revert", "web/static/js/app.js",
-        "                // here; re-signed as it was, the server refused it for good.\n                const resealed = await resealUnderFolderSuccessor(object, object.version, context);\n",
-        "                // here; re-signed as it was, the server refused it for good.\n                const resealed = null;\n",
+        "        return to === payloadDekId(row) && version === Number(row.version) ? webSignedRow(row, "
+        "_sodium)\n",
+        "        return version === Number(row.version) ? webSignedRow(row, _sodium)\n",
         ("tests/test_r13_web_key_store.py",),
-        "Plan WP8 (R13 sadk2): the restore of set-aside changes re-signs a blob sealed under a replaced key "
-        "unchanged instead of sealing it again under the folder's current key",
+        "Plan WP8 (R13 sadk2), package 3.2: a change waiting under a replaced key goes out as it lies "
+        "instead of sealed again under the folder's current key",
     ),
     Mutant(
         "WB2", "revert", "web/static/js/app.js",
@@ -3254,19 +3257,19 @@ MUTANTS = (
     ),
     Mutant(
         "WB37", "open", "web/static/js/app.js",
-        "    const to = dekId && webSealingKeyNow(dekId, context.pass);\n",
-        "    const to = dekId;\n",
+        "    const next = webSealingKeyNow(dekId, pass);\n",
+        "    const next = dekId;\n",
         (REBASE_RULES, REBASE,),
         "N4: the sender does not follow the change's key to the one the core names now: it goes out under "
         "the replaced key, which whom the re-key removed holds",
     ),
     Mutant(
         "WB38", "open", "web/static/js/app.js",
-        "    if (!state.deks[to]) throw webStays(t('sync.queued_waits_for_key', { count: 1, ids: row.id }));\n",
-        "",
-        (REBASE_RULES,),
-        "N4: a change goes on to be sealed while the folder's new key is not here (it is not named as "
-        "waiting)",
+        "    if (state.deks[to]) return to;\n",
+        "    return state.deks[to] ? to : dekId;\n",
+        ("tests/test_r13_web_rebase_over_rekey_rules.py", "tests/test_web_sender.py::test_it_waits_for_the_new_key_and_says_who_has_it",),
+        "N4, package 3.2: while the folder's new key is not here a change goes out under the replaced one, "
+        "which whom the re-key removed holds",
     ),
     Mutant(
         "WB39", "open", "web/static/js/app.js",
@@ -3407,7 +3410,7 @@ MUTANTS = (
         "WB57", "revert", "web/static/js/app.js",
         "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
         "    const team = null;\n",
-        (f"{REBASE_RULES}::test_what_a_change_goes_out_as_is_decided_right_before_the_request",),
+        (f"{REBASE_RULES}::test_a_change_goes_only_where_the_same_people_read",),
         "N4 review 2 B3 (M19): the rebase's key ignores the team log (archives only): with no archive the page "
         "proves, the change is sealed under the key the log replaced",
     ),
@@ -3434,7 +3437,7 @@ MUTANTS = (
         "WB60", "open", "web/static/js/app.js",
         "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
         "    const team = state.teamLog?.team ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
-        (f"{REBASE_RULES}::test_what_a_change_goes_out_as_is_decided_right_before_the_request",),
+        (f"{REBASE_RULES}::test_a_change_goes_only_where_the_same_people_read",),
         "N4 review 3 B3 (A3): the rebase's and Keep's key follows a team log the core does not trust (a forged "
         "or unconfirmed genesis, a refused log): it can name the replaced key or a 'wait' over the proven successor",
     ),
@@ -3638,7 +3641,7 @@ MUTANTS = (
         "        if (err instanceof ReferenceError) throw err;\n",
         "        if (err instanceof ReferenceError && whole) throw err;\n",
         (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
-        "int7-fix review 1 (B2, AH8): rebasedOnWebServerCopy's decrypt of the change (without whole) takes "
+        "int7-fix review 1 (B2, AH8): the decrypt of a change to show it (without whole) takes "
         "a ReferenceError of the page for a copy that does not open",
     ),
     # web-p7 (review 9 N1, P7): the copies the team log refuses stay apart from those the page took.
@@ -3693,8 +3696,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB90", "revert", "web/static/js/app.js",
-        "    const copy = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n",
-        "    const copy = state.syncObjects?.[id];\n",
+        "    return (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || null;\n",
+        "    return state.syncObjects?.[id] || null;\n",
         (f"{APART}::test_an_edit_over_a_forged_copy_in_place_replaces_it",),
         "web-p7: an edit over a copy the log refused is made on the copy taken before: a conflict on every "
         "save instead of replacing the refused copy",
@@ -3709,8 +3712,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB92", "revert", "web/static/js/app.js",
-        "                ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) : named;\n",
-        "                ? null : named;\n",
+        "            const server = named.version == null ? webServerCopyOf(id) : named;\n",
+        "            const server = named.version == null ? null : named;\n",
         (KEEP_RULES,),
         "web-p7 (P7): Keep over a refusal that names no copy does not build on the one the page holds",
     ),
@@ -3853,8 +3856,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB122", "open", "web/static/js/app.js",
-        "            const server = named.version == null\n",
-        "            const server = true\n",
+        "            const server = named.version == null ? webServerCopyOf(id) : named;\n",
+        "            const server = webServerCopyOf(id);\n",
         (KEEP_RULES,),
         "web-p7 review 1 B5 (RX5): Keep builds on the page's copy even when the conflict names the server's version",
     ),
@@ -3954,7 +3957,7 @@ MUTANTS = (
         'WB125', 'open', 'web/static/js/app.js',
         '    if (refusal) throw Object.assign(teamLogRefusedError(refusal), { writeRule: true });\n',
         '    if (refusal) throw teamLogRefusedError(refusal);\n',
-        (f"{APART}::test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out",),
+        ("tests/test_web_sender.py::test_who_may_only_read_now_keeps_what_she_typed_and_gets_a_way_out",),
         "web-p7 review 2 N1: the write rule's verdict is not marked: P5 is refused on every Retry again (stuck)",
     ),
     Mutant(
@@ -3995,8 +3998,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB131", "open", 'web/static/js/app.js',
-        "    const copy = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n",
-        "    const copy = refused ? refused.copy : state.syncObjects?.[id];\n",
+        "    return (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || null;\n",
+        "    return (refused ? refused.copy : state.syncObjects?.[id]) || null;\n",
         (f"{APART_R2_RULES}::test_an_edit_builds_on_a_refused_copy_only_when_the_team_log_refused_it",),
         'web-p7 review 2 RY10: an edit builds on a copy held for another reason (its folder has not come)',
     ),
@@ -4114,14 +4117,16 @@ MUTANTS = (
         "PU15", "revert", "web/static/js/app.js",
         "            reconciledDirtyState.outbox[id] = webOnBase(mine, copy);\n",
         "",
-        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",),
+        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",
+         "tests/test_web_sender.py::test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it",),
         "package 3.2: a reader's delete, which no device takes, ends mine: the item lives on and nobody is told",
     ),
     Mutant(
         "PU16", "open", "web/static/js/app.js",
         "        if (reconciledDirtyState.outbox[id]?.is_deleted) continue;\n",
         "",
-        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",),
+        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",
+         "tests/test_web_sender.py::test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it",),
         "package 3.2: an item deleted here is shown again while its delete waits above a refused copy",
     ),
     Mutant(
@@ -4252,6 +4257,214 @@ MUTANTS = (
         "            ...(base\n",
         ("tests/test_web_unsent_until_pulled.py::test_what_a_colleague_typed_on_the_restored_server_is_asked_about",),
         "package 3.2: the file saved from a server that went back puts my text over a colleague's typed there since",
+    ),
+    Mutant(
+        "PS1", "open", "web/static/js/app.js",
+        "    if (area !== (team ? webTeamFolderAbove(state.syncObjects, team, place) : null)) {\n",
+        "    if (false) {\n",
+        ("tests/test_r13_web_rebase_over_rekey_rules.py::test_a_change_goes_only_where_the_same_people_read", "tests/test_web_sender.py::test_a_private_text_is_not_sealed_for_a_folder_shared_since",),
+        "package 3.2: a text goes out into a folder whose readers are others than those it was typed for",
+    ),
+    Mutant(
+        "PS2", "open", "web/static/js/app.js",
+        "        return webAreaOfKey(to, pass) ? dekId : to;\n",
+        "        return to;\n",
+        ("tests/test_r13_web_rebase_over_rekey_rules.py::test_a_change_goes_only_where_the_same_people_read",),
+        "package 3.2: a private text is sealed with the key of the shared folder its place is bound to",
+    ),
+    Mutant(
+        "PS3", "open", "web/static/js/app.js",
+        "    const madeFrom = row.is_deleted && webMadeFrom(row);\n",
+        "    const madeFrom = null;\n",
+        ("tests/test_web_sender.py::test_an_item_moved_and_deleted_is_deleted_where_the_server_has_it", "tests/test_web_sender.py::test_a_delete_carries_the_servers_copy_and_nothing_typed",),
+        "package 3.2: the sender opens and seals again what a delete carries",
+    ),
+    Mutant(
+        "PS4", "open", "web/static/js/app.js",
+        "    const { payload, payload_hash, parent_ref, write_policy } = taken || copy;\n",
+        "    const { payload, payload_hash, parent_ref, write_policy } = state.outbox?.[copy.id] || taken || copy;\n",
+        ("tests/test_web_sender.py::test_a_delete_carries_the_servers_copy_and_nothing_typed",),
+        "package 3.2: the delete of an item with an unsent edit carries what was typed",
+    ),
+    Mutant(
+        "PS5", "open", "web/static/js/app.js",
+        "    if (queued && !copy && queued.base_version == null && !state.outboxSent?.[id]?.length) {\n",
+        "    if (false) {\n",
+        ("tests/test_web_sender.py::test_an_item_never_sent_is_deleted_here_alone",),
+        "package 3.2: the delete of an item that never left this browser sends its text to the server",
+    ),
+    Mutant(
+        "PS6", "revert", "web/static/js/app.js",
+        "    if (queued && !copy && queued.base_version == null && !state.outboxSent?.[id]?.length) {\n",
+        "    if (queued && !copy && queued.base_version == null) {\n",
+        ("tests/test_web_sender.py::test_sent_once_and_never_seen_again_it_is_deleted_on_the_server_too",),
+        "package 3.2: an item sent once whose answer was lost, deleted here, stays on the server",
+    ),
+    Mutant(
+        "PS7", "revert", "web/static/js/app.js",
+        "                    : local.is_deleted ? { is_deleted: false } : {}),  // a delete was made on a "
+        "living copy\n",
+        "                    : {}),\n",
+        ("tests/test_web_s1_version_identity.py::test_two_deletes_are_no_question_also_without_the_copy_mine_was_made_on",),
+        "package 3.2: two deletes of one item are asked about when the copy mine was made on is not here",
+    ),
+    Mutant(
+        "PS8", "revert", "web/static/js/app.js",
+        "        keys: await webKeysForExport(outbox, await ensureSodium()),\n",
+        "",
+        ("tests/test_web_sender.py::test_the_safety_file_opens_in_another_browser",),
+        "package 3.2: the safety file holds texts under a key nobody gets any more, without it",
+    ),
+    Mutant(
+        "PS9", "revert", "web/static/js/app.js",
+        "            keys: opened, team: state.teamLog?.team && webTeamLogTrusted(_sodium) ? "
+        "state.teamLog.team : null,\n",
+        "            team: state.teamLog?.team && webTeamLogTrusted(_sodium) ? state.teamLog.team : null,\n",
+        ("tests/test_web_sender.py::test_the_safety_file_opens_in_another_browser",),
+        "package 3.2: the import queues texts and drops the keys of the file that open them",
+    ),
+    Mutant(
+        "PS10", "revert", "web/static/js/app.js",
+        "            state.outboxSent[id] = [...list, ...(state.outboxSent[id] || [])].slice(-8);\n",
+        "",
+        ("tests/test_web_sender.py::test_after_a_password_change_what_was_sent_is_still_known",),
+        "package 3.2: work set aside at a password change comes back without what was sent of it: it is "
+        "asked about, or a number goes out twice",
+    ),
+    Mutant(
+        "PS11", "revert", "web/static/js/app.js",
+        "            if (outbox[id] && outbox[id] === restored[id]) asked[id] = { ...one, local_object: "
+        "outbox[id] };\n",
+        "",
+        ("tests/test_web_sender.py::test_after_a_password_change_the_question_still_knows_what_mine_was_made_on",),
+        "package 3.2: a question set aside at a password change comes back without the copy mine was made on: it "
+        "never ends by itself",
+    ),
+    Mutant(
+        "PS12", "revert", "web/static/js/app.js",
+        "            Object.values(held).filter(obj => restored[obj.id] && outbox[obj.id] === "
+        "restored[obj.id]),\n",
+        "            [],\n",
+        ("tests/test_r13_web_set_aside_held_not_lost.py::"
+         "test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it",),
+        "package 3.2: what came back from the set-aside record never meets the copies the pulls brought "
+        "meanwhile",
+    ),
+    Mutant(
+        "PS13", "open", "web/static/js/app.js",
+        "    const floor = Math.max(Number(row.base_version ?? 0), ...taken.map(([version]) => "
+        "Number(version)));\n",
+        "    const floor = Number(row.base_version ?? 0);\n",
+        ("tests/test_r13_web_rebase_over_rekey_rules.py::test_what_a_change_goes_out_as_is_decided_right_before_the_request",),
+        "package 3.2: a number that went out goes out again with another text",
+    ),
+    Mutant(
+        "PS14", "open", "web/static/js/app.js",
+        "        if (!stays || err.widens) throw err;\n",
+        "        if (!stays) throw err;\n",
+        ("tests/test_web_sender.py::test_a_private_text_does_not_follow_its_folder_to_new_readers",),
+        "package 3.2: typing on in a private text goes on under its own key in a folder others read now, "
+        "with no word",
+    ),
+    Mutant(
+        "PS15", "revert", "web/static/js/app.js",
+        "        if (mine && !webSayTheSame(obj, mine, base, madeFrom)) ownText[obj.id] = mine.keys;\n",
+        "",
+        ("tests/test_web_unsent_until_pulled.py::test_my_text_stays_readable_while_the_team_log_does_not_open_its_key",),
+        "package 3.2: what this account typed is shut away while the team log does not open its key",
+    ),
+    Mutant(
+        "PS16", "open", "web/static/js/app.js",
+        "    for (const { id, kek } of texts) if (!kek && !state.deks?.[id] && !state.supersededDeks?.[id]) "
+        "keysLeft.add(id);\n",
+        "",
+        ("tests/test_web_sender.py::test_the_safety_file_asks_for_the_password_of_its_day",),
+        "package 3.2: an import queues a text whose key no password given opens, and counts it as brought "
+        "back",
+    ),
+    Mutant(
+        "PS17", "revert", "web/static/js/app.js",
+        "    }) || unsentFileKeys(backup).some(key => !kekOpensKey(key, state.kek, _sodium));\n",
+        "    });\n",
+        ("tests/test_web_sender.py::test_the_safety_file_asks_for_the_password_of_its_day",),
+        "package 3.2: the import never asks for the password the file's keys are sealed under",
+    ),
+    Mutant(
+        "PS18", "open", "web/static/js/app.js",
+        "        if (!copy || (webSignedByMe(copy) && !waits(copy.parent_ref))) continue;\n",
+        "        if (!copy) continue;\n",
+        ("tests/test_web_sender.py::test_my_delete_that_arrived_before_i_might_only_read_has_ended",),
+        "package 3.2: a delete that arrived waits for good once its author may only read",
+    ),
+    Mutant(
+        "PS19", "open", "web/static/js/app.js",
+        "write_policy } = taken || copy;\n",
+        "write_policy } = copy;\n",
+        ("tests/test_web_sender.py::test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it",),
+        "package 3.2: my delete signs what a reader wrote into the item: it comes back from the trash as mine",
+    ),
+    Mutant(
+        "PS20", "revert", "web/static/js/app.js",
+        "        if (older.length) await exportWebDirtyObjects(older);\n",
+        "",
+        ("tests/test_web_sender.py::test_a_text_older_than_the_one_typed_since_goes_into_a_file",),
+        "package 3.2: work set aside at a password change is dropped when the same item was typed in since",
+    ),
+    Mutant(
+        "PS21", "open", "web/static/js/app.js",
+        "filter(([, hash]) => hash !== carries.payload_hash);\n",
+        "filter(([, hash]) => hash !== row.payload_hash);\n",
+        ("tests/test_web_sender.py::test_a_delete_uses_no_number_twice_with_other_bytes",),
+        "package 3.2: a delete goes out twice with one number and two contents",
+    ),
+    Mutant(
+        "PS22", "open", "web/static/js/app.js",
+        "(state.outbox?.[e.id] ? nodeMap[state.rootNodeId] : null);\n",
+        "null;\n",
+        ("tests/test_web_sender.py::test_what_i_typed_is_in_the_tree_when_its_folder_was_deleted",),
+        "package 3.2: what waits here in a folder that was deleted is nowhere in the tree",
+    ),
+    Mutant(
+        "PS23", "revert", "web/static/js/app.js",
+        "        if (outbox[id]) throw new Error(t('entry.changed_meanwhile'));\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_an_item_the_other_window_typed_on_is_not_deleted_unseen",),
+        "package 3.2: an item another window typed on is said to be deleted while it waits",
+    ),
+    Mutant(
+        "PS24", "open", "web/static/js/app.js",
+        "    const to = area ? next : webPrivateKeyNow(row, webAreaOfKey(next, pass) ? dekId : next, pass);\n",
+        "    const to = area || !webAreaOfKey(next, pass) ? next : dekId;\n",
+        ("tests/test_web_sender.py::test_a_private_text_goes_under_the_key_of_the_folder_it_is_in_now",),
+        "package 3.2: a private text goes out under the key of the folder it was moved out of",
+    ),
+    Mutant(
+        "PS25", "open", "web/static/js/app.js",
+        "    const to = area ? next : webPrivateKeyNow(row, webAreaOfKey(next, pass) ? dekId : next, pass);\n",
+        "    const to = area ? next : webPrivateKeyNow(row, next, pass);\n",
+        ("tests/test_r13_web_rebase_over_rekey_rules.py::test_a_change_goes_only_where_the_same_people_read",),
+        "package 3.2: an item with a key of its own is sealed with a shared folder's key an archive names after it",
+    ),
+    Mutant(
+        "PS26", "revert", "web/static/js/app.js",
+        "    if ([row.id, above].includes(madeFor) || isAnItems(dekId) ||\n",
+        "    if ([row.id, above].includes(madeFor) ||\n",
+        ("tests/test_r13_web_rebase_over_rekey_rules.py::test_a_change_goes_only_where_the_same_people_read",),
+        "package 3.2: an item with a key of its own loses it when it is typed in",
+    ),
+    Mutant(
+        "PS27", "revert", "web/static/js/app.js",
+        "        while (above && isAnItems(to)) {\n",
+        "        while (false) {\n",
+        ("tests/test_web_sender.py::test_a_private_text_goes_under_the_key_of_the_folder_it_is_in_now",),
+        "package 3.2: a text is sealed with the key of an item (tier 2) that lies in the same folder",
+    ),
+    Mutant(
+        "PS28", "revert", "web/static/js/app.js",
+        "    if ([row.id, above].includes(madeFor) || isAnItems(dekId) ||\n",
+        "    if (isAnItems(dekId) ||\n",
+        ("tests/test_web_sender.py::test_a_folder_named_under_its_own_key_keeps_it",),
+        "package 3.2: a personal folder renamed with no network is one no more",
     ),
     Mutant(
         'WB132', 'open', 'web/static/js/app.js',
@@ -11020,8 +11233,8 @@ MUTANTS += (
     ),
     Mutant(
         "RN96", "revert", "web/static/js/app.js",
-        '{ ...Object.fromEntries(items), ...objects }',
-        '{ ...objects }',
+        "{ ...Object.fromEntries(items), ...objects }",
+        "objects",
         ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
         'data lost: the old password does not bring back the items that wait',
     ),
@@ -11055,15 +11268,15 @@ MUTANTS += (
     ),
     Mutant(
         "RN101", "revert", "web/static/js/app.js",
-        '{ ...Object.fromEntries(items), ...objects }',
-        '{ ...objects, ...Object.fromEntries(items) }',
+        "{ ...Object.fromEntries(items), ...objects }",
+        "{ ...objects, ...Object.fromEntries(items) }",
         ('tests/test_r13_rekey_net_page.py::test_what_the_old_password_brings_back_of_a_removal',),
         'an edit queued over an item that waits is lost when the old password brings both back',
     ),
     Mutant(
         "RN102", "revert", "web/static/js/app.js",
-        '                if (items.some(([, item]) => item === object)) {\n',
-        '                if (false) {\n',
+        "            if (items.some(([, item]) => item === object)) {\n",
+        "            if (false) {\n",
         ("tests/test_r13_rekey_net_page.py::test_items_in_a_journal_survive_a_password_changed_elsewhere[the removal's request-another device holds them]",),
         'what another device brought meanwhile comes back as a conflict on every item of the folder',
     ),
@@ -11076,8 +11289,9 @@ MUTANTS += (
     ),
     Mutant(
         "RN104", "revert", "web/static/js/app.js",
-        '        state.outbox = outbox;\n        state.outboxOps = ops;\n    });\n    await discard',
-        '        state.outbox = outbox;\n    });\n    await discard',
+        "        state.syncConflicts = met.conflicts;\n"
+        "        state.outboxOps = ops;\n",
+        "        state.syncConflicts = met.conflicts;\n",
         ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
         'data lost: the next save of the queue drops the items just brought back',
     ),
@@ -14391,10 +14605,12 @@ MUTANTS += (
     ),
     Mutant(
         "UF8", "revert", KCJ,
-        "        const entryData = storedPayload(entry);  // whole: another device can take it out of its trash\n",
-        "        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };\n",
+        "    const { payload, payload_hash, parent_ref, write_policy } = taken || copy;\n",
+        "    const { parent_ref, write_policy } = taken || copy, payload = '';\n"
+        "    const payload_hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';\n",
         (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
-        "an item deleted on the page comes back from another device's trash without its notes and AI settings",
+        "an item deleted on the page comes back from another device's trash without its content, its notes "
+        "and AI settings among it (package 3.2: the delete carries the server's copy whole)",
     ),
     Mutant(
         "UF9", "revert", "mobile/lib/services/vault_service.dart",

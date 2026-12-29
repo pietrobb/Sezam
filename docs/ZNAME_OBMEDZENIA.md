@@ -662,8 +662,9 @@ Odobratie člena a nový kľúč priečinka:
   po odobratí člena otvoriť stránku alebo desktop.
 - Ak je v zmazanom podpriečinku živá položka, stránka výmenu kľúča opakuje pri
   každej synchronizácii; dokončí ju desktop.
-- Telefón aj `sezam push` bez predošlého `sezam pull` najprv odosielajú: kým o
-  odobratí člena nevedia, pošlú zmenu pod kľúčom, ktorý má aj on.
+- Stránka aj `sezam push` bez predošlého `sezam pull` najprv odosielajú: kým o
+  odobratí člena nevedia, pošlú zmenu raz pod kľúčom, ktorý má aj on. Server ju
+  neuloží a odíde znova pod novým; prečítal by ju, len keby mu ju server sám dal.
 - Odobratý člen si ponechá, čo už otvoril, aj poslednú verziu položky zmazanej
   pred výmenou kľúča; príkaz, po ktorom by jeho zariadenie kľúče zabudlo, nie je.
 - Priečinky, ktoré ako prvý zdieľal bývalý admin, vie premenovať len on, kým je
@@ -675,16 +676,18 @@ Odobratie člena a nový kľúč priečinka:
 Konflikty a neodoslané zmeny:
 
 - Keď server úpravu prijal, ale potvrdenie už neprišlo, a položku medzitým zmenil
-  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), desktop aj
-  telefón sa opýtajú navyše; desktop aj na vlastné zmazanie, ktoré ste vzali späť
-  z koša.
+  niekto iný (alebo dostal jej priečinok nový kľúč a písali ste ďalej), program sa
+  opýta navyše; desktop aj na vlastné zmazanie, ktoré ste vzali späť z koša.
+- Zmazanie, ktoré server prijal bez potvrdenia, odíde znova, aj keď položku medzitým
+  vzal z koša niekto iný; ostane v koši.
 - V koši ostatných leží posledný text, ktorý mali; čo ste pred zmazaním napísali a
-  neodoslali, je len v koši vášho desktopu (z telefónu nikde).
+  neodoslali, je len v koši vášho desktopu (z telefónu a stránky nikde).
 - Text napísaný priamo v súkromnom priečinku, ktorý medzitým zdieľalo iné vaše
   zariadenie, si prečítajú aj jeho noví čitatelia (zdieľanie nechá priečinku jeho kľúč).
-- Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, desktop neodošle a
-  pomenuje len po pushi; odíde, keď položku presuniete, aj do priečinka, v ktorom je.
-  Telefón ju tiež len pomenuje a presunúť ju nevie: text skopírujte do inej položky.
+- Úpravu v priečinku, ktorý medzitým patrí iným čitateľom, program neodošle a
+  pomenuje ju, až keď sa ju pokúsi odoslať. Odíde, keď položku na desktope alebo na
+  stránke presuniete (na desktope aj do priečinka, v ktorom je); telefón presúvať
+  nevie, text skopírujte do inej položky.
 - Čakajúca výmena kľúča odošle aj úpravy a zmazania svojich položiek pod svojím
   kľúčom.
 - „Ponechať moje zmeny“ na stránke platí naraz pre všetky konflikty a znenie zo

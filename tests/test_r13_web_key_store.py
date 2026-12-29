@@ -105,11 +105,12 @@ def test_a_key_the_server_no_longer_serves_still_opens_after_a_reload(server, tm
     assert key in _kept(idb), "the page keeps no key it opened"
 
 
-def test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore(server, tmp_path, monkeypatch):  # noqa: F811
-    """R13 sadk2: the restore seals the set-aside change under the folder's
-    current key from the key the browser kept; the server had lost the old
-    key. Mutant WB1 (the restore re-signs without the reseal). Review C10 /
-    D2: the old password re-wraps the kept keys; none stays under the old KEK."""
+def test_a_change_set_aside_under_a_replaced_key_goes_out_under_the_new_one(server, tmp_path, monkeypatch):  # noqa: F811
+    """R13 sadk2: the set-aside change goes out under the folder's current key,
+    opened with the key the browser kept; the server had lost the old key.
+    Package 3.2: the restore puts it back as it lay, readable, and only the
+    sender seals it. Mutant WB1. Review C10 / D2: the old password re-wraps the
+    kept keys; none stays under the old KEK."""
     monkeypatch.setattr(web_tab, "TAB", web_tab.TAB.replace("const tabActions = {", RESTORE_ONLY, 1))
     url, db = server
     laptop = _vault(tmp_path / "laptop", "admin")
@@ -151,7 +152,7 @@ def test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore(
         assert "key_store.old_password_wrong" not in login["alerts"], login["alerts"]
         restored = tab.do("restore_only", password=PASSWORD)["error"]
         assert restored.startswith("QUEUED"), restored
-        assert json.loads(restored[len("QUEUED"):]) == [[entry, new]], "the restore re-signed the old key's blob"
+        assert json.loads(restored[len("QUEUED"):]) == [[entry, old]], "the restore sealed it"
         retried = tab.do("retry")
         assert retried["error"] is None and not retried["view"]["dirty"], retried
     finally:

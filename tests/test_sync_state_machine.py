@@ -2711,11 +2711,12 @@ class SyncMachine(RuleBasedStateMachine):
                 f"W: {label}: the page dropped {dropped}, which the server refused for the team log it lost\n"
                 + self._trace())
         elif error and (refused := set(re.findall(
-                r'sync\.pending\.refused_by_server \{"id":"([0-9A-Z]{26})"', error))):
+                r'sync\.pending\.(?:refused_by_server|no_place) \{"id":"([0-9A-Z]{26})"', error))):
             # Package 3.2: a refusal that is no newer version (a deleted folder
             # above, ...) is said with the server's reason; before, the page
-            # called it a "Sync conflict" too. The change waits here with the
-            # same two ways out.
+            # called it a "Sync conflict" too. So is a text whose folder lies
+            # where others read since (its key is another folder's). The change
+            # waits here with the same two ways out.
             assert refused <= set(self.web_view["dirty"]) & set(self.web_view["conflicts"]), (
                 f"W: {label}: a refused change has no way out: {error}\n" + self._trace())
         elif error and not any(ok in error for ok in self.WEB_ERRORS):
@@ -2892,6 +2893,13 @@ class SyncMachine(RuleBasedStateMachine):
             if landed or (not self.web_ended and obj not in result["view"]["dirty"]):
                 self._sent(WEB, obj)
                 self.server_known[obj] = self._closure(obj, state, sent_only=True)
+        elif obj in before and not state[0] and obj not in shown and not self.web_ended:
+            # Package 3.2: what never left the page leaves its queue when the
+            # user deletes it; nothing is sent.
+            mine = {e for e in self.knowledge[WEB] if self.events[e].obj == obj}
+            assert mine <= self.unsent, (
+                f"W: the delete of {obj} was not sent, and a server or a device has it\n" + self._trace())
+            self.traced |= mine
         self._web_pulled(result, skip=obj)
 
     def _web_written(self, obj: str | None, before: dict, result: dict) -> str | None:
@@ -3035,6 +3043,11 @@ class SyncMachine(RuleBasedStateMachine):
         if entry is None:
             return
         _alive, name, parent = self._web_snap(self.web_view)[entry]
+        # Package 3.2: a delete carries the server's copy it was made on. What
+        # was typed here and never sent ends with it, in no other trash.
+        if made_on := self.web_view["madeOn"].get(entry):
+            name, parent = made_on["name"], made_on["parent_ref"]
+            parent = "ROOT" if parent == self.web_view["rootNodeId"] else parent
         self._web_write(entry, (False, name, parent), f"delete entry {entry}", "delete_entry", failure, id=entry)
 
     @precondition(lambda self: self.web is not None)

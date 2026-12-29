@@ -154,6 +154,12 @@ def test_the_page_keeps_what_its_form_does_not_show(server, tmp_path):  # noqa: 
     assert laptop.read_entry(edited)["fields"][0]["value"] == "new"
     _item_kept(laptop, edited, fields=[{**DATA["fields"][0], "value": "new"}, DATA["fields"][1]])
     assert laptop.read_node(folder)["name"] == "Network" and laptop.read_node(folder)["ai_read_secret"] is False
+    other = _vault(tmp_path / "other", "admin")  # it never had the item: all it knows is what the delete carries
+    cli._server_connect_flow(url, other, PASSWORD)
+    _client(other, url).pull()
+    restore_entry(other, deleted)
+    _item_kept(other, deleted)
+    other.lock()
     restore_entry(laptop, deleted)
     _item_kept(laptop, deleted)
     laptop.lock()

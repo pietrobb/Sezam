@@ -252,6 +252,9 @@ def test_items_in_a_journal_survive_a_password_changed_elsewhere(server, tmp_pat
         other = _vault(tmp_path / "other", "admin")
         cli._server_connect_flow(url, other, PASSWORD)
     _client(other, url).pull()
+    if held:  # a real change of an item that waits in the journal: newer, and nobody typed against it here
+        other.update_entry(t["x"], fields=_pw("written there"))
+        _client(other, url).push()
     change_keys(other, PASSWORD, NEW)
     other.unlock(NEW)
     _client(other, url).push()
@@ -274,7 +277,7 @@ def test_items_in_a_journal_survive_a_password_changed_elsewhere(server, tmp_pat
     finally:
         tab.kill()
     assert cut and {e["name"]: e.get("password") for e in seen} == {
-        "x": "v1", "z": "below", "ax": "ax", "az": "edit 2"}
+        "x": "written there" if held else "v1", "z": "below", "ax": "ax", "az": "edit 2"}
 
 
 def _renames_and_saves(t, url, folder, item):

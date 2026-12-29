@@ -19,7 +19,7 @@ from tests.test_review_web import _run, pytestmark  # noqa: F401
 
 SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
 REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
-SWEEP = ["resealOwnWritesUnderSuccessors", "withWebBase", "webBase", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
+SWEEP = ["resealOwnWritesUnderSuccessors", "withWebBase", "webBase", "webServerCopyOf", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
 
 STATE = r"""
   var ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, MAX_OBJECT_PAYLOAD_BYTES = 1048576, BLOB_KIND = { NODE_META: 1 };

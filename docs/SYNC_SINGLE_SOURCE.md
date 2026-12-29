@@ -287,6 +287,39 @@ the text the user saw: a text that came while the form was open is shown first.
 | during a pull | the queue and the copies it was decided on go in one transaction |
 | during "Keep my changes" | the question as before, or my text on their copy; nothing is sealed by it |
 
+**What it goes out as:** the sender alone decides it, right before the request
+(`webOutgoing`): the key of now, a number above its base and above every number
+sent with other bytes, the signature. No other place seals an unsent text again.
+
+- The key in its header says for whom it was typed: a key the confirmed team
+  log names is that shared folder's, any other is private. Where other people
+  read the folder it lies in now, it has no place: it stays, named, until the
+  user moves or deletes it (`sync.pending.no_place`).
+- A private text goes under the key of the folder it lies in now, not of the one
+  it was moved out of on another device. A tier-2 item keeps its own key, and a
+  folder named under its own key keeps that.
+- The folder's new key is not here yet: it stays and the page names who can
+  give it (`sync.pending.waits_for_key`). It never goes out under the old one;
+  typing on in it stays possible, under the key it lies under.
+- A delete carries the bytes of the server copy it was made on (over a copy the
+  log refuses: of the one taken before it), never what was typed here. An item
+  that never left the browser leaves the queue, nothing is sent. Without that
+  copy the delete goes out like an edit.
+- After a password change elsewhere the set-aside work comes back as it lay,
+  with what was sent of it and its questions, and meets the copies pulled since.
+  Typed in since, the newer text stays and the older one goes into the safety file.
+- What waits here in a folder that is gone is shown at the top of the tree.
+- The safety file carries the kept keys of the texts in it (`keys`, sealed
+  under the account's KEK, the phone's field), so it opens in another browser.
+
+| Cut | After it |
+|---|---|
+| a new folder key came between typing and sending | sent once, under the new key |
+| between two requests of one Retry | the first is taken, the second waits; the next pull and Retry finish it |
+| my own folder was moved into another of mine in between | sent under the key of the folder it is in now |
+| the folder was shared, or moved to other readers, in between | nothing goes out; the text is there and named |
+| during a password change, or the restore after it | the text is there under the password the server knows, or given back with the old one |
+
 ### 4. One core
 
 - **(a) Conformance first.** A scenario format (JSON: steps such as create,

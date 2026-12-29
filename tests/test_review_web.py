@@ -313,8 +313,12 @@ def test_write_dek_follows_header_then_folder_then_root():
 
 
 def test_edit_and_delete_use_resolve_write_dek():
+    # Package 3.2: through webTypingKey, which types on under the key a waiting
+    # text lies under when the folder's new one is not here; a delete that has
+    # the copy it was made on takes that copy's bytes and needs no key.
     save = _function("saveModalObject")  # handleModalSave's write, retried once (R18-M9)
-    delete = _function("handleDeleteConfirm")
-    assert "resolveWriteDekId(parentRef, existingEntry)" in save
-    assert "resolveWriteDekId(parentRef, existingNode)" in save
-    assert "resolveWriteDekId(entry.parent_ref, entry)" in delete
+    delete = _function("queueWebDeleteLocked")
+    assert "webTypingKey(parentRef, existingEntry)" in save
+    assert "webTypingKey(parentRef, existingNode)" in save
+    assert "webTypingKey(entry.parent_ref || null, entry)" in delete
+    assert "resolveWriteDekId(parentRef, existing)" in _function("webTypingKey")
