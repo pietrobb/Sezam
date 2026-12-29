@@ -176,7 +176,9 @@ def test_a_folder_left_out_of_the_whole_list_starts_nothing(team, anna):  # noqa
         _leave_out_once(client, bob.find("note"))
         client.pull()
         bob.edit("note", "3")
-        assert client.push()["conflicts"]
+        # Only the sending: from step 3.2 on push() pulls by itself afterwards,
+        # and the laptop would ask for the whole list here, before the hiding.
+        assert client._push()["conflicts"]
 
         hand_over_admin(other.vault, _client(other.vault, url), anna.vault.db.get_meta("user_id"), lambda _fp: True)
         assert anna.sync() is None

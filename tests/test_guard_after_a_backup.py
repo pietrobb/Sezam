@@ -53,7 +53,12 @@ def nothing_goes_out(patch, to: str) -> None:
 def test_a_removal_that_was_not_finished_is_finished_after_the_loss(team, anna, monkeypatch, she_first):  # noqa: F811
     """Dana is removed, and the network goes before the folder has its new key.
     Then the server goes back by a few items; it still knows of the removal.
-    Anna does what Sezam tells her. In the end Dana has no key of the folder."""
+    Anna does what Sezam tells her. In the end Dana has no key of the folder.
+
+    Today only the second case can turn red: in "syncs" the old recovery sends
+    the waiting key by itself, in her first sync after the loss. Once nothing
+    is sent again (package X, step D3), "syncs" goes through "take the server's
+    state" and guards the same as the other case."""
     team.joins("dana")
     bob_id, dana_id = _id_of(team, "bob"), _id_of(team, "dana")
     projects = anna.vault.create_node("Projects")
@@ -148,7 +153,10 @@ def test_a_copy_saved_after_the_loss_can_be_restored(team, anna, lost):  # noqa:
 
     assert anna.opened_without_the_server() == typed
     for _twice in range(2):
-        anna.sync()
+        # Nothing to say today; without the old recovery the copy still belongs
+        # to the server before the backup, and says so. Never anything else.
+        if (said := anna.sync()) is not None:
+            says_that_the_server_went_back("desktop", said)
     assert anna.shown() == typed
     with closing(team.device("desktop", name="new")) as new, closing(team.device("desktop", "bob", name="bobs")) as bobs:
         for person in (new, bobs):

@@ -32,7 +32,8 @@ def bobs(team):  # noqa: F811
 
 def test_somebody_let_in_again_keeps_his_public_links(team, bobs):  # noqa: F811
     """Anna removes Bob and lets him in again in one step. The link he sent to
-    a customer still opens. Removed for good, he has no open links."""
+    a customer still opens. Removed for good, he has no open links, and they
+    stay closed when he is let in again on a later day."""
     bob = _id_of(team, "bob")
     member = next(u for u in team.db._storage["users"] if u["id"] == bob)
     keys = {name: bytes(member[name]).hex() for name in ("signing_pk", "encryption_pk")}
@@ -52,6 +53,10 @@ def test_somebody_let_in_again_keeps_his_public_links(team, bobs):  # noqa: F811
     assert opened() == b"sealed"
     annas.append_team_log([("member.remove", {"user_id": bob})])
     with pytest.raises(ServerError) as gone:
+        opened()
+    assert gone.value.status == 404
+    annas.append_team_log([("member.add", {"user_id": bob, "role": "member", **keys})])
+    with pytest.raises(ServerError) as gone:  # not only because its owner was out
         opened()
     assert gone.value.status == 404
 
