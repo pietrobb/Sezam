@@ -10,7 +10,7 @@ import time
 
 from nacl.exceptions import CryptoError
 
-from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
+from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import outbox, pending_states
 from .rekey_net import as_the_server_has_it, unit_ids
@@ -30,10 +30,8 @@ class HeldEditsMixin:
         raw_dek_id = parse_envelope(blob).dek_id
         dek_id = bytes_to_ulid(raw_dek_id)
         dek = self._dek_mgr.unlock_dek(dek_id)
-        plain = decrypt(
-            blob, dek, ulid_to_bytes(entry_id), int(edit["version"]),
-            enable_padding=True, expected_blob_kind=BlobKind.ENTRY_DATA,
-        )
+        plain = open_sealed(
+            blob, dek, entry_id, int(edit["version"]), BlobKind.ENTRY_DATA, deleted=bool(edit.get("is_deleted")))[0]
         snapshot_id = new_ulid()
         self._db.execute(
             "INSERT INTO entry_history (id, entry_id, encrypted_snapshot, dek_id, changed_at) "
@@ -49,19 +47,34 @@ class HeldEditsMixin:
         )
         logger.warning("Kept the replaced fields of %s in its history", entry_id)
 
-    def _keep_replaced_fields(self, entry_id: str, row) -> None:
+    def _keep_replaced_fields(self, entry_id: str, row, deleted: bool = False) -> bool:
         """The fields of the held item ``row``, which a pulled copy takes to
         another folder, stay in its history (vault/misplaced.py): 'sezam
         history' shows and restores them. A copy that does not open here (a
-        folder this account lost) leaves none."""
+        folder this account lost) leaves none: False."""
         if self._dek_mgr is None:
-            return
+            return False
         try:
             self._archive_held_edit(entry_id, {
                 "kind": "entry", "data": bytes(row["encrypted_data"]).hex(), "version": row["version"],
+                "is_deleted": deleted,
             })
         except (CryptoError, KeyError, ValueError):
             logger.info("The copy of %s replaced here does not open; nothing goes into its history", entry_id)
+            return False
+        return True
+
+    def _keep_typed_before_delete(self, obj: dict, row, typed: bool) -> bool:
+        """A colleague and I deleted ``obj``, and the server's delete takes the
+        place of mine. What I had ``typed`` into the item before goes to its
+        older versions first; False when it does not open here (then the user
+        is asked). In the pull's transaction."""
+        is_node = obj["object_type"] == "node"  # a folder has no history: its name here goes
+        if typed and not is_node and not self._keep_replaced_fields(obj["id"], row, deleted=True):
+            return False
+        self._db.execute(f"UPDATE {'nodes' if is_node else 'entries'} SET version = 0 WHERE id = ?", (obj["id"],))
+        self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj["id"],))
+        return True
 
     def _restore_held_edits(self, held: dict, resp: dict) -> None:
         """Bring back the local edits a rebased re-key held, as conflicts (M1).

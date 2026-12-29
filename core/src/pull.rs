@@ -11,9 +11,29 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Version;
+
+/// The server copy an unsent change was made on. A client that keeps that
+/// copy also names its folder and its delete mark: number and hash alone do
+/// not tell a copy from the same bytes moved or deleted by somebody else. A
+/// client that names neither gets the answers from before they were asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Base {
+    pub version: i64,
+    pub hash: String,
+    /// Left out: not known. null: the top of the tree.
+    #[serde(default, deserialize_with = "named")]
+    pub parent_ref: Option<Option<String>>,
+    #[serde(default)]
+    pub is_deleted: Option<bool>,
+}
+
+fn named<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
 
 /// A folder or entry row with a queued write.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,9 +45,9 @@ pub struct Unsent {
     #[serde(default)]
     pub parent_ref: Option<String>,
     pub is_deleted: bool,
-    /// The server version the change was made on (none: never on the server).
+    /// The server copy the change was made on (none: never on the server).
     #[serde(default)]
-    pub base: Option<Version>,
+    pub base: Option<Base>,
 }
 
 /// A verified object of a pull reply.
@@ -43,6 +63,13 @@ pub struct Pulled {
     /// very version earlier (a push whose reply was lost). Crypto stays with
     /// the client; only the answer comes here. Always named (review c78fd19).
     pub own_earlier_push: bool,
+    /// The client opened both: the same content, folder and delete mark as
+    /// the unsent change; or as the copy it was made on. Only the key or the
+    /// number is new.
+    #[serde(default)]
+    pub says_mine: bool,
+    #[serde(default)]
+    pub says_base: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +77,8 @@ pub struct Pulled {
 pub enum Decision {
     /// No unsent change: store the server copy.
     Apply,
-    /// The server holds exactly the unsent change (its push landed): store
+    /// The unsent change has ended: the server holds exactly it (its push
+    /// landed), another copy that says the same, or both are deletes. Store
     /// the copy and drop the queued write.
     Sent,
     /// The copy is the change's base or older: the change builds on it.
@@ -62,17 +90,16 @@ pub enum Decision {
     Conflict,
 }
 
+/// The first line that fits (tests/vectors/decide_pulled.json).
 pub fn decide(unsent: Option<&Unsent>, pulled: &Pulled) -> Decision {
     let Some(unsent) = unsent else {
         return Decision::Apply;
     };
+    let base = unsent.base.as_ref();
     // A row still at its base is queued for another reason (a re-key batch
     // sends it sealed again at push time): the copy is its base, not its
     // landed push, and dropping it left the batch short ("missing").
-    let at_base = unsent
-        .base
-        .as_ref()
-        .is_some_and(|base| base.version == unsent.version && base.hash == unsent.hash);
+    let at_base = base.is_some_and(|b| b.version == unsent.version && b.hash == unsent.hash);
     if !at_base
         && unsent.version == pulled.version
         && unsent.hash == pulled.hash
@@ -81,17 +108,39 @@ pub fn decide(unsent: Option<&Unsent>, pulled: &Pulled) -> Decision {
     {
         return Decision::Sent;
     }
-    if let Some(base) = &unsent.base {
+    let base_folder = base.and_then(|b| b.parent_ref.as_ref());
+    let base_deleted = base.and_then(|b| b.is_deleted);
+    if let Some(base) = base {
         // Stateful test SM56: tombstone GC let another device write the
         // collected version's number again; the same number with another
         // hash is another version, not the base.
         if pulled.version < base.version
-            || (pulled.version == base.version && pulled.hash == base.hash)
+            || (pulled.version == base.version
+                && pulled.hash == base.hash
+                && base_folder.is_none_or(|folder| *folder == pulled.parent_ref)
+                && base_deleted.is_none_or(|deleted| deleted == pulled.is_deleted))
         {
             return Decision::KeepUnsent;
         }
     }
-    if pulled.own_earlier_push && unsent.version >= pulled.version {
+    if pulled.is_deleted && unsent.is_deleted && base_deleted.is_some() {
+        return Decision::Sent;
+    }
+    let follows = match base_deleted {
+        None => unsent.version >= pulled.version,
+        Some(_) => {
+            !pulled.is_deleted
+                && (pulled.parent_ref == unsent.parent_ref
+                    || base_folder.is_none_or(|folder| *folder == pulled.parent_ref))
+        }
+    };
+    if pulled.own_earlier_push && follows {
+        return Decision::AdoptAsBase;
+    }
+    if pulled.says_mine {
+        return Decision::Sent;
+    }
+    if pulled.says_base {
         return Decision::AdoptAsBase;
     }
     Decision::Conflict
@@ -321,7 +370,16 @@ mod tests {
         }
     }
 
-    fn unsent(version: i64, hash: &str, base: Option<Version>) -> Unsent {
+    fn on(version: i64, hash: &str) -> Option<Base> {
+        Some(Base {
+            version,
+            hash: hash.into(),
+            parent_ref: None,
+            is_deleted: None,
+        })
+    }
+
+    fn unsent(version: i64, hash: &str, base: Option<Base>) -> Unsent {
         Unsent {
             version,
             hash: hash.into(),
@@ -338,6 +396,8 @@ mod tests {
             parent_ref: Some("F".into()),
             is_deleted: false,
             own_earlier_push: false,
+            says_mine: false,
+            says_base: false,
         }
     }
 
@@ -349,7 +409,7 @@ mod tests {
     #[test]
     fn the_unsent_change_itself_is_sent() {
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &pulled(4, "b")),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &pulled(4, "b")),
             Decision::Sent
         );
         // Moved or deleted differently: not the same object.
@@ -358,19 +418,19 @@ mod tests {
             ..pulled(4, "b")
         };
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &moved),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &moved),
             Decision::Conflict
         );
     }
 
     #[test]
     fn the_base_or_an_older_copy_keeps_the_change() {
-        let change = unsent(4, "b", Some(v(3, "a")));
+        let change = unsent(4, "b", on(3, "a"));
         assert_eq!(decide(Some(&change), &pulled(3, "a")), Decision::KeepUnsent);
         // A full pull of a restored server sent an older copy.
         assert_eq!(decide(Some(&change), &pulled(2, "z")), Decision::KeepUnsent);
         // A row queued unchanged on its base (re-key batch, review 8): kept.
-        let at_base = unsent(3, "a", Some(v(3, "a")));
+        let at_base = unsent(3, "a", on(3, "a"));
         assert_eq!(
             decide(Some(&at_base), &pulled(3, "a")),
             Decision::KeepUnsent
@@ -381,7 +441,7 @@ mod tests {
     fn the_same_number_with_other_content_is_a_conflict() {
         // SM56 and stateful seed run 44260509986.
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &pulled(3, "other")),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &pulled(3, "other")),
             Decision::Conflict
         );
     }
@@ -389,11 +449,11 @@ mod tests {
     #[test]
     fn a_newer_copy_is_a_conflict() {
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &pulled(4, "c")),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &pulled(4, "c")),
             Decision::Conflict
         );
         assert_eq!(
-            decide(Some(&unsent(5, "b", Some(v(3, "a")))), &pulled(4, "c")),
+            decide(Some(&unsent(5, "b", on(3, "a"))), &pulled(4, "c")),
             Decision::Conflict
         );
     }
@@ -414,7 +474,7 @@ mod tests {
             ..pulled(4, "b")
         };
         assert_eq!(
-            decide(Some(&unsent(5, "c", Some(v(3, "a")))), &own),
+            decide(Some(&unsent(5, "c", on(3, "a"))), &own),
             Decision::AdoptAsBase
         );
         // Not when the server is ahead of this row.
@@ -423,7 +483,7 @@ mod tests {
             ..pulled(6, "d")
         };
         assert_eq!(
-            decide(Some(&unsent(5, "c", Some(v(3, "a")))), &ahead),
+            decide(Some(&unsent(5, "c", on(3, "a"))), &ahead),
             Decision::Conflict
         );
     }

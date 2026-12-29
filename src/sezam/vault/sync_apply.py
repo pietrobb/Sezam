@@ -65,26 +65,35 @@ class ApplyMixin:
                 # left queued, a re-key sent it at a version the server holds)
                 # and the deep run on ed9a3f1 (this device's own earlier push
                 # whose reply was lost becomes the base).
+                held_hash = row_payload_hash(local_row["encrypted_meta"], local_row["encrypted_data"])
+                mine = {
+                    "version": local_row["version"], "hash": held_hash,
+                    "parent_ref": local_row["parent"] or None, "is_deleted": bool(local_row["is_deleted"]),
+                }
+                theirs = {
+                    "version": version, "hash": payload_hash or "",
+                    "parent_ref": parent_ref or None, "is_deleted": bool(is_deleted),
+                }
+                # In the list of what I sent, and signed by me: a colleague's
+                # copy can have the number and the bytes of a lost move of mine.
+                sent_by_me = self._own_sent_version(
+                    obj_id, version, payload_hash) and self._signer_id(obj) == self._user_id
+                if sent_by_me and mine["is_deleted"] and version == mine["version"]:
+                    mine["hash"] = payload_hash  # a delete went without what is too large (sync_collect)
                 decision = sync_core.call(
                     "decide_pulled",
-                    unsent={
-                        "version": local_row["version"],
-                        "hash": row_payload_hash(
-                            local_row["encrypted_meta"], local_row["encrypted_data"]),
-                        "parent_ref": local_row["parent"] or None,
-                        "is_deleted": bool(local_row["is_deleted"]),
-                        "base": None if found is None
-                        else {"version": found[0], "hash": found[1] or ""},
-                    },
-                    pulled={
-                        "version": version,
-                        "hash": payload_hash or "",
-                        "parent_ref": parent_ref or None,
-                        "is_deleted": bool(is_deleted),
-                        "own_earlier_push": self._own_sent_version(
-                            obj_id, version, payload_hash),
-                    },
+                    unsent={**mine, "base": None if found is None else {
+                        "version": found[0], "hash": found[1] or "",
+                        **queued_base.place(self._db, obj_id, found)}},
+                    # (The row's number goes out as it is until the sender gives it, package 3.2 B2.)
+                    pulled={**theirs, "own_earlier_push": sent_by_me and version <= mine["version"]},
                 )
+                in_batch = decision == "sent" and obj_id in (
+                    pending_states.rekey_batch(self._db).get("object_ids") or [])
+                gives_way = decision == "sent" and any(mine[k] != theirs[k] for k in ("version", "hash", "parent_ref"))
+                if gives_way and (in_batch or not self._keep_typed_before_delete(
+                        obj, local_row, typed=found is None or found[1] != held_hash)):
+                    gives_way, decision = False, "conflict"
                 if decision in ("sent", "adopt_as_base"):
                     self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
                     # Review 8 B1: a drop goes back to the copy the change now builds on.
@@ -95,14 +104,13 @@ class ApplyMixin:
                 # row also rides in this device's unsent re-key batch - its
                 # folder carries the new key. Dropped, the batch was short of
                 # it on every push. It stays queued at its new base.
-                if decision == "sent" and obj_id not in (
-                    pending_states.rekey_batch(self._db).get("object_ids") or []
-                ):
+                if decision == "sent" and not in_batch:
                     outbox.drop_write(self._db, obj_id)
                 # R13 d12-sa1 (plan WP3): another device of the folder's owner
                 # sealed the same server copy again first; this device's own
                 # seal of it gives way and the copy is applied below.
-                gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)
+                gives_way = gives_way or (
+                    decision == "conflict" and server_holds_this_reseal(self, obj, payload))
                 if decision == "conflict" and not gives_way:
                     self._record_pull_conflict(obj, payload, local_row["version"])
                 if not gives_way:

@@ -33,6 +33,7 @@ import json
 from typing import Any, Optional
 
 from . import outbox
+from .schema import row_payload_hash
 
 PREFIX = "queued_base_copy:"
 
@@ -77,6 +78,24 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
     held["meta"] = bytes.fromhex(held["meta"])
     held["data"] = None if held.get("data") is None else bytes.fromhex(held["data"])
     return held
+
+
+def place(db: Any, object_id: str, base: tuple) -> dict:
+    """The folder and the delete mark of the copy the queued change was made
+    on, as the core's ``Base`` names them; {} when the copy held is not the
+    one ``base`` (version, hash) names. No folder for a row that hung below the
+    root: a pull hangs there what it holds no folder of (_reattach_orphans)."""
+    held = copy_of(db, object_id)
+    if held is None:
+        return {}
+    server = held.get("server") or {"parent_ref": held["parent"], "is_deleted": held["is_deleted"]}
+    name = held["hash"] if "server" in held else row_payload_hash(held["meta"], held["data"])
+    if (held["version"], name) != tuple(base):
+        return {}
+    known = {"is_deleted": bool(server["is_deleted"])}
+    if "server" in held or held["parent"] != db.get_meta("root_node_id"):
+        known["parent_ref"] = server["parent_ref"] or None
+    return known
 
 
 def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,

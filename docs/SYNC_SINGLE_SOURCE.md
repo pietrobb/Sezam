@@ -384,8 +384,13 @@ outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
   whose reply was lost; the web dropped a change the server held exactly;
   the phone kept only one on its exact base. The core takes the union
   (`Sent`, `KeepUnsent`, `AdoptAsBase`, else `Conflict`); the switch of each
-  client is checked by the conformance scenarios and the suites. CI job
-  `core`: fmt, clippy, `cargo test`.
+  client is checked by the conformance scenarios and the suites. Since package
+  3.2 the base may also name its folder and its delete mark (the desktop does;
+  then two deletes are no question), and the client may say that a copy says the
+  same as its change or as its base: `tests/vectors/decide_pulled.json` is the
+  table, run by the core, the desktop, the page and the phone. A client that
+  names nothing new gets the answers of before. CI job `core`: fmt, clippy,
+  `cargo test`.
 
   **S4(b) part 2a (desktop binding):** `core/py` is the PyO3 wheel
   `sezam-sync-core` (module `sezam_sync_core`, one function `call`), a

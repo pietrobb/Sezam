@@ -62,6 +62,7 @@ KCP = "tests/test_page_password_change.py::"
 KCPS = "tests/test_page_printed_shares.py::"
 KCJ = "web/static/js/app.js"
 UKT = "tests/test_unknown_fields_are_kept.py::"
+DPT = "tests/test_decide_pulled_vectors.py::"
 KCD = "tests/test_phone_password_change.py::"
 KCDS = "mobile/lib/services/sync_service.dart"
 KCDA = "mobile/lib/services/auth_service.dart"
@@ -2334,8 +2335,9 @@ MUTANTS = (
     ),
     Mutant(
         "GW1", "revert", "src/sezam/vault/sync_apply.py",
-        "gives_way = decision == \"conflict\" and server_holds_this_reseal(self, obj, payload)\n",
-        "gives_way = False\n",
+        "gives_way = gives_way or (\n"
+        "                    decision == \"conflict\" and server_holds_this_reseal(self, obj, payload))\n",
+        "pass\n",
         ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
         "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
     ),
@@ -13370,16 +13372,15 @@ MUTANTS += (
     # server notices what a review of one module would not (package 5.1).
     Mutant(
         "MR1", "branch", "src/sezam/vault/sync_apply.py",
-        '''"own_earlier_push": self._own_sent_version(
-                            obj_id, version, payload_hash),''',
-        '"own_earlier_push": False,',
+        '"own_earlier_push": sent_by_me and version <= mine["version"]}',
+        '"own_earlier_push": False}',
         (STORY + "[edit again before the answer to the first one is there]",),
         "an own earlier edit whose reply was lost becomes a conflict",
     ),
     Mutant(
         "MR2", "open", "src/sezam/vault/sync_apply.py",
-        'gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)',
-        'gives_way = decision == "conflict"',
+        'decision == "conflict" and server_holds_this_reseal(self, obj, payload))',
+        'decision == "conflict")',
         (STORY + "[edit at the same time, keep mine]",),
         "lost text: a pull puts a colleague's text over an unsent edit and asks nobody",
     ),
@@ -14448,6 +14449,131 @@ MUTANTS += (
         "        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };\n",
         (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
         "an item deleted on the page comes back from another device's trash without its notes and AI settings",
+    ),
+    # Package 3.2, part 0: what a pulled copy does to an unsent change (tests/vectors/decide_pulled.json).
+    Mutant(
+        "DP1", "revert", "core/src/pull.rs",
+        "                && base_deleted.is_none_or(|deleted| deleted == pulled.is_deleted))\n",
+        "                )\n",
+        ("decide_pulled_vectors",),
+        "a colleague's delete with the number and the bytes of the base is taken for the base: nobody is asked",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP2", "revert", "core/src/pull.rs",
+        "                && base_folder.is_none_or(|folder| *folder == pulled.parent_ref)\n",
+        "\n",
+        ("decide_pulled_vectors",),
+        "the base's number and bytes in another folder are taken for the base",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP3", "revert", "core/src/pull.rs",
+        "    if pulled.is_deleted && unsent.is_deleted && base_deleted.is_some() {\n",
+        "    if false {\n",
+        ("decide_pulled_vectors",),
+        "two people deleted the same item, and one is asked about it",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP15", "open", "core/src/pull.rs",
+        "    if pulled.is_deleted && unsent.is_deleted && base_deleted.is_some() {\n",
+        "    if pulled.is_deleted && unsent.is_deleted {\n",
+        ("decide_pulled_vectors",),
+        "a page or a phone from before the package lets what was typed before the delete go without a question",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP4", "open", "core/src/pull.rs",
+        "            !pulled.is_deleted\n"
+        "                && (pulled.parent_ref == unsent.parent_ref\n",
+        "            true\n"
+        "                && (pulled.parent_ref == unsent.parent_ref\n",
+        ("decide_pulled_vectors",),
+        "a delete becomes the base of newer text and is undone without a word",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP5", "open", "core/src/pull.rs",
+        "        None => unsent.version >= pulled.version,\n",
+        "        None => true,\n",
+        ("decide_pulled_vectors",),
+        "a client that does not number at sending yet builds on a copy above its own number: refused on every push",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP6", "revert", "core/src/pull.rs",
+        "    if pulled.says_mine {\n",
+        "    if false {\n",
+        ("decide_pulled_vectors",),
+        "a copy that says the same as the change is a question",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP7", "revert", "core/src/pull.rs",
+        "    if pulled.says_base {\n",
+        "    if false {\n",
+        ("decide_pulled_vectors",),
+        "a copy with only a new key is a question",
+        py=(DPT + "test_each_case",),
+        web=(DPT + "test_the_page_module_gives_each_case",),
+    ),
+    Mutant(
+        "DP8", "open", "src/sezam/vault/sync_apply.py",
+        "obj_id, version, payload_hash) and self._signer_id(obj) == self._user_id\n",
+        "obj_id, version, payload_hash)\n",
+        (DPT + "test_the_desktop_gives_each_case[a_colleagues_change_below_my_number]",),
+        "a colleague's copy with the number and the bytes of a lost move counts as this device's own",
+    ),
+    Mutant(
+        "DP9", "revert", "src/sezam/vault/sync_apply.py",
+        "                        **queued_base.place(self._db, obj_id, found)}},\n",
+        "                        }},\n",
+        (DPT + "test_the_desktop_gives_each_case[the_bases_number_and_bytes_but_deleted]",),
+        "the desktop does not say in which folder its base was, nor that it was live",
+    ),
+    Mutant(
+        "DP10", "open", "src/sezam/vault/sync_apply.py",
+        "                if gives_way and (in_batch or not self._keep_typed_before_delete(\n",
+        "                if gives_way and (not self._keep_typed_before_delete(\n",
+        (DPT + "test_a_row_of_a_waiting_re_key_is_asked_about_as_before",),
+        "a delete drops out of the waiting re-key, which is short of it on every push",
+    ),
+    Mutant(
+        "DP11", "open", "src/sezam/vault/sync_apply.py",
+        '                    mine["hash"] = payload_hash  # a delete went without what is too large (sync_collect)\n',
+        "                    pass\n",
+        (DPT + "test_a_delete_of_a_too_large_item_keeps_it_whole_after_a_lost_reply",),
+        "lost text: the delete that went without the content takes the content here too",
+    ),
+    Mutant(
+        "DP12", "open", "src/sezam/vault/sync_held_edits.py",
+        '        if typed and not is_node and not self._keep_replaced_fields(obj["id"], row, deleted=True):\n',
+        "        if False:\n",
+        (DPT + "test_what_i_typed_before_both_deleted_it_is_among_the_older_versions",
+         DPT + "test_a_deleted_text_that_does_not_open_here_is_asked_about",),
+        "lost text: what was typed before both deleted the item is gone",
+    ),
+    Mutant(
+        "DP13", "open", "src/sezam/vault/queued_base.py",
+        '    if "server" in held or held["parent"] != db.get_meta("root_node_id"):\n',
+        "    if True:\n",
+        (DPT + "test_the_desktop_gives_each_case[the_folder_is_not_known_the_delete_mark_is]",),
+        "an item a pull hung below the root is a question about nothing",
+    ),
+    Mutant(
+        "DP14", "open", "src/sezam/vault/queued_base.py",
+        '    if (held["version"], name) != tuple(base):\n',
+        "    if False:\n",
+        (DPT + "test_a_made_from_copy_that_is_not_the_base_says_nothing",),
+        "the folder of an older copy counts as the base's",
     ),
 )
 
