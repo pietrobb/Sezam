@@ -55,7 +55,7 @@ index 50f792b..c4adaf4 100644
      re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
      revokes).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index ecbbd62..09c6b80 100644
+index ecbbd62..1e03982 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1012,7 +1012,18 @@ signature = Ed25519_sign(signing_sk, signed_data)
@@ -67,14 +67,14 @@ index ecbbd62..09c6b80 100644
 +
 +**Neodoslaná úprava na telefóne (balík 3.2).** Tie isté štyri pravidlá ako na desktope:
 +- *Značku „neodoslané“ zruší a základ úpravy posunie len pull* (`applyPullAndCommitCheckpoint`, rozhoduje jadro `decide_pulled`). Odpoveď servera na napísanom nič nemení (`endAccepted` končí len kľúč, ktorý už nikto nepotrebuje, a riadok, ktorý stojí na svojom základe). `push()` beží v najviac troch kolách a každé končí pullom; keď ten zlyhá, push platí a výsledok to povie (`notConfirmed`). Pred prvým kolom sa opýta servera na tímový denník: keď sa posunul, najprv pull. Čo ten pull zistil, povie aj obrazovka, ktorá len odosiela (`widgets/push_told.dart`).
-+- *Číslo, kľúč a podpis dáva len odosielateľ* (`VaultService.rowsToSend`, `readyToSend`): súčasný kľúč priečinka podľa denníka, číslo nad základom a nad všetkým, čo už odišlo; s číslom sa v tej istej transakcii zapíše aj to, že odišlo. Úprava s otvorenou otázkou, bez súčasného kľúča alebo v priečinku, ktorý medzitým čítajú iní, ostane a výsledok pushu ju pomenuje.
++- *Číslo, kľúč a podpis dáva len odosielateľ* (`VaultService.rowsToSend`, `readyToSend`): súčasný kľúč priečinka, v ktorom text práve leží (zdieľaný podľa denníka; v osobnej oblasti ten, pod ktorým by sa tam teraz písalo nové; položka stupňa 2 si nechá vlastný), číslo nad základom a nad všetkým, čo už odišlo; s číslom sa v tej istej transakcii zapíše aj to, že odišlo. Úprava s otvorenou otázkou, bez súčasného kľúča alebo v priečinku, ktorý medzitým čítajú iní, ostane a výsledok pushu ju pomenuje.
 +- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
 +- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
 +- *Kópiu, ktorú by telefón neukázal* (podpísal ju účet, ktorý tam písať nesmie), pull nevezme na miesto ničoho, čo je tohto účtu: v tímovom priečinku rozhoduje denník, mimo neho to isté pravidlo ako na obrazovke (`hiddenOverMine`). Keď má tá kópia bajty mojej neodoslanej úpravy, moja ide nad ňu a nikto sa nepýta (`_aboveStrangersCopies`).
 +
 +Okno úpravy sa zavrie až vtedy, keď je text uložený. Keď sa uložiť nedal (záznam medzitým zmenil alebo zmazal niekto iný, je nad limit, denník to nedovolí), text v okne ostáva a okno povie prečo; po cudzej zmene ju ďalšie uloženie nahradí.
 +
-+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US86.
++Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US89.
  
  ### 7.3 Server push processing
  
@@ -1194,7 +1194,7 @@ index 534062f..2af6467 100644
  /// queued; else null.
  Future<Map<String, Object?>?> queuedBaseOf(
 diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
-index fb9beb0..da42598 100644
+index fb9beb0..950744a 100644
 --- a/mobile/lib/services/sync_service.dart
 +++ b/mobile/lib/services/sync_service.dart
 @@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -1263,7 +1263,7 @@ index fb9beb0..da42598 100644
  /// The state hash fields of a vault_objects row or a server copy.
  Map<String, dynamic> stateObject(Map<String, Object?> row) => {
    'id': row['id'] as String,
-@@ -1034,97 +1049,163 @@ class SyncService {
+@@ -1034,97 +1049,155 @@ class SyncService {
  
    // ── Delta Push ──
  
@@ -1386,7 +1386,7 @@ index fb9beb0..da42598 100644
 +        (row) =>
 +            !open.contains(row['id']) &&
 +            (!tried.contains(_form(row)) ||
-+                (pulled.newObjects > 0 && sent.waits.contains(row['id']))),
++                (pulled.newObjects > 0 && said.containsKey(row['id']))),
 +      )) {
 +        break;
        }
@@ -1468,29 +1468,21 @@ index fb9beb0..da42598 100644
 +  ]);
 +
 +  /// One round of [_push]: what may go goes. [said]: why each row that stays
-+  /// does ([waits]: those not sent at all); [tried]: every row it looked at.
-+  Future<
-+    ({
-+      int accepted,
-+      Map<String, String> said,
-+      Set<Object?> waits,
-+      Set<String> tried,
-+    })
-+  >
++  /// does; [tried]: every row it looked at.
++  Future<({int accepted, Map<String, String> said, Set<String> tried})>
 +  _pushRound(Object? behind) async {
 +    final (going: going, stays: said) = await _vault.rowsToSend(
 +      refusal: behind,
 +    );
-+    final waits = {...said.keys};
 +    final tried = {
 +      for (final row in await _db.getDirtyObjects())
-+        if (waits.contains(row['id'])) _form(row),
++        if (said.containsKey(row['id'])) _form(row),
 +      for (final (_, form) in going) _form(form),
 +    };
  
      final keyEpoch =
          int.tryParse(await _db.getSetting('key_epoch') ?? '0') ?? 0;
-@@ -1139,12 +1220,19 @@ class SyncService {
+@@ -1139,12 +1212,19 @@ class SyncService {
          ? checkpoint!['commit_token'] as String?
          : null;
      var acceptedCount = 0;
@@ -1516,7 +1508,7 @@ index fb9beb0..da42598 100644
        final response = await _http.post(
          Uri.parse('$_serverUrl/api/sync'),
          headers: _authHeaders(),
-@@ -1166,7 +1254,7 @@ class SyncService {
+@@ -1166,7 +1246,7 @@ class SyncService {
          // Review 12 of d70aba5: this one unsigned answer set the flag, which
          // spares the pull's gate its second question. The pull decides now
          // (R11-P0-4): a server that went back sets it and throws there.
@@ -1525,7 +1517,7 @@ index fb9beb0..da42598 100644
          throw const SyncException(
            operation: 'push',
            statusCode: 409,
-@@ -1180,8 +1268,6 @@ class SyncService {
+@@ -1180,8 +1260,6 @@ class SyncService {
  
        final data = jsonDecode(response.body) as Map<String, dynamic>;
        final accepted = data['accepted'] as List? ?? [];
@@ -1534,7 +1526,7 @@ index fb9beb0..da42598 100644
        final sent = {for (final obj in chunk) obj['id'] as String: obj};
        final db = await _db.database;
        final conflicts = [
-@@ -1195,90 +1281,77 @@ class SyncService {
+@@ -1195,90 +1273,77 @@ class SyncService {
                await isKeyOnly(db, sent[c['id']]!)))
              c,
        ];
@@ -1658,7 +1650,7 @@ index fb9beb0..da42598 100644
 -      conflicts: conflictCount,
 -      errors: errors,
 -    );
-+    return (accepted: acceptedCount, said: said, waits: waits, tried: tried);
++    return (accepted: acceptedCount, said: said, tried: tried);
    }
  
 +  /// [row] as POST /api/sync takes it.
@@ -1685,7 +1677,7 @@ index fb9beb0..da42598 100644
    // ── Delta Pull ──
  
    String _checkpointKey([String? userId]) {
-@@ -1632,12 +1705,13 @@ class SyncService {
+@@ -1632,12 +1697,13 @@ class SyncService {
          );
        }
        if (checkpoint != null) {
@@ -1701,7 +1693,7 @@ index fb9beb0..da42598 100644
            ],
          );
          checkpointKey = _checkpointKey(checkpointUserId);
-@@ -1795,11 +1869,12 @@ class SyncService {
+@@ -1795,11 +1861,12 @@ class SyncService {
    }) async {
      final objects = <String, Map<String, dynamic>>{};
      if (!replaceAll) {
@@ -1716,7 +1708,7 @@ index fb9beb0..da42598 100644
        }
        for (final conflict in await _db.getSyncConflicts()) {
          // web-p7 review 2 B1: a named conflict below a refused folder holds
-@@ -2072,7 +2147,6 @@ class SyncService {
+@@ -2072,7 +2139,6 @@ class SyncService {
      await _finishInterruptedResyncExports();
      final dirty = await _db.getDirtyObjects();
      final dirtyCount = dirty.length;
@@ -1724,7 +1716,7 @@ index fb9beb0..da42598 100644
      // R1 (review C11): what the mirror opens is kept before the server's
      // rows replace it.
      await _vault.keepAllOpenable();
-@@ -2170,36 +2244,43 @@ class SyncService {
+@@ -2170,36 +2236,43 @@ class SyncService {
  
    /// Pull new objects from server since last known commit_seq.
    Future<PullResult> pull() => _exclusive(() async {
@@ -1791,7 +1783,7 @@ index fb9beb0..da42598 100644
  
      final checkpoint = await _loadSyncCheckpoint();
      final storedSeq = await _db.getLastCommitSeq();
-@@ -2720,12 +2801,14 @@ class SyncService {
+@@ -2720,12 +2793,14 @@ class SyncService {
          for (final row in await _db.getAllObjects()) row['id'] as String: row,
        };
        // The copy this phone holds at that version (or later) stays; a
@@ -1812,7 +1804,7 @@ index fb9beb0..da42598 100644
        _holdAuditChildren(verified, heldForRetiredKey, {
          for (final obj in judged) (obj as Map)['id'] as String: obj,
        });
-@@ -2838,73 +2921,99 @@ class SyncService {
+@@ -2838,73 +2913,99 @@ class SyncService {
        for (final row in await _db.getAllObjects()) {
          if (heldIds.contains(row['id'])) {
            heldBack.add(Map<String, dynamic>.from(row));
@@ -1965,7 +1957,7 @@ index fb9beb0..da42598 100644
        }
      }
  
-@@ -2912,17 +3021,23 @@ class SyncService {
+@@ -2912,17 +3013,23 @@ class SyncService {
      if (!fullResync) {
        // Review c78fd19: an older copy (or another one of the version held)
        // does not replace the server copy this phone holds.
@@ -1995,7 +1987,7 @@ index fb9beb0..da42598 100644
              objectType: (item['object'] as PullObject).objectType,
              version: (item['object'] as PullObject).version,
              hash: (item['object'] as PullObject).payloadHash,
-@@ -2935,6 +3050,14 @@ class SyncService {
+@@ -2935,6 +3042,14 @@ class SyncService {
        final stale = {
          for (final e in decisions.entries)
            if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
@@ -2010,7 +2002,7 @@ index fb9beb0..da42598 100644
        };
        equivocations.addAll([
          for (final e in decisions.entries)
-@@ -3076,9 +3199,9 @@ class SyncService {
+@@ -3076,9 +3191,9 @@ class SyncService {
          seq: cursor,
          checkpointKey: _checkpointKey(),
          encryptedCheckpoint: encryptedCheckpoint,
@@ -2021,7 +2013,7 @@ index fb9beb0..da42598 100644
      _vault.teamLog = teamLog;
      // INV-7: the copy fetched again ends the refusal; the team keys open now.
      if (_vault.teamLogRefusal != null && _vault.isUnlocked)
-@@ -3115,6 +3238,19 @@ class SyncService {
+@@ -3115,6 +3230,19 @@ class SyncService {
        await _db.setSetting('key_epoch', serverKeyEpoch.toString());
      }
      final stillNotServed = await _noteNotServed(notServed, servedIds);
@@ -2041,7 +2033,7 @@ index fb9beb0..da42598 100644
      if (stillNotServed.isNotEmpty) {
        debugPrint(notServedWarning(stillNotServed.length));
      }
-@@ -3711,7 +3847,7 @@ class SyncService {
+@@ -3711,7 +3839,7 @@ class SyncService {
    /// one, trusted only once its founder is confirmed again. Returns the
    /// genesis hashes left.
    ///
@@ -2050,7 +2042,7 @@ index fb9beb0..da42598 100644
    /// [UnsentChangesBlockForget] unless [discardUnsent] (review 8bc70f7 M2: the
    /// phone had no way out). Then they are exported ([latestUnsentExport]),
    /// dropped, and the next sync asks for a full resync, which puts the
-@@ -3754,12 +3890,21 @@ class SyncService {
+@@ -3754,12 +3882,21 @@ class SyncService {
      // the server takes makes the log not lost) only once the forget goes on.
      final judged = await _teamLogRefusal(judgeOnly: true);
      if (judged == null || !judged.offersForget) throw TeamLogNotLost(judged);
@@ -2074,7 +2066,7 @@ index fb9beb0..da42598 100644
      final dropped = [
        for (final o in exported?.objects ?? const <Map<String, dynamic>>[])
          o['id'] as String,
-@@ -3830,7 +3975,7 @@ class SyncService {
+@@ -3830,7 +3967,7 @@ class SyncService {
      // tree's back: the push sends them, the pull below fetches again (and throws).
      if (_vault.teamLogRefusal?.cause == 'local_damaged') {
        try {
@@ -2083,7 +2075,7 @@ index fb9beb0..da42598 100644
        } on Exception {
          // Reported by the pull after the push.
        }
-@@ -3843,17 +3988,34 @@ class SyncService {
+@@ -3843,17 +3980,34 @@ class SyncService {
        // With the KEK from the server's current salt the pull takes the
        // server's epoch over first, and the unsent changes go out under it.
        if (!_vault.kekMatchesServer) rethrow;
@@ -2122,7 +2114,7 @@ index fb9beb0..da42598 100644
    }
  
    // ── Helpers ──
-@@ -4080,12 +4242,25 @@ class SyncService {
+@@ -4080,12 +4234,25 @@ class SyncService {
  class PushResult {
    final int accepted;
    final int conflicts;
@@ -2149,7 +2141,7 @@ index fb9beb0..da42598 100644
  }
  
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..3fbef1a 100644
+index f283550..01d9a79 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -14,8 +14,9 @@ import 'dart:convert';
@@ -3478,7 +3470,7 @@ index f283550..3fbef1a 100644
        await _resealOwnSent();
        await _loadDecryptedData();
      } catch (_) {
-@@ -3451,19 +3601,420 @@ class VaultService {
+@@ -3451,19 +3601,423 @@ class VaultService {
      }
    });
  
@@ -3674,11 +3666,11 @@ index f283550..3fbef1a 100644
 +    return form;
 +  }
 +
-+  /// The key [row] goes out under: the current one of the shared folder it
-+  /// was typed for, while it still lies there; in the private area the one it
-+  /// has. Any other case waits, and the text stays here. (A folder's name is
-+  /// under its own key or the one of the folder above it. [ownKey]: a tier-2
-+  /// item, under a key of its own nobody else has, wherever it lies.)
++  /// The key [row] goes out under: the one the folder it lies in has now, in
++  /// the shared folder it was typed for as in the private area. Any other case
++  /// waits, and the text stays here. (A shared folder's name is under its own
++  /// key or the one of the folder above it. [ownKey]: a tier-2 item, under a
++  /// key of its own nobody else has, wherever it lies.)
 +  String _keyOfItsPlace(
 +    Map<String, dynamic> row,
 +    Map<String, Map<String, dynamic>> rows, {
@@ -3701,9 +3693,12 @@ index f283550..3fbef1a 100644
 +        'now, and other people read there',
 +      );
 +    }
-+    final key = home == null
-+        ? sealed ?? _writeDekId(row['parent_ref'] as String?)
-+        : TeamLog.currentKey(team!, home)!;
++    final above = row['parent_ref'] as String?;
++    final key = home != null
++        ? TeamLog.currentKey(team!, home)!
++        : sealed != null && (ownKey || above == null)
++        ? sealed
++        : _writeDekId(above);
 +    if (_deks.containsKey(key)) return key;
 +    // Who made it, then who else may have it.
 +    final others = home == null
@@ -3907,7 +3902,7 @@ index f283550..3fbef1a 100644
    /// [dekId] unwrapped from its key row under this account's KEK, or null.
    Future<Uint8List?> _ownWrappedDek(String dekId) async {
      final row = await _db.getObject(dekId);
-@@ -3482,9 +4033,10 @@ class VaultService {
+@@ -3482,9 +4036,10 @@ class VaultService {
      }
    }
  
@@ -3920,7 +3915,7 @@ index f283550..3fbef1a 100644
  
    /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
    /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
-@@ -3542,7 +4094,9 @@ class VaultService {
+@@ -3542,7 +4097,9 @@ class VaultService {
        final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
        final dekId = _sealedUnder(row['object_type'] as String, payload);
        if (dekId == null || keys.containsKey(dekId)) continue;
@@ -3931,7 +3926,7 @@ index f283550..3fbef1a 100644
        final key = _deks[dekId] ?? kept;
        if (key == null) continue;
        keys[dekId] = base64Encode(
-@@ -3553,256 +4107,6 @@ class VaultService {
+@@ -3553,256 +4110,6 @@ class VaultService {
      return keys;
    });
  
@@ -4188,7 +4183,7 @@ index f283550..3fbef1a 100644
    /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
    /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
    /// team folder and the server took, live, on a key of that folder a re-key
-@@ -3830,7 +4134,8 @@ class VaultService {
+@@ -3830,7 +4137,8 @@ class VaultService {
      final serverHolds = await serverHoldsIt(db);
      var changed = false;
      final due = <String, String>{}; // id -> the team key it is under
@@ -4198,7 +4193,7 @@ index f283550..3fbef1a 100644
        if (row['is_deleted'] == 1) continue;
        if (row['queued'] == 1) {
          if (!await isKeyOnly(db, row)) continue;
-@@ -3838,9 +4143,10 @@ class VaultService {
+@@ -3838,9 +4146,10 @@ class VaultService {
              teamLogWriteRefusal(team, _userId!, row, rows) == null) {
            continue;
          }
@@ -4210,7 +4205,7 @@ index f283550..3fbef1a 100644
        }
        final sealed = _sealedUnder(
          row['object_type'] as String,
-@@ -3877,7 +4183,7 @@ class VaultService {
+@@ -3877,7 +4186,7 @@ class VaultService {
        )).any((f) => !serverHolds(rows[f.id]!))) {
          continue;
        }
@@ -4219,7 +4214,7 @@ index f283550..3fbef1a 100644
        if (version > maxObjectVersion) continue;
        final old = await _replacedDek(sealed, team);
        if (old == null) continue;
-@@ -3928,7 +4234,10 @@ class VaultService {
+@@ -3928,7 +4237,10 @@ class VaultService {
            queued: true,
            writePolicy: row['write_policy'] as String?,
            accessLevel: row['access_level'] as String?,
@@ -4231,7 +4226,7 @@ index f283550..3fbef1a 100644
            keyOnly: true,
          );
          changed = true;
-@@ -3944,22 +4253,7 @@ class VaultService {
+@@ -3944,22 +4256,7 @@ class VaultService {
    /// (the server's word).
    bool _accountSigned(Map<String, dynamic> row) {
      final signer = row['signer_id'] as String?;
@@ -4255,7 +4250,7 @@ index f283550..3fbef1a 100644
    }
  
    /// [dekId], a replaced key of a team folder, from the key store: kept under
-@@ -3988,9 +4282,8 @@ class VaultService {
+@@ -3988,9 +4285,8 @@ class VaultService {
    }
  
    /// The folder or item [row], sealed with a key in [keys], as it is under
@@ -4267,7 +4262,7 @@ index f283550..3fbef1a 100644
    Uint8List? _sealAgain(
      Map<String, dynamic> row,
      Map<String, Uint8List> keys,
-@@ -3998,45 +4291,36 @@ class VaultService {
+@@ -3998,45 +4294,36 @@ class VaultService {
      Uint8List dek,
      int version,
    ) {
@@ -4337,7 +4332,7 @@ index f283550..3fbef1a 100644
    void _ensureUnlocked() {
      if (!isUnlocked) {
        throw StateError('Vault is locked. Call unlock() first.');
-@@ -4181,7 +4465,7 @@ class VaultService {
+@@ -4181,7 +4468,7 @@ class VaultService {
        queued: true,
      );
  
@@ -5110,7 +5105,7 @@ index 0000000..4652c1b
 +  );
 +}
 diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
-index 7d642cb..fbcda09 100644
+index 7d642cb..9f9c77b 100644
 --- a/mobile/test/phone_device_test.dart
 +++ b/mobile/test/phone_device_test.dart
 @@ -7,6 +7,7 @@
@@ -5218,7 +5213,17 @@ index 7d642cb..fbcda09 100644
            told = null;
            // What fails during this command: {"down": [path], "drop": path (a
            // POST's answer), "refuse": {path, method, status, body}, "lock_at":
-@@ -345,6 +375,13 @@ void main() {
+@@ -342,9 +372,23 @@ void main() {
+             net.refuseStatus = refuse['status'] as int;
+             net.refuseBody = jsonEncode(refuse['body'] ?? {'detail': 'no'});
+           }
++          final patch = fault['patch'] as Map<String, dynamic>?;
++          net.patchGet = patch == null
++              ? null
++              : (
++                  path: patch['path'] as String,
++                  fields: patch['fields'] as Map<String, dynamic>,
++                );
            net.onSend = fault['lock_at'] == null
                ? null
                : (path) => path == fault['lock_at'] ? vault.lock() : null;
@@ -5232,7 +5237,7 @@ index 7d642cb..fbcda09 100644
            final kill = fault['kill'] as Map<String, dynamic>?;
            appKill = kill == null
                ? null
-@@ -381,8 +418,16 @@ void main() {
+@@ -381,8 +425,16 @@ void main() {
              'view': await view(),
              'resolved': resolved,
              'pulled_conflicts': pulledConflicts,
@@ -8090,7 +8095,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..7949c18 100644
+index de6b2e4..a10a39b 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -8602,7 +8607,7 @@ index de6b2e4..7949c18 100644
      ),
  )
  
-@@ -14156,6 +14076,660 @@ MUTANTS += (
+@@ -14156,6 +14076,681 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -8793,10 +8798,10 @@ index de6b2e4..7949c18 100644
 +    ),
 +    Mutant(
 +        "US19", "branch", "mobile/lib/services/sync_service.dart",
-+        "                (pulled.newObjects > 0 && sent.waits.contains(row['id']))),\n",
++        "                (pulled.newObjects > 0 && said.containsKey(row['id']))),\n",
 +        "                false),\n",
-+        (UE + "test_the_new_log_is_here_and_not_the_new_key",),
-+        "what waited, and may go after the closing pull, waits for the next Sync",
++        (UE + "test_the_new_log_is_here_and_not_the_new_key", UE + "test_a_new_key_just_before_the_request"),
++        "what waited or was refused, and may go after the closing pull, waits for the next Sync",
 +    ),
 +    Mutant(
 +        "US20", "branch", "mobile/lib/services/sync_service.dart",
@@ -9217,6 +9222,27 @@ index de6b2e4..7949c18 100644
 +        "                await pushAndTell(mounted ? context : null, _sync);\n                if (ctx.mounted) Navigator.pop(ctx);\n",
 +        (FORM_RULES,),
 +        "the form stays open while the text is sent: what is typed on goes with it",
++    ),
++    Mutant(
++        "US87", "revert", "mobile/lib/services/vault_service.dart",
++        "        : sealed != null && (ownKey || above == null)\n",
++        "        : sealed != null\n",
++        (UE + "test_private_text_goes_under_the_key_of_the_folder_it_is_in",),
++        "leak: private text goes out under the key of the folder it left, whose new readers open it",
++    ),
++    Mutant(
++        "US88", "branch", "mobile/lib/services/vault_service.dart",
++        "        : sealed != null && (ownKey || above == null)\n",
++        "        : sealed != null && above == null\n",
++        (UE + "test_private_text_goes_under_the_key_of_the_folder_it_is_in",),
++        "a tier-2 item loses the key of its own when it is typed in",
++    ),
++    Mutant(
++        "US89", "branch", "mobile/lib/services/vault_service.dart",
++        "        : sealed != null && (ownKey || above == null)\n",
++        "        : sealed != null && ownKey\n",
++        (UE + "test_my_very_bytes_under_a_strangers_name",),
++        "a personal folder's name goes out under another key than its own",
 +    ),
 +    Mutant(
 +        "US69", "revert", "mobile/lib/services/sync_service.dart",
@@ -12086,10 +12112,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..ac63579
+index 0000000..dabd17f
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,585 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -12440,6 +12466,58 @@ index 0000000..ac63579
 +        assert "Below" in name
 +        assert new in p.view["dirty"]
 +        assert p.shows(new) == "for me alone"
++
++
++@pytest.mark.parametrize("above, shared", [
++    ("Mine", "the folder it was in"), ("Mine", "the folder it is in"), ("the top", "the folder it is in")])
++def test_private_text_goes_under_the_key_of_the_folder_it_is_in(server, tmp_path, above, shared):  # noqa: F811
++    """A folder made on the page or a phone has no key of its own: what is in
++    it lies under the key of the folder above. I type in it on the phone, my
++    laptop moves it, and then one of the two folders above is shared. The new
++    reader opens what I typed only where he may, and my phone goes on showing
++    it. A tier-2 item keeps its own key wherever it lies."""
++    with Phone(server, tmp_path, user="admin") as p:
++        mine, other = p.t["mine"], p.lap.create_node("Other")
++        plain = p.lap.create_node("Plain", parent_id=None if above == "the top" else mine, create_dek=False)
++        item = p.lap.create_entry(plain, "p", _password("p1"))
++        own_key = p.lap.create_entry(plain, "own", _password("o1"), tier=2)
++        assert p.client.push()["conflicts"] == []
++        p.do("pull")
++        p.edits(item, "for me alone")
++        p.edits(own_key, "for me alone too")
++        kept = p.key(own_key)
++        p.lap.move_node(plain, other)
++        assert p.client.push()["conflicts"] == []
++        assert p.do("push")["pulled_conflicts"] == []
++        p.settled()
++        assert (p.key(item), p.key(own_key)) == (_key_of(p.lap, other), kept)
++        p.client.pull()
++        his = shared == "the folder it is in"
++        if his:  # (No tier-2 item goes into a shared folder.)
++            p.lap.move_entry(own_key, mine)
++        _share_with_logged_member(p.url, p.lap, p.t["bob_id"], other if his else mine, "read")
++        assert p.client.push()["conflicts"] == []
++        p.do("sync")
++        assert (p.shows(item), p.shows(own_key)) == ("for me alone", "for me alone too")
++        assert (p.says(item), p.says(own_key)) == ("for me alone", "for me alone too")
++        bob = p.t["bob"]
++        _client(bob, p.url).pull()
++        assert any("for me alone" in text for text in reads(keys_of(bob), [p.row(item)])) == his
++
++
++def test_a_new_key_just_before_the_request(server, tmp_path):  # noqa: F811
++    """The admin removes Carol after the phone looked at the team log: the
++    server refuses what was made offline, the pull brings the new key, and it
++    goes again in the same push."""
++    with Phone(server, tmp_path) as p:
++        new = p.creates("mine")
++        log = p.client.team_state()
++        current = p.removes("carol")
++        as_before = {"head": {"seq": log.head_seq, "hash": log.head_hash}}
++        answer = p.do("push", fault={"patch": {"path": "/api/team-log", "fields": as_before}})
++        assert [[o["id"] for o in request] for request in answer["pushed"]] == [[new], [new]]
++        p.settled()
++        assert p.key(new) == current and p.says(new) == "mine"
 +
 +
 +@pytest.mark.parametrize("typed", [True, False])

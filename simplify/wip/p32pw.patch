@@ -21,7 +21,7 @@ index 0c87810..3a1a622 100644
  **Exporty mimo zálohy (review d615826, mobil).** Export `.sezam-key` (zabalený keypair a salt, stačí na offline hádanie hesla) a export neodoslaných zmien išli do Documents, ktoré iOS zálohuje do iCloud/iTunes. Teraz idú do `Application Support/exports` (`DatabaseService.exportDirectory()`), na iOS vylúčeného zo zálohy ako trezor; ak vylúčenie zlyhá, export sa nezapíše. Staršie exporty z Documents sa pri prvom použití presunú tam (nič neprepíšu). Test: `mobile/test/exports_not_backed_up_test.dart`.
  
 diff --git a/mobile/lib/services/auth_service.dart b/mobile/lib/services/auth_service.dart
-index bed0abf..caea8f8 100644
+index bed0abf..4c6ff35 100644
 --- a/mobile/lib/services/auth_service.dart
 +++ b/mobile/lib/services/auth_service.dart
 @@ -706,9 +706,6 @@ class AuthService {
@@ -136,7 +136,7 @@ index bed0abf..caea8f8 100644
 +      if (e is SyncException && e.code == 'wrong_current_password') {
 +        return AuthResult.failure(
 +          'The server has another password for this account; nothing was '
-+          'changed here. Lock the phone and unlock it with that password.',
++          'changed here. Lock Sezam and unlock it with that password.',
 +        );
 +      }
        if (isNoAnswer(e)) {
@@ -453,8 +453,25 @@ index ccab3b1..33b5dff 100644
      Mutant(
          "LK7", "revert", "src/sezam/cli.py",
          "        sp.unlink(missing_ok=True)\n",
+diff --git a/tests/test_crypto.py b/tests/test_crypto.py
+index 5923089..fc30cce 100644
+--- a/tests/test_crypto.py
++++ b/tests/test_crypto.py
+@@ -2942,9 +2942,9 @@ class TestPasswordChangeRecovery:
+         assert "responseKeyEpoch < state.keyEpoch" in web
+         assert "'key_epoch': keyEpoch" in mobile
+         # A lower epoch (server restored from a backup) is taken over too, but
+-        # only with the server's exact keypair (review d615826).
+-        assert "serverKeyEpoch != localKeyEpoch" in mobile
+-        assert "serverKeyEpoch < localKeyEpoch &&" in mobile
++        # either only with the server's exact keypair (review d615826).
++        assert "final adoptKeyEpoch = serverKeyEpoch != localKeyEpoch;" in mobile
++        assert "if (adoptKeyEpoch &&\n        !await _holdsServerKeyMaterial(data['key_material_hash'])) {" in mobile
+         assert "throw KeyEpochStaleException(serverKeyEpoch);" in mobile
+ 
+     def test_web_org_recovery_uses_single_option_b_derivation(self):
 diff --git a/tests/test_phone_password_change.py b/tests/test_phone_password_change.py
-index 3412df8..ec84ae7 100644
+index 3412df8..0003374 100644
 --- a/tests/test_phone_password_change.py
 +++ b/tests/test_phone_password_change.py
 @@ -144,6 +144,99 @@ def test_refused_or_unanswered_changes_nothing(account):  # noqa: F811
@@ -532,7 +549,7 @@ index 3412df8..ec84ae7 100644
 +        next(s for s in account.db._storage["sync_state"] if s["user_id"] == account.user_id)["key_epoch"] = 0
 +        opened(phone, "password", PASSWORD)
 +        result = phone.change(PASSWORD, "Third-Password-2026!")
-+        assert "another password" in result["error"] and "Lock" in result["error"], result
++        assert "another password" in result["error"] and "Lock Sezam" in result["error"], result
 +        assert account.server_takes(NEW) and account.epoch() == 0
 +        phone.only(NEW, PASSWORD)
 +

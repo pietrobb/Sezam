@@ -580,7 +580,7 @@ index 0ec51f2..dda3476 100644
      if (refusePath != null &&
          request.url.path == refusePath &&
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 24c88bd..e9f70db 100644
+index 24c88bd..1c46a1e 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -65,6 +65,10 @@ KCD = "tests/test_phone_password_change.py::"
@@ -783,7 +783,7 @@ index 24c88bd..e9f70db 100644
          ("tests/test_review11_lone_admin_without_log.py",),
          "the admin of an organisation without a log is told that only the password works, not that the log is missing",
      ),
-@@ -14163,6 +14189,568 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
+@@ -14163,6 +14189,567 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
  PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
  
  
@@ -835,13 +835,12 @@ index 24c88bd..e9f70db 100644
 +        "a new password calls the dead own key another account's: it is not named and not asked for any more",
 +    ),
 +    Mutant(
-+        "DK06", "revert", "src/sezam/vault/sync_resync.py",
-+        '            self._dek_mgr.mend_rows()\n'
-+        '        own_wraps = self._own_dek_wraps()\n',
-+        '            pass\n'
-+        '        own_wraps = self._own_dek_wraps()\n',
-+        (DOKF + "test_a_full_resync_keeps_a_key_that_opens_only_from_the_kept_copy",),
-+        "a full resync drops a key whose row is damaged, though this device opens it: the last copy is gone",
++        "DK06", "revert", "src/sezam/vault/sync_collect.py",
++        '            self._dek_mgr.mend_rows()\n',
++        '            pass\n',
++        (DOKF + "test_a_key_that_opens_only_from_the_kept_copy_is_sent[False]",
++         DOKF + "test_a_full_resync_keeps_a_key_that_opens_only_from_the_kept_copy"),
++        "a folder goes to the server without its key, and no device but this one ever opens it",
 +    ),
 +    Mutant(
 +        "DK07", "revert", "src/sezam/vault/sync_apply.py",
@@ -942,11 +941,11 @@ index 24c88bd..e9f70db 100644
 +        "a member takes for his root a top folder no key of his opens",
 +    ),
 +    Mutant(
-+        "DK20", "revert", "src/sezam/vault/sync_collect.py",
-+        '            self._dek_mgr.mend_rows()\n',
-+        '            pass\n',
-+        (DOKF + "test_a_key_that_opens_only_from_the_kept_copy_is_sent[False]",),
-+        "a folder goes to the server without its key, and no device but this one ever opens it",
++        "DK20", "revert", "src/sezam/vault/dek.py",
++        '                self.reseal_own(row["id"], max(row["version"], sent.get(row["id"]) or 0))\n',
++        '                self.reseal_own(row["id"], row["version"])\n',
++        (DOKF + "test_a_key_that_opens_here_again_goes_above_the_servers_dead_copy",),
++        "a key that opens again is sent at the version of the server's dead copy and refused at every push",
 +    ),
 +    Mutant(
 +        "DK21", "revert", "src/sezam/vault/crud.py",
@@ -2130,7 +2129,7 @@ index b0b7171..ecaa9d1 100644
              current = parent_id
  
 diff --git a/src/sezam/vault/dek.py b/src/sezam/vault/dek.py
-index e047cc2..0f9d972 100644
+index e047cc2..cf0eea3 100644
 --- a/src/sezam/vault/dek.py
 +++ b/src/sezam/vault/dek.py
 @@ -85,6 +85,19 @@ class TeamKeyRefused(CryptoError, RuntimeError):
@@ -2180,7 +2179,7 @@ index e047cc2..0f9d972 100644
                  self._opened[dek_id] = "archive"
                  return raw_dek
              self._box_keys.add(dek_id)
-@@ -576,6 +592,30 @@ class DEKManager:
+@@ -576,6 +592,31 @@ class DEKManager:
              raw[i] = 0
          return True
  
@@ -2200,9 +2199,10 @@ index e047cc2..0f9d972 100644
 +
 +    def mend_rows(self) -> None:
 +        """The row of an own key that does not open, while the key does (from
-+        what key_store kept): sealed again. Only a row reaches the server and
-+        outlives a full resync; this device read on and said nothing, and no
-+        other one ever had the key."""
++        what key_store kept): sealed again, whenever it is asked what the
++        server does not have (a push, a full resync). Only a row reaches the
++        server and outlives a full resync; this device read on and said
++        nothing, and no other one ever had the key."""
 +        sent, foreign = self._db.get_meta_json("pushed_dek_versions") or {}, self._foreign()
 +        for row in self._db.fetchall("SELECT id, encrypted_dek, version FROM deks"):
 +            if row["id"] not in foreign and not self.can_unwrap(row["id"], row["encrypted_dek"], row["version"]):
@@ -2211,7 +2211,7 @@ index e047cc2..0f9d972 100644
      def classify_legacy_foreign_deks(self, store: bool = True) -> None:
          """Upgrade old sync databases that predate explicit foreign-DEK metadata.
          ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
-@@ -594,21 +634,33 @@ class DEKManager:
+@@ -594,21 +635,33 @@ class DEKManager:
          else:
              self._unstored_foreign_dek_ids = foreign_dek_ids
  
@@ -2259,7 +2259,7 @@ index e047cc2..0f9d972 100644
  
      def get_dek_for_node(self, node_id: str) -> tuple[str, bytearray]:
          """Get the DEK for a given node. Returns (dek_id, raw_dek)."""
-@@ -643,13 +695,17 @@ class DEKManager:
+@@ -643,13 +696,17 @@ class DEKManager:
          return row["id"], self.unlock_dek(row["id"])
  
      def get_audit_dek(self) -> tuple[str, bytearray]:
@@ -2283,7 +2283,7 @@ index e047cc2..0f9d972 100644
  
      def rekey_folder(
          self, old_dek_id: str, node_id: str, removed_user_id: Optional[str] = None
-@@ -773,8 +829,9 @@ class DEKManager:
+@@ -773,8 +830,9 @@ class DEKManager:
          self._wrapping_kek_id()  # a stale process would keep only its cached DEKs
          new_kek_dek_id = new_ulid()
          # Ownership is what the current KEK opens, not the foreign list: a
@@ -2295,7 +2295,7 @@ index e047cc2..0f9d972 100644
          rows = self._db.fetchall("SELECT id, version, encrypted_dek FROM deks")
          for row in rows:
              dek_id = row["id"]
-@@ -783,7 +840,7 @@ class DEKManager:
+@@ -783,7 +841,7 @@ class DEKManager:
                  raw_dek = decrypt_dek_wrap(row["encrypted_dek"], self._kek,
                                             ulid_to_bytes(dek_id), row["version"] or 1)
              except (CryptoError, ValueError):
@@ -2891,7 +2891,7 @@ index 6322d49..e756b6a 100644
                      continue
                  new_id = new_ulid()
 diff --git a/src/sezam/vault/sync_resync.py b/src/sezam/vault/sync_resync.py
-index 4fe4187..f159069 100644
+index 4fe4187..e9a72b7 100644
 --- a/src/sezam/vault/sync_resync.py
 +++ b/src/sezam/vault/sync_resync.py
 @@ -265,10 +265,10 @@ class ResyncMixin:
@@ -2924,19 +2924,16 @@ index 4fe4187..f159069 100644
          self._db.set_meta_json("pushed_dek_versions", pushed)
          self._db.set_meta_json("foreign_dek_ids", sorted(foreign))
  
-@@ -716,7 +719,11 @@ class ResyncMixin:
-             self._db, self._dek_mgr, set(ids_by_type["dek"]) | set(ids_by_type["dek_archive"]))
+@@ -717,6 +720,8 @@ class ResyncMixin:
          # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
          # account's KEK opens is never swapped for a server copy it does not.
-+        if self._dek_mgr is not None:
-+            self._dek_mgr.mend_rows()
          own_wraps = self._own_dek_wraps()
 +        # SPEC G4: the row of an own key that opens nowhere here stays, unless the server's copy opens.
 +        dead = sorted(self._dek_mgr.unopened()) if self._dek_mgr is not None else []
          audit_versions = {
              row["id"]: row["version"] or 1
              for row in self._db.fetchall("SELECT id, version FROM deks WHERE scope = 'audit'")
-@@ -802,7 +809,7 @@ class ResyncMixin:
+@@ -802,7 +807,7 @@ class ResyncMixin:
                  pushed.pop(own_root["dek_id"], None)
                  self._db.set_meta_json("pushed_dek_versions", pushed)
              held_ids = sorted(retired_held)
@@ -2945,7 +2942,7 @@ index 4fe4187..f159069 100644
                  [i for i in (own_root["id"], own_root["dek_id"]) if i] if own_root else [])
              not_held = f" WHERE id NOT IN ({','.join('?' for _ in as_they_are)})" if as_they_are else ""
              for table in ("nodes", "entries", "deks"):
-@@ -926,7 +933,7 @@ class ResyncMixin:
+@@ -926,7 +931,7 @@ class ResyncMixin:
              sync_reask.forget(self._db)
              self._detach_orphan_deks()
              kept_dek_ids = list(ids_by_type["dek"]) + ([own_root["dek_id"]] if own_root and own_root["dek_id"] else [])
@@ -3518,10 +3515,10 @@ index 5923089..d751447 100644
              db.close()
 diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
 new file mode 100644
-index 0000000..02445fe
+index 0000000..71baeda
 --- /dev/null
 +++ b/tests/test_dead_own_key_shuts_nothing.py
-@@ -0,0 +1,839 @@
+@@ -0,0 +1,866 @@
 +"""One own key that opens nowhere on this device keeps nothing else shut.
 +
 +SPEC G4: such a key is named and stops nothing. The right password is the one
@@ -4120,6 +4117,27 @@ index 0000000..02445fe
 +    assert _new_device_reads(url, tmp_path / "after", "admin", NEW if change else PASSWORD, "gone") == "treasure"
 +
 +
++def test_a_key_that_opens_here_again_goes_above_the_servers_dead_copy(pair, tmp_path):  # noqa: F811
++    """Neither the row nor the server's later copy opens. When the key opens
++    here again, what this device sends is newer than that copy."""
++    url, db, laptop, desktop = pair
++    key = _lab(laptop, url)
++    _syncs(desktop, url)
++    _send_dead(db, laptop, url, key)
++    kept = [dict(row) for row in desktop.db.fetchall("SELECT * FROM key_store WHERE id = ?", (key,))]
++    _kill(desktop, key)
++    desktop.unlock(PASSWORD)
++    _syncs(desktop, url)
++    assert desktop.closed() == {"Old lab"}
++    with oplock.exclusive(desktop.db.path):
++        for row in kept:
++            desktop.db.execute(f"INSERT INTO key_store ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
++                               tuple(row.values()))
++    _syncs(desktop, url)
++    assert _reads(desktop, "gone") == "treasure" and not desktop.closed()
++    assert _new_device_reads(url, tmp_path / "after", "admin", PASSWORD, "gone") == "treasure"
++
++
 +def test_a_full_resync_keeps_a_key_that_opens_only_from_the_kept_copy(pair, tmp_path):  # noqa: F811
 +    """The server does not list the key: the only copy of it is here."""
 +    url, db, laptop, _desktop = pair
@@ -4196,6 +4214,10 @@ index 0000000..02445fe
 +    assert "top" in str(MCPBroker(new, ApprovalManager()).vault_list()["entries"])
 +    new.db.execute("UPDATE nodes SET encrypted_meta = ? WHERE id = ?", (b"\1" * 90, old.db.get_meta("root_node_id")))
 +    assert "top" not in str(MCPBroker(new, ApprovalManager()).vault_list()["entries"])
++    # Does that key stop opening on this device, its folder is closed, and all below it shows once.
++    _kill(new, old.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (old.db.get_meta("root_node_id"),))["dek_id"])
++    new.unlock(PASSWORD)
++    assert _all_read(new) == {*SECRETS, "meanwhile"} - {"top"}
 +    for vault in (old, bob, new, third):
 +        vault.lock()
 +
@@ -4236,6 +4258,8 @@ index 0000000..02445fe
 +    desktop.lock()
 +    desktop.unlock(PASSWORD)
 +
++    _client(desktop, url).pull()
++    assert desktop.dek_mgr.can_unwrap(key, *_row(desktop, key))  # already now: a cut before the push loses nothing
 +    _syncs(desktop, url)
 +    assert _row(desktop, key) != held and _reads(desktop, "gone") == "treasure"
 +    desktop.lock()
