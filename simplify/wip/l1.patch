@@ -1,5 +1,76 @@
+diff --git a/SEZAM_SPEC_v15_FINAL.md b/SEZAM_SPEC_v15_FINAL.md
+index fd6c5f0..0d47860 100644
+--- a/SEZAM_SPEC_v15_FINAL.md
++++ b/SEZAM_SPEC_v15_FINAL.md
+@@ -629,10 +629,9 @@ CREATE TABLE write_acl (
+ -- Globálny commit counter (server-assigned)
+ CREATE TABLE commit_counter (
+     id              INTEGER PRIMARY KEY DEFAULT 1,
+-    next_seq        BIGINT NOT NULL DEFAULT 1,
+-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- pokiaľ staršie verzie mazali tombstony; už sa neposúva
++    next_seq        BIGINT NOT NULL DEFAULT 1
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+--- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
++-- INIT: INSERT INTO commit_counter (id, next_seq) VALUES (1, 1) pri DB vytvorení
+ 
+ -- Verzia kľúčov účtu; riadok má každý účet, ktorý sa prihlásil alebo niečo poslal
+ -- Klient sa riadi svojím lokálnym last_known_commit_seq (vault_meta), nie touto tabuľkou
+@@ -975,7 +974,7 @@ Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Kaž
+ 
+ Tombstones (`is_deleted=1`) zostávajú na serveri natrvalo (od kroku 4.1; dovtedy sa fyzicky mazali po 90 dňoch od `modified_at`). Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
+ 
+-**Databáza, ktorú vyčistila staršia verzia:** `gc_floor_seq` v `commit_counter` hovorí, pokiaľ mazala. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
++Zariadenie, ktoré bolo preč akokoľvek dlho, sa o zmazaní dozvie bežným pullom; žiadny `since_commit_seq` nie je pre server príliš starý.
+ 
+ Full resync flow:
+ 1. GUI varovanie: "Máte X nesynchronizovaných zmien. Full resync ich prepíše."
+@@ -1309,7 +1308,6 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
+ | `vault_use` security | **Open item Phase 3** — vyžaduje vlastný bezpečnostný model | Command whitelist, scope, approval — bude špecifikované pred Phase 3 implementáciou |
+ | Sync podpis | Viaže aj server-visible metadáta (object_type, parent_ref, target_user_id, is_deleted) | Ochrana pred topológia/ACL manipuláciou |
+ | Device bootstrap | Provisioning token (128-bit, 10min, one-time) | Obchádza Ed25519 auth pre prvé stiahnutie keypair |
+-| Databáza vyčistená staršou verziou | `gc_floor_seq` + 410 Gone → full resync | Klient, ktorý bol naposledy pred čistením, musí urobiť full resync |
+ | Share atómovosť | SELECT FOR UPDATE → check all → increment → return | Žiadne race conditions |
+ | JWT server key | Ed25519, generovaný pri štarte, v config/env | Manuálna rotácia, `alg=EdDSA, crv=Ed25519` |
+ | Identity key rotation | Manuálny incident response: revoke → re-onboard → re-key | Sekcia 2.8 |
+diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
+index 176b682..b5d3652 100644
+--- a/docs/SYNC_SINGLE_SOURCE.md
++++ b/docs/SYNC_SINGLE_SOURCE.md
+@@ -95,11 +95,10 @@ Each row: where, what is duplicated, which point removes it.
+ - Every update of an existing object **must** carry `base_version` and
+   `base_payload_hash`; a missing base on an existing object is a conflict,
+   not an overwrite. A create carries no base and is a conflict when the id
+-  exists or was collected.
+-- Tombstone GC (gone since step 4.1; its ledger still counts) keeps a ledger `collected_objects(id, version, payload_hash,
+-  commit_seq)` instead of forgetting. A write to a collected id is an update
+-  of that ledger row (base must match it). Version numbers of an id are never
+-  reused, so `(id, version)` names exactly one content forever.
++  exists.
++- What the server keeps of a deleted object stays for good
++  (`tests/test_marks_stay.py`). Version numbers of an id are never reused, so
++  `(id, version)` names exactly one content forever.
+ - Conflict replies carry `server_version` + `server_payload_hash` (already
+   so).
+ 
+@@ -138,10 +137,12 @@ desktop `commit_anchor` / `last_known_commit_seq` and phone
+ `commit_token_seq` fold is left to S4's shared core, where the checkpoint
+ gets one definition for all three clients.
+ 
+-A push whose base is older than a delete that tombstone GC collected is
+-refused with code `collected_object` (server keeps only that copy's
+-version and hash). There is no copy left to choose, so the desktop rebuilds
+-the change on the collected (version, hash) and sends it again above it.
++Servers that still cleared deleted objects away refused a push whose base was
++older than a cleared delete with code `collected_object` (they kept only that
++copy's version and hash). There is no copy left to choose, so the desktop
++rebuilds the change on the collected (version, hash) and sends it again above
++it. No server says this any more; the desktop and the phone still know the
++answer until the next step takes it out.
+ 
+ A folder move whose new parent is, on the server, the folder itself or below
+ it (two devices each moved a folder below the other before pulling) is
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 31436f8..44219f5 100644
+index 31436f8..2d71ead 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1230,7 +1230,7 @@ Orphaned entries (strata prístupu počas offline):
@@ -7,9 +78,58 @@ index 31436f8..44219f5 100644
  Čo server drží o zmazanej položke (tombstone: riadok s `is_deleted = 1`), zostáva natrvalo. Zariadenie, ktoré bolo preč akokoľvek dlho, sa o zmazaní dozvie bežným pullom. Jedna značka má 1 až 1,5 KB; tím so 100 ľuďmi, z ktorých každý zmaže 50 položiek za rok, pridá asi 6 MB za rok. Test: `tests/test_marks_stay.py`.
  
 -**Databázy zo starších verzií.** Do kroku 4.1 server značku po 90 dňoch zmazal. Číslo a hash položky si nechal v `collected_objects` a zariadeniu, ktorého posledný pull bol starší, odpovedal 410 (`gc_floor_seq`: najvyšší `commit_seq` zmazanej značky), takže muselo začať odznova. Nič také už nerobí a nastavenie `SEZAM_TOMBSTONE_GC_DAYS` ignoruje. Databázy, ktoré takto vyčistil, však existujú, preto odmietnutie zápisu na také id, 410 a kód zariadení na to zostávajú do kroku 4.7. Nasledujúce odseky hovoria o nich; testy robia to, čo robil starší server, cez `tests/legacy_gc.py`.
-+**Databázy zo starších verzií.** Do kroku 4.1 server značku po 90 dňoch zmazal. Číslo a hash položky si nechal v `collected_objects` a zariadeniu, ktorého posledný pull bol starší, odpovedal 410 (`gc_floor_seq`: najvyšší `commit_seq` zmazanej značky), takže muselo začať odznova. Nič také už nerobí a nastavenie `SEZAM_TOMBSTONE_GC_DAYS` ignoruje. Databázy, ktoré takto vyčistil, však existujú, preto odmietnutie zápisu na také id, 410 a kód zariadení na to zostávajú do kroku 4.7. Nasledujúce odseky hovoria o nich; tie testy, ktoré taký server ešte potrebujú, si ho vyrobia cez `tests/cleared_marks_until_l1_6.py`.
++**Databázy zo skúšobných verzií.** Do kroku 4.1 server značku po 90 dňoch zmazal a zariadeniu, ktorého posledný pull bol starší, odpovedal 410, takže muselo začať odznova. Server o tom už nič nehovorí a nič si nepamätá: `gc_floor_seq` v odpovedi na pull, 410 na pull, kód `collected_object`, tabuľka `collected_objects` a stĺpce `gc_floor_seq`, `gc_clock_ms` a `gc_clock_wall_ms` sú preč. Databázu, ktorá ich ešte má, server odmietne ako databázu skúšobnej verzie (16.7); nastavenie `SEZAM_TOMBSTONE_GC_DAYS` ignoruje. Programy tieto odpovede ešte vedia čítať (chýbajúca hranica je 0); odíde to z nich ďalším krokom. Nasledujúce odseky hovoria o nich; testy, ktoré taký server ešte potrebujú, si ho vyrobia cez `tests/cleared_marks_until_l1_6.py`.
  
  **Checkpoint webu po GC (review d150605 #4).** Web po každom načítaní stránky stiahne celý trezor a porovná ho s checkpointom. Keď GC zmazal tombstone, ktorý checkpoint pokrýval, a nič iné sa nezmenilo, každé prihlásenie padalo na `STATE MISMATCH` (alebo `ROLLBACK DETECTED`, ak tombstone mal najvyššiu sekvenciu). Checkpoint preto drží aj `live_state_hash` (hash bez tombstonov). Rollback sa meria voči `head_commit_seq` (počítadlo, ktoré neklesá). Pull, ktorému chýbajú len tombstony pod `gc_floor_seq`, prejde, ak živé objekty sedia presne; skrytý živý objekt je stále rollback. Po plnom pulle web pokračuje deltami od `max(max_commit_seq, gc_floor_seq)`, inak by ďalší pull dostal 410. Desktop to predtým nerobil: full resync (a prvý pull nového zariadenia), ktorého najnovšie commity boli zozbierané tombstony, uložil `last_known_commit_seq = max_commit_seq` pod `gc_floor_seq`, a každý ďalší pull potom natrvalo končil na 410 (review a159e97, stavový test). Teraz uloží `max(max_commit_seq, gc_floor_seq)`; kotva tokenu commitu ostáva na `max_commit_seq`. Test: `tests/test_review8_full_snapshot_below_gc_floor.py`.
+ 
+@@ -1357,7 +1357,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+ 
+ **Exporty mimo zálohy (review d615826, mobil).** Export `.sezam-key` (zabalený keypair a salt, stačí na offline hádanie hesla) a export neodoslaných zmien išli do Documents, ktoré iOS zálohuje do iCloud/iTunes. Teraz idú do `Application Support/exports` (`DatabaseService.exportDirectory()`), na iOS vylúčeného zo zálohy ako trezor; ak vylúčenie zlyhá, export sa nezapíše. Staršie exporty z Documents sa pri prvom použití presunú tam (nič neprepíšu). Test: `mobile/test/exports_not_backed_up_test.dart`.
+ 
+-**Token commitu (stavový test SM7).** Samotný `head_commit_seq` rollback neodhalí, keď iné zariadenie (alebo to isté) po obnove pushne skôr, než zariadenie pulluje: hlava dorastie na checkpoint alebo nad neho, pull vráti 304 alebo preskočí znova pridelené čísla. Server preto každej push transakcii pridelí náhodný token (`commit_log(last_seq, first_seq, token)`, push ho vráti ako `commit_token`). GC tieto riadky nemaže (jeden na push): aj zariadenie s kotvou pod `gc_floor_seq` musí rozlíšiť GC od straty commitov. Desktop drží kotvu `(seq, token)` posledného commitu, ktorý videl (pull `max_token` alebo vlastný push), a posiela ju ako `?check_seq=&check_token=` pri pulle a `check_seq`/`check_token` pri pushi. Pull vráti `check_token` servera pre to číslo: iný token je rollback (rovnako ako hlava pod checkpointom) a server s iným tokenom neodpovie 304. Push s inou kotvou server odmietne celý (409 „Server history changed“) ešte pred zápisom, aby na stratenej histórii nepristálo nič, čo na ňu nadväzuje (napr. audit záznam s rodičom, ktorý server stratil); desktop to hlási ako rollback. Commity spred zavedenia tokenu token nemajú a nekontrolujú sa. Web a mobil polia zatiaľ ignorujú. Token čísla sa hľadá jedným skokom po primárnom kľúči (`last_seq > seq-1 ORDER BY last_seq LIMIT 1`, potom `first_seq <= seq`); pôvodné `first_seq <= seq AND last_seq > seq-1` čítalo riadok každého neskoršieho pushu, a to pod globálnym zámkom pushu (review 7c10379, test `tests/test_review7_commit_token_seek.py`).
++**Token commitu (stavový test SM7).** Samotný `head_commit_seq` rollback neodhalí, keď iné zariadenie (alebo to isté) po obnove pushne skôr, než zariadenie pulluje: hlava dorastie na checkpoint alebo nad neho, pull vráti 304 alebo preskočí znova pridelené čísla. Server preto každej push transakcii pridelí náhodný token (`commit_log(last_seq, first_seq, token)`, push ho vráti ako `commit_token`). Tieto riadky zostávajú (jeden na push): aj zariadenie so starou kotvou musí zistiť, že server commity stratil. Desktop drží kotvu `(seq, token)` posledného commitu, ktorý videl (pull `max_token` alebo vlastný push), a posiela ju ako `?check_seq=&check_token=` pri pulle a `check_seq`/`check_token` pri pushi. Pull vráti `check_token` servera pre to číslo: iný token je rollback (rovnako ako hlava pod checkpointom) a server s iným tokenom neodpovie 304. Push s inou kotvou server odmietne celý (409 „Server history changed“) ešte pred zápisom, aby na stratenej histórii nepristálo nič, čo na ňu nadväzuje (napr. audit záznam s rodičom, ktorý server stratil); desktop to hlási ako rollback. Commity spred zavedenia tokenu token nemajú a nekontrolujú sa. Web a mobil polia zatiaľ ignorujú. Token čísla sa hľadá jedným skokom po primárnom kľúči (`last_seq > seq-1 ORDER BY last_seq LIMIT 1`, potom `first_seq <= seq`); pôvodné `first_seq <= seq AND last_seq > seq-1` čítalo riadok každého neskoršieho pushu, a to pod globálnym zámkom pushu (review 7c10379, test `tests/test_review7_commit_token_seek.py`).
+ 
+ **Kotva z odpovede na push (R13, hĺbkový beh d12-tl1).** Kotva po vlastnom pushi pochádza z jednej nepodpísanej odpovede (najvyššie `commit_seq` prijatých objektov a `commit_token`). Jedna odpoveď so zlým číslom alebo tokenom nechala kotvu, ktorú žiadny server nedrží, a každý ďalší poctivý pull ju čítal ako rollback až do plného resyncu. Kým takú kotvu nepotvrdí pull (odpoveď, ktorá ten istý commit pomenuje ako `max_commit_seq`/`max_token`, alebo novšia), drží pri sebe kotvu, ktorú nahradila (`before`), a podpisy objektov odoslaných odvtedy (`sent`). Keď brána pull dvakrát vyhodnotí ako `reissued`, desktop sa opýta na kotvu `before`: ak ju server drží (tá istá brána jadra) a zoznam nesie každý objekt zo `sent` s tým istým podpisom, odpoveď sa aplikuje a kotvu nahradí kotva pullu v tej istej transakcii (`sync_state._anchor_push`, `_settle_push_anchor`, `_advance_commit_anchor`). Push, ktorý niesol záznamy tímového logu alebo zmenu kľúčov, sa takto nepreveruje (`sent` je `null`) a zlá odpoveď naň ostáva rollbackom. Test: `tests/test_r13_push_answer_is_no_rollback.py`.
+ 
+@@ -2214,8 +2214,7 @@ CREATE TABLE write_acl (
+ 
+ CREATE TABLE commit_counter (
+     id              INTEGER PRIMARY KEY DEFAULT 1,
+-    next_seq        BIGINT NOT NULL DEFAULT 1,
+-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0
++    next_seq        BIGINT NOT NULL DEFAULT 1
+ );
+ 
+ CREATE TABLE sync_state (
+@@ -2307,7 +2306,7 @@ CREATE TABLE sync_state (
+ | 403 | Forbidden (write_acl violation) |
+ | 404 | Not Found |
+ | 409 | Conflict (sync version mismatch) |
+-| 410 | Gone (since_commit_seq < gc_floor_seq, vyžaduje full resync) |
++| 410 | Gone (pozvánka alebo kód na pridanie zariadenia je už použitý alebo vypršal) |
+ | 429 | Too Many Requests (rate limit) |
+ 
+ ---
+@@ -2583,9 +2582,9 @@ Po obnove zariadenia:
+ - člen, ktorý po zálohe rotoval identitu a zariadenie s novým kľúčom stratil: admin `sezam team-log readmit USER_ID --fingerprint FP`;
+ - jediný admin s Shamir obnovou registrovanou po zálohe: kľúč obnovy, ktorý menuje denník, platí aj bez bloby (review 8595ec1 #4).
+ 
+-JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
++JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`).
+ 
+-**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`). Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom. Prvé vydanie má číslo 2 a žiadny krok. Databázu a zálohu skúšobnej verzie spred neho (nižšie číslo alebo žiadne) server ani obnova neotvoria a nič v nich nezmenia.
++**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`). Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom. Prvé vydanie nemá žiadny krok. Databázu a zálohu skúšobnej verzie spred neho (nižšie číslo, než je jeho, alebo žiadne) server ani obnova neotvoria a nič v nich nezmenia.
+ 
+ **Databáza je celá, alebo server neobsluhuje** (`server/app/whole.py`). Server si s každou zmenou tímu zapíše v tej istej transakcii, kde sa tímový denník končí. Pri štarte a na každom novom spojení s MariaDB porovná denník, zoznam pushov, objekty a účty. Keď niečo chýba, nič neopravuje: na všetko odpovedá 503, zariadeniam sa nič nestratí. Kontajner je `unhealthy` a `docker logs sezam-api` ukáže `SEZAM DOES NOT SERVE:` s dôvodom a príkazom:
+ 
+@@ -2879,7 +2878,7 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor
+ | Share expired | Blob vymazaný | „Odkaz vypršal." |
+ | Share PIN vyčerpaný | is_locked=1; autor alebo admin odkaz zmaže, vytvorí sa nový | „Príliš veľa pokusov. Kontaktujte admina." |
+ | JWT expired | Auto-refresh / re-login | „Session vypršala. Prihláste sa znova." |
+-| Full resync (410) | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
++| Full resync | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
+ 
+ ## Appendix D: Čo blokuje vydanie a čo čaká
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
 index f886386..8d03889 100644
@@ -56,8 +176,28 @@ index f886386..8d03889 100644
  
  Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
  nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
+diff --git a/docs/index.html b/docs/index.html
+index 86ef003..33036c6 100644
+--- a/docs/index.html
++++ b/docs/index.html
+@@ -730,7 +730,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
+ 
+ <h4><span class="method get">GET</span> <span class="ep-path">/api/sync?since_commit_seq=X</span></h4>
+ <p>Delta pull. Returns all objects with <code>commit_seq > X</code>. Supports <code>ETag</code> / <code>If-None-Match</code> for efficient polling (returns <code>304 Not Modified</code> when nothing changed).</p>
+-<p>If <code>since_commit_seq &lt; gc_floor_seq</code>, the server returns <code>410 Gone</code> (full resync required).</p>
+ 
+ <h3>Metadata</h3>
+ 
+@@ -870,7 +869,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
+ 
+ <h3>Deleted objects</h3>
+ <p>What the server keeps of a deleted object (<code>is_deleted=1</code>) stays for good, so a device that was away for any length of time learns of the deletion with its next pull.</p>
+-<p>Servers of earlier versions removed it after 90 days. On a database one of them cleaned up, a client with <code>since_commit_seq &lt; gc_floor_seq</code> still gets <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
+ 
+ <h3>Idempotent retry</h3>
+ <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index e6ac452..616e385 100644
+index e6ac452..6e44f57 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -103,9 +103,7 @@ RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
@@ -246,7 +386,28 @@ index e6ac452..616e385 100644
      # R13 i14: a DEK wrap that does not open, after the server went back.
      Mutant(
          "WO6", "open", "tests/test_sync_state_machine.py",
-@@ -11475,7 +11313,7 @@ MUTANTS += (
+@@ -6445,18 +6283,11 @@ MUTANTS = (
+     ),
+     Mutant(
+         "DBW11", "open", WHOLE,
+-        '    if last > floor:  #',
+-        '    if False:  #',
++        '    if last > 0:\n',
++        '    if False:\n',
+         (f"{S1W}::test_a_database_that_lost_something_is_not_served[the vault objects]",),
+         'R1: a server that lost the vault objects serves the rest',
+     ),
+-    Mutant(
+-        "DBW12", "branch", WHOLE,
+-        '    if last > floor:  #',
+-        '    if last > 0:  #',
+-        (f"{S1W}::test_what_the_cleanup_deleted_is_no_loss",),
+-        'lockout: a server whose last push was a deletion refuses to start once it is cleaned up',
+-    ),
+     Mutant(
+         "DBW13", "open", WHOLE,
+         '    if lost := (senders | owners) - accounts:\n',
+@@ -11475,7 +11306,7 @@ MUTANTS += (
          "            if folders[pair[0]] not in moves:\n",
          "            if True:\n",
          ("tests/test_r13_d15_sa_lost_rekey_record.py::"
@@ -255,10 +416,248 @@ index e6ac452..616e385 100644
          "the key a lost re-key replaced is sealed again just before that re-key is put back",
      ),
      Mutant(
+@@ -14327,16 +14158,9 @@ MUTANTS += (
+         "one change numbers a row so high that nobody can change it any more",
+     ),
+     Mutant(
+-        "NU9", "branch", "server/app/routers/sync.py",
+-        "                    if not _number_allowed(obj.version, collected[0] if collected else 0):",
+-        "                    if collected is None and not _number_allowed(obj.version, 0):",
+-        (NUS + "test_a_collected_item_comes_back_above_the_number_it_had",),
+-        "the limit is not asked about an item an older server cleared away",
+-    ),
+-    Mutant(
+-        "NU10", "branch", "server/app/routers/sync.py",
+-        "                    if not _number_allowed(obj.version, collected[0] if collected else 0):",
+-        "                    if collected is not None and not _number_allowed(obj.version, collected[0]):",
++        "NU10", "open", "server/app/routers/sync.py",
++        "                    if not _number_allowed(obj.version, 0):",
++        "                    if False:",
+         (NUS + "test_a_row_is_never_numbered_to_where_nothing_follows",),
+         "a new row starts at a number after which there is none",
+     ),
+diff --git a/server/app/database.py b/server/app/database.py
+index 87b1c18..b6849ee 100644
+--- a/server/app/database.py
++++ b/server/app/database.py
+@@ -249,15 +249,10 @@ CREATE TABLE IF NOT EXISTS write_acl (
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+ 
+ -- One row, locked by every push. log_seq, log_hash: the last record of
+--- team_log, moved with it (app/whole.py). gc_floor_seq: up to here a server
+--- before step 4.1 cleared deleted items away. Nothing moves it any more, nor
+--- the clock it went by (gc_clock_*). All of it goes with step 4.7.
++-- team_log, moved with it (app/whole.py).
+ CREATE TABLE IF NOT EXISTS commit_counter (
+     id              INTEGER PRIMARY KEY DEFAULT 1,
+     next_seq        BIGINT NOT NULL DEFAULT 1,
+-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0,
+-    gc_clock_ms     BIGINT NOT NULL DEFAULT 0,
+-    gc_clock_wall_ms BIGINT NOT NULL DEFAULT 0,
+     log_seq         BIGINT NOT NULL DEFAULT -1,
+     log_hash        VARCHAR(64) NOT NULL DEFAULT ''
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+@@ -266,24 +261,14 @@ CREATE TABLE IF NOT EXISTS commit_counter (
+ -- from a backup hands out the same commit_seq again, under a new token: a
+ -- device whose checkpoint names the old token knows the server went back
+ -- even when other devices have since pushed the head past its checkpoint.
+--- They stay (one per push), also below gc_floor_seq: a device anchored there
+--- must still be told apart from one the server lost commits for.
++-- They stay (one per push): a device anchored at an old one must still be
++-- told apart from one the server lost commits for.
+ CREATE TABLE IF NOT EXISTS commit_log (
+     last_seq        BIGINT PRIMARY KEY,
+     first_seq       BIGINT NOT NULL,
+     token           CHAR(32) NOT NULL
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+ 
+--- Folders and entries a server before step 4.1 cleared away 90 days after
+--- they were deleted: their last version and payload hash stay, so the same (id, version) never names other content. A write
+--- to a collected id builds on this row (docs/SYNC_SINGLE_SOURCE.md point 1).
+-CREATE TABLE IF NOT EXISTS collected_objects (
+-    id              VARCHAR(26) PRIMARY KEY,
+-    version         INTEGER NOT NULL,
+-    payload_hash    VARCHAR(64) NOT NULL,
+-    commit_seq      BIGINT
+-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+-
+ CREATE TABLE IF NOT EXISTS sync_state (
+     user_id         VARCHAR(26) PRIMARY KEY,
+     FOREIGN KEY (user_id) REFERENCES users(id),
+@@ -688,7 +673,7 @@ class Database:
+                                whole.START_NEW)
+             # Last, together: with this row the database is a finished one.
+             await conn.begin()
+-            await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0)")
++            await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq) VALUES (1, 1)")
+             await cur.execute(
+                 "INSERT INTO server_instance (id, instance_id, schema_version) VALUES (1, %s, %s)",
+                 (secrets.token_bytes(32), upgrade.SCHEMA_VERSION))
+diff --git a/server/app/errors.py b/server/app/errors.py
+index 5bd3bea..00d81f8 100644
+--- a/server/app/errors.py
++++ b/server/app/errors.py
+@@ -41,9 +41,6 @@ REVOKED_ENVELOPE = "revoked_envelope"
+ # R15 #441 (capability finding 494): an envelope the team log does not give to
+ # its account (team_log.envelope_refusal). Sent again as is, it is refused again.
+ TEAM_LOG_ENVELOPE = "team_log_envelope"
+-# The write's base is older than a deleted copy tombstone GC collected: the
+-# server keeps only that copy's (version, hash), no payload to show.
+-COLLECTED_OBJECT = "collected_object"
+ # R16-Z SM16: a re-key batch's new folder key, and the folder got another key
+ # after the device's checked commit (the code the team log refuses it with).
+ FOLDER_KEY_MOVED = "folder_key_moved"
+@@ -77,7 +74,7 @@ ERROR_CODES = frozenset({
+     KEY_CHANGE_NEEDS_PROOF,
+     IDENTITY_ROTATION_NEEDS_NEW_KEYS, ATOMIC_BATCH_CONFLICT, IDENTITY_KEY_ROTATED,
+     IDENTITY_KEY_RETIRED, KEY_ROTATION_REQUIRED, TOKEN_INVALID, TOKEN_REVOKED, REVOKED_ENVELOPE,
+-    COLLECTED_OBJECT, TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_REQUIRED, TEAM_LOG_UNREADABLE,
++    TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_REQUIRED, TEAM_LOG_UNREADABLE,
+     ACCOUNT_EXISTS, USERNAME_TAKEN, ORG_RECOVERY_SUPERSEDED, INVALID_KEY_VOUCHERS,
+     KEY_VOUCHERS_INCOMPLETE, KEY_VOUCHERS_FULL, TEAM_LOG_ENVELOPE, FOLDER_KEY_MOVED, FOLDER_MOVE_CYCLE,
+     PARENT_DELETED, TOO_DEEP, NUMBER_TOO_HIGH,
+diff --git a/server/app/models/schemas.py b/server/app/models/schemas.py
+index 48587b2..db71c60 100644
+--- a/server/app/models/schemas.py
++++ b/server/app/models/schemas.py
+@@ -420,9 +420,9 @@ class SyncObject(BaseModel):
+     # the meantime. With base_version the server takes the change only over
+     # the copy it was made on. None = an older client: newer version wins.
+     base_version: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
+-    # payload_hash of that copy. After tombstone GC another device can send a
+-    # different write under the same version (stateful test SM20): the change
+-    # is taken only over the very copy it was made on. None = version only.
++    # payload_hash of that copy. Another device can send a different write
++    # under the same version (stateful test SM20): the change is taken only
++    # over the very copy it was made on. None = version only.
+     base_payload_hash: Optional[str] = Field(default=None, pattern=HEX_KEY)
+     is_deleted: int = Field(default=0, ge=0, le=1)
+     payload_hash: str = Field(pattern=HEX_KEY)  # SHA-256 hex
+@@ -575,10 +575,6 @@ class PullResponse(BaseModel):
+     # Current server head, so a client can tell when the server went back
+     # behind its own checkpoint (rollback); max_commit_seq never decreases.
+     head_commit_seq: int = 0
+-    # Highest commit_seq of a tombstone GC removed (review d150605 #4): a
+-    # client checking a full pull against its checkpoint knows tombstones up
+-    # to here may be gone.
+-    gc_floor_seq: int = 0
+     # Tokens of the push transactions that committed the request's check_seq
+     # and max_commit_seq (stateful test SM7). A device keeps the token of the
+     # highest commit it knows: a different check_token means that commit_seq
+diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
+index c300fbd..0e910e9 100644
+--- a/server/app/routers/sync.py
++++ b/server/app/routers/sync.py
+@@ -36,7 +36,6 @@ from ..database import Database, run_transaction
+ from ..dependencies import get_config, get_db, get_jwt_manager, get_rotation_user
+ from ..errors import (
+     ATOMIC_BATCH_CONFLICT,
+-    COLLECTED_OBJECT,
+     FOLDER_MOVE_CYCLE,
+     FOLDER_KEY_MOVED,
+     HISTORY_CHANGED,
+@@ -1160,33 +1159,10 @@ async def _sync_push(
+                     dek_scope = existing[9] if existing else None
+ 
+                 if existing is None:
+-                    collected = None
+-                    if stored_type in ("node", "entry"):
+-                        # Tombstone GC kept the collected copy's (version, hash):
+-                        # a write to that id builds on it, at a higher version.
+-                        await cur.execute(
+-                            "SELECT version, payload_hash FROM collected_objects "
+-                            "WHERE id = %s FOR UPDATE",
+-                            (obj.id,),
+-                        )
+-                        collected = await cur.fetchone()
+-                        if collected is not None:
+-                            if not (
+-                                obj.version > collected[0]
+-                                and _builds_on(obj, stored_type, collected[0], collected[1])
+-                            ):
+-                                conflicts.append(PushObjectResult(
+-                                    id=obj.id, error="conflict", code=COLLECTED_OBJECT,
+-                                    server_version=collected[0],
+-                                    server_payload_hash=collected[1],
+-                                ))
+-                                continue
+-                    if not _number_allowed(obj.version, collected[0] if collected else 0):
++                    if not _number_allowed(obj.version, 0):
+                         conflicts.append(PushObjectResult(
+                             id=obj.id, error=NUMBER_REFUSED, code=NUMBER_TOO_HIGH))
+                         continue
+-                    if collected is not None:
+-                        await cur.execute("DELETE FROM collected_objects WHERE id = %s", (obj.id,))
+                     # New object — assign commit_seq
+                     commit_seq = next_seq
+                     next_seq += 1
+@@ -1730,25 +1706,11 @@ async def sync_pull(
+ 
+     async with db.acquire() as conn:
+         async with conn.cursor() as cur:
+-            # Check gc_floor_seq
+-            await cur.execute(
+-                "SELECT gc_floor_seq FROM commit_counter WHERE id = 1"
+-            )
+-            gc_row = await cur.fetchone()
+-            gc_floor = gc_row[0] if gc_row else 0
+-
+             if full_resync and since_commit_seq != 0:
+                 raise HTTPException(
+                     status_code=400,
+                     detail="Explicit full resync requires since_commit_seq=0.",
+                 )
+-            # A pull from 0 has no baseline that a collected tombstone could
+-            # leave stale (a brand-new device), so only real deltas get 410.
+-            if 0 < since_commit_seq < gc_floor and not full_resync:
+-                raise HTTPException(
+-                    status_code=410,
+-                    detail="Data too old. Explicit full resync required.",
+-                )
+             page_after = cursor if cursor is not None else since_commit_seq
+             if page_after < since_commit_seq:
+                 raise HTTPException(status_code=400, detail="Invalid sync cursor.")
+@@ -1813,8 +1775,8 @@ async def sync_pull(
+                 hashlib.sha256(bytes(keypair_row[0])).hexdigest()
+                 if keypair_row and keypair_row[0] is not None else None
+             )
+-            # The counter never decreases (tombstone GC can delete the row
+-            # holding MAX(commit_seq)), so it is the honest head.
++            # The counter never decreases, whatever rows there are: it is the
++            # honest head.
+             await cur.execute("SELECT next_seq - 1 FROM commit_counter WHERE id = 1")
+             counter_row = await cur.fetchone()
+             head_seq = max(current_max, counter_row[0] if counter_row else 0)
+@@ -1829,7 +1791,6 @@ async def sync_pull(
+         has_more=has_more,
+         next_cursor=max_seq if has_more else None,
+         head_commit_seq=head_seq,
+-        gc_floor_seq=gc_floor or 0,
+         check_token=server_check_token,
+         max_token=max_token,
+         team_log_head=team_log_head,
 diff --git a/server/app/unsigned_fields.py b/server/app/unsigned_fields.py
-index 5c5a909..b38f06d 100644
+index 5c5a909..171084b 100644
 --- a/server/app/unsigned_fields.py
 +++ b/server/app/unsigned_fields.py
+@@ -46,7 +46,7 @@ _VOUCHER_NEXT = ("paging (R17-N10): a lie ends the lists early (what a left-out
+ _OBJECT_SIG = ("vault.sync_client:SyncClient._verify_object_signature",)
+ _CONFLICT_COPY = ("the copy a refused write is rebased on; the next pull brings that copy checked, and where no "
+                   "pull does (R13 x2: the copy is behind the cursor) the pull after asks the list from 0, once per "
+-                  "copy named (vault/sync_reask.py): a lie costs one such list, as a made-up 410 does")
++                  "copy named (vault/sync_reask.py): a lie costs one such list")
+ _TOFU = ("vault.sync_client:SyncClient._get_signing_pk",)
+ _KDF = ("vault.crud:server_account_kdf",)
+ _LOG = ("teamlog:_passed", "teamlog:replay")
+@@ -165,7 +165,7 @@ FIELDS: dict[str, Field] = {
+     # ── Sync ────────────────────────────────────────────────────────────────
+     "StageResponse.staged": Field(UNREAD, "the client counts what it staged itself"),
+     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
+-    "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased on this device's own or the collected version, or stops; the server could drop the write anyway (withholding)"),
++    "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased, or stops; the server could drop the write anyway (withholding)"),
+     "PushResponse.token": Field(HINT, _TOKEN),
+     "PushResponse.commit_token": Field(
+         HINT, "rollback anchor of the push, with the highest PushObjectResult.commit_seq. A wrong one makes the "
 @@ -188,8 +188,7 @@ FIELDS: dict[str, Field] = {
      "PullResponse.objects": Field(
          HINT, "each object is checked on its own; which ones come and in what order is the server's; "
@@ -269,30 +668,99 @@ index 5c5a909..b38f06d 100644
      "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused, except in the list from 0 a pull asks by itself after a delta that brought nothing (R13 x2, vault/sync_reask.py: the device's unsent work is what moved its state; each copy is judged by its signature and the log, and a lower seq still refuses the list)", (), ("server_withholds",)),
      "PullResponse.key_epoch": Field(
          HINT, "a higher epoch makes the client ask for the account password; its keys stay",
-@@ -198,7 +197,7 @@ FIELDS: dict[str, Field] = {
+@@ -198,7 +197,6 @@ FIELDS: dict[str, Field] = {
      "PullResponse.has_more": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
      "PullResponse.next_cursor": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
      "PullResponse.head_commit_seq": Field(HINT, "a lower head reports a rollback and asks for a full resync; a higher one hides one, which is withholding", (), ("server_lies_into_full_resync:check_token",)),
 -    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged; one that reaches a held-back delete costs one more list from 0, whose word is judged as any (sync_reask)", (), ("server_lies:gc_floor",)),
-+    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged; one that reaches a held-back delete costs one more list from 0, whose word is judged as any (sync_reask)"),
      "PullResponse.check_token": Field(
          HINT, "a made-up one forces a full resync, which may only refuse or keep every key",
          (), ("server_lies_into_full_resync:check_token",)),
+@@ -500,11 +498,6 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             HINT, "a label: it picks the root key among the ones this KEK opened (selectRootDekId) and "
+             "orders a folder's own keys (nearestFolderDekId); every choice is a key this account holds",
+             ("selectRootDekId", "nearestFolderDekId")),
+-        "PullResponse.gc_floor_seq": Field(
+-            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
+-            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
+-            "a wrong floor withholds or asks for a full resync (withholding)",
+-            ("webPulledIsStale", "syncPositionAfter")),
+         "PullResponse.head_commit_seq": Field(
+             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
+             "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
+@@ -679,10 +672,6 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             HINT, "a DEK's owner is the verified signer (verifiedOwnerId), the signer fallback is checked "
+             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "
+             "write against the team log", ("verifiedOwnerId",)),
+-        "PullResponse.gc_floor_seq": Field(
+-            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
+-            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
+-            "a wrong floor withholds or asks for a full resync (withholding)", ("heldDecision", "_pull")),
+         "PullResponse.head_commit_seq": Field(
+             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
+             "resync, a higher one hides a rollback (withholding)"),
+diff --git a/server/app/upgrade.py b/server/app/upgrade.py
+index 4fc1c41..1bc2732 100644
+--- a/server/app/upgrade.py
++++ b/server/app/upgrade.py
+@@ -33,7 +33,7 @@ from . import whole
+ from .config import ServerConfig
+ 
+ STEPS: tuple[tuple[str, ...], ...] = ()
+-FIRST = 2  # the number of the tables before the first of STEPS
++FIRST = 3  # the number of the tables before the first of STEPS
+ SCHEMA_VERSION = FIRST + len(STEPS)
+ 
+ # What MariaDB, a file or a program run for the backup fails with.
+diff --git a/server/app/whole.py b/server/app/whole.py
+index 8766913..408a14e 100644
+--- a/server/app/whole.py
++++ b/server/app/whole.py
+@@ -103,16 +103,16 @@ async def check(cur) -> None:
+     transaction, so that a push meanwhile is seen whole or not at all."""
+     from . import team_log
+ 
+-    await cur.execute("SELECT next_seq, gc_floor_seq, log_seq, log_hash FROM commit_counter WHERE id = 1")
++    await cur.execute("SELECT next_seq, log_seq, log_hash FROM commit_counter WHERE id = 1")
+     row = await cur.fetchone()
+     if row is None:
+         raise NotWhole("commit_counter has lost its row")
+-    last, floor, recorded = int(row[0]) - 1, int(row[1]), (int(row[2]), row[3])
++    last, recorded = int(row[0]) - 1, (int(row[1]), row[2])
+ 
+     listed = await _one(cur, "SELECT MAX(last_seq) FROM commit_log") or 0
+     if listed != last:
+         raise NotWhole(f"the last push was number {last}, the list of pushes (commit_log) ends at {listed}")
+-    if last > floor:  # what the cleanup deleted is up to the floor
++    if last > 0:
+         first = await _one(cur, "SELECT first_seq FROM commit_log WHERE last_seq = %s", (last,))
+         if (await _one(cur, "SELECT MAX(commit_seq) FROM vault_objects") or 0) < first:
+             raise NotWhole(f"nothing of the last push (number {last}) is in vault_objects")
 diff --git a/tests/cleared_marks_until_l1_6.py b/tests/cleared_marks_until_l1_6.py
 new file mode 100644
-index 0000000..c9a6675
+index 0000000..054ecd6
 --- /dev/null
 +++ b/tests/cleared_marks_until_l1_6.py
-@@ -0,0 +1,24 @@
-+"""A server without its delete marks, made by hand. Commit L1-6 deletes this file.
+@@ -0,0 +1,118 @@
++"""An older server that had cleared its delete marks, made up. Commit L1-6 deletes this file.
 +
-+The server has cleared no mark since 50f5213. The programs still read what such
-+a server said (``gc_floor_seq``, the answer 410, ``collected_object``) until
-+L1-6, and the tests that hold how they read it need one. The list of these
-+tests is in tests/test_the_old_recovery_is_gone.py; no other test may use this.
++No server has cleared a mark since 50f5213, and since L1-5 ours says nothing
++of it any more. The programs still read what such a server said
++(``gc_floor_seq``, the answer 410, ``collected_object``) until L1-6, and the
++tests that hold how they read it need one. ``_OlderServer`` stands before the
++real one and says these three things; the marks are gone from the real one.
++The list of these tests is in tests/test_the_old_recovery_is_gone.py; no other
++test may use this.
 +"""
 +
 +from __future__ import annotations
++
++import json
++from urllib.parse import parse_qs
++
++from server.app.main import app
++from server.app.models.schemas import SyncObject
++from server.app.routers import sync
 +
 +
 +def clear_marks(db, remembered: bool = False) -> None:
@@ -303,11 +771,95 @@ index 0000000..c9a6675
 +    assert marks, "nothing is deleted on this server"
 +    db._storage["vault_objects"] = [o for o in rows if not o.get("is_deleted")]
 +    if remembered:
-+        db._storage["collected_objects"] += [
-+            {key: o[key] for key in ("id", "version", "payload_hash", "commit_seq")}
-+            for o in marks if o["object_type"] in ("node", "entry")]
-+    counter = db._storage["commit_counter"][0]
-+    counter["gc_floor_seq"] = max(counter.get("gc_floor_seq") or 0, *(o["commit_seq"] for o in marks))
++        older(db).known.update({
++            o["id"]: {key: o[key] for key in ("version", "payload_hash")}
++            for o in marks if o["object_type"] in ("node", "entry")})
++    older(db).floor = max(older(db).floor, *(o["commit_seq"] for o in marks))
++
++
++def older(db) -> _OlderServer:
++    """``floor``: the highest number of a mark that is gone. ``known``: what
++    the server kept of the items. A test may set both."""
++    if not hasattr(db, "older"):
++        db.older = _OlderServer(db, app.middleware_stack or app.build_middleware_stack())
++        db.older_server.setattr(app, "middleware_stack", db.older)
++    return db.older
++
++
++class _OlderServer:
++    def __init__(self, db, real):
++        self.db, self.real, self.floor, self.known = db, real, 0, {}
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] != "http" or scope["path"] != "/api/sync":
++            return await self.real(scope, receive, send)
++        asked = await _body(receive)
++        refused = {}
++        if scope["method"] == "POST":
++            asked = json.loads(asked)
++            order = [o["id"] for o in asked["objects"]]
++            refused = {o["id"]: result for o in asked["objects"] if (result := self._refusal(o)) is not None}
++            assert not (refused and asked.get("atomic_batch")), "an older server refused the whole batch"
++            asked["objects"] = [o for o in asked["objects"] if o["id"] not in refused]
++            asked = json.dumps(asked).encode()
++        status, headers, answer = await _ask(self.real, scope, asked, receive)
++        if status == 200:
++            answer = json.loads(answer)
++            if scope["method"] == "POST":
++                for result in answer["accepted"]:
++                    self.known.pop(result["id"], None)
++                conflicts = [*refused.values(), *answer["conflicts"]]
++                answer["conflicts"] = sorted(conflicts, key=lambda c: order.index(c["id"]) if c["id"] in order else -1)
++            else:
++                query = parse_qs(scope["query_string"].decode())
++                if 0 < int(query["since_commit_seq"][0]) < self.floor and query.get("full_resync") != ["true"]:
++                    status, answer = 410, {"detail": "Data too old. Explicit full resync required."}
++                else:
++                    answer["gc_floor_seq"] = self.floor
++            answer = json.dumps(answer).encode()
++        await send({"type": "http.response.start", "status": status, "headers": _headers(headers, answer)})
++        await send({"type": "http.response.body", "body": answer})
++
++    def _refusal(self, sent: dict):
++        """Of a change that does not stand on what the server kept of the item."""
++        kept = self.known.get(sent["id"])
++        if kept is None or any(row["id"] == sent["id"] for row in self.db._storage["vault_objects"]):
++            return None
++        obj = SyncObject(**sent)
++        if obj.version > kept["version"] and sync._builds_on(
++                obj, obj.object_type, kept["version"], kept["payload_hash"]):
++            return None
++        return sync.PushObjectResult(
++            id=obj.id, error="conflict", code="collected_object",
++            server_version=kept["version"], server_payload_hash=kept["payload_hash"]).model_dump()
++
++
++async def _body(receive) -> bytes:
++    body, more = b"", True
++    while more:
++        message = await receive()
++        body, more = body + message.get("body", b""), message.get("more_body", False)
++    return body
++
++
++def _headers(headers, body: bytes) -> list:
++    return [(name, value) for name, value in headers if name.lower() != b"content-length"] + [
++        (b"content-length", str(len(body)).encode())]
++
++
++async def _ask(real, scope, body: bytes, receive):
++    """What the real server answers, whole."""
++    first = [{"type": "http.request", "body": body, "more_body": False}]
++    said = []
++
++    async def request():
++        return first.pop() if first else await receive()
++
++    async def answer(message):
++        said.append(message)
++
++    await real({**scope, "headers": _headers(scope["headers"], body)}, request, answer)
++    return said[0]["status"], said[0]["headers"], b"".join(m.get("body", b"") for m in said[1:])
 diff --git a/tests/conformance/gc_collected_tombstone.json b/tests/conformance/writes_after_a_delete_elsewhere.json
 similarity index 82%
 rename from tests/conformance/gc_collected_tombstone.json
@@ -33420,6 +33972,33 @@ index 720c2c3..2cb29cd 100644
  
      change_keys(laptop, PASSWORD, NEW_PASSWORD)
      server_dek = next(o for o in db._storage["vault_objects"] if o["id"] == dek)
+diff --git a/tests/test_numbers_server.py b/tests/test_numbers_server.py
+index 197c23d..9f6cc73 100644
+--- a/tests/test_numbers_server.py
++++ b/tests/test_numbers_server.py
+@@ -132,22 +132,6 @@ async def test_a_login_record_is_never_numbered_to_where_nothing_follows(app_cli
+         assert stored()[1] == number
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_a_collected_item_comes_back_above_the_number_it_had(app_client, mock_db, alice):  # noqa: F811
+-    """A database an older server cleared keeps the number of what it cleared."""
+-    sk, folder = alice
+-    mock_db._storage.setdefault("collected_objects", []).append(
+-        {"id": ITEM, "version": HIGHEST, "payload_hash": _hash(b"gone"), "collected_at": 1})
+-    base = (HIGHEST, _hash(b"gone"))
+-    too_far = (await _push(app_client, [_item(sk, ITEM, folder, HIGHEST + 2, b"back", base)])).json()
+-    assert too_far["conflicts"][0]["code"] == "number_too_high", too_far
+-    # Refused, it is still remembered: the next one is judged as this one was.
+-    assert [c["id"] for c in mock_db._storage["collected_objects"]] == [ITEM]
+-    back = (await _push(app_client, [_item(sk, ITEM, folder, HIGHEST + 1, b"back", base)])).json()
+-    assert back["accepted"], back
+-    assert not mock_db._storage["collected_objects"]
+-
+-
+ # ── The time ──
+ 
+ 
 diff --git a/tests/test_public_ci_stateful_seeds.py b/tests/test_public_ci_stateful_seeds.py
 index 5b01f0b..3743c56 100644
 --- a/tests/test_public_ci_stateful_seeds.py
@@ -33476,20 +34055,20 @@ index 24bc347..a3b4133 100644
      out = _phone(url, tmp_path, {"username": "admin", "password": PASSWORD}, {
          "collected": collected,
 diff --git a/tests/test_r11_rollback_one_reply.py b/tests/test_r11_rollback_one_reply.py
-index 9311e04..12c59be 100644
+index 9311e04..21bfd8a 100644
 --- a/tests/test_r11_rollback_one_reply.py
 +++ b/tests/test_r11_rollback_one_reply.py
 @@ -163,8 +163,8 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
      queue and sends it. What was deleted meanwhile stays and is named (R12-N1:
      the unsigned list from 0 proves no delete); deleted here too, it goes."""
      from sezam.vault import pending_states
-+    from tests.cleared_marks_until_l1_6 import clear_marks
++    from tests.cleared_marks_until_l1_6 import clear_marks, older
      from tests.test_full_resync_unsent_r5v6 import _assert_all_there
 -    from tests.test_integration_client_server import _gc_tombstones
  
      url, db = server
      laptop = _vault(tmp_path / "laptop", "admin")
-@@ -179,7 +179,7 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
+@@ -179,13 +179,12 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
      phone.delete_entry(gone)
      assert _client(phone, url).push()["conflicts"] == []
      phone.lock()
@@ -33498,6 +34077,13 @@ index 9311e04..12c59be 100644
      laptop.create_entry(folder, "db02", [{"key": "password", "value": "new", "sensitive": True}])
      other = laptop.create_node("Offline")
      laptop.create_entry(other, "vpn", [{"key": "password", "value": "vpn", "sensitive": True}])
+     laptop.update_entry(db01, fields=[{"key": "password", "value": "edited", "sensitive": True}])
+-    floor = db._storage["commit_counter"][0]["gc_floor_seq"]
+-    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor
++    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < older(db).floor
+ 
+     pulled = client.pull()
+ 
 diff --git a/tests/test_r11_web_rollback_one_reply.py b/tests/test_r11_web_rollback_one_reply.py
 index 5fabfb3..60f6812 100644
 --- a/tests/test_r11_web_rollback_one_reply.py
@@ -33524,14 +34110,14 @@ index 5fabfb3..60f6812 100644
          pulled = tab.do("refresh", confirm=True)
          assert pulled["error"] is None, pulled
 diff --git a/tests/test_r12_410_pull_learns_the_server.py b/tests/test_r12_410_pull_learns_the_server.py
-index 6c68d84..4099483 100644
+index 6c68d84..47c214c 100644
 --- a/tests/test_r12_410_pull_learns_the_server.py
 +++ b/tests/test_r12_410_pull_learns_the_server.py
 @@ -11,11 +11,11 @@ change without a conflict, and the oracle would no longer see it.
  from __future__ import annotations
  
  from sezam import cli
-+from tests.cleared_marks_until_l1_6 import clear_marks
++from tests.cleared_marks_until_l1_6 import clear_marks, older
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
      PASSWORD,
      _client,
@@ -33540,14 +34126,18 @@ index 6c68d84..4099483 100644
      _vault,
      server,
  )
-@@ -36,7 +36,7 @@ def test_the_pull_from_zero_after_a_410_brings_the_other_devices_edit(server, tm
+@@ -36,9 +36,9 @@ def test_the_pull_from_zero_after_a_410_brings_the_other_devices_edit(server, tm
      phone.update_entry(db01, fields=[{"key": "password", "value": "phone", "sensitive": True}])
      phone.delete_entry(gone)
      assert phone_client.push()["conflicts"] == []
 -    _gc_tombstones(db)
+-    floor = db._storage["commit_counter"][0]["gc_floor_seq"]
+-    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor  # the next pull gets a 410
 +    clear_marks(db)
-     floor = db._storage["commit_counter"][0]["gc_floor_seq"]
-     assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor  # the next pull gets a 410
++    # The next pull gets a 410.
++    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < older(db).floor
+ 
+     pulled = client.pull()
  
 diff --git a/tests/test_r12_known_open.py b/tests/test_r12_known_open.py
 index ad6214b..dbf5772 100644
@@ -33563,6 +34153,51 @@ index ad6214b..dbf5772 100644
  
  Seed 120504, the deciding run (bisect for capability finding 1063: the same
  failure on d70aba5 and on every R12 commit):
+diff --git a/tests/test_r12_n1_from_zero_omits.py b/tests/test_r12_n1_from_zero_omits.py
+index a5c60e5..54262ea 100644
+--- a/tests/test_r12_n1_from_zero_omits.py
++++ b/tests/test_r12_n1_from_zero_omits.py
+@@ -20,6 +20,7 @@ import contextlib
+ from click.testing import CliRunner
+ 
+ from sezam import cli
++from tests.cleared_marks_until_l1_6 import older
+ from tests.test_ai_r1_snapshots import _cli_env
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     PASSWORD,
+@@ -35,16 +36,15 @@ def start_lying(db, hide: set):
+     that leaves ``hide`` out. It still holds them: the returned call serves
+     them again."""
+     objects = db._storage["vault_objects"]
+-    counter = db._storage["commit_counter"][0]
+-    floor = counter.get("gc_floor_seq") or 0
+-    counter["gc_floor_seq"] = max(o["commit_seq"] for o in objects)
++    floor = older(db).floor
++    older(db).floor = max(o["commit_seq"] for o in objects)
+     db._storage["vault_objects"] = [o for o in objects if o["id"] not in hide]
+ 
+     def honest():
+         kept = {o["id"] for o in objects}
+         db._storage["vault_objects"] = objects + [
+             o for o in db._storage["vault_objects"] if o["id"] not in kept]
+-        counter["gc_floor_seq"] = floor
++        older(db).floor = floor
+     return honest
+ 
+ 
+diff --git a/tests/test_r12_one_current_schema.py b/tests/test_r12_one_current_schema.py
+index 5f15414..4b6e70c 100644
+--- a/tests/test_r12_one_current_schema.py
++++ b/tests/test_r12_one_current_schema.py
+@@ -57,7 +57,7 @@ def test_a_database_with_today_s_schema_starts_unaltered():
+ 
+ @pytest.mark.parametrize("table, column", [
+     ("users", "token_epoch"), ("org_recovery_blobs", "log_seq"), ("user_key_archives", "retired_seq"),
+-    ("commit_counter", "gc_clock_wall_ms"),
++    ("commit_counter", "log_hash"),
+ ])
+ def test_a_database_that_lacks_a_column_is_refused_unaltered(table, column):
+     maria = _today()
 diff --git a/tests/test_r13_d15_sa_lost_rekey_record.py b/tests/test_r13_d15_sa_lost_rekey_record.py
 index eb06891..682bcb2 100644
 --- a/tests/test_r13_d15_sa_lost_rekey_record.py
@@ -34144,7 +34779,7 @@ index 5a22ac9..0000000
 -    with pytest.raises(AssertionError, match=f"{waiting.own} .* written on m6 is gone everywhere"):
 -        waiting.machine._settle(lambda _obj: "server")
 diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
-index 3bd3649..8e2e308 100644
+index 3bd3649..53b6fa4 100644
 --- a/tests/test_r13_phone_edit_of_a_collected_item.py
 +++ b/tests/test_r13_phone_edit_of_a_collected_item.py
 @@ -11,13 +11,12 @@ conflict as before, and the choice stays the user's.
@@ -34158,7 +34793,7 @@ index 3bd3649..8e2e308 100644
  from server.app.routers import sync
  from sezam import cli
  from sezam.vault.revocation import grant_member, revoke_member
-+from tests.cleared_marks_until_l1_6 import clear_marks
++from tests.cleared_marks_until_l1_6 import clear_marks, older
  from tests.phone_device import PhoneDevice, flutter
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
      PASSWORD, _client, _logged_member, _vault, server,
@@ -34177,6 +34812,15 @@ index 3bd3649..8e2e308 100644
      assert not {obj["id"] for obj in db._storage["vault_objects"]} & set(items)
  
  
+@@ -120,7 +113,7 @@ def test_a_lied_answer_holds_nothing_else_back(world, monkeypatch):
+     laptop.delete_entry(a)
+     assert client.push()["conflicts"] == []
+     _collect(db, a)
+-    (row,) = [row for row in db._storage["collected_objects"] if row["id"] == a]
++    row = older(db).known[a]
+     true = dict(row)
+     for n, lie in enumerate(({"version": 2**31 - 1}, {"version": 2**31 + 5}, {"version": -1},
+                              {"payload_hash": "zz"}, {"payload_hash": None})):
 diff --git a/tests/test_r13_review_zz11_programs.py b/tests/test_r13_review_zz11_programs.py
 index 42d0d4b..0f47fb4 100644
 --- a/tests/test_r13_review_zz11_programs.py
@@ -34527,14 +35171,14 @@ index 2d08642..56a78fc 100644
              ("second_admin_revokes", dict(admin=admin, member=member), dict(failure="before")),
          ]
 diff --git a/tests/test_review8_full_snapshot_below_gc_floor.py b/tests/test_review8_full_snapshot_below_gc_floor.py
-index afc0181..8477b63 100644
+index afc0181..d8c6391 100644
 --- a/tests/test_review8_full_snapshot_below_gc_floor.py
 +++ b/tests/test_review8_full_snapshot_below_gc_floor.py
 @@ -11,13 +11,13 @@ The checkpoint after a complete snapshot is now at least the GC floor.
  from __future__ import annotations
  
  from sezam import cli
-+from tests.cleared_marks_until_l1_6 import clear_marks
++from tests.cleared_marks_until_l1_6 import clear_marks, older
  from tests.test_integration_client_server import (
      PASSWORD,
      _client,
@@ -34545,7 +35189,7 @@ index afc0181..8477b63 100644
  
  
  def _newest_commits_collected(url, tmp_path, db):
-@@ -28,7 +28,7 @@ def _newest_commits_collected(url, tmp_path, db):
+@@ -28,14 +28,14 @@ def _newest_commits_collected(url, tmp_path, db):
      cli._server_connect_flow(url, laptop, PASSWORD)
      laptop.delete_node(gone)
      assert _client(laptop, url).push()["accepted"]
@@ -34554,6 +35198,45 @@ index afc0181..8477b63 100644
      # The newest commits were tombstones as well (another device's deletes,
      # their audit records sent before them), collected with the floor past them.
      counter = db._storage["commit_counter"][0]
+-    counter["gc_floor_seq"] = counter["next_seq"] + 2
++    older(db).floor = counter["next_seq"] + 2
+     counter["next_seq"] += 3
+     newest = max(o["commit_seq"] for o in db._storage["vault_objects"])
+-    assert counter["gc_floor_seq"] > newest
++    assert older(db).floor > newest
+     return laptop
+ 
+ 
+@@ -44,7 +44,7 @@ def test_pulls_after_a_full_resync_below_the_gc_floor(server, tmp_path):  # noqa
+     laptop = _newest_commits_collected(url, tmp_path, db)
+     client = _client(laptop, url)
+     assert client.full_resync(confirmed=True)["full_resync"]
+-    assert int(laptop.db.get_meta("last_known_commit_seq")) >= db._storage["commit_counter"][0]["gc_floor_seq"]
++    assert int(laptop.db.get_meta("last_known_commit_seq")) >= older(db).floor
+     assert "rollback_warning" not in client.pull()
+     laptop.lock()
+ 
+diff --git a/tests/test_review8_phone_snapshot_below_gc_floor.py b/tests/test_review8_phone_snapshot_below_gc_floor.py
+index 49d2389..69d24c5 100644
+--- a/tests/test_review8_phone_snapshot_below_gc_floor.py
++++ b/tests/test_review8_phone_snapshot_below_gc_floor.py
+@@ -8,6 +8,7 @@ the floor and was refused with 410. The cursor now continues from the floor.
+ 
+ from __future__ import annotations
+ 
++from tests.cleared_marks_until_l1_6 import older
+ from tests.test_cross_client_password_change import _phone
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     PASSWORD,
+@@ -21,7 +22,7 @@ PHONE_TEST = "test/phone_snapshot_below_gc_floor_test.dart"
+ 
+ def _collect_newest(db):
+     counter = db._storage["commit_counter"][0]
+-    counter["gc_floor_seq"] = counter["next_seq"] + 2
++    older(db).floor = counter["next_seq"] + 2
+     counter["next_seq"] += 3
+ 
+ 
 diff --git a/tests/test_review8_sm_sibling_rekey_171717.py b/tests/test_review8_sm_sibling_rekey_171717.py
 index 6ad702b..305b442 100644
 --- a/tests/test_review8_sm_sibling_rekey_171717.py
@@ -34743,6 +35426,49 @@ index 47bab0c..fa6b432 100644
 -    ids = {o["id"] for o in db._storage["vault_objects"]}
 -    assert envelope["id"] in ids
 -    assert folder not in ids
+diff --git a/tests/test_s1_upgrade.py b/tests/test_s1_upgrade.py
+index c91082d..e20d2c4 100644
+--- a/tests/test_s1_upgrade.py
++++ b/tests/test_s1_upgrade.py
+@@ -33,7 +33,7 @@ def _old() -> Maria:
+     before the next one (``next_sezam``) comes to it."""
+     maria = Maria(TODAY + THROWN_AWAY)
+     maria.storage["server_instance"].append({"id": 1, "instance_id": INSTANCE, "schema_version": VERSION})
+-    maria.storage["commit_counter"].append({"id": 1, "next_seq": 3, "gc_floor_seq": 0, "log_seq": -1, "log_hash": ""})
++    maria.storage["commit_counter"].append({"id": 1, "next_seq": 3, "log_seq": -1, "log_hash": ""})
+     maria.storage["commit_log"].append({"last_seq": 2, "first_seq": 1, "token": "t" * 32})
+     maria.storage["users"].append({"id": "U1", "username": "simon"})
+     maria.storage["sync_state"].append({"user_id": "U1", "key_epoch": 0})
+@@ -117,7 +117,7 @@ def _of_a_trial(number: int | None) -> Maria:
+     return maria
+ 
+ 
+-@pytest.mark.parametrize("number", [None, 0, 1])
++@pytest.mark.parametrize("number", [None, 0, 1, 2])
+ def test_a_database_of_a_trial_version_gets_one_sentence_and_stays_as_it_was(number, backups):
+     maria = _of_a_trial(number)
+     before = copy.deepcopy((dict(maria.storage), maria.columns, maria.indexes))
+diff --git a/tests/test_s1_whole_database.py b/tests/test_s1_whole_database.py
+index e89bbf6..0f5f64c 100644
+--- a/tests/test_s1_whole_database.py
++++ b/tests/test_s1_whole_database.py
+@@ -321,16 +321,6 @@ async def test_a_member_the_log_names_without_an_account_is_no_loss(running):
+     assert (await running.pull()).status_code == 200
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_what_the_cleanup_deleted_is_no_loss(running):
+-    """The last push was a deletion and its tombstones are gone (gc_floor_seq)."""
+-    storage = running.maria.storage
+-    storage["vault_objects"][:] = [o for o in storage["vault_objects"] if o["id"] == FOLDER]
+-    storage["commit_counter"][0]["gc_floor_seq"] = storage["commit_counter"][0]["next_seq"] - 1
+-    await running.start()
+-    assert (await running.pull()).status_code == 200
+-
+-
+ # -- The process around it ------------------------------------------------------
+ 
+ @pytest.fixture
 diff --git a/tests/test_same_version_after_gc_sm20.py b/tests/test_same_version_after_gc_sm20.py
 deleted file mode 100644
 index 9071fda..0000000
@@ -34817,6 +35543,58 @@ index 9071fda..0000000
 -    )
 -    laptop.lock()
 -    phone.lock()
+diff --git a/tests/test_server_spec.py b/tests/test_server_spec.py
+index 9dc670b..84b954c 100644
+--- a/tests/test_server_spec.py
++++ b/tests/test_server_spec.py
+@@ -328,7 +328,6 @@ class MockCursor:
+             "recovery_probe_slots": "slot_key",
+             "recovery_name_rations": "limit_id",
+             "vault_objects": "id",
+-            "collected_objects": "id",
+             "shared_links": "id",
+             "share_views": "id",
+             "share_pin_rate_limits": "ip_hmac",
+@@ -573,7 +572,7 @@ class MockDatabase:
+         # Init commit_counter
+         if not self._storage["commit_counter"]:
+             self._storage["commit_counter"].append({
+-                "id": 1, "next_seq": 1, "gc_floor_seq": 0, "log_seq": -1, "log_hash": "",
++                "id": 1, "next_seq": 1, "log_seq": -1, "log_hash": "",
+             })
+ 
+     def require_whole(self) -> None:
+@@ -3296,28 +3295,12 @@ class TestSyncPull:
+         assert [o["id"] for o in resp.json()["objects"]] == ["ETAG0000000000000000000001"]
+ 
+     @pytest.mark.asyncio
+-    async def test_pull_below_gc_floor_returns_410(self, app_client, mock_db):
+-        """since_commit_seq < gc_floor should return 410 Gone."""
+-        _create_admin_user(mock_db._storage)
+-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-
+-        # Set gc_floor_seq to 100
+-        mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 100
+-
+-        resp = await app_client.get(
+-            "/api/sync?since_commit_seq=50",
+-            headers={"Authorization": f"Bearer {token}"},
+-        )
+-        assert resp.status_code == 410
+-
+-    @pytest.mark.asyncio
+-    async def test_explicit_full_resync_bypasses_gc_floor_and_returns_snapshot(
++    async def test_explicit_full_resync_returns_a_snapshot(
+         self, app_client, mock_db
+     ):
+-        """H1: an explicit confirmed full resync must work after tombstone GC."""
++        """H1: an explicit confirmed full resync brings everything there is."""
+         _create_admin_user(mock_db._storage)
+         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-        mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 100
+         mock_db._storage["vault_objects"].append({
+             "id": "FULL0000000000000000000001",
+             "object_type": "dek",
 diff --git a/tests/test_sibling_rekey_collected_folder_r16z.py b/tests/test_sibling_rekey_deleted_folder_r16z.py
 similarity index 62%
 rename from tests/test_sibling_rekey_collected_folder_r16z.py
@@ -35864,10 +36642,10 @@ index 42a5a17..c907155 100644
 -    )
 diff --git a/tests/test_the_old_recovery_is_gone.py b/tests/test_the_old_recovery_is_gone.py
 new file mode 100644
-index 0000000..61815f5
+index 0000000..e0a6d42
 --- /dev/null
 +++ b/tests/test_the_old_recovery_is_gone.py
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,100 @@
 +"""What the simplification has taken out, and that it stays out.
 +
 +The old recovery after a loss goes in many small commits. Each of them adds
@@ -35877,6 +36655,7 @@ index 0000000..61815f5
 +server that did. The programs read what such a server said until L1-6; the
 +tests that hold how they read it are named in UNTIL_L1_6 and go or change with
 +that commit, together with tests/cleared_marks_until_l1_6.py.
++L1-5: the server neither says nor remembers what an older one had cleared.
 +"""
 +
 +from __future__ import annotations
@@ -35887,7 +36666,9 @@ index 0000000..61815f5
 +import pytest
 +from hypothesis.stateful import RULE_MARKER
 +
++from sezam import cli
 +from tests import test_sync_state_machine as sm
++from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 +from tests.test_sync_state_machine import SecondAdminMachine, _Scripted, loopback_server  # noqa: F401  (fixture)
 +
 +ROOT = Path(__file__).resolve().parents[1]
@@ -35897,14 +36678,19 @@ index 0000000..61815f5
 +    "tests/test_r11_rollback_one_reply.py",
 +    "tests/test_r11_web_rollback_one_reply.py",
 +    "tests/test_r12_410_pull_learns_the_server.py",
++    "tests/test_r12_n1_from_zero_omits.py",
 +    "tests/test_r13_phone_edit_of_a_collected_item.py",
 +    "tests/test_r13_saved_copy_restores_in_one_step.py",
 +    "tests/test_review8_full_snapshot_below_gc_floor.py",
++    "tests/test_review8_phone_snapshot_below_gc_floor.py",
 +}
 +# (commit, what no line holds any more, in which files, the files that still may)
 +SEARCHES = [
-+    ("L1-3: a server cleared of its delete marks", r"legacy_gc|gc_tombstones|clear_marks",
++    ("L1-3: a server cleared of its delete marks", r"legacy_gc|gc_tombstones|clear_marks|cleared_marks_until",
 +     ("tests/*.py", "scripts/*.py"), UNTIL_L1_6),
++    # unsigned_fields.py says what the phone still makes of the word collected_object.
++    ("L1-5: a server that knows of cleared marks", r"(?i)gc_floor|gc_clock|collected_object|\bcollected\[",
++     ("server/**/*.py",), {"server/app/unsigned_fields.py"}),
 +]
 +
 +
@@ -35913,6 +36699,26 @@ index 0000000..61815f5
 +    found = {path.relative_to(ROOT).as_posix() for glob in where for path in ROOT.glob(glob)
 +             if path != Path(__file__).resolve() and re.search(pattern, path.read_text(encoding="utf-8"))}
 +    assert found == still, f"{what}: new {sorted(found - still)}, no longer there {sorted(still - found)}"
++
++
++def test_the_answer_to_a_pull_names_no_cleared_marks(server, tmp_path):  # noqa: F811
++    """What a program gets when it asks for news, from the start and from the
++    first number there ever was. The newest number the server has given out
++    stays in the answer: by it a program sees that the server went back."""
++    url, _db = server
++    laptop = _vault(tmp_path / "laptop", "admin")
++    folder = laptop.create_node("Servers")
++    gone = laptop.create_entry(folder, "gone", [{"key": "k", "value": "v"}])
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    laptop.delete_entry(gone)
++    client = _client(laptop, url)
++    assert client.push()["conflicts"] == []
++    for since in (0, 1):
++        answer = client._request("GET", f"/api/sync?since_commit_seq={since}", auth=True)
++        assert "gc_floor_seq" not in answer, sorted(answer)
++        assert answer["head_commit_seq"] == max(obj["commit_seq"] for obj in answer["objects"])
++        assert [obj["is_deleted"] for obj in answer["objects"] if obj["id"] == gone] == [1]
++    laptop.lock()
 +
 +
 +def _marks(machine) -> set[str]:
@@ -36124,3 +36930,49 @@ index 0000000..5805888
 +    assert not laptop.list_nodes() and not phone.list_nodes()
 +    laptop.lock()
 +    phone.lock()
+diff --git a/tests/test_web_gc_checkpoint_r5v4.py b/tests/test_web_gc_checkpoint_r5v4.py
+index 7c43f17..271dacb 100644
+--- a/tests/test_web_gc_checkpoint_r5v4.py
++++ b/tests/test_web_gc_checkpoint_r5v4.py
+@@ -5,22 +5,15 @@ stored checkpoint. When GC collected a tombstone the checkpoint covered and
+ nothing else changed, the check failed with STATE MISMATCH (or ROLLBACK
+ DETECTED when the tombstone held the highest seq) on every login, so a
+ web-only user who deleted something and then only read for three months was
+-locked out. The server now reports its GC floor and head, and the web accepts
++locked out. The server then reported its GC floor and head, and the web accepts
+ a pull where only collected tombstones are missing (the live objects still
+-match exactly) and resumes deltas from the floor.
++match exactly) and resumes deltas from the floor. The server clears nothing any
++more and names no floor (L1-5); the page reads one until L1-6.
+ """
+ 
+ from __future__ import annotations
+ 
+-import pytest
+-
+ from tests.test_review_web import _run, pytestmark  # noqa: F401
+-from tests.test_server_spec import (  # noqa: F401  (fixtures)
+-    _create_admin_user,
+-    _create_jwt,
+-    app_client,
+-    mock_db,
+-)
+ 
+ FUNCTIONS = [
+     "liveSyncObjects", "checkPulledStateAgainstCheckpoint", "syncPositionAfter",
+@@ -97,15 +90,3 @@ def test_the_checkpoint_keeps_the_live_hash_and_the_pull_uses_the_server_floor()
+     assert "live_state_hash: liveStateHash" in APP
+     assert "gcFloor: Number(data.gc_floor_seq)" in APP
+     assert "last_sync_seq: syncPosition" in APP
+-
+-
+-@pytest.mark.asyncio
+-async def test_pull_reports_the_gc_floor(app_client, mock_db):
+-    _create_admin_user(mock_db._storage)
+-    token = _create_jwt("ADMIN000000000000000000001", "admin", True)
+-    mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 7
+-    resp = await app_client.get(
+-        "/api/sync?since_commit_seq=0", headers={"Authorization": f"Bearer {token}"}
+-    )
+-    assert resp.status_code == 200
+-    assert resp.json()["gc_floor_seq"] == 7
