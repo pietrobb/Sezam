@@ -1,0 +1,174 @@
+diff --git a/src/sezam/vault/sync_pull.py b/src/sezam/vault/sync_pull.py
+index bee209d..1cf7c4c 100644
+--- a/src/sezam/vault/sync_pull.py
++++ b/src/sezam/vault/sync_pull.py
+@@ -927,6 +927,7 @@ class PullMixin:
+                 )
+         if team is not None:
+             self._bind_team_keys_held_by_now(team)
++            self._folders_leave_a_strangers_key(team, foreign)
+         self._retire_keys_taken_for_tier2()
+ 
+     def _bind_team_keys_held_by_now(self, team) -> None:
+@@ -950,6 +951,31 @@ class PullMixin:
+             if self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):
+                 self._bind_team_folder_dek(team, folder, current, node["dek_id"])
+ 
++    def _folders_leave_a_strangers_key(self, team, foreign: set[str]) -> None:
++        """Below a shared folder no folder is on a key of somebody else's that
++        the log does not name: it has the key of the folder above it, as its
++        owner's devices give it (moved_subtree_keys).
++
++        Every member's device holds the rows of the others' private folders and
++        of their keys. One of those folders was moved into a shared one: its
++        owner sealed all of it again for the readers, but the row here stayed on
++        the private key, its own or that of the folder it came from. The member
++        saw the folder "(does not open)" and none of its subfolders, and could
++        make nothing in it, however often he synced."""
++        private = foreign - set(team.dek_index)
++        rows, below = {}, {}
++        for row in map(dict, self._db.fetchall("SELECT id, parent_id, dek_id FROM nodes")):
++            rows[row["id"]] = row
++            below.setdefault(row["parent_id"], []).append(row)
++        todo = [folder for folder in team.folders if folder in rows]
++        while todo:
++            above = rows[todo.pop()]
++            for row in below.pop(above["id"], ()):  # taken once: a circle of folders ends the walk
++                if row["dek_id"] in private and row["id"] not in team.folders:
++                    row["dek_id"] = above["dek_id"]
++                    self._db.execute("UPDATE nodes SET dek_id = ? WHERE id = ?", (row["dek_id"], row["id"]))
++                todo.append(row["id"])
++
+     def _retire_keys_taken_for_tier2(self) -> None:
+         """A folder's old key, taken for a tier-2 key, is retired once its archive arrives.
+ 
+diff --git a/tests/test_who_reads_it_before_and_after.py b/tests/test_who_reads_it_before_and_after.py
+index c94cf58..3e057f7 100644
+--- a/tests/test_who_reads_it_before_and_after.py
++++ b/tests/test_who_reads_it_before_and_after.py
+@@ -172,7 +172,6 @@ def test_a_private_folder_in_a_shared_one_waits_whatever_is_moved_above_it(  # n
+     who = {"home": [], "to where they are": ["bob", "carol"], "Sub to another shared folder": ["carol"]}[last]
+     assert readers(requests, bob=t.bob, carol=t.carol) == who
+     t.second_client.pull(), t.bobs.pull(), carols.pull()
+-    carols.pull()  # she had "Taken out" before; what is new in it shows after her next sync
+     for name, vault in (("me", t.second), ("bob", t.bob), ("carol", t.carol)):
+         assert {shown(vault, i) for i in texts} == {TEXT if name in ["me", *who] else None}, name
+ 
+diff --git a/tests/test_zz_probe.py b/tests/test_zz_probe.py
+new file mode 100644
+index 0000000..6f5aa99
+--- /dev/null
++++ b/tests/test_zz_probe.py
+@@ -0,0 +1,33 @@
++import pytest
++from sezam.vault.reseal_plan import confirmed_team
++from sezam.crypto.aead import parse_envelope
++from sezam.models import bytes_to_ulid
++from tests.test_only_the_sender_gives_the_key import _client, _typed, team  # noqa
++from tests.test_integration_client_server import server  # noqa
++import base64
++def hdr(b):
++    b = base64.b64decode(b) if isinstance(b, str) else bytes(b)
++    return bytes_to_ulid(parse_envelope(b).dek_id)[-6:]
++def rows(v, ids):
++    for n,i in ids.items():
++        r = v.db.fetchone("SELECT * FROM nodes WHERE id=?", (i,))
++        print("   ", n, None if r is None else dict(id=r["id"][-6:], parent=(r["parent_id"] or "-")[-6:], dek=(r["dek_id"] or "-")[-6:], hdr=hdr(r["encrypted_meta"]), v=r["version"], d=r["is_deleted"]))
++def test_p(team):
++    t=team
++    box = t.admin.create_node("Box"); inner = t.admin.create_node("Inner", parent_id=box); t.client.push()
++    it = t.admin.create_entry(inner, "item", _typed("x"))
++    ids = dict(ops=t.ops, sub=t.sub, box=box, inner=inner)
++    print("ADMIN before"); rows(t.admin, ids)
++    t.admin.move_node(box, t.sub)
++    for _ in range(3):
++        print({k:v for k,v in t.client.push().items() if v}); print({k:v for k,v in t.client.pull().items() if v}); t.bobs.push(); print("bob", {k:v for k,v in t.bobs.pull().items() if v})
++    print("ADMIN after"); rows(t.admin, ids)
++    print("BOB after"); rows(t.bob, ids)
++    print("SERVER as Bob")
++    for o in t.bobs._fetch_pull_pages(0, full_resync=True)["objects"]:
++        if o["id"] in ids.values() or o["id"]==it:
++            p=o["payload"]; p=base64.b64decode(p) if isinstance(p,str) else bytes(p)
++            print("   ", o["object_type"], o["id"][-6:], {k:v for k,v in o.items() if k not in("payload","author_signature","signature","id")}, hdr(p if o["object_type"]=="node" else p[4:]))
++    print([ (d["id"][-6:], d.get("node_id"), d.get("scope")) for d in t.bobs._fetch_pull_pages(0, full_resync=True).get("deks",[])])
++    print("bob", t.bob.get_tree()); print("admin", t.admin.get_tree())
++    print(t.bob.list_nodes(box))
+diff --git a/tests/test_zz_probe2.py b/tests/test_zz_probe2.py
+new file mode 100644
+index 0000000..7452904
+--- /dev/null
++++ b/tests/test_zz_probe2.py
+@@ -0,0 +1,38 @@
++"""probe: shapes x viewers"""
++import itertools, pytest
++from tests.test_only_the_sender_gives_the_key import _client, _typed, team, _new_desktop, _logged_member, _share_with_logged_member, PASSWORD  # noqa
++from tests.test_integration_client_server import server  # noqa
++def tree(v, top):
++    out=[]
++    def walk(f, p):
++        for n in v.list_nodes(f):
++            out.append(p+n["name"]+(" (does not open)" if v.why_closed(n["id"]) else "")+"/"); walk(n["id"], p+n["name"]+"/")
++        for e in v.list_entries(f): out.append(p+e["name"])
++    walk(top,""); return sorted(out)
++@pytest.mark.parametrize("own", [True, False], ids=["key","nokey"])
++@pytest.mark.parametrize("when", ["before","after"])
++@pytest.mark.parametrize("where", ["top","private"])
++def test_s(team, tmp_path, where, when, own, server, capsys):
++    t=team
++    box = t.admin.create_node("Box", parent_id=None if where=="top" else t.mine, create_dek=own)
++    def mk():
++        inner = t.admin.create_node("Inner", parent_id=box, create_dek=own)
++        t.admin.create_entry(inner, "item", _typed("x")); t.admin.create_entry(box, "direct", _typed("x"))
++    if when=="before": mk()
++    t.client.push(); t.second_client.pull()
++    t.admin.move_node(box, t.sub)
++    if when=="after": t.client.push(); t.bobs.pull(); mk()
++    r=[]
++    for _ in range(2):
++        t.client.push(); t.client.pull(); t.bobs.push(); t.bobs.pull(); t.second_client.pull(); t.second_client.push()
++        r.append(tree(t.bob, t.ops))
++    want=tree(t.admin, t.ops)
++    with capsys.disabled():
++        print("\n", where, when, own, "want", want)
++        for x in r: print("   bob", x==want, x)
++        print("   second", tree(t.second, t.ops)==want)
++        try:
++            i=t.bob.create_entry(box,"bobs",_typed("b")); rr=t.bobs.push(); t.client.pull(); print("   bob writes", t.admin.get_field_value(i,"password"), rr.get("conflicts"))
++            i=t.bob.create_node("bobsf", box); t.bob.create_entry(i,"bobs2",_typed("b")); rr=t.bobs.push(); t.client.pull(); print("   bob makes folder", tree(t.admin,t.ops), rr.get("conflicts"))
++        except Exception as e: print("   bob cannot write", type(e), e)
++        from tests.test_r13_r2_launder import _new_desktop
+diff --git a/tests/test_zz_probe3.py b/tests/test_zz_probe3.py
+new file mode 100644
+index 0000000..c3e32ed
+--- /dev/null
++++ b/tests/test_zz_probe3.py
+@@ -0,0 +1,29 @@
++"""the second fault: which row says what after Carol's first and second sync"""
++import pytest
++from tests.test_only_the_sender_gives_the_key import _client, _typed, team, _share_with_logged_member  # noqa
++from tests.test_integration_client_server import server  # noqa
++from tests.test_zz_probe import rows, hdr
++def ent(v, i):
++    r=v.db.fetchone("SELECT * FROM entries WHERE id=?", (i,))
++    return None if r is None else dict(dek=(r["dek_id"] or "-")[-6:], hdr=hdr(r["encrypted_meta"]), node=r["node_id"][-6:], v=r["version"])
++def show(v,i):
++    try: return v.get_field_value(i,"password")
++    except Exception as e: return repr(e)[:60]
++def test_s(team, capsys):
++    t=team
++    fin=t.admin.create_node("Fin")
++    out=t.admin.create_node("Taken out", parent_id=t.ops)
++    box=t.admin.create_node("Box", parent_id=t.mine)
++    t.client.push(); carols=_client(t.carol, t.url); carols.pull()
++    ids=dict(ops=t.ops, sub=t.sub, box=box, out=out, mine=t.mine)
++    with capsys.disabled():
++        print("CAROL 0"); rows(t.carol, ids)
++        t.admin.move_node(out, box); i=t.admin.create_entry(out,"typed there",_typed("T")); t.client.push(); print(carols.pull())
++        print("CAROL 1 (taken out into my private Box)"); rows(t.carol, ids); print(ent(t.carol,i), show(t.carol,i))
++        t.admin.move_node(box, t.sub); j=t.admin.create_entry(out,"later",_typed("L")); t.client.push(); print(carols.pull())
++        print("ADMIN"); rows(t.admin, ids)
++        print("CAROL 2 (Box moved into Sub)"); rows(t.carol, ids); print(ent(t.carol,i), show(t.carol,i), ent(t.carol,j), show(t.carol,j)); print(t.carol.get_tree())
++        print(carols.pull())
++        print("CAROL 3"); rows(t.carol, ids); print(ent(t.carol,i), show(t.carol,i), ent(t.carol,j), show(t.carol,j)); print(t.carol.get_tree())
++        print(carols.pull())
++        print("CAROL 4"); rows(t.carol, ids); print(ent(t.carol,i), show(t.carol,i), ent(t.carol,j), show(t.carol,j)); print(t.carol.get_tree())
