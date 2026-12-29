@@ -26,7 +26,7 @@ R8 (candidate) A device that knows of a removal the start lacks says so to its u
 - Stored side notes (*_META, 70 real ones) and waiting states (26) may only fall. A test counts them.
 - "Download again" has no exceptions. The first one somebody needs is a question for the user, not for a reviewer.
 - If the model needs a rule that is not above, stop and ask the user before any code is deleted.
-- Old recovery code is deleted in the same package that brings its replacement.
+- Old recovery code may be deleted before its replacement is there: the user said yes on 29 December ("áno, môžeš"; nobody uses Sezam yet). Nothing is released until the new start (4.4 to 4.6) and the rehearsal (4.7) are done.
 - A package that fails two reviews is made smaller or dropped.
 - Random runs only inform (rule of 3 December); what blocks: CI on push, the model, the new promise.
 

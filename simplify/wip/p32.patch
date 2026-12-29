@@ -5657,10 +5657,10 @@ index 5923089..f289993 100644
  let state = {{
 diff --git a/tests/test_decide_pulled_vectors.py b/tests/test_decide_pulled_vectors.py
 new file mode 100644
-index 0000000..1e42075
+index 0000000..da01a56
 --- /dev/null
 +++ b/tests/test_decide_pulled_vectors.py
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,201 @@
 +"""Package 3.2: tests/vectors/decide_pulled.json, what a pulled copy does to an
 +unsent change: through the core as the desktop and the page load it, and with
 +real rows of the desktop."""
@@ -5674,7 +5674,7 @@ index 0000000..1e42075
 +
 +import pytest
 +
-+from sezam.vault import oplock, outbox, pending_states, sync_collect, sync_core
++from sezam.vault import crud, oplock, outbox, pending_states, sync_core
 +from sezam.vault.sync_client import SyncClient
 +from sezam.vault.trash import list_history, read_history, restore_entry
 +from tests.node_support import node_problem
@@ -5835,13 +5835,14 @@ index 0000000..1e42075
 +
 +
 +def test_a_delete_of_a_too_large_item_keeps_it_whole_after_a_lost_reply(server, tmp_path, monkeypatch):  # noqa: F811
-+    """The delete goes out without the content (sync_collect); the copy that
-+    comes back is that delete, and the trash here still has everything."""
++    """The delete goes out with the text the server has (sync_collect); the copy
++    that comes back is that delete, and the trash here still has everything."""
 +    url, _db = server
 +    laptop, phone, entry_id = _two_devices(url, tmp_path)
-+    _set(laptop, entry_id, "too large to send")
++    text = "too large to send " * 60_000
++    monkeypatch.setattr(crud, "payload_too_large", lambda size: False)  # typed before the limit was known here
++    _set(laptop, entry_id, text)
 +    laptop.delete_entry(entry_id)
-+    monkeypatch.setattr(sync_collect, "payload_too_large", lambda size: True)
 +    client = _client(laptop, url)
 +    real = client._request
 +
@@ -5858,7 +5859,7 @@ index 0000000..1e42075
 +    client.pull()
 +    assert client.get_pull_conflicts() == [] and not outbox.has_write(laptop.db, entry_id)
 +    restore_entry(laptop, entry_id)
-+    assert laptop.get_field_value(entry_id, "password") == "too large to send"
++    assert laptop.get_field_value(entry_id, "password") == text
 +    laptop.lock()
 +    phone.lock()
 diff --git a/tests/test_dek_push_retry.py b/tests/test_dek_push_retry.py
