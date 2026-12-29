@@ -155,7 +155,7 @@ index cb11bc3..033390f 100644
  **`sezam snapshot list`** vypíše snapshoty od najstaršieho: názov, čas (UTC), dôvod a veľkosť.
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 1d1d412..3b27878 100644
+index 1d1d412..81dac9e 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -4254,3 +4254,61 @@ Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
@@ -219,7 +219,7 @@ index 1d1d412..3b27878 100644
 +
 +Testy: `tests/test_dead_own_key_shuts_nothing.py`,
 +`tests/test_page_dead_own_key.py`, `tests/test_phone_dead_own_key.py`, mutanty
-+DK01 až DK52.
++DK01 až DK53.
 diff --git a/mobile/lib/screens/vault_screen.dart b/mobile/lib/screens/vault_screen.dart
 index d54218c..6c51af0 100644
 --- a/mobile/lib/screens/vault_screen.dart
@@ -580,7 +580,7 @@ index 0ec51f2..dda3476 100644
      if (refusePath != null &&
          request.url.path == refusePath &&
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 24c88bd..1c46a1e 100644
+index 24c88bd..a9f7db4 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -65,6 +65,10 @@ KCD = "tests/test_phone_password_change.py::"
@@ -783,7 +783,7 @@ index 24c88bd..1c46a1e 100644
          ("tests/test_review11_lone_admin_without_log.py",),
          "the admin of an organisation without a log is told that only the password works, not that the log is missing",
      ),
-@@ -14163,6 +14189,567 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
+@@ -14163,6 +14189,574 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
  PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
  
  
@@ -1149,8 +1149,8 @@ index 24c88bd..1c46a1e 100644
 +    ),
 +    Mutant(
 +        "DK49", "open", "src/sezam/vault/crud.py",
-+        '            if not self.does_not_open(row["id"]))]\n',
-+        '            )]\n',
++        '            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]\n',
++        '            if not is_personal_root(self._db, self.dek_mgr, row["id"]))]\n',
 +        (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
 +        "what lies below a top folder that does not open is listed twice",
 +    ),
@@ -1177,6 +1177,13 @@ index 24c88bd..1c46a1e 100644
 +        '                    "name": meta.name,\n',
 +        (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
 +        "an AI program is told the names of what lies in a top folder whose rule nobody can read",
++    ),
++    Mutant(
++        "DK53", "open", "src/sezam/vault/crud.py",
++        '            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]\n',
++        '            if not self.does_not_open(row["id"]))]\n',
++        ("tests/test_r13_phone_member_shared_folder.py::test_a_root_that_became_a_personal_folder_is_no_root_of_the_laptops[last]",),
++        "a root that became a personal folder is listed as that folder and, a second time, as part of the root",
 +    ),
 +    Mutant(
 +        "UK01", "open", "src/sezam/teamlog.py",
@@ -1806,7 +1813,7 @@ index 6c80aad..8db64dd 100644
  
  def may_hold_key(state: TeamState, user_id: str, dek_id: str) -> bool:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..ecaa9d1 100644
+index b0b7171..2b92ef5 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -40,7 +40,7 @@ from .db import (
@@ -1950,7 +1957,7 @@ index b0b7171..ecaa9d1 100644
 +        return [folder_id, *(row["id"] for row in self._db.fetchall(
 +            "SELECT n.id FROM nodes n JOIN deks d ON d.id = n.dek_id AND d.scope = 'root' "
 +            "WHERE n.parent_id IS NULL AND n.is_deleted = 0 AND n.id != ? ORDER BY n.id", (folder_id,))
-+            if not self.does_not_open(row["id"]))]
++            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]
  
      def get_field_value(self, entry_id: str, field_key: str) -> Optional[str]:
          """Get a single field value from an entry (on-demand decryption)."""

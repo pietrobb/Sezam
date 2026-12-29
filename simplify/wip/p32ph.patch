@@ -55,10 +55,10 @@ index 50f792b..c4adaf4 100644
      re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
      revokes).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index ecbbd62..1e03982 100644
+index ecbbd62..c5ac2c4 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
-@@ -1012,7 +1012,18 @@ signature = Ed25519_sign(signing_sk, signed_data)
+@@ -1012,7 +1012,19 @@ signature = Ed25519_sign(signing_sk, signed_data)
  - **Re-key s objektom, ktorý server nevezme** (review d150605 S1, R13 rekey-net): položka, ktorá by po novom zapečatení prekročila 1 MiB alebo poslednú verziu, prípadne sa neotvorí, ostane na starom kľúči a je pomenovaná (`rekey_net.stays_because`, `stay_lines`); re-key ide bez nej. Priečinok s názvom, ktorý sa neotvorí, dostane za názov svoje id (`named_by_id`). Staršia dávka s takým objektom odíde bez položiek a tie idú po nej po jednej (`items_go_alone`).
  - Connect (CLI aj GUI) hlási „Data boli synchronizovane“ len vtedy, keď push prešiel bez konfliktov.
  
@@ -70,11 +70,12 @@ index ecbbd62..1e03982 100644
 +- *Číslo, kľúč a podpis dáva len odosielateľ* (`VaultService.rowsToSend`, `readyToSend`): súčasný kľúč priečinka, v ktorom text práve leží (zdieľaný podľa denníka; v osobnej oblasti ten, pod ktorým by sa tam teraz písalo nové; položka stupňa 2 si nechá vlastný), číslo nad základom a nad všetkým, čo už odišlo; s číslom sa v tej istej transakcii zapíše aj to, že odišlo. Úprava s otvorenou otázkou, bez súčasného kľúča alebo v priečinku, ktorý medzitým čítajú iní, ostane a výsledok pushu ju pomenuje.
 +- *Otázku o ničom* zavrie druhý prechod (`_settleQuestions`, po pulle a po odomknutí). „Ponechať moje“ nič nepečatí.
 +- *Zmazanie* nesie bajty a priečinok kópie, z ktorej úprava vznikla (`madeFrom`), nikdy to, čo bolo napísané.
++- *Po návrate servera k zálohe* pošle uložený súbor moje novšie znenie len nad staršiu kópiu, ktorú podpísal tento účet. Kópiu niekoho iného mohol niekto medzitým napísať na obnovenom serveri, preto ostane a moje znenie je vedľa nej ako samostatný záznam (`_lostByServer`).
 +- *Kópiu, ktorú by telefón neukázal* (podpísal ju účet, ktorý tam písať nesmie), pull nevezme na miesto ničoho, čo je tohto účtu: v tímovom priečinku rozhoduje denník, mimo neho to isté pravidlo ako na obrazovke (`hiddenOverMine`). Keď má tá kópia bajty mojej neodoslanej úpravy, moja ide nad ňu a nikto sa nepýta (`_aboveStrangersCopies`).
 +
 +Okno úpravy sa zavrie až vtedy, keď je text uložený. Keď sa uložiť nedal (záznam medzitým zmenil alebo zmazal niekto iný, je nad limit, denník to nedovolí), text v okne ostáva a okno povie prečo; po cudzej zmene ju ďalšie uloženie nahradí.
 +
-+Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US89.
++Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`, súbor databázy zo starej verzie `tests/test_phone_of_b896ea5.py`; mutanty US1 až US91.
  
  ### 7.3 Server push processing
  
@@ -1194,7 +1195,7 @@ index 534062f..2af6467 100644
  /// queued; else null.
  Future<Map<String, Object?>?> queuedBaseOf(
 diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
-index fb9beb0..950744a 100644
+index fb9beb0..c474dab 100644
 --- a/mobile/lib/services/sync_service.dart
 +++ b/mobile/lib/services/sync_service.dart
 @@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -1708,7 +1709,39 @@ index fb9beb0..950744a 100644
        }
        for (final conflict in await _db.getSyncConflicts()) {
          // web-p7 review 2 B1: a named conflict below a refused folder holds
-@@ -2072,7 +2139,6 @@ class SyncService {
+@@ -2014,7 +2081,8 @@ class SyncService {
+   /// R11-P0-3 (review 11 of de4a8891, as the web's R11-P0-1): of [held], the
+   /// copies this account signed that the server, now pulled whole, lacks or
+   /// holds older (the core decides, lost_by_server). An older server copy
+-  /// becomes the row's base, so a newer one is a conflict on import.
++  /// this account signed becomes the row's base. Another's may have been
++  /// typed there since the server went back: the import keeps both.
+   Future<List<Map<String, dynamic>>> _lostByServer(
+     List<Map<String, dynamic>> held,
+     Set<String> listed,
+@@ -2026,6 +2094,7 @@ class SyncService {
+     // colleague did (R13 i9).
+     final lost = lostByServerRows(held, served, (row) => true);
+     final byId = {for (final row in held) row['id'] as String: row};
++    final servedById = {for (final row in served) row['id'] as String: row};
+     return [
+       for (final item in lost)
+         if (!listed.contains(item['id']) &&
+@@ -2035,10 +2104,9 @@ class SyncService {
+             // The import takes what this account signed; the pull verified it.
+             ..._signedAgain(byId[item['id']]!, _vault.signingSecretKey!),
+             ...switch (item['base']) {
+-              {'version': final int v, 'hash': final String h} => {
+-                'base_version': v,
+-                'base_hash': h,
+-              },
++              {'version': final int v, 'hash': final String h}
++                  when _signedByAccount(servedById[item['id']]!, accountKeys) =>
++                {'base_version': v, 'base_hash': h},
+               _ => {'base_version': null, 'base_hash': null},
+             },
+           },
+@@ -2072,7 +2140,6 @@ class SyncService {
      await _finishInterruptedResyncExports();
      final dirty = await _db.getDirtyObjects();
      final dirtyCount = dirty.length;
@@ -1716,7 +1749,7 @@ index fb9beb0..950744a 100644
      // R1 (review C11): what the mirror opens is kept before the server's
      // rows replace it.
      await _vault.keepAllOpenable();
-@@ -2170,36 +2236,43 @@ class SyncService {
+@@ -2170,36 +2237,43 @@ class SyncService {
  
    /// Pull new objects from server since last known commit_seq.
    Future<PullResult> pull() => _exclusive(() async {
@@ -1783,7 +1816,7 @@ index fb9beb0..950744a 100644
  
      final checkpoint = await _loadSyncCheckpoint();
      final storedSeq = await _db.getLastCommitSeq();
-@@ -2720,12 +2793,14 @@ class SyncService {
+@@ -2720,12 +2794,14 @@ class SyncService {
          for (final row in await _db.getAllObjects()) row['id'] as String: row,
        };
        // The copy this phone holds at that version (or later) stays; a
@@ -1804,7 +1837,7 @@ index fb9beb0..950744a 100644
        _holdAuditChildren(verified, heldForRetiredKey, {
          for (final obj in judged) (obj as Map)['id'] as String: obj,
        });
-@@ -2838,73 +2913,99 @@ class SyncService {
+@@ -2838,73 +2914,99 @@ class SyncService {
        for (final row in await _db.getAllObjects()) {
          if (heldIds.contains(row['id'])) {
            heldBack.add(Map<String, dynamic>.from(row));
@@ -1957,7 +1990,7 @@ index fb9beb0..950744a 100644
        }
      }
  
-@@ -2912,17 +3013,23 @@ class SyncService {
+@@ -2912,17 +3014,23 @@ class SyncService {
      if (!fullResync) {
        // Review c78fd19: an older copy (or another one of the version held)
        // does not replace the server copy this phone holds.
@@ -1987,7 +2020,7 @@ index fb9beb0..950744a 100644
              objectType: (item['object'] as PullObject).objectType,
              version: (item['object'] as PullObject).version,
              hash: (item['object'] as PullObject).payloadHash,
-@@ -2935,6 +3042,14 @@ class SyncService {
+@@ -2935,6 +3043,14 @@ class SyncService {
        final stale = {
          for (final e in decisions.entries)
            if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
@@ -2002,7 +2035,7 @@ index fb9beb0..950744a 100644
        };
        equivocations.addAll([
          for (final e in decisions.entries)
-@@ -3076,9 +3191,9 @@ class SyncService {
+@@ -3076,9 +3192,9 @@ class SyncService {
          seq: cursor,
          checkpointKey: _checkpointKey(),
          encryptedCheckpoint: encryptedCheckpoint,
@@ -2013,7 +2046,7 @@ index fb9beb0..950744a 100644
      _vault.teamLog = teamLog;
      // INV-7: the copy fetched again ends the refusal; the team keys open now.
      if (_vault.teamLogRefusal != null && _vault.isUnlocked)
-@@ -3115,6 +3230,19 @@ class SyncService {
+@@ -3115,6 +3231,19 @@ class SyncService {
        await _db.setSetting('key_epoch', serverKeyEpoch.toString());
      }
      final stillNotServed = await _noteNotServed(notServed, servedIds);
@@ -2033,7 +2066,7 @@ index fb9beb0..950744a 100644
      if (stillNotServed.isNotEmpty) {
        debugPrint(notServedWarning(stillNotServed.length));
      }
-@@ -3711,7 +3839,7 @@ class SyncService {
+@@ -3711,7 +3840,7 @@ class SyncService {
    /// one, trusted only once its founder is confirmed again. Returns the
    /// genesis hashes left.
    ///
@@ -2042,7 +2075,7 @@ index fb9beb0..950744a 100644
    /// [UnsentChangesBlockForget] unless [discardUnsent] (review 8bc70f7 M2: the
    /// phone had no way out). Then they are exported ([latestUnsentExport]),
    /// dropped, and the next sync asks for a full resync, which puts the
-@@ -3754,12 +3882,21 @@ class SyncService {
+@@ -3754,12 +3883,21 @@ class SyncService {
      // the server takes makes the log not lost) only once the forget goes on.
      final judged = await _teamLogRefusal(judgeOnly: true);
      if (judged == null || !judged.offersForget) throw TeamLogNotLost(judged);
@@ -2066,7 +2099,7 @@ index fb9beb0..950744a 100644
      final dropped = [
        for (final o in exported?.objects ?? const <Map<String, dynamic>>[])
          o['id'] as String,
-@@ -3830,7 +3967,7 @@ class SyncService {
+@@ -3830,7 +3968,7 @@ class SyncService {
      // tree's back: the push sends them, the pull below fetches again (and throws).
      if (_vault.teamLogRefusal?.cause == 'local_damaged') {
        try {
@@ -2075,7 +2108,7 @@ index fb9beb0..950744a 100644
        } on Exception {
          // Reported by the pull after the push.
        }
-@@ -3843,17 +3980,34 @@ class SyncService {
+@@ -3843,17 +3981,34 @@ class SyncService {
        // With the KEK from the server's current salt the pull takes the
        // server's epoch over first, and the unsent changes go out under it.
        if (!_vault.kekMatchesServer) rethrow;
@@ -2114,7 +2147,7 @@ index fb9beb0..950744a 100644
    }
  
    // ── Helpers ──
-@@ -4080,12 +4234,25 @@ class SyncService {
+@@ -4080,12 +4235,25 @@ class SyncService {
  class PushResult {
    final int accepted;
    final int conflicts;
@@ -8095,7 +8128,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..a10a39b 100644
+index de6b2e4..40bb655 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -8607,7 +8640,7 @@ index de6b2e4..a10a39b 100644
      ),
  )
  
-@@ -14156,6 +14076,681 @@ MUTANTS += (
+@@ -14156,6 +14076,695 @@ MUTANTS += (
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
          "an item deleted on the page comes back from another device's trash without its notes and AI settings",
      ),
@@ -9243,6 +9276,20 @@ index de6b2e4..a10a39b 100644
 +        "        : sealed != null && ownKey\n",
 +        (UE + "test_my_very_bytes_under_a_strangers_name",),
 +        "a personal folder's name goes out under another key than its own",
++    ),
++    Mutant(
++        "US90", "revert", "mobile/lib/services/sync_service.dart",
++        "                  when _signedByAccount(servedById[item['id']]!, accountKeys) =>\n",
++        "                  when true =>\n",
++        (UE + "test_what_a_colleague_typed_on_the_restored_server_stays",),
++        "text lost: after the server went back my older text replaces what a colleague typed there, unasked",
++    ),
++    Mutant(
++        "US91", "branch", "mobile/lib/services/sync_service.dart",
++        "                  when _signedByAccount(servedById[item['id']]!, accountKeys) =>\n",
++        "                  when false =>\n",
++        (UE + "test_what_a_colleague_typed_on_the_restored_server_stays",),
++        "after the server went back every item I had sent is there twice",
 +    ),
 +    Mutant(
 +        "US69", "revert", "mobile/lib/services/sync_service.dart",
@@ -12112,10 +12159,10 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..dabd17f
+index 0000000..1e9e78c
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,610 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -12413,6 +12460,31 @@ index 0000000..dabd17f
 +        p.tries("sync", keep="mine")
 +        p.settled()
 +        assert [p.says(i) for i in p.items] == ["mine", "mine"]
++
++
++def test_what_a_colleague_typed_on_the_restored_server_stays(server, tmp_path):  # noqa: F811
++    """What I typed was sent and confirmed, twice; the server went back to a
++    backup, and a colleague typed in one of the two items there. I download
++    again and open the file the phone saved: my text goes above the older copy
++    that is mine; beside hers it is an item of its own. Neither is gone."""
++    with Phone(server, tmp_path, items=2) as p:
++        y, z = p.items
++        backup = copy.deepcopy(p.db._storage)
++        for text in ("mine", "mine, typed on"):
++            p.edits(y, text)
++            p.edits(z, text)
++            p.do("sync")
++            p.settled()
++        _restored(p, backup)
++        p.colleague(y, "hers")
++        p.do("full_resync")
++        assert [p.shows(y), p.shows(z)] == ["hers", "old"]
++        others = {e["id"] for e in p.view["entries"]}
++        p.do("import_unsent")
++        p.do("sync")
++        p.settled()
++        [beside] = {e["id"] for e in p.view["entries"]} - others
++        assert [p.says(i) for i in (y, z, beside)] == ["hers", "mine, typed on", "mine, typed on"]
 +
 +
 +@pytest.mark.parametrize("edited", [True, False])
