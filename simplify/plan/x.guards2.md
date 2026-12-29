@@ -1,6 +1,6 @@
 # Package X, step C1 (and the rest of L1-2): the rest of the guards
 
-29 December 2026. Worktree `/tmp/claude-0/s/307991339862/scratchpad/wp/xg`, on fbd4601. Three commits, no line of the program changed:
+29 December 2026. Worktree `/tmp/claude-0/s/307991339862/scratchpad/wp/xg`, on fbd4601. Three commits and, after the review, two more (last section), no line of the program changed:
 
 | Commit | Belongs to | What |
 |---|---|---|
@@ -80,3 +80,49 @@ I did not change these entries now: `scripts/mutants.py` is a file the three oth
 ## Not sure
 - After the join with 3.1b, 3.2 and the clean start the set-ups were not tried. The most likely to need a hand: W6 and the EH tests (they cut the network in the middle of a team change), W1 (a change of the phone's file).
 - The stories were run against the in-memory server, not a real MariaDB.
+
+## After the review
+The review (`/tmp/claude-0/s/307991339862/scratchpad/simple/xg.review.md`) said "revise, two small things". Both are repaired, and the notes that cost a few lines. Two new commits, the three reviewed ones are as they were. No line of the program changed. **Tip: `37dc5cb`.**
+
+| Commit | What |
+|---|---|
+| `8e1d43f` | Blocking 1 and 2, note 3 (the list) |
+| `37dc5cb` | Notes 1, 2, 4 and 6 (four guards) |
+
+**Blocking 1: a part of a promise could be taken out unseen. Repaired.**
+- `tests/test_owed_after_a_loss.py` counts all places now, empty and filled. I count them for each package (`PLACES = {"4.3": 1, "4.4": 25, "4.5": 16, "4.5b": 5, "4.6a": 5, "4.6b": 4}`), not only the sum of 56: a place given to another package keeps the sum and would pass.
+- **Seen:** the three tricks of the review are red (line 10 without 4.5b; every line cut to one package; line 10 given to 4.3 alone), also line 10 given from 4.5b to 4.6a. The builder's six are still red. A place filled honestly with `OPEN = 55` is green, once for the desktop and twice for the phone.
+- **What stays possible:** somebody lowers a number that says "may only grow". A reviewer sees that.
+
+**Blocking 2: line 34 had lost "and no sync". Repaired.** It says "stops no sign-in and no sync", and names `test_sync_state_machine_restore_loses_another_accounts_rotation`. The names are 450 with those that stand in more than one line, still 404 different ones. The older `x.owed.json` beside this file was not changed: do not copy it again.
+
+**The notes**
+
+| Note | What I did | How I saw it |
+|---|---|---|
+| 1. G4, "syncs" cannot fail today | The test says so, and why it stays | Both defences out: today only "drops the re-key" is red. In a trial where nothing is sent again (D3) both are red. In the builder's own trial "syncs" is still green, because there the waiting key still goes out |
+| 2. W2 turns red on package 3.2 | `client._push()`, with the reason beside it | On the tree b0a924f: as it was, red ("asked for no whole list"); now green; with the guarded line out, red. In this worktree: green, and red with the line out |
+| 3. Smaller tricks with the list | Three of them are red now: a comment as a test, one letter as a phone test, the old names of a line emptied. The rest stands in the file as the reviewer's part: a skipped test, an old test as the new one, other words for a promise | Each tried in a copy |
+| 4. Public link | Bob is let in again *later*; his old link stays closed | Links never deleted: red now, green with the test as it was. Always deleted: red |
+| 5. The git tag is missing | **Not set.** It belongs on the commit before the first deletion, and that commit is not there yet | `git tag -l` |
+| 6. R5 and Anna's own sync | It says nothing, or that the server went back; anything else is red | With a copy that asks for a password change nobody made: red now, green with the test as it was. Without "send again": red. In the trial deletion it says that the server went back, as the plan wants |
+| 7. W2 and the page | No line. I tried it once: the page that is shown the short list shows the rest without an error. After the lie, the next sign-in in a new tab asks "the server went back?"; "yes" shows everything, "no" does not open it | One run in a copy |
+| 8. W1, the order of the loss | Left as it is, the review agrees | Not run again beyond the normal run |
+| 9. Time | All five files with the phone: 30 cases, 118 s at load 6 (limit 180 s; the phone was built already) | One run |
+| 10. Five or six phone files | Six, also in the older `x.owed.json`. The design's "5" is a slip | Counted |
+
+**One sentence above is too modest.** For G5 it says Anna's cases are red only with breaks so large that the set-up fails. The review found one line (the key pair is not stored under the new password, `V/crud.py`) with which two of her three cases fail at the end, where the vault has to open. I did not repeat that.
+
+**All guards once more, desktop and page:**
+- on the tree of 3.2 (b0a924f): 28 passed (24 guard cases and the 4 of the list);
+- in the builder's trial deletion: 28 passed;
+- in the harder trial, with D3 imitated (nothing sent again, nothing posted while "the server went back" stands): 36 passed; 24 of them are these guards, 12 are `test_guard_server_put_back` and `test_guard_an_ordinary_week`.
+
+**For whoever repeats it:** `x.guards2/trial_d3.py` goes on top of `trial_x.py`; `breaks5.py` and `breaks_owed.py` are the new breaks. `PYTHONPATH` has to point at the copy. If it points at the worktree, the desktop's breaks look green because the unbroken program runs; that happened to me once.
+
+**Checked:** `commit_discipline.py range fbd4601 HEAD` says nothing, `ruff check` is clean, `public_hygiene.py` found nothing (built-in checks only, no private list here). `test_tooling`, `test_commit_discipline` and the list: 55 passed. "Every mutant still fits the code": passed.
+
+**Not done, not sure**
+- The two phone cases ran only here, not on the tree of 3.2 and not in the trials. The phone's part of 3.2 is another worktree; run W1 and W4 after the join.
+- Not run: the whole suite, a real MariaDB, the guards after the clean start and after 3.1b.
+- D3 is only imitated. What the real step does can differ.
