@@ -28,6 +28,8 @@
 17. [SSH agent pre AI](#17-ssh-agent-pre-ai)
 18. [Threat model AI brokera (L1/L2/L3)](#18-threat-model-ai-brokera-l1l2l3)
 
+Prílohy: [D: Čo blokuje vydanie a čo čaká](#appendix-d-čo-blokuje-vydanie-a-čo-čaká)
+
 ---
 
 ## 1. Kryptografické primitíva
@@ -2878,6 +2880,34 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor�
 | Share PIN vyčerpaný | is_locked=1; autor alebo admin odkaz zmaže, vytvorí sa nový | „Príliš veľa pokusov. Kontaktujte admina." |
 | JWT expired | Auto-refresh / re-login | „Session vypršala. Prihláste sa znova." |
 | Full resync (410) | GUI varovanie pred prepísaním | „Máte X nesynchronizovaných zmien." |
+
+## Appendix D: Čo blokuje vydanie a čo čaká
+
+### Triedenie nálezov pre vydanie
+
+Platí pre nálezy náhodných behov a recenzií pred vydaním.
+
+Blokuje vydanie:
+
+1. Poctivý server a akékoľvek zlyhanie (stratená odpoveď, pád, sieť, iné poradie, server obnovený zo staršej zálohy): žiadne vymknutie, žiadna strata dát, používateľ skončí synchronizovaný.
+2. Zlomyseľný server: neunikne kľúč ani obsah a klient neprijme podvrhnutý zápis, pridelenie ani odobratie ako autorizované.
+3. Vymknutie zlomyseľným serverom, len ak je trvalé: keď server prestane klamať (jeho uložené podvrhy môžu ostať), používateľ nemá cestu, ktorou skončí synchronizovaný so všetkými autorizovanými dátami.
+
+Neblokuje zaseknutie, ktoré trvá len kým server klame: to je odopretie služby, ktoré server vie vždy.
+
+Neblokuje a čaká na ďalšiu verziu:
+
+- **Nové zariadenie a podvrhnutý presun.** Zariadenie, ktoré nemá kópiu spred podvrhnutého presunu, ukáže priečinok tam, kam ho podvrh dal, a pri výmene kľúča alebo úprave ho tam aj podpíše. Zabrániť tomu môže len podpísaná história objektov v jadre a na serveri. Obsah pod kľúčom iného priečinka sa tým nikomu ďalšiemu neotvorí. Cesta späť: admin na desktope presunie podpriečinok tam, kam patrí; admin, ktorý má len stránku, presunie jeho položky po jednej.
+- **Úplná resynchronizácia pod podvrhnutým priečinkom** zahodí overenú kópiu spred podvrhu; cesta späť je `sezam restore` uloženého súboru.
+- **Desktop člena pod priečinkom, ktorý bol znova podpísaný na mieste,** ukazuje staršiu kópiu položky, kým podvrh stojí.
+- **Bývalý zapisovateľ alebo admin do najbližšej výmeny kľúča** (`former_writers`, `former_admins`): klamúci server môže podať kópiu, ktorú člen podpíše po znížení práva tým istým kľúčom. Výmena kľúča v tom istom pushi ako zníženie by to v bežnom prípade zavrela.
+
+### Menšie veci z review 11
+
+- `sealed.py` skúša pri zmazanej položke najviac 256 verzií (`MAX_VERSION_TRIES`). Položka, ktorej verziu iné zariadenia po zmazaní zvýšili viac ako 255-krát, sa z koša neobnoví a pri výmene kľúča sa znova nezapečatí. Hranica obmedzuje počet pokusov o dešifrovanie pri verzii, ktorú posiela server. Oprava je zapísať do záznamu o zmazaní verziu, pri ktorej je zapečatený, a to mení formát objektu.
+- `db.py` nastavuje adresáru so `sezam.db` práva 0700 pri každom otvorení, nielen pri vytvorení (len POSIX). Ak trezor leží v adresári, ktorý používateľ zdieľa so skupinou, Sezam mu práva potichu zmení. Review neuvádza, ktoré správanie chce.
+- Server: kontrola cyklu pri presune priečinka (`_is_below`) stojí okolo 3 ms na presunutý priečinok pod globálnym zámkom pushu. Push s tisíckami presunov drží zámok sekundy.
+- Server: `_require_vouched` pri zmene kľúčov účtu prechádza pod zámkom všetky objekty podpísané starým kľúčom (jedno volanie jadra na objekt, overenie podpisu pri tých, ktoré zoznamy nového kľúča nemenujú). Oba body serveru treba najprv zmerať na veľkom účte.
 
 ---
 

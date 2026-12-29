@@ -109,7 +109,7 @@ def test_the_commit_check_has_flutter_for_phone_red_lines():
 
 def test_only_the_push_run_gates_a_release():
     """RC1 (operator 2026-12-03): the long random runs are informational;
-    their failures are listed in docs/ZNAME_OBMEDZENIA.md."""
+    what stays open of their failures is listed in docs/ZNAME_OBMEDZENIA.md."""
     for name in ("stateful-deep", "stateful-phone", "mutants"):
         assert "continue-on-error: true" in _job(name), name
     for name in ("commits", "python", "host", "docker", "core", "mobile", "mutants-pr"):

@@ -18,7 +18,7 @@ Each package fills in what it changed and leaves the rest. A number that got wor
 | Mutants whose subject the simplification takes away | 886 of 1,751 | 886 | 0 |
 | Program lines | 125,844 | 125,844 | about 3,000 fewer by step 4 |
 | Test lines | 189,642 | 189,642 | falls with step 5 |
-| Document lines (`docs/*.md`) | 10,955 | 10,980 | under 6,000 |
+| Document lines (`docs/*.md`) | 10,955 | 7,561 | under 6,000 |
 
 Program lines: desktop 58,312, server 13,502, page 16,294, phone 27,328, core 10,408. Test lines: Python 167,411 without `tests/model/`, phone 22,231.
 

@@ -268,7 +268,8 @@ jobs:
 
   # RC1 (2026-12-03): the long random runs below (stateful-deep,
   # stateful-phone, mutants) are informational. A release is gated by the
-  # push run; their failures go to docs/ZNAME_OBMEDZENIA.md, not to a red main.
+  # push run; what stays open of their failures goes to the list in
+  # docs/ZNAME_OBMEDZENIA.md, not to a red main.
   stateful-deep:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     continue-on-error: true
