@@ -310,10 +310,18 @@ index 15c8329..4ad43ce 100644
  | `snapshots:discard_staged` | drops a staged restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
  | `snapshots:drop_restored_unsent_copy` | deletes a full resync's copy once restored | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:restore_backup` |
 diff --git a/docs/CORE_CALLS.json b/docs/CORE_CALLS.json
-index db63e90..f209f16 100644
+index db63e90..5c2058b 100644
 --- a/docs/CORE_CALLS.json
 +++ b/docs/CORE_CALLS.json
-@@ -146,7 +146,7 @@
+@@ -29,6 +29,7 @@
+     "desktop may_open_superseded": 1,
+     "desktop missing_successor": 1,
+     "desktop next_cursor": 2,
++    "desktop next_number": 1,
+     "desktop normalize_username": 1,
+     "desktop not_served": 1,
+     "desktop order_pulled": 1,
+@@ -146,7 +147,7 @@
      "web authority_unauthorized_writes": 1,
      "web authority_write_refusal": 1,
      "web check_state": 1,
@@ -322,7 +330,7 @@ index db63e90..f209f16 100644
      "web equivocation_warning": 1,
      "web folder_key": 1,
      "web folder_key_authors": 1,
-@@ -200,6 +200,10 @@
+@@ -200,6 +201,10 @@
      {
        "where": "desktop team_log_rotated_seals",
        "reason": "simplification step 3.1: a member who changes the own keys seals the shared folders to them in the same request (key_change.py), so no admin device seals to rotated members any more; the page's call and the core rule go with the page's change"
@@ -8967,7 +8975,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index e6ac452..eac0a5c 100644
+index e6ac452..d2c57b9 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -61,10 +61,17 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -29180,8 +29188,8 @@ index e6ac452..eac0a5c 100644
 -        "SPEC G3: an envelope of a lower right counts, and the member has none he can use",
 +        "SG34", "open", "src/sezam/vault/queued_base.py",
 +        ' UNION ALL "\n'
-+        '        "SELECT MAX(version) FROM object_sent_version WHERE object_id = ?", (object_id,) * 3))\n',
-+        '", (object_id,) * 2))\n',
++        '        "SELECT NULL, version FROM object_sent_version WHERE object_id = ?)", (object_id,) * 3)\n',
++        ')", (object_id,) * 2)\n',
 +        ("tests/test_the_sender_two_more_guards.py::test_a_number_that_left_this_device_carries_one_text",),
 +        "a number that went out and got lost goes out again with another text",
      ),
@@ -32808,18 +32816,20 @@ index 247c1bc..f9ccbef 100644
                  if put_home(db, dek_mgr, team, "node", child, own_root):
                      resealed.append(child["id"])
 diff --git a/src/sezam/vault/queued_base.py b/src/sezam/vault/queued_base.py
-index 4053703..27cfd03 100644
+index 4053703..e44cee0 100644
 --- a/src/sezam/vault/queued_base.py
 +++ b/src/sezam/vault/queued_base.py
-@@ -33,6 +33,7 @@ import json
+@@ -32,7 +32,8 @@ from __future__ import annotations
+ import json
  from typing import Any, Optional
  
- from . import outbox
+-from . import outbox
++from . import outbox, sync_core
 +from .schema import row_payload_hash
  
  PREFIX = "queued_base_copy:"
  
-@@ -79,10 +80,118 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
+@@ -79,10 +80,120 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
      return held
  
  
@@ -32921,13 +32931,15 @@ index 4053703..27cfd03 100644
 +
 +
 +def next_number(db: Any, object_id: str) -> int:
-+    """The number a new seal of this folder or item takes: above the one it
-+    lies under, the copy it builds on ("keep mine" leaves that one above it)
-+    and every one this device ever sent it under."""
-+    return 1 + max(row["n"] or 0 for row in db.fetchall(
-+        "SELECT MAX(version, COALESCE(base_version, 0)) AS n FROM nodes WHERE id = ? UNION ALL "
-+        "SELECT MAX(version, COALESCE(base_version, 0)) FROM entries WHERE id = ? UNION ALL "
-+        "SELECT MAX(version) FROM object_sent_version WHERE object_id = ?", (object_id,) * 3))
++    """The number a new seal of this folder or item takes, by the core's rule (SPEC G6): above the copy it
++    builds on ("keep mine" leaves that one above it), the one it lies under and every one this device ever
++    sent it under. By the time from step 4.1 on; until then one more than the last."""
++    row = db.fetchone(
++        "SELECT MAX(b) AS base, MAX(v) AS highest FROM ("
++        "SELECT base_version AS b, version AS v FROM nodes WHERE id = ? UNION ALL "
++        "SELECT base_version, version FROM entries WHERE id = ? UNION ALL "
++        "SELECT NULL, version FROM object_sent_version WHERE object_id = ?)", (object_id,) * 3)
++    return sync_core.call("next_number", base=row["base"] or 0, highest=row["highest"] or 0, now=None)
 +
 +
  def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,
