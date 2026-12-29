@@ -6606,6 +6606,13 @@ MUTANTS = (
         ("tests/test_sync_s1_version_identity.py::test_same_number_other_content_is_a_conflict",),
         'an edit that names its base by the number only goes over a copy it was not made on',
     ),
+    Mutant(
+        "HS1", "open", "server/app/config.py",
+        'if len(hmac_server_secret.encode("utf-8")) < MIN_HMAC_SECRET_BYTES:',
+        'if not hmac_server_secret:',
+        ("tests/test_r17_server_hardening.py::test_a_short_hmac_secret_stops_the_server",),
+        'a server starts with a secret so short that it can be guessed from what it answers',
+    ),
 )
 
 # The server backs itself up and restores with one command (app/backup.py).

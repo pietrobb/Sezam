@@ -177,11 +177,11 @@ async def load_recovery_seqs(cur) -> tuple[Optional[TeamState], dict]:
 async def rebuild_write_acl(cur) -> None:
     """write_acl again from the log's access.set records, before serving.
 
-    Review 12 of d70aba5 (capability finding 864): d70aba5 wrote write_acl
-    from an envelope on a key outside the log and took it away only when the
-    envelope was withdrawn. The push no longer does either, so such a row
-    would outlive its withdrawal. Only the log vouches for write access: no
-    log, no row (one that does not replay is not served at all, whole.py).
+    A log put back after a loss may give write access to an account that is
+    not in ``users`` yet: ``_apply_to_users`` cannot write its row (INSERT
+    IGNORE, foreign key), and the member comes back later (POST /auth/rejoin).
+    Only the log vouches for write access: no log, no row (one that does not
+    replay is not served at all, whole.py).
     """
     await cur.execute("DELETE FROM write_acl")
     state = await load_state(cur)

@@ -22,7 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
-from .config import JWTKeyManager, ServerConfig, require_hmac_secret
+from .config import JWTKeyManager, ServerConfig
 from .database import Database
 from .dependencies import get_db, set_globals, whole_database
 from .errors import ApiError
@@ -211,10 +211,6 @@ async def lifespan(app: FastAPI):
     tasks = []
     try:
         await db.create_schema()
-        async with db.acquire() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute("SELECT 1 FROM users LIMIT 1")
-                require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
         # Makes write_acl the log's access; the log is replayed by now (review
         # c78fd19: the first requests of a fresh worker each waited for it).
         async with db.transaction() as conn:

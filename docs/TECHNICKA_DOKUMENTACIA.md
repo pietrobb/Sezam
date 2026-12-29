@@ -2531,7 +2531,7 @@ Vek poslednej zálohy v hodinách ukáže `GET /health` (`backup_age_hours`) a `
 | Čo | Prečo |
 |----|-------|
 | adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza, zoznam zmien tímu a heslá zmenené po zálohe (zapečatené). Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
-| `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
+| `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou (aspoň 32 bajtov) server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
 
 `jwt_key.bin` (volume `sezam-api-data`) v zálohe nie je a k zálohám ho nedávajte: s databázou stačí na podpísanie platných prihlásení. Bez neho si server vyrobí nový a každý sa raz prihlási znova.
 
