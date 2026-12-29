@@ -12086,7 +12086,7 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..5a28332
+index 0000000..ac63579
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
 @@ -0,0 +1,533 @@
@@ -12464,7 +12464,7 @@ index 0000000..5a28332
 +        if typed:
 +            p.edits(y, "typed, then deleted")
 +        p.do("delete_entry", id=y)
-+        if pulled_first:  # cut before it goes: the next pull still agrees with this phone
++        if pulled_first and not typed:  # cut before it goes: the next pull still agrees with this phone
 +            assert p.tries("push", fault=CUTS["the request is lost"])["error"] and p.view["dirty"] == [y]
 +            p.do("pull")
 +        assert p.do("push")["pulled_conflicts"] == []

@@ -155,7 +155,7 @@ index 8b0faeb..15c8329 100644
  | `GET /api/org-recovery/blob` | — (the blob is encrypted with the recovery key) | anyone | — | test_org_recovery_epoch.py |
  | `POST /api/org-recovery/challenge` | stores a one-time challenge | anyone, within the recovery budget | `routers.recovery:_consume_recovery_budget` | test_review_server_medium.py |
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index caa8500..8fc57f5 100644
+index caa8500..0c87810 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1630,7 +1630,7 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
@@ -257,7 +257,7 @@ index caa8500..8fc57f5 100644
  
  ```bash
  docker stop sezam-api
-@@ -2589,20 +2583,21 @@ Po obnove zariadenia:
+@@ -2589,20 +2583,22 @@ Po obnove zariadenia:
  
  JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
  
@@ -272,6 +272,7 @@ index caa8500..8fc57f5 100644
 +| `the team log … lacks number N`, `… goes on to number N`, `… has lost its row`, `… are not in users`, `nothing of the last push …`, `the database lacks table …` a podobné | databáza prišla o tabuľku alebo jej časť, alebo do nej niekto zapísal mimo servera | obnoviť **celú** zálohu (vyššie), nie jednu tabuľku |
  | `a newer Sezam made this database` | na databáze už bežala novšia verzia; nič sa nezmenilo | spustiť novšiu verziu, alebo obnoviť zálohu spred aktualizácie |
 +| `a trial version of Sezam made this database` | databáza vznikla pred prvým vydaním; nič sa nezmenilo | začať s prázdnou databázou (príkazy pri novom stroji, bez posledného) |
++| `another version of Sezam began this database and never finished it` | inej verzii niečo zabilo prvé vytváranie; údaje v nej nie sú, server v nej len vytvoril chýbajúce tabuľky | to isté |
  | `the upgrade from version N stopped` | zlyhal krok alebo záloha pred ním (napr. plný disk) | odstrániť príčinu |
  | `the database was replaced` | databázu niekto vymenil za behu | nič |
  
@@ -282,7 +283,7 @@ index caa8500..8fc57f5 100644
  
  ---
  
-@@ -2879,7 +2874,7 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor
+@@ -2879,7 +2875,7 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor
  | Rollback detected | GUI varovanie | „Server vrátil staršie dáta. Možný útok." |
  | Corrupted vault.db | SQLite integrity check | „Vault je poškodený. Obnovte zo zálohy." |
  | Share expired | Blob vymazaný | „Odkaz vypršal." |
@@ -697,7 +698,7 @@ index d7d61be..0000000
 -    def api_restart_command(self) -> str:
 -        return f"docker restart {shlex.quote(self.api_container_name)}"
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 0f51dfc..1f616bd 100644
+index 0f51dfc..e1d0a12 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -6398,8 +6398,8 @@ MUTANTS = (
@@ -762,7 +763,7 @@ index 0f51dfc..1f616bd 100644
          (f"{S1U}::test_the_steps_run_in_order_and_only_the_missing_ones",),
          'every upgrade runs every step again',
      ),
-@@ -6564,6 +6564,55 @@ MUTANTS = (
+@@ -6564,6 +6564,62 @@ MUTANTS = (
          (f"{S1U}::test_a_database_that_lost_its_number_is_not_taken_for_a_new_one",),
          'a full database without its number gets a new id and goes on',
      ),
@@ -795,6 +796,13 @@ index 0f51dfc..1f616bd 100644
 +        'the table an upgrade makes counts as a lost one: no database is ever upgraded',
 +    ),
 +    Mutant(
++        "UP12", "revert", DATABASE,
++        '            if await _lacking(cur):\n',
++        '            if False:\n',
++        ("tests/test_r12_one_current_schema.py::test_an_unfinished_schema_with_a_changed_column_is_refused",),
++        'an empty database another version began is numbered as finished, then said to have lost data',
++    ),
++    Mutant(
 +        "SB1", "open", "server/app/routers/sync.py",
 +        'return obj.base_version == version and obj.base_payload_hash == payload_hash',
 +        'return obj.base_version == version and obj.base_payload_hash in (None, payload_hash)',
@@ -818,7 +826,7 @@ index 0f51dfc..1f616bd 100644
  )
  
  # The server backs itself up and restores with one command (app/backup.py).
-@@ -6905,7 +6954,7 @@ MUTANTS += (
+@@ -6905,7 +6961,7 @@ MUTANTS += (
          '                if (await cur.fetchone())[0] != was["next_seq"]:\n',
          '                if False:\n',
          (f"{S2}::test_a_write_past_the_stopped_service_stops_the_restore",),
@@ -827,7 +835,7 @@ index 0f51dfc..1f616bd 100644
      ),
      Mutant(
          "BR6", "open", S2R,
-@@ -6923,8 +6972,8 @@ MUTANTS += (
+@@ -6923,8 +6979,8 @@ MUTANTS += (
      ),
      Mutant(
          "BR8", "open", DATABASE,
@@ -838,7 +846,7 @@ index 0f51dfc..1f616bd 100644
          (f"{S2}::test_a_restore_killed_anywhere_leaves_the_old_or_the_new_database[INSERT INTO `restoring__users`]",),
          'a killed restore holds the disk for good',
      ),
-@@ -7108,13 +7157,6 @@ MUTANTS += (
+@@ -7108,13 +7164,6 @@ MUTANTS += (
          (f"{LR}::test_a_password_changed_while_the_file_is_looked_at_stays",),
          'a password changed this moment is overwritten',
      ),
@@ -4375,7 +4383,7 @@ index 6b74452..cd5b1f2 100644
                  os.getenv("SEZAM_RECOVERY_IP_MAX_FAILURES_PER_HOUR", "10")
              ),
 diff --git a/server/app/database.py b/server/app/database.py
-index 3f86ac8..338252d 100644
+index 3f86ac8..87b1c18 100644
 --- a/server/app/database.py
 +++ b/server/app/database.py
 @@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS users (
@@ -4518,7 +4526,7 @@ index 3f86ac8..338252d 100644
          await trim_stored_usernames(cur)
          return await self._newer_logins(conn, keep)
  
-@@ -685,18 +668,20 @@ class Database:
+@@ -685,19 +668,24 @@ class Database:
          if version is not None and version > upgrade.SCHEMA_VERSION:
              raise NotWhole(f"a newer Sezam made this database (version {version}, this one knows up to "
                             f"{upgrade.SCHEMA_VERSION})", whole.NEWER)
@@ -4540,9 +4548,13 @@ index 3f86ac8..338252d 100644
 -            raise NotWhole(f"the upgrade from version {version or 0} stopped: {exc}", whole.STOPPED) from exc
 +            raise NotWhole(f"the upgrade from version {version or upgrade.FIRST} stopped: {exc}", whole.STOPPED) from exc
          if version is None:
++            if await _lacking(cur):
++                raise NotWhole("another version of Sezam began this database and never finished it; it holds nothing",
++                               whole.START_NEW)
              # Last, together: with this row the database is a finished one.
              await conn.begin()
-@@ -706,7 +691,7 @@ class Database:
+             await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0)")
+@@ -706,7 +694,7 @@ class Database:
                  (secrets.token_bytes(32), upgrade.SCHEMA_VERSION))
              await conn.commit()
  
@@ -4551,7 +4563,7 @@ index 3f86ac8..338252d 100644
          """Is the database behind this connection whole, and the one this worker
          started on? Before anything is served over it (app/whole.py)."""
          await conn.begin()
-@@ -716,14 +701,13 @@ class Database:
+@@ -716,14 +704,13 @@ class Database:
                  await cur.execute("SELECT IS_USED_LOCK(%s) <> CONNECTION_ID()", (RESTORE_LOCK_NAME,))
                  if (await cur.fetchone())[0]:
                      raise NotWhole("a backup is being restored", whole.REPLACED)
@@ -6921,7 +6933,7 @@ index 857c9a9..9a4720c 100644
          ("post", f"/api/users/{BOB}/allow-key-reset"),
          ("get", "/api/shares"),
 diff --git a/tests/test_r12_one_current_schema.py b/tests/test_r12_one_current_schema.py
-index bff6071..3cebeb9 100644
+index bff6071..5f15414 100644
 --- a/tests/test_r12_one_current_schema.py
 +++ b/tests/test_r12_one_current_schema.py
 @@ -28,6 +28,12 @@ def _today() -> Maria:
@@ -6962,15 +6974,30 @@ index bff6071..3cebeb9 100644
      for table in tables:
          maria.lose_table(table)
      db = maria.server()
-@@ -112,7 +119,7 @@ def test_an_unfinished_schema_with_a_changed_column_is_refused():
+@@ -108,14 +115,18 @@ def test_a_finished_database_lacking_a_whole_table_is_still_refused():
+     assert "team_log" not in maria.tables()
+ 
+ 
+-def test_an_unfinished_schema_with_a_changed_column_is_refused():
++@pytest.mark.parametrize("table, column", [("users", "token_epoch"), ("server_instance", "schema_version")])
++def test_an_unfinished_schema_with_a_changed_column_is_refused(table, column):
      """Without the marker a missing table is made; a column of another shape
-     was not made by this version and is not patched."""
+-    was not made by this version and is not patched."""
++    was not made by this version and is not patched. Such a database holds
++    nothing, so it is not told to have lost data, and it stays unfinished."""
      maria = _today()
 -    maria.storage["server_instance"][:] = []
 +    _not_finished(maria)
      maria.lose_table("team_log")
-     maria.columns = [c for c in maria.columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != ("users", "token_epoch")]
+-    maria.columns = [c for c in maria.columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != ("users", "token_epoch")]
++    maria.columns = [c for c in maria.columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != (table, column)]
      db = maria.server()
+     with pytest.raises(HTTPException) as refused:
+         asyncio.run(db.create_schema())
+-    assert "users.token_epoch" in refused.value.reason
++    assert "never finished it; it holds nothing" in refused.value.reason
++    assert "new, empty database" in refused.value.way_out
++    assert not maria.storage["commit_counter"] and not maria.storage["server_instance"]
 diff --git a/tests/test_r12_write_acl_only_from_log.py b/tests/test_r12_write_acl_only_from_log.py
 index df84280..7561f56 100644
 --- a/tests/test_r12_write_acl_only_from_log.py
