@@ -1,0 +1,524 @@
+diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
+index 0c87810..c4608f1 100644
+--- a/docs/TECHNICKA_DOKUMENTACIA.md
++++ b/docs/TECHNICKA_DOKUMENTACIA.md
+@@ -1335,7 +1335,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+ 
+ **Obnova DB servera zo zálohy (review d150605 #5).** Server obnovený zo staršej zálohy znova pridelí sekvenčné čísla, ktoré už zariadenia prešli. Desktop, ktorý raz videl `head_commit_seq` pod svojím checkpointom, si to zapamätá (`vault_meta.server_rollback_head`). Každý ďalší delta pull potom odmietne a odkáže na `sezam pull --full-resync`, aj keď server medzitým prerástol checkpoint. Inak by pull preskočil, čo sa na serveri zapísalo znova. Rovnaký odkaz dostane chyba `Audit DAG missing parent`. Mobil číta `head_commit_seq` a rollback hlási ako `FullResyncRequiredException`; jeho full resync (review d615826 H6) kontrolu starého checkpointu vynechá, inak by po obnove servera padal na „ROLLBACK DETECTED“. **RC1 #528, pravidlo (b) (operátor 2026-12-03):** full resync na desktope aj mobile a prijatá obnova na webe prevezmú stav servera. Nič, čo zariadenie neodoslalo ani čo obnovený server stratil, sa znova neposiela; desktop najprv uloží šifrovanú kópiu trezoru (`sezam restore PATH`), mobil a web odložia neodoslané zmeny do zálohy v Nastaveniach. Server po strate dát sa obnovuje ručne (`docs/ZNAME_OBMEDZENIA.md`). Záloha spred zmeny hesla, ktorú telefón už prevzal, vráti serveru nižší `key_epoch` a staré kľúče. Mobil každý pull odmietol („rolled-back key_epoch“), slepá ulička. Teraz, ako desktop (SM12), hlási `KeyEpochStaleException` a pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere`; jej záverečný pull smie hlásiť full resync, zmena je už prevzatá). Nižšiu epochu prevezme, len keď telefón drží presne keypair servera (`key_material_hash`); KEK z prihlásenia pred obnovou ho nedrží. `sync()` pri `KeyEpochStaleException` z pushu s KEK zo serverovej soli najprv pullne (prevezme epochu) a až potom pošle neodoslané zmeny, inak ich push s vyššou epochou server odmietal donekonečna. Test: `tests/test_review6_phone_lowered_key_epoch.py` (offline úprava po obnove dorazí; nový desktop s heslom servera ju prečíta).
+ 
+-**Mobil: vyššiu `key_epoch` len so zhodným `key_material_hash` (review 7c10379 H9).** Príznak `kekMatchesServer` z prihlásenia heslom platil celú reláciu, aj keď heslo potom zmenilo iné zariadenie. Server pri zmene odvolal token, opätovné prihlásenie na 401 (`_signInAgain`) uspelo s tým istým kľúčom identity a pull prevzal vyššiu epochu so starým KEK; telefón potom pushol kľúč nového osobného priečinka zabalený starým KEK, ktorý iné zariadenia neotvoria. Pull teraz epochu (vyššiu aj nižšiu) prevezme len vtedy, keď telefón drží presne keypair servera (`_holdsServerKeyMaterial`: SHA-256 uloženého `sezam_encrypted_keypair` = `key_material_hash` z `/api/sync`); inak `KeyEpochStaleException` a telefón pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere` uloží nový keypair). Test `tests/test_review7_phone_epoch_key_material_h9.py` (+ `mobile/test/phone_epoch_needs_key_material_test.dart`; desktop otvorí kľúč, ktorý telefón pushol) zlyhá na kóde pred opravou. Stavový stroj mobil nemodeluje (#335).
++**Mobil: inú `key_epoch` len so zhodným `key_material_hash` (review 7c10379 H9).** Pull prevezme epochu servera (vyššiu aj nižšiu) len vtedy, keď telefón drží presne keypair servera (`_holdsServerKeyMaterial`: SHA-256 uloženého `sezam_encrypted_keypair` = `key_material_hash` z `/api/sync`; telefón ho otvoril tým istým KEK, pod ktorým beží). Inak `KeyEpochStaleException` a telefón pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere` uloží nový keypair). Bez toho by nové kľúče odišli pod starým KEK, ktorý iné zariadenia neotvoria. To je jediné pravidlo: pull, opakovaný push (`_syncOnce`) aj zmena hesla v telefóne (`changePassword`, ktorá najprv synchronizuje) sa pýtajú servera. Predtým rozhodoval aj príznak `kekMatchesServer`, ktorý nastavilo len prihlásenie heslom cez server a zamknutie ho zmazalo; po bežnom zamknutí a odomknutí preto telefón zmenu hesla odmietal, hoci ho nikto inde nezmenil. Testy `tests/test_review7_phone_epoch_key_material_h9.py` (+ `mobile/test/phone_epoch_needs_key_material_test.dart`; desktop otvorí kľúč, ktorý telefón pushol) a `tests/test_phone_password_change.py` (každý spôsob odomknutia). Stavový stroj mobil nemodeluje (#335).
+ 
+ **Mobil: full resync po obnove servera ponechá aj kľúč ponechaného priečinka (review 7c10379 H9).** Prevzatie staršieho hesla obnoveného servera prebalí vlastné DEK na mieste (`planLocalDekRekey`); potvrdený riadok si ponechá podpis starého obalu. Full resync (`rowsTheServerLost`) potom kľúč nepovažoval za vlastný a zahodil ho, priečinok ponechal a poslal ho serveru späť bez kľúča, ktorý nikto nemal. Vlastný je teraz aj DEK, ktorý otvorí KEK trezora (taký obal vyrobí len tento účet, `_ownRewrappedKey`); ponechaný riadok s neplatným podpisom sa pred pushom podpíše znova (`_signedForPush`). Test `tests/test_review7_phone_resync_keeps_rekeyed_key_h9.py` (+ `mobile/test/phone_resync_keeps_rekeyed_key_test.dart`) zlyhá na kóde pred opravou.
+ 
+diff --git a/mobile/lib/services/auth_service.dart b/mobile/lib/services/auth_service.dart
+index bed0abf..caea8f8 100644
+--- a/mobile/lib/services/auth_service.dart
++++ b/mobile/lib/services/auth_service.dart
+@@ -706,9 +706,6 @@ class AuthService {
+         userId: userId,
+         isAdmin: isAdmin,
+       );
+-      // The KEK was derived from the server's CURRENT salt/params, so a newer
+-      // server key_epoch (password changed elsewhere) can be adopted on pull.
+-      if (serverAuthenticated) _vault.markKekMatchesServer();
+ 
+       // Save session info
+       await prefs.setString(_usernameKey, _sync.accountNameFor(username));
+@@ -1259,7 +1256,6 @@ class AuthService {
+         isAdmin: isAdmin,
+         unlessLockedSince: lockGeneration,
+       );
+-      _vault.markKekMatchesServer();
+ 
+       // 7. Save session
+       final prefs = await SharedPreferences.getInstance();
+@@ -1440,7 +1436,7 @@ class AuthService {
+         memoryCost: backup.memoryCost,
+         parallelism: backup.parallelism,
+       );
+-      final kekStillMatchesServer = await _moveVaultToBackupKek(
++      await _moveVaultToBackupKek(
+         backup,
+         kek,
+         normalized,
+@@ -1469,7 +1465,6 @@ class AuthService {
+         userId: userId,
+         isAdmin: isAdmin,
+       );
+-      if (kekStillMatchesServer) _vault.markKekMatchesServer();
+     } catch (_) {
+       _crypto.zeroize(derived);
+       if (normalized != null) _crypto.zeroize(normalized);
+@@ -1905,7 +1900,6 @@ class AuthService {
+               isAdmin: authData['is_admin'] as bool? ?? false,
+               unlessLockedSince: lockGeneration,
+             );
+-            _vault.markKekMatchesServer();
+           } on VaultLockedMeanwhile {
+             lockedMeanwhile = true;
+           }
+@@ -2297,7 +2291,6 @@ class AuthService {
+         userId: userObjectId,
+         isAdmin: isAdmin,
+       );
+-      _vault.markKekMatchesServer();
+       onProgress?.call('Synchronizujem...');
+       await _sync.pull();
+       await _vault.reloadData();
+@@ -3112,8 +3105,7 @@ class AuthService {
+   /// vault must be unlocked, the backup must hold this vault's account and
+   /// keypair, and own DEKs the backup KEK cannot open are moved to it from
+   /// the current KEK (throws, nothing changed, when that is impossible).
+-  /// Returns whether the vault KEK still matches the server afterwards.
+-  Future<bool> _moveVaultToBackupKek(
++  Future<void> _moveVaultToBackupKek(
+     SezamKeyBackup backup,
+     Uint8List backupKek,
+     Uint8List keypair, {
+@@ -3163,7 +3155,7 @@ class AuthService {
+       // holds it) moved nothing here before: its store stayed under the old
+       // KEK, inert under the new one, and the next keep quarantined the very
+       // keys it held (x1 once the server lost the envelope).
+-      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;
++      if (_bytesEqual(currentKek, backupKek)) return;
+       await _sync.rekeyLocalVault(
+         oldKek: currentKek,
+         newKek: backupKek,
+@@ -3174,7 +3166,6 @@ class AuthService {
+     } finally {
+       _crypto.zeroize(currentKek);
+     }
+-    return false;
+   }
+ 
+   /// Biometric unlock stores the KEK itself; keep it in step with a KEK
+@@ -3361,7 +3352,6 @@ class AuthService {
+           // Review a159e97: an auto-lock during the network steps stays.
+           unlessLockedSince: lockGeneration,
+         );
+-        _vault.markKekMatchesServer();
+       } on VaultLockedMeanwhile {
+         lockedMeanwhile = true;
+         adopted = false;
+@@ -3444,11 +3434,6 @@ class AuthService {
+         !_canonicalUserObjectIdPattern.hasMatch(userId)) {
+       return AuthResult.failure('Unlock the vault first');
+     }
+-    if (!_vault.kekMatchesServer) {
+-      return AuthResult.failure(
+-        'Take over the password change made on another device first',
+-      );
+-    }
+     if (newPassword.length < newPasswordMinLength) {
+       return AuthResult.failure(
+         'The new password needs at least $newPasswordMinLength characters',
+@@ -3553,9 +3538,18 @@ class AuthService {
+       return AuthResult.failure('$e');
+     } on KeyEpochStaleException {
+       return AuthResult.failure(
+-        'The password was changed on another device; nothing was changed here',
++        'The password was changed on another device; nothing was changed here. '
++        'Sync now: it asks for the new password.',
+       );
+     } catch (e) {
++      // The same key epoch, so no sync tells: a server put back from a backup
++      // took another change, or this phone's keys came from an old .sezam-key.
++      if (e is SyncException && e.code == 'wrong_current_password') {
++        return AuthResult.failure(
++          'The server has another password for this account; nothing was '
++          'changed here. Lock the phone and unlock it with that password.',
++        );
++      }
+       if (isNoAnswer(e)) {
+         return AuthResult.failure(
+           'You are offline. Nothing was changed; the current password stays.',
+diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
+index fb9beb0..8b8198f 100644
+--- a/mobile/lib/services/sync_service.dart
++++ b/mobile/lib/services/sync_service.dart
+@@ -2371,31 +2371,17 @@ class SyncService {
+     if (serverKeyEpoch is! int || serverKeyEpoch < 0) {
+       throw const SyncIntegrityException('Invalid key_epoch in sync response');
+     }
+-    var adoptKeyEpoch = false;
+-    // Review d615826: a server restored from a backup from before a password
+-    // change has the older epoch and key material. This was refused on every
+-    // pull, a dead end. It is the server's current key material: taken over
+-    // with the password the server has (adoptPasswordChangedElsewhere), as
+-    // desktop does (stateful test SM12). A session KEK from a login before
+-    // the restore no longer matches it, so the older epoch is taken only
+-    // when this phone holds exactly the server's keypair.
+-    if (serverKeyEpoch < localKeyEpoch &&
++    // Another epoch (a newer one, or the older one of a server restored from a
++    // backup, d615826, SM12) is taken over only with the key material it
++    // belongs to: the server says which it has, and this phone opened its own
++    // with the KEK it runs on. Else its new keys would go out under a KEK no
++    // other device opens (review 7c10379 H9), so the app asks for the
++    // server's password (adoptPasswordChangedElsewhere).
++    final adoptKeyEpoch = serverKeyEpoch != localKeyEpoch;
++    if (adoptKeyEpoch &&
+         !await _holdsServerKeyMaterial(data['key_material_hash'])) {
+       throw KeyEpochStaleException(serverKeyEpoch);
+     }
+-    if (serverKeyEpoch != localKeyEpoch) {
+-      // Adopt only when this session's KEK was derived from the server's
+-      // current salt (password login), otherwise the user must re-login.
+-      // Review 7c10379 H9: and only for the key material that login stored.
+-      // The flag outlived a password change made elsewhere after the login:
+-      // the sign-in again on the 401 took the newer epoch over and pushed
+-      // new keys under the old KEK, which no other device opens.
+-      if (!_vault.kekMatchesServer ||
+-          !await _holdsServerKeyMaterial(data['key_material_hash'])) {
+-        throw KeyEpochStaleException(serverKeyEpoch);
+-      }
+-      adoptKeyEpoch = true;
+-    }
+     final objects = data['objects'] as List? ?? [];
+     final maxSeq = data['max_commit_seq'];
+     if (maxSeq is! int || maxSeq < 0) {
+@@ -3840,9 +3826,8 @@ class SyncService {
+     } on KeyEpochStaleException {
+       // Review d615826: the push still carries the epoch this phone had; the
+       // server's moved (a change taken over, or a restore took it back).
+-      // With the KEK from the server's current salt the pull takes the
+-      // server's epoch over first, and the unsent changes go out under it.
+-      if (!_vault.kekMatchesServer) rethrow;
++      // With the server's key material here the pull takes its epoch over
++      // first, and the unsent changes go out under it; without it, it throws.
+       await pull();
+       pushResult = await push();
+     }
+diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
+index 40cb27e..76d1c72 100644
+--- a/mobile/lib/services/vault_service.dart
++++ b/mobile/lib/services/vault_service.dart
+@@ -414,7 +414,6 @@ class VaultService {
+     if (unlessLockedSince != null && unlessLockedSince != _lockGeneration) {
+       throw const VaultLockedMeanwhile();
+     }
+-    _kekMatchesServer = false;
+     _kek = kek;
+     _signingSecretKey = signingSecretKey;
+     _signingPublicKey = signingPublicKey;
+@@ -478,7 +477,6 @@ class VaultService {
+     _userId = null;
+     _serverAdmin = false;
+     _rootNodeId = null;
+-    _kekMatchesServer = false;
+     teamLog = null;
+     teamLogRefusal = null;
+     noTeamLogNotice = const [];
+@@ -489,14 +487,6 @@ class VaultService {
+     _entries.clear();
+   }
+ 
+-  bool _kekMatchesServer = false;
+-
+-  /// True when the KEK was derived from the server's current salt/params in
+-  /// this session, so a newer server key_epoch can be adopted on pull.
+-  bool get kekMatchesServer => _kekMatchesServer;
+-
+-  void markKekMatchesServer() => _kekMatchesServer = true;
+-
+   // Registration keeps this device's keys; pulls must use the canonical
+   // account's trust and envelope recipient, not the temporary 'local' identity.
+   void bindRegisteredAccount(
+diff --git a/mobile/test/key_rotation_test.dart b/mobile/test/key_rotation_test.dart
+index 0ecfdaf..328df34 100644
+--- a/mobile/test/key_rotation_test.dart
++++ b/mobile/test/key_rotation_test.dart
+@@ -276,7 +276,11 @@ void main() {
+         final persist = body.indexOf('_persistKeypairState(');
+         expect(rekey, greaterThan(0));
+         expect(persist, greaterThan(rekey));
+-        expect(body, contains('_vault.markKekMatchesServer()'));
++        // The pull takes the new epoch over with the keypair stored here.
++        expect(
++          File(sync).readAsStringSync(),
++          contains("!await _holdsServerKeyMaterial(data['key_material_hash'])"),
++        );
+         expect(body, contains('_refreshBiometricKek(newKek)'));
+       },
+     );
+diff --git a/mobile/test/lockout_review_test.dart b/mobile/test/lockout_review_test.dart
+index ad68464..0264e04 100644
+--- a/mobile/test/lockout_review_test.dart
++++ b/mobile/test/lockout_review_test.dart
+@@ -25,7 +25,7 @@ void main() {
+       import = _body(_auth, 'importSezamKey({', '// ── Create Local Vault');
+       move = _body(
+         _auth,
+-        'Future<bool> _moveVaultToBackupKek(',
++        'Future<void> _moveVaultToBackupKek(',
+         '/// Biometric unlock stores the KEK itself',
+       );
+     });
+diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
+index 7d642cb..c70b748 100644
+--- a/mobile/test/phone_device_test.dart
++++ b/mobile/test/phone_device_test.dart
+@@ -10,6 +10,7 @@
+ import 'dart:convert';
+ import 'dart:io';
+ 
++import 'package:biometric_storage/biometric_storage.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:http/http.dart' as http;
+ import 'package:sezam_mobile/models/vault_models.dart';
+@@ -21,6 +22,37 @@ import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
++/// The phone's fingerprint sensor: the right finger, every time.
++class _Fingerprint extends MethodChannelBiometricStorage {
++  final _held = <String, String>{};
++
++  @override
++  Future<CanAuthenticateResponse> canAuthenticate() async =>
++      CanAuthenticateResponse.success;
++
++  @override
++  Future<BiometricStorageFile> getStorage(
++    String name, {
++    StorageFileInitOptions? options,
++    bool forceInit = false,
++    PromptInfo promptInfo = PromptInfo.defaultValues,
++  }) async => BiometricStorageFile(this, name, promptInfo);
++
++  @override
++  Future<String?> read(String name, PromptInfo promptInfo) async => _held[name];
++
++  @override
++  Future<void> write(
++    String name,
++    String content,
++    PromptInfo promptInfo,
++  ) async => _held[name] = content;
++
++  @override
++  Future<bool?> delete(String name, PromptInfo promptInfo) async =>
++      _held.remove(name) != null;
++}
++
+ void main() {
+   final serverUrl = env['SEZAM_X3_SERVER'];
+   final dir = env['SEZAM_X3_DIR'];
+@@ -29,6 +61,7 @@ void main() {
+     'the phone takes commands',
+     () async {
+       await setUpPhone('$dir/app');
++      BiometricStorage.instance = _Fingerprint();
+       final net = Net();
+       await http.runWithClient(() async {
+         final auth = AuthService();
+@@ -90,6 +123,15 @@ void main() {
+           };
+         }
+ 
++        Future<void> restart() async {
++          sync.forgetRunningSyncsForTesting();
++          sync.clearToken();
++          vault.lock();
++          unlocked = false;
++          await DatabaseService().close();
++          await vault.init();
++        }
++
+         Future<String?> run(Map<String, dynamic> cmd) async {
+           final root = vault.rootNodeId;
+           String parentOf(Object? p) =>
+@@ -169,6 +211,18 @@ void main() {
+               );
+               unlocked = r.success;
+               return r.success ? null : 'unlock: ${r.error}';
++            // Settings: Biometric Unlock, then the lock screen's finger.
++            case 'enable_fingerprint':
++              await auth.enableBiometrics(vault.currentKek!);
++              return null;
++            case 'unlock_fingerprint':
++              final r = await auth.unlockWithBiometrics();
++              unlocked = r.success;
++              return r.success ? null : 'unlock: ${r.error}';
++            // The system ended the app; the person starts it again.
++            case 'restart':
++              await restart();
++              return null;
+             // Settings: Zmeniť heslo účtu (password_change_dialog.dart).
+             case 'change_password':
+               // dynamic: this file also runs on the code before the change.
+@@ -357,13 +411,8 @@ void main() {
+                     appKill!.done.future.then((_) => 'killed'),
+                   ]));
+             if (appKill?.done.isCompleted ?? false) {
+-              // The app starts again.
+               appKill = null;
+-              sync.forgetRunningSyncsForTesting();
+-              vault.lock();
+-              unlocked = false;
+-              await DatabaseService().close();
+-              await vault.init();
++              await restart();
+             }
+             await net.settle();
+           } on Error catch (e, stack) {
+diff --git a/scripts/mutants.py b/scripts/mutants.py
+index ccab3b1..33b5dff 100644
+--- a/scripts/mutants.py
++++ b/scripts/mutants.py
+@@ -4723,10 +4723,8 @@ MUTANTS = (
+     # Review 2 of the phone package (B1): every KEK move takes the store along.
+     Mutant(
+         "KP17", "revert", "mobile/lib/services/auth_service.dart",
+-        "      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;\n",
+-        "      if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
+-        "        return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n"
+-        "      }\n",
++        "      if (_bytesEqual(currentKek, backupKek)) return;\n",
++        "      if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) return;\n",
+         (PHONE_KEY_STORE_KEK_MOVE + "[import]",),
+         "D2: a .sezam-key import with another KEK, on a phone without an own key row, leaves the kept keys "
+         "under the old KEK; the next keep quarantines the keys it holds (x1 once the envelope is lost)",
+@@ -14222,6 +14220,38 @@ MUTANTS += (
+         "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
+         "password and nothing was changed here",
+     ),
++    # A lock and an unlock are no password change on another device.
++    Mutant(
++        "UL1", "revert", KCDS,
++        "    if (adoptKeyEpoch &&\n"
++        "        !await _holdsServerKeyMaterial(data['key_material_hash'])) {\n",
++        "    if (adoptKeyEpoch) {\n",
++        (KCD + "test_a_password_taken_over_is_not_asked_for_again",),
++        "a phone that holds the server's keys asks for the password it was opened with, and sends nothing until then",
++    ),
++    Mutant(
++        "UL2", "open", KCDS,
++        "    if (adoptKeyEpoch &&\n"
++        "        !await _holdsServerKeyMaterial(data['key_material_hash'])) {\n",
++        "    if (serverKeyEpoch < 0) {\n",
++        (KCD + "test_a_password_changed_elsewhere_stops_the_change_after_every_way",),
++        "a phone takes the number of a password changed elsewhere without its keys, and goes on under the old one",
++    ),
++    Mutant(
++        "UL3", "revert", KCDS,
++        "      await pull();\n"
++        "      pushResult = await push();\n",
++        "      rethrow;\n",
++        (KCD + "test_a_password_taken_over_is_not_asked_for_again",),
++        "a phone that took a password over and has something to send asks for that password again on every sync",
++    ),
++    Mutant(
++        "UL4", "open", KCDA,
++        "      if (e is SyncException && e.code == 'wrong_current_password') {\n",
++        "      if (e is! Exception) {\n",
++        (KCD + "test_another_password_at_the_same_number_stops_the_change",),
++        "a phone whose server has another password says 'wrong password' to the right one, and names no way out",
++    ),
+     Mutant(
+         "LK7", "revert", "src/sezam/cli.py",
+         "        sp.unlink(missing_ok=True)\n",
+diff --git a/tests/test_phone_password_change.py b/tests/test_phone_password_change.py
+index 3412df8..ec84ae7 100644
+--- a/tests/test_phone_password_change.py
++++ b/tests/test_phone_password_change.py
+@@ -144,6 +144,99 @@ def test_refused_or_unanswered_changes_nothing(account):  # noqa: F811
+         phone.only(PASSWORD, NEW)
+ 
+ 
++NO_SIGN_IN = {"fault": {"down": ["/api/auth/challenge"]}}  # the network comes back later
++FINGER = "unlock_fingerprint"
++WAYS = {  # to open this phone; the first is what the button of the lock screen does
++    "password": ("unlock_offline", {}),
++    "password, no network yet": ("unlock_offline", NO_SIGN_IN),
++    "password the server is asked for": ("unlock", {"username": "admin"}),
++    "fingerprint": (FINGER, {}),
++    "fingerprint, no network yet": (FINGER, NO_SIGN_IN),
++}
++
++
++def opened(phone: Phone, way: str, password: str, closed_by: str = "lock") -> dict:
++    action, step = WAYS[way]
++    phone.ok(closed_by)
++    return phone.ok(action, **step, **({} if action == FINGER else {"password": password}))
++
++
++def test_the_password_changes_after_every_way_to_open_the_phone(account):  # noqa: F811
++    """After a lock and an unlock the phone answered "Take over the password
++    change made on another device first", and nobody had changed anything."""
++    now, other, said = PASSWORD, NEW, {}
++    with Phone(account) as phone:
++        phone.ok("enable_fingerprint")
++        for closed_by in ("lock", "restart"):
++            for way in WAYS:
++                assert shown(opened(phone, way, now, closed_by)) == SECRETS
++                result = phone.change(now, other)
++                said[closed_by, way] = result["error"]
++                if result["error"] is None:
++                    now, other = other, now
++                    assert result["told"] == DONE and shown(result) == SECRETS
++        assert {way: error for way, error in said.items() if error} == {}
++        assert account.epoch() == len(said)
++        opened(phone, "fingerprint, no network yet", now)
++        offline = phone.change(now, other, fault={"down": ["/api/auth/challenge", CHANGE]})
++        assert offline["error"] == OFFLINE and account.epoch() == len(said)
++        phone.only(now, other)
++
++
++def test_a_password_changed_elsewhere_stops_the_change_after_every_way(account):  # noqa: F811
++    """Changed on the desktop while this phone was closed, or since it was
++    opened: this phone sends nothing built on the old password, and says what
++    to do next. That is done here, and works."""
++    now, other, client = PASSWORD, NEW, _client(account.desktop, account.url)
++    with Phone(account) as phone:
++        phone.ok("enable_fingerprint")
++        for way in ("open all the time", *WAYS):
++            if way == "password the server is asked for":
++                continue  # the server does not take the old password, so this way does not open the phone
++            change_keys(account.desktop, now, other)
++            if way in WAYS:
++                assert shown(opened(phone, way, now)) == SECRETS
++            result = phone.change(now, "Third-Password-2026!")
++            assert "changed on another device" in result["error"] and "Sync now" in result["error"], (way, result)
++            assert result["told"] is None and account.server_takes(other), way
++            assert "changed on another device" in phone.do("sync")["error"]  # Sync asks for the password
++            assert shown(phone.ok("adopt", password=other)) == SECRETS
++            now, other = other, now
++        client.pull()
++        phone.only(now, other)
++
++
++def test_another_password_at_the_same_number_stops_the_change(account):  # noqa: F811
++    """A server put back from a backup took another change than this phone's:
++    the same key epoch, another password. The server refuses, the phone says
++    the way out, and it works."""
++    with Phone(account) as phone:
++        change_keys(account.desktop, PASSWORD, NEW)
++        next(s for s in account.db._storage["sync_state"] if s["user_id"] == account.user_id)["key_epoch"] = 0
++        opened(phone, "password", PASSWORD)
++        result = phone.change(PASSWORD, "Third-Password-2026!")
++        assert "another password" in result["error"] and "Lock" in result["error"], result
++        assert account.server_takes(NEW) and account.epoch() == 0
++        phone.only(NEW, PASSWORD)
++
++
++def test_a_password_taken_over_is_not_asked_for_again(account):  # noqa: F811
++    """The phone took the change over, and the network went before the pull.
++    Opened again it has the keys the server has: Sync goes on, also with
++    something to send, and does not ask for the password once more."""
++    with Phone(account) as phone:
++        change_keys(account.desktop, PASSWORD, NEW)
++        assert "changed on another device" in phone.do("sync")["error"]
++        phone.do("adopt", password=NEW, fault={"refuse": {"path": CHANGE, "method": "GET", "status": 503}})
++        held = opened(phone, "password, no network yet", NEW)
++        assert shown(held) == SECRETS
++        phone.ok("create_personal", name="Made on the phone")
++        opened(phone, "password", NEW)
++        assert phone.ok("sync")["view"]["dirty"] == []
++        assert phone.change(NEW, PASSWORD)["error"] is None
++        phone.only(PASSWORD, NEW)
++
++
+ def test_an_answer_that_does_not_come_is_asked_for(account):  # noqa: F811
+     """The server took it, its reply was lost, and once more its answer to
+     'which password have you': the phone finds out and goes on under the new

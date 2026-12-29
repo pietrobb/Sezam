@@ -4590,10 +4590,10 @@ index 0000000..e049854
 +        assert page.shown() == in_both | {("note", "2")}
 diff --git a/tests/test_guard_removals.py b/tests/test_guard_removals.py
 new file mode 100644
-index 0000000..f0f2191
+index 0000000..15e3a95
 --- /dev/null
 +++ b/tests/test_guard_removals.py
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,193 @@
 +"""Who is out stays out, who is in keeps what is his: removals without any loss.
 +
 +Guards for the simplification (docs/SIMPLIFICATION.md, step 4): green before
@@ -4610,6 +4610,7 @@ index 0000000..f0f2191
 +
 +from sezam import cli, teamlog
 +from sezam.vault import revocation
++from sezam.vault.sync_common import INVALID_PERSONAL_DEK
 +from sezam.vault.sync_writers import LOG_REFUSED_ENVELOPES_META
 +from sezam.vault.team_migration import add_member, hand_over_admin
 +from tests.key_changes import change_keys
@@ -4752,38 +4753,40 @@ index 0000000..f0f2191
 +
 +
 +def test_a_key_from_his_day_as_admin_is_not_offered_for_ever(team, anna):  # noqa: F811
-+    """Bob is the admin for a day and makes the folder Machines."""
-+    dana, vault = _logged_member(team.url, team.tmp_path, anna.vault, "dana", keep=True)
-+    vault.lock()
++    """Bob is the admin for a day and makes the folder Machines. Afterwards he
++    may write in it. The server takes no folder key from him any more. Once Anna
++    gave the folder its next key, what he changes there goes out."""
++    anna_id, bob_id = anna.vault.db.get_meta("user_id"), _id_of(team, "bob")
 +    with closing(team.device("desktop", "bob", name="bobs")) as bobs:
 +        bobs.sign_in()
-+        hand_over_admin(anna.vault, _client(anna.vault, team.url), _id_of(team, "bob"), lambda _fp: True)
++        hand_over_admin(anna.vault, _client(anna.vault, team.url), bob_id, lambda _fp: True)
 +        assert bobs.sync() is None
 +        machines = bobs.vault.create_node("Machines")
 +        bobs.write("press", "m1", machines)
 +        assert bobs.sync() is None
-+        _share_with_logged_member(team.url, bobs.vault, dana, machines)
-+        print("SHARED", _keys_of(team.db, machines), [n["name"] for n in bobs.vault.list_nodes()])
-+        hand_over_admin(bobs.vault, _client(bobs.vault, team.url), anna.vault.db.get_meta("user_id"), lambda _fp: True)
-+        print("BOBS", bobs.sync())
-+        print("ANNA", anna.sync(), _keys_of(team.db, machines), [n["name"] for n in anna.vault.list_nodes()])
-+        _share_with_logged_member(team.url, anna.vault, _id_of(team, "bob"), machines, "write")
-+        print("BOBS", bobs.sync())
-+        def go(who, n):
-+            for _ in range(n):
-+                c = _client(who.vault, team.url)
-+                print("PULL", c.pull().get("rollback_warning"))
-+                print("PUSH", [(x["id"] == _log(team.db).folders[machines][0][0], x["error"]) for x in c.push()["conflicts"]], who.vault.db.get_meta_json("refused_folder_deks"))
-+        bobs.vault.rename_node(machines, "Machines 2")
-+        go(bobs, 2)
-+        print("ANNA", anna.sync(), _keys_of(team.db, machines), [n["name"] for n in anna.vault.list_nodes()])
-+        revocation.revoke_member(anna.vault, _client(anna.vault, team.url), dana)
-+        print("ANNA", anna.sync(), _keys_of(team.db, machines), [n["name"] for n in anna.vault.list_nodes()])
-+        go(bobs, 1)
-+        bobs.vault.rename_node(machines, "Machines 3")
-+        go(bobs, 2)
-+        print("ANNA", anna.sync(), [n["name"] for n in anna.vault.list_nodes()], anna.shown())
-+        print("NAMES", [n["name"] for n in bobs.vault.list_nodes()], [n["name"] for n in anna.vault.list_nodes()])
++        hand_over_admin(bobs.vault, _client(bobs.vault, team.url), anna_id, lambda _fp: True)
++        assert bobs.sync() is None and anna.sync() is None
++        print("LOG", _log(team.db).folders.get(machines), [(r["object_type"], r["id"][-6:], (r["parent_ref"] or "")[-6:]) for r in team.db._storage["vault_objects"]], anna.shown())
++        for who in (bobs, anna):
++            print("DEK", [(r["id"], r["scope"], r["version"], r["id"] in (who.vault.db.get_meta_json("foreign_dek_ids") or [])) for r in who.vault.db.fetchall("SELECT * FROM deks WHERE node_id = ?", (machines,))])
++            print("ENV", [tuple(r) for r in who.vault.db.fetchall("SELECT dek_id, user_id, created_by FROM access_envelopes")])
++        _share_with_logged_member(team.url, anna.vault, bob_id, machines, "write")
++        assert bobs.sync() is None
++
++        def renamed(to: str) -> list[str]:
++            bobs.vault.rename_node(machines, to)
++            client = _client(bobs.vault, team.url)
++            client.pull()
++            return [conflict["error"] for conflict in client.push()["conflicts"]]
++
++        assert renamed("Presses") == [INVALID_PERSONAL_DEK]
++        for device in (anna, bobs):  # Anna's sync gives the folder its next key
++            assert device.sync() is None
++        assert _keys_of(team.db, machines) == (2, {anna_id, bob_id})
++        assert renamed("Heavy presses") == [] and bobs.sync() is None and anna.sync() is None
++        assert anna.vault.get_node(machines)["name"] == "Heavy presses"
++        for device in (anna, bobs):
++            assert ("press", "m1") in device.shown()
 diff --git a/tests/test_guard_server_put_back.py b/tests/test_guard_server_put_back.py
 new file mode 100644
 index 0000000..c5e3fec
