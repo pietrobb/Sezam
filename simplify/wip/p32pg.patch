@@ -25,7 +25,7 @@ index 1d8e55d..fbfff61 100644
        {
          "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
 diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
-index 50f792b..4b34ff1 100644
+index 50f792b..32e6c3b 100644
 --- a/docs/SYNC_SINGLE_SOURCE.md
 +++ b/docs/SYNC_SINGLE_SOURCE.md
 @@ -113,7 +113,8 @@ Each row: where, what is duplicated, which point removes it.
@@ -38,7 +38,7 @@ index 50f792b..4b34ff1 100644
  - Identity checks ("is this my write?", "is this the copy I built on?") always
    compare the pair.
  
-@@ -261,6 +262,50 @@ second copy of anything: the phone's `sezam_pending_keypair_migration` sends
+@@ -261,6 +262,51 @@ second copy of anything: the phone's `sezam_pending_keypair_migration` sends
  nothing (it finishes a local secure-storage move). Measure: pending operations
  outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
  
@@ -57,6 +57,7 @@ index 50f792b..4b34ff1 100644
 +| the same, and I typed on | the pull finds my earlier text (`sent`, signed by me): the new one is built on it, no question |
 +| the same, and an admin changed the folder's key | the opened texts are the same: it has arrived |
 +| the same, and a colleague wrote after me | a question; both texts are there |
++| both of us deleted it | no question. A delete the log refuses (of somebody who may only read) ends none: mine goes above it |
 +| during a pull | the queue and the copies it was decided on go in one transaction |
 +| during "Keep my changes" | the question as before, or my text on their copy; nothing is sealed by it |
 +
@@ -71,8 +72,8 @@ index 50f792b..4b34ff1 100644
 +- The folder's new key is not here yet: it stays and the page names who can
 +  give it (`sync.pending.waits_for_key`). It never goes out under the old one;
 +  typing on in it stays possible, under the key it lies under.
-+- A delete carries the bytes of the server copy it was made on, never what was
-+  typed here. An item that never left the browser leaves the queue, nothing is
++- A delete carries the bytes of the server copy it was made on (over a copy the
++  log refuses: of the one taken before it), never what was typed here. An item that never left the browser leaves the queue, nothing is
 +  sent. Without that copy the delete goes out like an edit.
 +- After a password change elsewhere the set-aside work comes back as it lay,
 +  with what was sent of it and its questions, and meets the copies pulled since.
@@ -209,7 +210,7 @@ index 1d1d412..1701188 100644
    serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
    vo fronte nad ním ostáva konfliktom.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..ede0fc5 100644
+index de6b2e4..8e1f72b 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -126,7 +126,7 @@ APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
@@ -1145,7 +1146,7 @@ index de6b2e4..ede0fc5 100644
      ),
      Mutant(
          'WB128', 'open', 'web/static/js/app.js',
-@@ -4264,12 +4057,268 @@ MUTANTS = (
+@@ -4264,12 +4057,298 @@ MUTANTS = (
          'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
      ),
      Mutant(
@@ -1270,6 +1271,22 @@ index de6b2e4..ede0fc5 100644
 +        "N4 review 3 B3: a log that is not confirmed says which keys are for the same readers",
 +    ),
 +    Mutant(
++        "PU15", "revert", "web/static/js/app.js",
++        "            reconciledDirtyState.outbox[id] = webOnBase(mine, copy);\n",
++        "",
++        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",
++         "tests/test_web_sender.py::test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it",),
++        "package 3.2: a reader's delete, which no device takes, ends mine: the item lives on and nobody is told",
++    ),
++    Mutant(
++        "PU16", "open", "web/static/js/app.js",
++        "        if (reconciledDirtyState.outbox[id]?.is_deleted) continue;\n",
++        "",
++        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",
++         "tests/test_web_sender.py::test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it",),
++        "package 3.2: an item deleted here is shown again while its delete waits above a refused copy",
++    ),
++    Mutant(
 +        "PS1", "open", "web/static/js/app.js",
 +        "    if (area !== (team ? webTeamFolderAbove(state.syncObjects, team, place) : null)) {\n",
 +        "    if (false) {\n",
@@ -1293,8 +1310,8 @@ index de6b2e4..ede0fc5 100644
 +    ),
 +    Mutant(
 +        "PS4", "open", "web/static/js/app.js",
-+        "    const { payload, payload_hash, parent_ref, write_policy } = copy;\n",
-+        "    const { payload, payload_hash, parent_ref, write_policy } = state.outbox?.[copy.id] || copy;\n",
++        "    const { payload, payload_hash, parent_ref, write_policy } = taken || copy;\n",
++        "    const { payload, payload_hash, parent_ref, write_policy } = state.outbox?.[copy.id] || taken || copy;\n",
 +        ("tests/test_web_sender.py::test_a_delete_carries_the_servers_copy_and_nothing_typed",),
 +        "package 3.2: the delete of an item with an unsent edit carries what was typed",
 +    ),
@@ -1401,6 +1418,20 @@ index de6b2e4..ede0fc5 100644
 +        "package 3.2: the import never asks for the password the file's keys are sealed under",
 +    ),
 +    Mutant(
++        "PS18", "open", "web/static/js/app.js",
++        "        if (mine?.is_deleted && !reconciledDirtyState.outbox[id] && !webSignedByMe(copy)) {\n",
++        "        if (mine?.is_deleted && !reconciledDirtyState.outbox[id]) {\n",
++        ("tests/test_web_sender.py::test_my_delete_that_arrived_before_i_might_only_read_has_ended",),
++        "package 3.2: a delete that arrived waits for good once its author may only read",
++    ),
++    Mutant(
++        "PS19", "open", "web/static/js/app.js",
++        "write_policy } = taken || copy;\n",
++        "write_policy } = copy;\n",
++        ("tests/test_web_sender.py::test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it",),
++        "package 3.2: my delete signs what a reader wrote into the item: it comes back from the trash as mine",
++    ),
++    Mutant(
 +        "BW1", "revert", "web/static/css/app.css",
 +        ".screen {\n    display: none;\n    height: 100%;\n",
 +        ".screen {\n    display: none;\n    height: 100vh;\n",
@@ -1417,7 +1448,7 @@ index de6b2e4..ede0fc5 100644
      Mutant(
          'WB132', 'open', 'web/static/js/app.js',
          '            if (!err?.teamLogRefused && !err?.folderKeyFromFuture) throw err;\n',
-@@ -9156,13 +9205,6 @@ MUTANTS += (
+@@ -9156,13 +9235,6 @@ MUTANTS += (
          ('tests/test_r13_r2_launder.py::test_an_open_page_seals_its_item_for_other_readers_only_on_a_move',),
          "leak: an edit on the page seals an item of Fin for Ops's readers",
      ),
@@ -1431,7 +1462,7 @@ index de6b2e4..ede0fc5 100644
      Mutant(
          "RL26", "open", "src/sezam/vault/misplaced.py",
          '    return name is None or fields is None or name == fields\n',
-@@ -11020,8 +11062,8 @@ MUTANTS += (
+@@ -11020,8 +11092,8 @@ MUTANTS += (
      ),
      Mutant(
          "RN96", "revert", "web/static/js/app.js",
@@ -1442,7 +1473,7 @@ index de6b2e4..ede0fc5 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the old password does not bring back the items that wait',
      ),
-@@ -11055,15 +11097,15 @@ MUTANTS += (
+@@ -11055,15 +11127,15 @@ MUTANTS += (
      ),
      Mutant(
          "RN101", "revert", "web/static/js/app.js",
@@ -1462,7 +1493,7 @@ index de6b2e4..ede0fc5 100644
          ("tests/test_r13_rekey_net_page.py::test_items_in_a_journal_survive_a_password_changed_elsewhere[the removal's request-another device holds them]",),
          'what another device brought meanwhile comes back as a conflict on every item of the folder',
      ),
-@@ -11076,8 +11118,9 @@ MUTANTS += (
+@@ -11076,8 +11148,9 @@ MUTANTS += (
      ),
      Mutant(
          "RN104", "revert", "web/static/js/app.js",
@@ -1474,7 +1505,7 @@ index de6b2e4..ede0fc5 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the next save of the queue drops the items just brought back',
      ),
-@@ -12542,8 +12585,8 @@ MUTANTS += (
+@@ -12542,8 +12615,8 @@ MUTANTS += (
      ),
      Mutant(
          "TK8", "branch", 'web/static/js/app.js',
@@ -1485,14 +1516,14 @@ index de6b2e4..ede0fc5 100644
          (I12 + "test_what_was_typed_under_a_re_key_the_log_lost_arrives",),
          "lost work: what the page wrote under its re-key is refused for good once the log lost that and has another",
      ),
-@@ -14151,10 +14194,12 @@ MUTANTS += (
+@@ -14151,10 +14224,12 @@ MUTANTS += (
      ),
      Mutant(
          "UK8", "revert", KCJ,
 -        "        const entryData = storedPayload(entry);  // whole: another device can take it out of its trash\n",
 -        "        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };\n",
-+        "    const { payload, payload_hash, parent_ref, write_policy } = copy;\n",
-+        "    const { parent_ref, write_policy } = copy, payload = '';\n"
++        "    const { payload, payload_hash, parent_ref, write_policy } = taken || copy;\n",
++        "    const { parent_ref, write_policy } = taken || copy, payload = '';\n"
 +        "    const payload_hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';\n",
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
 -        "an item deleted on the page comes back from another device's trash without its notes and AI settings",
@@ -4937,10 +4968,10 @@ index a3c2727..4e90e12 100644
 +    assert result["err"] == "NEW: no key here\nOLD: no key here\nIN_NEW: NEW: no key here", result
 diff --git a/tests/test_web_sender.py b/tests/test_web_sender.py
 new file mode 100644
-index 0000000..89fc8a8
+index 0000000..43fa69e
 --- /dev/null
 +++ b/tests/test_web_sender.py
-@@ -0,0 +1,677 @@
+@@ -0,0 +1,733 @@
 +"""Package 3.2, the page: the sender alone gives an unsent change its number, key and signature.
 +
 +A change was sealed again whenever a pull saw a new folder key, a question was
@@ -4967,6 +4998,7 @@ index 0000000..89fc8a8
 +from sezam.crypto.aead import BlobKind, decrypt, parse_envelope
 +from sezam.models import bytes_to_ulid, ulid_to_bytes
 +from sezam.vault import revocation
++from sezam.vault.crud import Vault
 +from tests.key_changes import change_keys
 +from tests.test_integration_client_server import (  # noqa: F401
 +    PASSWORD,
@@ -4977,6 +5009,7 @@ index 0000000..89fc8a8
 +    server,
 +)
 +from tests.test_r13_r2_launder import _new_desktop
++from tests.test_r13_web_rebase_over_a_forged_move import _forge
 +from tests.test_r13_web_rebase_over_rekey import _remove_bob
 +from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object
 +from tests.test_review_web import pytestmark  # noqa: F401
@@ -4988,6 +5021,7 @@ index 0000000..89fc8a8
 +    _fields,
 +    _shown,
 +    alone,
++    reader_deletes,
 +)
 +from tests.web_tab import WebTab
 +
@@ -5378,6 +5412,59 @@ index 0000000..89fc8a8
 +    assert _server_object(it.db, item)["is_deleted"]
 +
 +
++def _bob_deleted(it, bob):
++    reader_deletes(it.db, it.entry, bob, it.bob_id)
++
++
++def _bob_wrote(it, bob):
++    key = it.key(it.folder_key())
++    _forge(it.db, bob, it.bob_id, dict(_server_object(it.db, it.entry)), key, key, it.folder_key(), it.folder)
++
++
++@pytest.mark.parametrize("typed", [True, False])
++@pytest.mark.parametrize("bobs, seen", [(_bob_deleted, True), (_bob_deleted, False), (_bob_wrote, True), (_bob_wrote, False)])
++def test_my_delete_goes_above_a_copy_the_log_refuses_with_the_text_from_before_it(team, bobs, seen, typed):
++    """Bob may only read there, so no device takes his copy. The server has it:
++    his delete has the text of mine and may have its number, and ended mine
++    here, while the item lived on. Not one byte of what he wrote goes out with
++    my signature. (What he wrote is asked about, if I had not seen it.)"""
++    it = team("admin")
++    before = dict(_server_object(it.db, it.entry))
++    bob = Vault(it.tmp / "bob")
++    bob.unlock(PASSWORD)
++    bobs(it, bob)
++    bob.lock()
++    if seen:
++        view = it.tab.do("refresh")["view"]
++        assert _shown(view, it.entry) == "v1" and view["dirty"] == [], view
++    if typed:
++        _edit(it.tab, it.entry, "typed", fail=REQUEST_LOST)
++    gone = [it.tab.do("delete_entry", id=it.entry, fail=REQUEST_LOST)]
++    assert it.reopen(bodies=True)["entries"] == []
++    gone += [it.signed_in, it.tab.do("retry", bodies=True)]
++    if bobs is _bob_wrote and not seen:
++        assert gone[-1]["view"]["conflicts"] == [it.entry] and gone[-1]["view"]["entries"] == [], gone[-1]
++        gone.append(it.tab.do("keep_mine", confirm=True, bodies=True))
++    assert gone[-1]["error"] is None and gone[-1]["view"]["dirty"] == [] and gone[-1]["view"]["conflicts"] == [], gone[-1]
++    row = _server_object(it.db, it.entry)
++    assert row["is_deleted"] and row["signature_user_id"] == it.laptop.db.get_meta("user_id"), "the item lives on"
++    out = [o for step in gone for o in _sent(step, it.entry)]
++    assert out and {(o["parent_ref"], base64.b64decode(o["payload"])) for o in out} == {(it.folder, bytes(before["payload"]))}
++    assert it.reopen()["entries"] == [] and it.signed_in["view"]["dirty"] == []
++
++
++def test_my_delete_that_arrived_before_i_might_only_read_has_ended(team):
++    """The answer to it was lost. The log takes no write of Alice since, but
++    what the server has is her own delete: nothing waits here for good."""
++    it = team("alice")
++    lost = it.tab.do("delete_entry", id=it.entry, fail=ANSWER_LOST)
++    assert lost["view"]["dirty"] == [it.entry] and _server_object(it.db, it.entry)["is_deleted"], lost
++    _share_with_logged_member(it.url, it.laptop, it.alice_id, it.folder, "read")
++    revocation.push_with_queued_revocations(it.laptop, _client(it.laptop, it.url))
++    view = it.reopen()
++    assert view["dirty"] == [] and view["conflicts"] == [] and view["entries"] == [], view
++
++
 +def _saved_under_a_key_of_its_own(it):
 +    """vpn's unsent text in a saved file, under the key before a re-key."""
 +    old = it.folder_key()
@@ -5649,10 +5736,10 @@ index 20e6223..fe53ed4 100644
      assert "state.kdf = null;" in _function("resetSession")
 diff --git a/tests/test_web_unsent_until_pulled.py b/tests/test_web_unsent_until_pulled.py
 new file mode 100644
-index 0000000..4cec7d8
+index 0000000..9749533
 --- /dev/null
 +++ b/tests/test_web_unsent_until_pulled.py
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,381 @@
 +"""Package 3.2, the page: only a pull ends an unsent change, and what was typed is always readable.
 +
 +The page took a change out of its queue when the server's answer said
@@ -5673,6 +5760,7 @@ index 0000000..4cec7d8
 +
 +from sezam import cli
 +from sezam.crypto.aead import BlobKind, encrypt
++from sezam.key_vouchers import signed_message
 +from sezam.models import ulid_to_bytes
 +from sezam.vault import outbox
 +from sezam.vault.sealed import open_sealed
@@ -5946,6 +6034,38 @@ index 0000000..4cec7d8
 +    assert killed > 2, killed
 +
 +
++def reader_deletes(db, item, reader, reader_id):
++    """The server has a delete of `item`, with the text it had, by somebody
++    who may only read it: no device takes it."""
++    row, counter = _server_object(db, item), db._storage["commit_counter"][0]
++    signature = reader.keypair.to_nacl_signing_key().sign(signed_message(
++        item, "entry", row["parent_ref"], None, 1, row["version"] + 1, row["payload_hash"])).signature
++    row.update(version=row["version"] + 1, is_deleted=1, commit_seq=counter["next_seq"], signature_user_id=reader_id,
++               client_signature=signature if isinstance(row["client_signature"], (bytes, bytearray)) else signature.hex())
++    counter["next_seq"] += 1
++
++
++def test_a_delete_the_log_refuses_ends_none_of_mine(server, tmp_path):  # noqa: F811
++    """Alice may only read vpn. Her delete is nobody's, so mine goes above it:
++    ended by hers, the item would live on everywhere without a word."""
++    url, db = server
++    laptop, alice, alice_id, _bob_id, _folder, entry, _dek, tab = _shared(url, tmp_path)
++    try:
++        assert tab.do("delete_entry", id=entry, fail=REQUEST_LOST)["view"]["dirty"] == [entry]
++        reader_deletes(db, entry, alice, alice_id)
++        tab = WebTab(url, tmp_path / "tab2.log", tab.close())
++        view = tab.do("login", username="admin", password=PASSWORD)["view"]
++        assert view["entries"] == [] and view["conflicts"] == [], view
++        sent = tab.do("retry") if view["dirty"] else {"error": None, "view": view}
++        assert sent["error"] is None and sent["view"]["dirty"] == [] and sent["view"]["entries"] == [], sent
++        row = _server_object(db, entry)
++        assert row["is_deleted"] and row["signature_user_id"] == laptop.db.get_meta("user_id")
++    finally:
++        tab.kill()
++        laptop.lock()
++        alice.lock()
++
++
 +def test_an_answer_lost_and_then_a_new_folder_key_is_no_question(server, tmp_path):  # noqa: F811
 +    """The server's copy says the same under the new key: it has arrived."""
 +    url, db = server
@@ -6128,7 +6248,7 @@ index 4dcf3d1..29d9e6f 100644
      z-index: 1;
  }
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index e672d0a..41ed172 100644
+index e672d0a..da00876 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -45,7 +45,7 @@ let state = {
@@ -6466,7 +6586,22 @@ index e672d0a..41ed172 100644
      // Re-separate verified objects by type
      nodeObjs.length = 0;
      entryObjs.length = 0;
-@@ -4030,6 +4084,22 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3810,6 +3864,14 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+             if (takeoverHeld?.[id]) candidateSyncObjects[id] = { ...takeoverHeld[id], before_restore: true };
+         }
+     }
++    // Somebody's delete the log refuses deleted nothing, so it ends no delete
++    // of mine: mine goes above it.
++    for (const [id, { copy }] of Object.entries(refusedNow)) {
++        const mine = state.outbox[id];
++        if (mine?.is_deleted && !reconciledDirtyState.outbox[id] && !webSignedByMe(copy)) {
++            reconciledDirtyState.outbox[id] = webOnBase(mine, copy);
++        }
++    }
+     // A refused copy is not decrypted for the view; the copy taken before is,
+     // once not shown (below: what no pulled copy shows comes from
+     // candidateSyncObjects, after a reload too). A change queued here shows as it is.
+@@ -4030,6 +4092,22 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      // still queued here; owner_id is the server's unsigned ACL owner.
      const verifiedSigner = obj => (reconciledDirtyState.outbox[obj.id]
          ? state.userId : candidateSyncObjects[obj.id]?.signer || null);
@@ -6489,7 +6624,7 @@ index e672d0a..41ed172 100644
      const decryptedNodes = [];
      const decryptedEntries = [];
      // Review 18c300f R16-H2: what the sealed content says comes first and the
-@@ -4041,7 +4111,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4041,7 +4119,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          id: obj.id, parent_ref: obj.parent_ref, version: obj.version || 1, owner_id: obj.owner_id,
          signer: verifiedSigner(obj), write_policy: obj.write_policy || 'owner_only',
      });
@@ -6497,7 +6632,7 @@ index e672d0a..41ed172 100644
      for (const obj of nodeObjs) {
          try {
              const payloadBytes = base64ToBytes(obj.payload);
-@@ -4049,7 +4118,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4049,7 +4126,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
              // plaintext one is content no key sealed.
              if (!isEncryptedEnvelope(payloadBytes)) throw new Error('Folder is not sealed');
              const nodeDekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
@@ -6506,7 +6641,7 @@ index e672d0a..41ed172 100644
                  BLOB_KIND.NODE_META);
              // A personal folder is this account's (signed by it, TL7) and
              // sealed with a key of its own (its KEK opens it), never one an
-@@ -4075,7 +4144,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4075,7 +4152,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
                  throw new Error('Item is not in the two-envelope format');
              }
              const entryDekId = new TextDecoder().decode(payloadBytes.slice(7, 33)).replace(/\0/g, '');
@@ -6516,7 +6651,7 @@ index e672d0a..41ed172 100644
              decryptedEntries.push({ ...decrypted, ...signedFields(obj), dekId: entryDekId });
          } catch (err) {
              console.warn('Failed to decrypt entry', obj.id, err.message);
-@@ -4087,6 +4157,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4087,6 +4165,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          }
      }
  
@@ -6525,7 +6660,15 @@ index e672d0a..41ed172 100644
      // Merge into candidate maps. Full pull starts empty; delta pull clones the
      // trusted maps. Nothing user-visible is mutated before checkpoint commit.
      const candidateEntries = isFullPull ? {} : { ...state.entries };
-@@ -4124,6 +4196,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4116,6 +4196,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+         // candidateSyncObjects holds now), or none.
+         delete candidateEntries[id];
+         delete candidateNodes[id];
++        if (reconciledDirtyState.outbox[id]?.is_deleted) continue;
+         const entry = decryptedEntries.find(e => e.id === id);
+         const node = entry ? null : decryptedNodes.find(n => n.id === id);
+         if (entry) candidateEntries[id] = entry;
+@@ -4124,6 +4205,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          else if (state.nodes?.[id]) candidateNodes[id] = state.nodes[id];
      }
      for (const id of blockedWrites) {
@@ -6533,7 +6676,7 @@ index e672d0a..41ed172 100644
          delete candidateEntries[id];
          delete candidateNodes[id];
          // A change the team log refuses is not applied: what this browser
-@@ -4150,6 +4223,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4150,6 +4232,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      // Do not retain plaintext from the preceding authorized view in that case.
      for (const [objects, kind] of [[candidateEntries, 'entry'], [candidateNodes, 'node']]) {
          for (const [id, obj] of Object.entries(objects)) {
@@ -6541,7 +6684,7 @@ index e672d0a..41ed172 100644
              if (!refusedTeamKeys.has(obj.dekId) && !(teamLogRefusal && !personalKeys.has(obj.dekId))) continue;
              objects[id] = { id, parent_ref: obj.parent_ref, version: obj.version,
                  dekId: obj.dekId, _undecryptable: true,
-@@ -4181,18 +4255,18 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4181,18 +4264,18 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          timestamp: Date.now(),
      };
      if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
@@ -6571,7 +6714,7 @@ index e672d0a..41ed172 100644
      // Review e443cbc (INV-2): a refused pull moves the rollback floor too, or
      // a server restored between the last clean pull and this one is taken at
      // the next sign-in. The log's pin stays (above). With a signer's objects
-@@ -4214,7 +4288,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4214,7 +4297,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      state.kekDekIds = [...kekDekIds];
      state.entries = candidateEntries;
      state.nodes = candidateNodes;
@@ -6580,7 +6723,7 @@ index e672d0a..41ed172 100644
          renderEntry({ id: state.selectedEntry.id, name: '', fields: [] });
          state.selectedEntry = null;
          document.getElementById('entry-detail').classList.add('hidden');
-@@ -4225,9 +4299,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4225,9 +4308,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      state.syncObjects = candidateSyncObjects;
      state.refusedCopies = refusedNow;
      state.fullPullHeld = null;
@@ -6590,7 +6733,7 @@ index e672d0a..41ed172 100644
      state.teamLog = teamLogRefusal?.teamLogCause === 'local_damaged' ? teamLog : teamUsable;
      // Capability run 465: a state with a signer's objects held back is no
      // state of the server's; the next pull is checked against the last one that was.
-@@ -4236,6 +4307,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4236,6 +4316,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      if (responseKeyHash) state.keyMaterialHash = responseKeyHash;
      state.outbox = reconciledDirtyState.outbox;
      state.syncConflicts = reconciledDirtyState.conflicts;
@@ -6600,7 +6743,7 @@ index e672d0a..41ed172 100644
      renderWebSyncConflicts();
      renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
      state.heldForRetiredKey = heldForRetiredKey;
-@@ -4244,8 +4318,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4244,8 +4327,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      // Auto-create root folder if vault is empty (no nodes at all). Review 10
      // section 7 point 4: not when this pull held objects back (a signer whose
      // keys did not come): the server's vault is not empty, and a new root
@@ -6612,7 +6755,7 @@ index e672d0a..41ed172 100644
          if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
          await createRootFolderLocked();
          return; // createRootFolderLocked pulls again
-@@ -4296,12 +4371,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4296,12 +4380,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          return;
      }
      if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
@@ -6626,7 +6769,7 @@ index e672d0a..41ed172 100644
          await pullAndBuildTreeLocked(session);
          return;
      }
-@@ -5929,7 +5999,7 @@ function webLoneAccountWithoutLog() {
+@@ -5929,7 +6008,7 @@ function webLoneAccountWithoutLog() {
  
  function canEditObject(obj) {
      if (!obj) return false;
@@ -6635,7 +6778,7 @@ index e672d0a..41ed172 100644
      if (!obj.owner_id) return false;
      if (obj.owner_id === state.userId) return true;
      if (obj.write_policy === 'shared') {
-@@ -6651,7 +6721,15 @@ function openWebDirtyState(stored, _sodium) {
+@@ -6651,7 +6730,15 @@ function openWebDirtyState(stored, _sodium) {
      }
  }
  
@@ -6652,7 +6795,7 @@ index e672d0a..41ed172 100644
      // A queue this session never loaded is not the one in IndexedDB: saving
      // it would put an empty queue over the stored offline changes.
      if (!state.outboxLoaded) {
-@@ -6688,7 +6766,10 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
+@@ -6688,7 +6775,10 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
              state.outboxBaseline || openWebDirtyState(null, _sodium),
              written,
              opens ? openWebDirtyState(live, _sodium) : openWebDirtyState(null, _sodium),
@@ -6663,7 +6806,7 @@ index e672d0a..41ed172 100644
          const empty = !Object.keys(merged.objects).length && !Object.keys(merged.conflicts).length &&
              !merged.ops.length;
          const db = await openDB();
-@@ -6702,10 +6783,14 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
+@@ -6702,10 +6792,14 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
          } else {
              store.put({ id, ...sealWebDirtyState(merged.objects, merged.conflicts, _sodium, merged.ops, merged.sent) });
          }
@@ -6678,7 +6821,7 @@ index e672d0a..41ed172 100644
          });
          // The callers hold these very objects (or make them the session's).
          // Review 8bc70f7 M7: what this tab queued while the record was
-@@ -6728,29 +6813,31 @@ function withWebDirtyStateLock(id, op) {
+@@ -6728,29 +6822,31 @@ function withWebDirtyStateLock(id, op) {
  /**
   * Each id as this tab has it if this tab changed it since `baseline`, else as
   * stored. What this tab took out (sent, settled) stays when another tab
@@ -6719,7 +6862,7 @@ index e672d0a..41ed172 100644
      return {
          objects,
          conflicts: mergeWebKeyed(baseline.conflicts, mine.conflicts, stored.conflicts),
-@@ -6886,10 +6973,10 @@ async function saveWebStrays(noted, _sodium) {
+@@ -6886,10 +6982,10 @@ async function saveWebStrays(noted, _sodium) {
  }
  
  async function retryAllWebDirtyObjects() {
@@ -6734,7 +6877,7 @@ index e672d0a..41ed172 100644
      const _sodium = await ensureSodium();
      const problems = [];
      for (const revokedUserId of await pendingWebRevocations()) {
-@@ -6900,156 +6987,7 @@ async function retryAllWebDirtyObjects() {
+@@ -6900,156 +6996,7 @@ async function retryAllWebDirtyObjects() {
              problems.push(err.message);  // the rest of the Retry goes on (S3, H4)
          }
      }
@@ -6892,7 +7035,7 @@ index e672d0a..41ed172 100644
  }
  
  // Review c78fd19 (web): the queue went out in the order it was made, so an
-@@ -7092,7 +7030,7 @@ function renderWebSyncConflicts() {
+@@ -7092,7 +7039,7 @@ function renderWebSyncConflicts() {
      // named by what it waits for (the log the server lost, the folder's
      // current key, ...), not shown as a conflict with "[object Object]".
      const pending = Object.entries(state.webPendingWrites || {})
@@ -6901,7 +7044,7 @@ index e672d0a..41ed172 100644
          .map(([id, { state: name, reason }]) => webPendingMessage(name, id, reason));
      message.textContent = conflicts.map(conflict => t('sync.conflict', {
          id: conflict.local_object.id,
-@@ -7111,7 +7049,8 @@ function renderWebSyncConflicts() {
+@@ -7111,7 +7058,8 @@ function renderWebSyncConflicts() {
      const exportButton = document.createElement('button');
      exportButton.type = 'button';
      exportButton.textContent = t('sync.export');
@@ -6911,7 +7054,7 @@ index e672d0a..41ed172 100644
      // Retry alone can never succeed against a newer server version, so the
      // conflict stayed forever (review 2052248).
      const useServer = document.createElement('button');
-@@ -7119,8 +7058,8 @@ function renderWebSyncConflicts() {
+@@ -7119,8 +7067,8 @@ function renderWebSyncConflicts() {
      useServer.textContent = t('sync.use_server');
      useServer.addEventListener('click', () => {
          if (!window.confirm(t('sync.use_server_confirm', { count: conflicts.length }))) return;
@@ -6922,7 +7065,7 @@ index e672d0a..41ed172 100644
              .catch(err => alert(err.message || err));
      });
      banner.append(message, retry, exportButton);
-@@ -7132,10 +7071,7 @@ function renderWebSyncConflicts() {
+@@ -7132,10 +7080,7 @@ function renderWebSyncConflicts() {
          keepMine.type = 'button';
          keepMine.textContent = t('sync.keep_mine');
          keepMine.addEventListener('click', () => {
@@ -6934,7 +7077,7 @@ index e672d0a..41ed172 100644
              keepWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
                  .catch(err => alert(err.message || err));
          });
-@@ -7148,8 +7084,8 @@ function renderWebSyncConflicts() {
+@@ -7148,8 +7093,8 @@ function renderWebSyncConflicts() {
          drop.textContent = t('sync.drop_too_large');
          drop.addEventListener('click', () => {
              if (!window.confirm(t('sync.drop_too_large_confirm', { count: oversized.length }))) return;
@@ -6945,7 +7088,7 @@ index e672d0a..41ed172 100644
                  .catch(err => alert(err.message || err));
          });
          banner.append(drop);
-@@ -7193,60 +7129,33 @@ async function discardWebConflictedChanges(ids) {
+@@ -7193,60 +7138,33 @@ async function discardWebConflictedChanges(ids) {
  
  /**
   * N4 (sadk2 reviews): "Keep my changes" on the conflicts `ids`, the user's
@@ -7024,7 +7167,7 @@ index e672d0a..41ed172 100644
      });
      renderWebSyncConflicts();
      await retryAllWebDirtyObjects();
-@@ -7463,6 +7372,16 @@ async function listSetAsideRecords() {
+@@ -7463,6 +7381,16 @@ async function listSetAsideRecords() {
      return found;
  }
  
@@ -7041,7 +7184,7 @@ index e672d0a..41ed172 100644
  /**
   * Finish revocations set aside by a password change; returns the unfinished
   * ones. Review e4cd15a (low): the next login may come days later, so each
-@@ -7473,13 +7392,7 @@ async function finishSetAsideWebRevocations(_sodium) {
+@@ -7473,13 +7401,7 @@ async function finishSetAsideWebRevocations(_sodium) {
      const unfinished = [];
      const revocations = (await listSetAsideRecords()).revocations;
      if (!revocations.length) return unfinished;
@@ -7056,7 +7199,7 @@ index e672d0a..41ed172 100644
      for (const revocation of revocations) {
          const { revokedUserId } = revocation;
          const label = names.get(revokedUserId) || revokedUserId;
-@@ -7531,14 +7444,17 @@ async function openSetAsideWebChanges(recordId, oldPassword, _sodium) {
+@@ -7531,14 +7453,17 @@ async function openSetAsideWebChanges(recordId, oldPassword, _sodium) {
              const plaintext = _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
                  null, packed.slice(nonceLen), webDirtyStateAAD(), packed.slice(0, nonceLen), oldKek
              );
@@ -7076,7 +7219,7 @@ index e672d0a..41ed172 100644
          } catch {
              _sodium.memzero(oldKek);
          }
-@@ -7547,42 +7463,24 @@ async function openSetAsideWebChanges(recordId, oldPassword, _sodium) {
+@@ -7547,42 +7472,24 @@ async function openSetAsideWebChanges(recordId, oldPassword, _sodium) {
  }
  
  /**
@@ -7128,7 +7271,7 @@ index e672d0a..41ed172 100644
                  continue;
              }
              if (object.object_type !== 'dek') {
-@@ -7603,8 +7501,23 @@ async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
+@@ -7603,8 +7510,23 @@ async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
      await withWebSyncLock(async () => {
          const outbox = { ...restored, ...state.outbox };
          const ops = [...after, ...(state.outboxOps || [])];
@@ -7154,7 +7297,7 @@ index e672d0a..41ed172 100644
          state.outboxOps = ops;
      });
      await discardSetAsideWebChanges([recordId]);
-@@ -7822,7 +7735,8 @@ function webKeyRecord(team, dekId) {
+@@ -7822,7 +7744,8 @@ function webKeyRecord(team, dekId) {
   * other bytes under a kept id are kept beside it quarantined, never used
   * (review C7: what was kept first does not change).
   */
@@ -7164,7 +7307,7 @@ index e672d0a..41ed172 100644
      if (!state.kek || !state.userId) return;
      const kekId = webKeyStoreKekId(state.kek, _sodium);
      state.webKeyStoreKept ??= {};
-@@ -7857,7 +7771,7 @@ async function keepWebKeys(keys, team, _sodium) {
+@@ -7857,7 +7780,7 @@ async function keepWebKeys(keys, team, _sodium) {
              }
          }
          if (held) _sodium.memzero(held);
@@ -7173,7 +7316,7 @@ index e672d0a..41ed172 100644
          const bound = (record && record.state === 'held' ? record : stored)?.genesis != null;
          state.webKeyStoreKept[dekId] = `${kekId}:${bound ? 'bound' : 'unbound'}`;
      }
-@@ -9012,12 +8926,23 @@ function buildServerAuditCanonical(id, userId, action, timestamp, requestHash) {
+@@ -9012,12 +8935,23 @@ function buildServerAuditCanonical(id, userId, action, timestamp, requestHash) {
  
  // ── Sync a vault object to server ──
  
@@ -7202,7 +7345,7 @@ index e672d0a..41ed172 100644
          const err = new Error(t('sync.edit_blocked'));
          err.isSyncConflict = true;
          throw err;
-@@ -9092,8 +9017,14 @@ async function postAtomicSyncBatch(objects, fields, options) {
+@@ -9092,8 +9026,14 @@ async function postAtomicSyncBatch(objects, fields, options) {
      return apiFetch('/api/sync', { ...options, method: 'POST', body });
  }
  
@@ -7219,7 +7362,7 @@ index e672d0a..41ed172 100644
  }
  
  // docs/SYNC_SINGLE_SOURCE.md point 1: a folder or entry change names the
-@@ -9106,14 +9037,7 @@ function webBase(id) {
+@@ -9106,14 +9046,7 @@ function webBase(id) {
              ? { version: Number(queued.base_version), payload_hash: queued.base_payload_hash }
              : null;
      }
@@ -7235,7 +7378,7 @@ index e672d0a..41ed172 100644
      return copy && copy.payload_hash
          ? { version: Number(copy.version), payload_hash: copy.payload_hash }
          : null;
-@@ -9128,31 +9052,6 @@ function withWebBase(vaultObj) {
+@@ -9128,31 +9061,6 @@ function withWebBase(vaultObj) {
      return { ...vaultObj, base_version: base.version, base_payload_hash: base.payload_hash };
  }
  
@@ -7267,7 +7410,7 @@ index e672d0a..41ed172 100644
  /**
   * R11-P0-2 (review 11 of de4a8891): what goes out with `vaultObj` in one
   * atomic request - the queued key it is sealed under, the queued folder a
-@@ -9181,149 +9080,387 @@ function webSendsWith(vaultObj) {
+@@ -9181,149 +9089,394 @@ function webSendsWith(vaultObj) {
      return webPushOrder([...bundle.values()]);
  }
  
@@ -7332,8 +7475,7 @@ index e672d0a..41ed172 100644
 +        state.syncConflicts = conflicts;
 +        await showQueuedWebChange({ ...queued, is_deleted: 1 }, _sodium);
 +        return;
-     }
--    let resp;
++    }
 +    const gone = { id, object_type: 'entry', version, is_deleted: 1 };
 +    await queueWebChangeLocked(madeFrom
 +        ? webSignedRow(webOnBase({ ...gone, ...webCarriedByDelete(madeFrom) }, madeFrom), _sodium)
@@ -7349,9 +7491,16 @@ index e672d0a..41ed172 100644
 +        (state.syncObjects || state.fullPullHeld)?.[row.id], state.refusedCopies?.[row.id]?.copy]);
 +}
 +
-+/** What a delete of the server copy `copy` carries besides its number and signature. */
++/**
++ * What a delete of the server copy `copy` carries besides its number and
++ * signature. Of a copy the log refused, that of the copy taken before it:
++ * nobody's text gets this account's signature by being deleted.
++ */
 +function webCarriedByDelete(copy) {
-+    const { payload, payload_hash, parent_ref, write_policy } = copy;
++    const refused = state.refusedCopies?.[copy.id];
++    const taken = refused?.byTeamLog && webIsAppliedCopy(refused.copy, copy)
++        ? (state.syncObjects || state.fullPullHeld)?.[copy.id] : null;
++    const { payload, payload_hash, parent_ref, write_policy } = taken || copy;
 +    return { payload, payload_hash, parent_ref: parent_ref || null, write_policy: write_policy || 'owner_only' };
 +}
 +
@@ -7474,7 +7623,8 @@ index e672d0a..41ed172 100644
 +            : { ...row, ...await sealWebWhole(row, own.whole, to, version, _sodium) };
 +    } finally {
 +        Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
-+    }
+     }
+-    let resp;
 +}
 +
 +/** One request with `objects` (several: all or none), as {accepted, conflicts}. */
@@ -7782,7 +7932,7 @@ index e672d0a..41ed172 100644
  }
  
  /**
-@@ -9352,41 +9489,8 @@ function webPendingMessage(name, id, reason) {
+@@ -9352,41 +9505,8 @@ function webPendingMessage(name, id, reason) {
      return name === 'waits_for_team_log' ? t('sync.pending.waits_for_team_log') : t(`sync.pending.${name}`, { id, reason });
  }
  
@@ -7825,7 +7975,7 @@ index e672d0a..41ed172 100644
  function isSameSyncVersion(queued, sent) {
      return Boolean(queued) &&
          Number(queued.version) === Number(sent.version) &&
-@@ -9407,33 +9511,12 @@ function webBaseNow(id) {
+@@ -9407,33 +9527,12 @@ function webBaseNow(id) {
  }
  
  async function pushVaultObject(obj, openedOn = null) {
@@ -7862,7 +8012,7 @@ index e672d0a..41ed172 100644
  }
  
  /** The DEK named in a node's or entry's ciphertext header, or null. */
-@@ -9487,11 +9570,8 @@ function webLostKeysReplaced(_sodium) {
+@@ -9487,11 +9586,8 @@ function webLostKeysReplaced(_sodium) {
   */
  function resealContext(_sodium) {
      const trusted = Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium);
@@ -7876,7 +8026,7 @@ index e672d0a..41ed172 100644
  }
  
  /**
-@@ -9532,25 +9612,8 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version,
+@@ -9532,25 +9628,8 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version,
          return null;
      }
      const successor = to.send === 'as_is' ? dekId : to.key;
@@ -7904,7 +8054,7 @@ index e672d0a..41ed172 100644
  }
  
  /**
-@@ -9606,21 +9669,17 @@ async function resealOwnWritesUnderSuccessors() {
+@@ -9606,21 +9685,17 @@ async function resealOwnWritesUnderSuccessors() {
              continue;
          }
          if (!own.has(held.id) && !ownKeys.has(payloadDekId(resealed))) continue;  // a member's
@@ -7933,7 +8083,7 @@ index e672d0a..41ed172 100644
      }
      return sent;
  }
-@@ -9948,33 +10007,6 @@ async function sendItemsAfterTheirKeys(_sodium, kept = []) {
+@@ -9948,33 +10023,6 @@ async function sendItemsAfterTheirKeys(_sodium, kept = []) {
      return gone.size;
  }
  
@@ -7967,7 +8117,7 @@ index e672d0a..41ed172 100644
  /**
   * The decrypted content of a folder or item copy, sealed at its own version
   * (throws when `keys` do not open it). An item as the page edits it
-@@ -10029,32 +10061,50 @@ function webCanonicalContent(value) {
+@@ -10029,32 +10077,50 @@ function webCanonicalContent(value) {
  }
  
  /**
@@ -7996,17 +8146,7 @@ index e672d0a..41ed172 100644
 +    for (const record of Object.values(await webKeyStoreRecords(webKeyStoreKekId(state.kek, _sodium)))) {
 +        const raw = ids.has(record.dek_id) ? openWebKeyStoreRecord(record, state.kek, _sodium) : null;
 +        if (raw) (kept[record.dek_id] ??= []).push(raw);
-     }
--    // N4 review 2 B2: who may write it is part of what another member
--    // changes. An owner's or admin's switch of 'shared' is a version of its
--    // own with the same plaintext; rebased over, the change put back the
--    // policy it was queued with. A server that lies about it gets a conflict.
--    if ((base.write_policy || 'owner_only') !== (server.write_policy || 'owner_only')) return false;
--    const keys = { ...(state.supersededDeks || {}), ...state.deks };
--    const before = openWebCopyOrNull(base, keys, _sodium, true);
--    const now = openWebCopyOrNull(server, keys, _sodium, true);
--    if (!before || !now) return false;  // not opened here: no guessing, the conflict stays
--    return webCanonicalContent(before) === webCanonicalContent(now);
++    }
 +    return kept;
 +}
 +
@@ -8022,7 +8162,17 @@ index e672d0a..41ed172 100644
 +    for (const raw of [deks[dekId], ...(kept[dekId] || [])]) {
 +        const whole = raw ? openWebCopyOrNull(obj, { [dekId]: raw }, _sodium, true) : null;
 +        if (whole) return { keys: { [dekId]: raw }, whole };
-+    }
+     }
+-    // N4 review 2 B2: who may write it is part of what another member
+-    // changes. An owner's or admin's switch of 'shared' is a version of its
+-    // own with the same plaintext; rebased over, the change put back the
+-    // policy it was queued with. A server that lies about it gets a conflict.
+-    if ((base.write_policy || 'owner_only') !== (server.write_policy || 'owner_only')) return false;
+-    const keys = { ...(state.supersededDeks || {}), ...state.deks };
+-    const before = openWebCopyOrNull(base, keys, _sodium, true);
+-    const now = openWebCopyOrNull(server, keys, _sodium, true);
+-    if (!before || !now) return false;  // not opened here: no guessing, the conflict stays
+-    return webCanonicalContent(before) === webCanonicalContent(now);
 +    return null;
 +}
 +
@@ -8042,7 +8192,7 @@ index e672d0a..41ed172 100644
  }
  
  /** The key a write sealed under `dekId` goes out under now: the shared core's reseal target (one not held here yet while it waits). */
-@@ -10066,49 +10116,6 @@ function webSealingKeyNow(dekId, pass) {
+@@ -10066,49 +10132,6 @@ function webSealingKeyNow(dekId, pass) {
      return to.send === 'as_is' ? dekId : to.key;
  }
  
@@ -8092,7 +8242,7 @@ index e672d0a..41ed172 100644
  /**
   * N4 review 7 B1: whether the core's write rule (the one Retry's push runs,
   * assertTeamLogAllowsWrite: authority_write_refusal) takes `next`. A conflict
-@@ -10126,62 +10133,6 @@ function webWriteRuleTakes(next) {
+@@ -10126,62 +10149,6 @@ function webWriteRuleTakes(next) {
      }
  }
  
@@ -8155,7 +8305,7 @@ index e672d0a..41ed172 100644
  /**
   * N4 review 4 B1: whether `held`, the record this page applied of an id (with
   * the signer its pull verified), is the server copy `server` itself.
-@@ -10192,56 +10143,75 @@ function webIsAppliedCopy(held, server) {
+@@ -10192,56 +10159,75 @@ function webIsAppliedCopy(held, server) {
  }
  
  /**
@@ -8278,7 +8428,7 @@ index e672d0a..41ed172 100644
  }
  
  /**
-@@ -10403,9 +10373,10 @@ async function sealVaultObject(obj) {
+@@ -10403,9 +10389,10 @@ async function sealVaultObject(obj) {
      } else {
          // Encrypt payload with the appropriate DEK
          // Use custom DEK if provided (e.g., for entries in personal folders),
@@ -8291,7 +8441,7 @@ index e672d0a..41ed172 100644
          if (!dek) throw new Error('No DEK for id: ' + dekId);
  
          if (obj.object_type === 'entry') {
-@@ -10421,6 +10392,7 @@ async function sealVaultObject(obj) {
+@@ -10421,6 +10408,7 @@ async function sealVaultObject(obj) {
              );
              payloadB64 = bytesToBase64(envelope);
          }
@@ -8299,7 +8449,7 @@ index e672d0a..41ed172 100644
      }
  
      const payloadHash = await sha256hexBytes(base64ToBytes(payloadB64));
-@@ -10845,7 +10817,7 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
+@@ -10845,7 +10833,7 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
      const count = objects.length + (state.outboxOps || []).length;
      if (count) {
          if (!window.confirm(t('team.forget_discard_unsent', { count }))) throw new Error(t('team.forget_unsent'));
@@ -8308,7 +8458,7 @@ index e672d0a..41ed172 100644
          await saveWebDirtyState(outbox, conflicts, _sodium, ops);
          state.outbox = outbox;
          state.syncConflicts = conflicts;
-@@ -12122,38 +12094,50 @@ function webPersonalWrite(vaultObj) {
+@@ -12122,38 +12110,50 @@ function webPersonalWrite(vaultObj) {
  }
  
  function assertTeamLogAllowsWrite(vaultObj) {
@@ -8375,7 +8525,7 @@ index e672d0a..41ed172 100644
  }
  
  // What the core's push rule reads: the folders, the keys and who signed
-@@ -12487,12 +12471,12 @@ async function createRootFolderLocked() {
+@@ -12487,12 +12487,12 @@ async function createRootFolderLocked() {
      // 2. Wrap DEK with KEK (blob_kind=6)
      const wrappedDek = wrapDEK(dekBytes, dekId, 1, state.kek, _sodium);
  
@@ -8390,7 +8540,7 @@ index e672d0a..41ed172 100644
          id: dekId,
          object_type: 'dek',
          payload: bytesToBase64(wrappedDek),
-@@ -12521,7 +12505,7 @@ async function createRootFolderLocked() {
+@@ -12521,7 +12521,7 @@ async function createRootFolderLocked() {
          _sodium, rootId, 'node', null, null, 0, 1, hexToBytes(rootPayloadHash)
      );
  
@@ -8399,7 +8549,7 @@ index e672d0a..41ed172 100644
          id: rootId,
          object_type: 'node',
          payload: rootPayloadB64,
-@@ -12531,6 +12515,7 @@ async function createRootFolderLocked() {
+@@ -12531,6 +12531,7 @@ async function createRootFolderLocked() {
          payload_hash: rootPayloadHash,
          signature: bytesToHex(rootSig),
      });
@@ -8407,7 +8557,7 @@ index e672d0a..41ed172 100644
  
      state.rootNodeId = rootId;
      state.selectedFolderId = rootId;
-@@ -12615,12 +12600,12 @@ async function createPersonalFolder(name) {
+@@ -12615,12 +12616,12 @@ async function createPersonalFolder(name) {
      // 2. Wrap DEK with user's KEK — NO envelopes for other users
      const wrappedDek = wrapDEK(personalDekBytes, personalDekId, 1, state.kek, _sodium);
  
@@ -8422,7 +8572,7 @@ index e672d0a..41ed172 100644
          id: personalDekId,
          object_type: 'dek',
          payload: bytesToBase64(wrappedDek),
-@@ -12630,10 +12615,11 @@ async function createPersonalFolder(name) {
+@@ -12630,10 +12631,11 @@ async function createPersonalFolder(name) {
          payload_hash: dekPayloadHash,
          signature: bytesToHex(dekSig),
          scope: 'personal',
@@ -8435,7 +8585,7 @@ index e672d0a..41ed172 100644
  
      // 5. Create node encrypted with personal DEK, with scope marker
      const nodeId = generateULID();
-@@ -12648,7 +12634,7 @@ async function createPersonalFolder(name) {
+@@ -12648,7 +12650,7 @@ async function createPersonalFolder(name) {
          _sodium, nodeId, 'node', null, null, 0, 1, hexToBytes(nodePayloadHash)
      );
  
@@ -8444,7 +8594,7 @@ index e672d0a..41ed172 100644
          id: nodeId,
          object_type: 'node',
          payload: nodePayloadB64,
-@@ -12657,18 +12643,8 @@ async function createPersonalFolder(name) {
+@@ -12657,18 +12659,8 @@ async function createPersonalFolder(name) {
          is_deleted: 0,
          payload_hash: nodePayloadHash,
          signature: bytesToHex(nodeSig),
@@ -8465,7 +8615,7 @@ index e672d0a..41ed172 100644
      return nodeId;
  }
  
-@@ -12864,14 +12840,13 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12864,14 +12856,13 @@ function resolveInheritedPersonalDekId(parentRef) {
      let nodeId = parentRef;
  
      while (nodeId) {
@@ -8482,7 +8632,7 @@ index e672d0a..41ed172 100644
          if (node._undecryptable) {
              // Review 2052248 #8: a team member cannot read the admin's folders
              // above a shared one. Another user's folder is never OUR personal
-@@ -12879,14 +12854,14 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12879,14 +12870,14 @@ function resolveInheritedPersonalDekId(parentRef) {
              // INV-3: "another user's" is who signed it (a personal folder is
              // signed by its author only, TL7), never the server's owner_id.
              if (!node.signer || node.signer === state.userId) {
@@ -8499,7 +8649,7 @@ index e672d0a..41ed172 100644
              }
              return node.dekId;
          }
-@@ -13142,9 +13117,10 @@ function resolveWriteDekId(parentRef, existing = null) {
+@@ -13142,9 +13133,10 @@ function resolveWriteDekId(parentRef, existing = null) {
      const team = state.teamLog?.team || null;
      const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
      if (teamFolder) {
@@ -8512,7 +8662,7 @@ index e672d0a..41ed172 100644
          }
          return nearestFolderDekId(parentRef);
      }
-@@ -13167,6 +13143,34 @@ function resolveWriteDekId(parentRef, existing = null) {
+@@ -13167,6 +13159,34 @@ function resolveWriteDekId(parentRef, existing = null) {
      return nearestFolderDekId(parentRef) || state.rootDekId;
  }
  
@@ -8547,7 +8697,7 @@ index e672d0a..41ed172 100644
  /**
   * R13 r2-launder: whether sealing what key `dekId` seals with the key of team
   * folder `target` lets a member read it who may not read it now. A folder an
-@@ -13186,14 +13190,6 @@ function webKeyWidens(team, dekId, target) {
+@@ -13186,14 +13206,6 @@ function webKeyWidens(team, dekId, target) {
      return TL.keyRecipients(team, target).some(([user]) => !mayRead.has(user));
  }
  
@@ -8562,7 +8712,7 @@ index e672d0a..41ed172 100644
  // ── Modal save handler ──
  
  async function handleModalSave(e) {
-@@ -13286,8 +13282,6 @@ async function handleModalSave(e) {
+@@ -13286,8 +13298,6 @@ async function handleModalSave(e) {
              logFieldAccess(entryId ? 'entry_edit' : 'entry_create', name);
          }
  
@@ -8571,7 +8721,7 @@ index e672d0a..41ed172 100644
          // If we edited the currently displayed entry, refresh it
          if (entryId && state.entries[entryId]) {
              renderEntry(state.entries[entryId]);
-@@ -13411,13 +13405,12 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13411,13 +13421,12 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
          const existingNode = entryId ? state.nodes[entryId] : null;
          const version = openedOn ? openedOn.version + 1 : existingNode ? (existingNode.version || 1) + 1 : 1;
          const isPersonalRoot = !!(existingNode && existingNode.personal);
@@ -8591,7 +8741,7 @@ index e672d0a..41ed172 100644
          }
          if (!existingNode) webRequireWithinDepth(parentRef);
          else if (existingNode.parent_ref !== parentRef) webRequireWithinDepth(parentRef, webLevelsBelow(id));
-@@ -13432,7 +13425,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13432,7 +13441,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
              payloadData: { ...(existingNode ? storedPayload(existingNode) : {}), name },
              parent_ref: parentRef,
              version: version,
@@ -8600,7 +8750,7 @@ index e672d0a..41ed172 100644
          }, openedOn?.base);
      } else {
          // Save entry
-@@ -13465,8 +13458,8 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13465,8 +13474,8 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
  
          // Every descendant of a personal root inherits its private DEK;
          // otherwise the key comes from the ciphertext header / folder DEK.
@@ -8611,7 +8761,7 @@ index e672d0a..41ed172 100644
  
          const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
              ? 'shared'
-@@ -13483,7 +13476,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13483,7 +13492,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
              },
              parent_ref: parentRef,
              version: version,
@@ -8620,7 +8770,7 @@ index e672d0a..41ed172 100644
              write_policy: writePolicy,
          }, openedOn?.base);
      }
-@@ -13516,52 +13509,13 @@ async function handleDeleteConfirm() {
+@@ -13516,52 +13525,13 @@ async function handleDeleteConfirm() {
      confirmBtn.textContent = t('common.deleting');
  
      try {
@@ -8676,7 +8826,7 @@ index e672d0a..41ed172 100644
  
          closeDeleteModal();
          logFieldAccess('entry_delete', entry.name || '');
-@@ -13570,8 +13524,6 @@ async function handleDeleteConfirm() {
+@@ -13570,8 +13540,6 @@ async function handleDeleteConfirm() {
          // Reset detail panel
          document.getElementById('entry-detail').classList.add('hidden');
          document.getElementById('no-selection').classList.remove('hidden');

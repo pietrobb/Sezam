@@ -450,7 +450,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..2a198d8 100644
+index 50008bb..4727d32 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -1278,8 +1278,8 @@ index 50008bb..2a198d8 100644
 +        '    queued_base.follow(db, object_id, obj["object_type"], obj["version"], base64.b64decode(obj["payload"]),\n'
 +        '                       obj.get("parent_ref"), obj.get("is_deleted"), obj["payload_hash"])\n',
 +        "",
-+        ("tests/test_r13_edit_vs_move.py::test_an_unsent_delete_gives_the_removed_member_nothing_new",),
-+        "the change goes above a refused copy, and what it was made on is lost: a delete then carries what was typed",
++        ("tests/test_r13_edit_vs_move.py::test_an_unsent_delete_takes_her_edit_into_the_trash",),
++        "the change goes above a member's refused edit, and a delete of it then carries the text before hers",
 +    ),
 +    Mutant(
 +        "PE24", "revert", "src/sezam/vault/sync_resync.py",
@@ -7297,7 +7297,7 @@ index 61602ba..634d06d 100644
      _drop(desk, tmp_path, x2, "resync")
      _ends_on_the_honest_copy(desk, db, t, url, s2, x2, lambda t: t["ops"], () if only_s2 else ("admin-v2",))
 diff --git a/tests/test_r13_edit_vs_move.py b/tests/test_r13_edit_vs_move.py
-index 39cb42e..f9dd676 100644
+index 39cb42e..6638bac 100644
 --- a/tests/test_r13_edit_vs_move.py
 +++ b/tests/test_r13_edit_vs_move.py
 @@ -15,6 +15,7 @@ new seal they go into the item's history (review 1 B1).
@@ -7334,7 +7334,7 @@ index 39cb42e..f9dd676 100644
      def removes(self, member):
          """The removal lands (D5 item 3): Fin has a new key."""
          old = _key_of(self.lap, self.t["fin"])
-@@ -152,9 +163,11 @@ def test_the_users_own_unsent_edit_goes_and_hers_is_in_the_history(case, device,
+@@ -152,14 +163,17 @@ def test_the_users_own_unsent_edit_goes_and_hers_is_in_the_history(case, device,
      c.moves(device)
      if then != "push":
          c.removes(then)
@@ -7347,7 +7347,23 @@ index 39cb42e..f9dd676 100644
  
  
  @pytest.mark.parametrize("device", ["laptop", "second"])
-@@ -239,7 +252,7 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
+-def test_an_unsent_delete_takes_her_edit_into_the_trash(case, device):
++def test_an_unsent_delete_takes_her_edit_into_the_trash(case, monkeypatch, device):
+     c = case()
++    sent = _sent_by(c.client, monkeypatch)
+     c.alice_edits()
+     for delete, item in ((c.lap.delete_entry, c.y), (c.lap.delete_node, c.s)):
+         delete(item)
+@@ -169,6 +183,8 @@ def test_an_unsent_delete_takes_her_edit_into_the_trash(case, device):
+     assert _server_object(c.db, c.y)["is_deleted"] and row["is_deleted"]
+     key = c.lap.dek_mgr.unlock_dek(misplaced.header_key(row["encrypted_data"]))  # below the delete, as any client's
+     assert open_sealed(row["encrypted_data"], key, c.y, row["version"] - 1, BlobKind.ENTRY_DATA, deleted=False)
++    [delete] = [obj for obj in sent if obj["id"] == c.y and obj.get("is_deleted")][-1:]
++    assert '"new"' in " ".join(_opened([delete], _keys(c, "laptop", "fin", "ops")))  # the others' trash has hers too
+     trash.restore_node(c.lap, c.s)
+     trash.restore_entry(c.lap, c.y)
+     assert c.lap.read_node(c.s)["name"] == "Hers too"
+@@ -239,7 +255,7 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
      c.moves("second")
      if then == "fin_deleted":
          c.second.delete_node(c.t["fin"])
@@ -7356,7 +7372,7 @@ index 39cb42e..f9dd676 100644
      c.client.pull()
      if then == "alice":
          c.removes("alice")
-@@ -249,6 +262,8 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
+@@ -249,6 +265,8 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
      c.syncs()
      assert _server_object(c.db, c.s if what == "folder" else c.y)["is_deleted"]
      assert _opened(sent, keys) == []
@@ -7365,7 +7381,7 @@ index 39cb42e..f9dd676 100644
  
  
  def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch):
-@@ -272,16 +287,52 @@ def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monk
+@@ -272,16 +290,52 @@ def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monk
      assert _reads(c.lap, c.url, c.y) == "new"
  
  
@@ -7420,7 +7436,7 @@ index 39cb42e..f9dd676 100644
      if not withheld:
          keys = {**keys, **_keys(c, "alice", "fin")}
      _second_removes(c, "alice")
-@@ -297,11 +348,15 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
+@@ -297,11 +351,15 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
  
          monkeypatch.setattr(c.lap.dek_mgr, "unlock_dek", unlock)
      c.client.pull()
@@ -7439,7 +7455,7 @@ index 39cb42e..f9dd676 100644
  
  
  def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
-@@ -312,6 +367,8 @@ def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
+@@ -312,6 +370,8 @@ def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
      c.alice_edits("first")
      c.client.pull()
      c.client.resolve_conflict(c.y, "local")
@@ -7448,7 +7464,7 @@ index 39cb42e..f9dd676 100644
      c.alice_edits("second")
      c.moves("laptop")
      sent = c.lap.db.fetchone("SELECT version FROM entries WHERE id = ?", (c.y,))["version"]
-@@ -332,6 +389,8 @@ def test_what_else_is_a_change_of_the_users_own(case, what):
+@@ -332,6 +392,8 @@ def test_what_else_is_a_change_of_the_users_own(case, what):
          c.lap.update_entry(c.y, fields=_pw("mine"))
          c.lap.delete_entry(c.y)
      c.moves("second")
@@ -7457,7 +7473,7 @@ index 39cb42e..f9dd676 100644
      c.syncs()
      if what == "rename":
          assert c.lap.read_entry(c.y)["name"] == "my name"
-@@ -368,9 +427,11 @@ def test_an_item_whose_first_answer_was_lost(case, monkeypatch, mover):
+@@ -368,9 +430,11 @@ def test_an_item_whose_first_answer_was_lost(case, monkeypatch, mover):
      third.update_entry(c.y, fields=_pw("new"))
      assert c.y in {done["id"] for done in third_client.push()["accepted"]}
      c.moves(mover)
@@ -7470,7 +7486,7 @@ index 39cb42e..f9dd676 100644
  
  
  @pytest.mark.parametrize("mover", ["laptop", "second"])
-@@ -394,6 +455,8 @@ def test_an_item_taken_into_hers_whose_answer_was_lost(case, monkeypatch, own, m
+@@ -394,6 +458,8 @@ def test_an_item_taken_into_hers_whose_answer_was_lost(case, monkeypatch, own, m
      c.members.pull()
      c.alice_edits()
      c.moves(mover)
@@ -7479,7 +7495,7 @@ index 39cb42e..f9dd676 100644
      c.syncs()
      assert c.read() == ["mine" if own else "old"] * 2
      assert c.history().count("new") == 1
-@@ -566,6 +629,8 @@ def test_a_folder_moved_elsewhere_that_is_a_conflict_here(case, own, keep):
+@@ -566,6 +632,8 @@ def test_a_folder_moved_elsewhere_that_is_a_conflict_here(case, own, keep):
      assert [row["object_id"] for row in c.lap.db.fetchall("SELECT object_id FROM sync_conflicts")] == [c.hers]
      c.client.resolve_conflict(c.hers, keep)
      c.client.push()
