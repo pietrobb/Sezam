@@ -450,7 +450,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..04b63cc 100644
+index 50008bb..2f67f1d 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -534,6 +534,15 @@ index 50008bb..04b63cc 100644
          "a conflict to settle by hand per item of the removed member, the same content on both sides",
      ),
      Mutant(
+@@ -9270,7 +9270,7 @@ MUTANTS += (
+         "RL67", "open", "src/sezam/vault/misplaced.py",
+         '    if widens(team, key, target):\n        raise OtherReaders(',
+         '    if False:\n        raise OtherReaders(',
+-        (f'{RL_R1}::test_an_edit_an_older_version_made_in_place_goes_to_nobody_new',),
++        (f'{RL_R1}::test_what_an_admin_device_held_goes_back_as_far_as_it_opens[laptop-carol]',),
+         "leak: the re-seal under the next key seals an item of Fin for Ops's readers",
+     ),
+     Mutant(
 @@ -9282,10 +9282,10 @@ MUTANTS += (
      ),
      Mutant(
@@ -549,7 +558,25 @@ index 50008bb..04b63cc 100644
      ),
      Mutant(
          "RL70", "revert", "src/sezam/vault/crud.py",
-@@ -9422,16 +9422,16 @@ MUTANTS += (
+@@ -9305,16 +9305,9 @@ MUTANTS += (
+         "RL74", "open", "src/sezam/vault/reseal_plan.py",
+         '    return sealed_for_readers_here(db, team, dek_id, folder_id) and ',
+         '    return False and ',
+-        (f'{RL_R1}::test_an_edit_an_older_version_made_in_place_goes_to_nobody_new',),
++        (f'{RL_R1}::test_what_an_admin_device_held_goes_back_as_far_as_it_opens[laptop-carol]',),
+         "leak: the own batch's key takes an item only Fin's readers may read",
+     ),
+-    Mutant(
+-        "RL76", "revert", "src/sezam/vault/personal_root.py",
+-        '        keys = key_line(team, old_id) if apart else [old_id]\n',
+-        '        keys = [old_id]\n',
+-        (f'{RL_R1}::test_an_item_on_an_earlier_key_of_fin_goes_home_too',),
+-        'an item under an earlier key of Fin does not go home with the rest',
+-    ),
+     Mutant(
+         "RL77", "revert", "src/sezam/vault/personal_root.py",
+         '            f"UPDATE entries SET dek_id = {named} WHERE node_id = ?',
+@@ -9422,16 +9415,16 @@ MUTANTS += (
      ),
      Mutant(
          "RL97", "revert", "src/sezam/vault/team_log_local.py",
@@ -571,7 +598,7 @@ index 50008bb..04b63cc 100644
          "leak: a new desktop's pull seals the names of the admin's deleted folders for Ops's readers",
      ),
      Mutant(
-@@ -9471,18 +9471,18 @@ MUTANTS += (
+@@ -9471,18 +9464,18 @@ MUTANTS += (
      ),
      # R13 r2-home: what a re-key left elsewhere under the replaced key comes home after it.
      Mutant(
@@ -599,7 +626,48 @@ index 50008bb..04b63cc 100644
      ),
      Mutant(
          "RH3", "revert", "src/sezam/vault/bring_home.py",
-@@ -10298,8 +10298,8 @@ MUTANTS += (
+@@ -10216,14 +10209,14 @@ MUTANTS += (
+         "EM27", "revert", "src/sezam/vault/sync_rekey.py",
+         '                    return newest_held(self._db, self._dek_mgr, cand.team, old_id, folder_id)',
+         '                    return None',
+-        (f'{EV}::test_an_unsent_delete_gives_the_removed_member_nothing_new',),
++        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
+         "security: an unsent delete takes the member's new edit along under the key a removed member holds",
+     ),
+     Mutant(
+         "EM28", "revert", "src/sezam/vault/sync_rekey.py",
+         'if tomb:  # nothing waits for it (R18-H3)',
+         'if tomb and isinstance(to, FolderKeyNotHeld):',
+-        (f'{EV}::test_a_members_unsent_delete_gives_the_removed_member_nothing_new',),
++        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
+         "security: the same on a member's device, whose log gives it no key of the new place",
+     ),
+     Mutant(
+@@ -10237,14 +10230,14 @@ MUTANTS += (
+         "EM29", "revert", "src/sezam/vault/misplaced.py",
+         'reversed(line[line.index(key) + 1:])',
+         'line[line.index(key) + 1:]',
+-        (f'{EV}::test_an_unsent_delete_goes_under_the_newest_key_held',),
++        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
+         "security: after two removals the delete goes under a key the second one replaced",
+     ),
+     Mutant(
+         "EM30", "revert", "src/sezam/vault/misplaced.py",
+         '            continue\n    return None\n',
+         '            break\n    return None\n',
+-        (f'{EV}::test_an_unsent_delete_goes_under_the_newest_key_held',),
++        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
+         "security: the newest key withheld, the delete stays on the oldest one",
+     ),
+     Mutant(
+@@ -10293,13 +10286,13 @@ MUTANTS += (
+         "RL98", "revert", "src/sezam/vault/personal_root.py",
+         "(is_deleted = 0 OR id IN (SELECT object_id FROM outbox WHERE kind = 'write'))",
+         'is_deleted = 0',
+-        (f'{RL_R2}::test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers',),
+-        'what was deleted offline in a folder shared meanwhile never goes out again once restored',
++        (f'{RL_R2}::test_a_delete_a_waiting_rekey_names_goes_under_the_key_its_folder_folds_into',),
++        'a delete a waiting re-key names stays on the key its folder folded away',
      ),
      Mutant(
          "RL99", "revert", "src/sezam/vault/crud.py",
@@ -610,7 +678,16 @@ index 50008bb..04b63cc 100644
          (f'{RL_R2}::test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew',),
          "a member's folder in the admin's own tree keeps Fin's key with a new name; the server refuses it on every push",
      ),
-@@ -12635,11 +12635,11 @@ WRITERS, APP = "src/sezam/vault/sync_writers.py", "web/static/js/app.js"
+@@ -10710,7 +10703,7 @@ MUTANTS += (
+         "RN49", "revert", "src/sezam/vault/crud.py",
+         '        except (CryptoError, ValueError):\n            meta = NodeMeta(name=new_name)',
+         '        except ZeroDivisionError:\n            meta = NodeMeta(name=new_name)',
+-        ('tests/test_r13_rekey_net.py::test_a_shared_folder_whose_name_does_not_open_is_renamed',),
++        ('tests/test_r13_rekey_net.py::test_a_folder_whose_name_does_not_open_can_be_named_before_any_removal',),
+         'a folder whose name does not open cannot be renamed, the way out the admin is told',
+     ),
+     Mutant(
+@@ -12635,11 +12628,11 @@ WRITERS, APP = "src/sezam/vault/sync_writers.py", "web/static/js/app.js"
  COUNTS, PAGE_COUNTS = I13 + "test_what_counts_as_left_with_its_owner", I13 + "test_what_the_page_counts_as_left_with_its_owner"
  MUTANTS += (
      Mutant(
@@ -627,7 +704,7 @@ index 50008bb..04b63cc 100644
      ),
      Mutant(
          "FH2", "revert", WRITERS,
-@@ -13313,26 +13313,26 @@ MUTANTS += (
+@@ -13313,26 +13306,26 @@ MUTANTS += (
      # server notices what a review of one module would not (package 5.1).
      Mutant(
          "MR1", "branch", "src/sezam/vault/sync_apply.py",
@@ -666,7 +743,7 @@ index 50008bb..04b63cc 100644
          "lost text: 'keep mine' keeps theirs",
      ),
      Mutant(
-@@ -13493,13 +13493,13 @@ MUTANTS += (
+@@ -13493,13 +13486,13 @@ MUTANTS += (
      ),
      Mutant(
          "MR20", "open", "src/sezam/vault/sync_apply.py",
@@ -687,7 +764,7 @@ index 50008bb..04b63cc 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,971 @@ MUTANTS += (
+@@ -14094,10 +14087,978 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1489,6 +1566,13 @@ index 50008bb..04b63cc 100644
 +        'moved_subtree_keys(db, row["id"], key_id, False, logged))\n',
 +        (SGT + "test_what_a_pulled_move_leaves_at_home_takes_along_what_was_typed_as_it_lies",),
 +        "what a pull brings home takes along the text typed in it, sealed and numbered by the pull",
++    ),
++    Mutant(
++        "SG23", "open", "src/sezam/vault/sync_send.py",
++        "keys.in_batch - waits.keys() |",
++        "keys.in_batch |",
++        ("tests/test_rekey_rebase_waits_for_missing_key.py::test_an_unsent_change_under_a_key_held_elsewhere_waits",),
++        "an item a waiting re-key names goes out under the old key while the new one is not here",
 +    ),
 +    Mutant(
 +        "SG24", "open", "src/sezam/vault/sync_send.py",
@@ -2777,7 +2861,7 @@ index 2c03858..2551eb0 100644
                      db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (row["id"],))
          db.set_meta_json(UNOPENED_DELETED_FOLDERS_META, [])
 diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
-index 247c1bc..90b3418 100644
+index 247c1bc..1bcf748 100644
 --- a/src/sezam/vault/personal_root.py
 +++ b/src/sezam/vault/personal_root.py
 @@ -8,7 +8,7 @@ the server cannot make the org root personal or a personal root the org root.
@@ -2838,7 +2922,7 @@ index 247c1bc..90b3418 100644
              outbox.queue_write(db, child["id"])
              db.execute(
                  "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
-@@ -446,8 +454,11 @@ def follow_pulled_move(
+@@ -446,9 +454,12 @@ def follow_pulled_move(
      What a key of this account alone seals goes all, not only this device's
      own writes; such a folder moved by another account (``signer``) goes back
      into ``held_in`` itself (undo_foreign_move).
@@ -2846,10 +2930,12 @@ index 247c1bc..90b3418 100644
 +    says where it may go (package 3.2, sync_send.py).
      """
      from .. import teamlog
+-    from .misplaced import key_line, put_home, undo_foreign_move, widens
 +    from .own_text import for_the_sender
-     from .misplaced import key_line, put_home, undo_foreign_move, widens
++    from .misplaced import put_home, undo_foreign_move, widens
      from .team_log_state import team_folder_at_or_above
  
+     row = db.fetchone("SELECT parent_id, is_deleted FROM nodes WHERE id = ?", (node_id,))
 @@ -468,6 +479,7 @@ def follow_pulled_move(
      own_root = db.get_meta("root_node_id") if team is None or teamlog.is_admin(team, me) else next(
          iter(personal_root_ids(db, dek_mgr)), None)
@@ -2858,18 +2944,39 @@ index 247c1bc..90b3418 100644
  
      for folder, (old_id, new_id) in changes.items():
          above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
-@@ -498,6 +510,8 @@ def follow_pulled_move(
-             f"WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
-             + own.format(t="entries"), (folder, *sealed),
+@@ -484,10 +496,6 @@ def follow_pulled_move(
+         if not seals:
+             continue
+         own = "" if alone else "AND " + _OWN_WRITE
+-        # Going home, also what an earlier key of that folder still seals.
+-        keys = key_line(team, old_id) if apart else [old_id]
+-        sealed = [ulid_to_bytes(k) for k in keys]
+-        marks = ",".join("?" * len(sealed))
+         try:
+             old_key, new_key = dek_mgr.unlock_dek(old_id), dek_mgr.unlock_dek(new_id)
+         except (CryptoError, KeyError):
+@@ -495,9 +503,11 @@ def follow_pulled_move(
+         reseal = _resealer(old_key, new_key, new_id)
+         for entry in db.fetchall(
+             "SELECT id, encrypted_meta, encrypted_data, version FROM entries "
+-            f"WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
+-            + own.format(t="entries"), (folder, *sealed),
++            "WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
++            + own.format(t="entries"), (folder, ulid_to_bytes(old_id)),
          ):
 +            if entry["id"] in the_senders:
 +                continue
              if apart:
                  if put_home(db, dek_mgr, team, "entry", entry, own_root):
                      resealed.append(entry["id"])
-@@ -532,6 +546,8 @@ def follow_pulled_move(
-             f"WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
-             + own.format(t="nodes"), (folder, *sealed),
+@@ -529,9 +539,11 @@ def follow_pulled_move(
+             f"AND {named} != ? AND {named} IN (SELECT id FROM deks)", (folder, new_id))
+         for child in db.fetchall(
+             "SELECT id, encrypted_meta, version FROM nodes "
+-            f"WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
+-            + own.format(t="nodes"), (folder, *sealed),
++            "WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
++            + own.format(t="nodes"), (folder, ulid_to_bytes(old_id)),
          ):
 +            if child["id"] in the_senders:
 +                continue
@@ -7103,7 +7210,7 @@ index 61602ba..634d06d 100644
      _drop(desk, tmp_path, x2, "resync")
      _ends_on_the_honest_copy(desk, db, t, url, s2, x2, lambda t: t["ops"], () if only_s2 else ("admin-v2",))
 diff --git a/tests/test_r13_edit_vs_move.py b/tests/test_r13_edit_vs_move.py
-index 39cb42e..7ca1c86 100644
+index 39cb42e..7a649db 100644
 --- a/tests/test_r13_edit_vs_move.py
 +++ b/tests/test_r13_edit_vs_move.py
 @@ -15,6 +15,7 @@ new seal they go into the item's history (review 1 B1).
@@ -7114,6 +7221,15 @@ index 39cb42e..7ca1c86 100644
  import json
  import os
  
+@@ -23,7 +24,7 @@ import pytest
+ from sezam import cli
+ from sezam.crypto.aead import BlobKind, encrypt
+ from sezam.models import ulid_to_bytes
+-from sezam.vault import misplaced, revocation, trash
++from sezam.vault import misplaced, oplock, pending_states, revocation, trash
+ from sezam.vault.sealed import open_sealed
+ from tests.phone_device import flutter
+ from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
 @@ -83,6 +84,16 @@ class _Case:
          assert not self.lap.db.fetchall(
              "SELECT 1 FROM outbox WHERE kind = 'write' UNION ALL SELECT 1 FROM sync_conflicts")
@@ -7153,7 +7269,43 @@ index 39cb42e..7ca1c86 100644
      c.client.pull()
      if then == "alice":
          c.removes("alice")
-@@ -275,13 +288,16 @@ def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monk
+@@ -272,16 +285,52 @@ def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monk
+     assert _reads(c.lap, c.url, c.y) == "new"
+ 
+ 
++@pytest.mark.parametrize("device", ["laptop", "laptop, the newest key withheld", "alices"])
++def test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held(case, monkeypatch, device):
++    """What a waiting re-key names goes out as it lies here (until package 3.3),
++    so a pull seals it again: under Ops's key it cannot, and Carol holds the one it is on."""
++    c = case()
++    vault, client = c.lap, c.client
++    if device == "alices":
++        vault = _vault(c.tmp_path / "twin", "alice")
++        cli._server_connect_flow(c.url, vault, PASSWORD)
++        client = _client(vault, c.url)
++        client.pull()
++    vault.delete_entry(c.y)
++    with oplock.exclusive(vault.db.path):
++        pending_states.set_rekey_batch(vault.db, {"object_ids": [c.y]})
++    keys = [_key_of(c.second, c.t["fin"])]
++    for member in ("carol", "alice")[:1 if device == "alices" else 2]:
++        _second_removes(c, member)
++        keys.append(_key_of(c.second, c.t["fin"]))
++    c.moves("second")
++    if "withheld" in device:
++        real = vault.dek_mgr.unlock_dek
++
++        def unlock(key):
++            if key == keys[-1]:
++                raise KeyError(key)
++            return real(key)
++
++        monkeypatch.setattr(vault.dek_mgr, "unlock_dek", unlock)
++    client.pull()
++    held = vault.db.fetchone("SELECT encrypted_data FROM entries WHERE id = ?", (c.y,))["encrypted_data"]
++    assert misplaced.header_key(held) == keys[-2 if "withheld" in device else -1]
++
++
  @pytest.mark.parametrize("withheld", [False, True])
  def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, withheld):
      """Two removals: Alice holds the key the first one made. The newest one
@@ -7172,7 +7324,7 @@ index 39cb42e..7ca1c86 100644
      if not withheld:
          keys = {**keys, **_keys(c, "alice", "fin")}
      _second_removes(c, "alice")
-@@ -297,11 +313,15 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
+@@ -297,11 +346,15 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
  
          monkeypatch.setattr(c.lap.dek_mgr, "unlock_dek", unlock)
      c.client.pull()
@@ -7191,7 +7343,16 @@ index 39cb42e..7ca1c86 100644
  
  
  def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
-@@ -332,6 +352,8 @@ def test_what_else_is_a_change_of_the_users_own(case, what):
+@@ -312,6 +365,8 @@ def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
+     c.alice_edits("first")
+     c.client.pull()
+     c.client.resolve_conflict(c.y, "local")
++    for value in ("mine, too", "mine, again", "mine"):
++        c.lap.update_entry(c.y, fields=_pw(value))
+     c.alice_edits("second")
+     c.moves("laptop")
+     sent = c.lap.db.fetchone("SELECT version FROM entries WHERE id = ?", (c.y,))["version"]
+@@ -332,6 +387,8 @@ def test_what_else_is_a_change_of_the_users_own(case, what):
          c.lap.update_entry(c.y, fields=_pw("mine"))
          c.lap.delete_entry(c.y)
      c.moves("second")
@@ -7200,7 +7361,7 @@ index 39cb42e..7ca1c86 100644
      c.syncs()
      if what == "rename":
          assert c.lap.read_entry(c.y)["name"] == "my name"
-@@ -368,9 +390,11 @@ def test_an_item_whose_first_answer_was_lost(case, monkeypatch, mover):
+@@ -368,9 +425,11 @@ def test_an_item_whose_first_answer_was_lost(case, monkeypatch, mover):
      third.update_entry(c.y, fields=_pw("new"))
      assert c.y in {done["id"] for done in third_client.push()["accepted"]}
      c.moves(mover)
@@ -7213,7 +7374,7 @@ index 39cb42e..7ca1c86 100644
  
  
  @pytest.mark.parametrize("mover", ["laptop", "second"])
-@@ -394,6 +418,8 @@ def test_an_item_taken_into_hers_whose_answer_was_lost(case, monkeypatch, own, m
+@@ -394,6 +453,8 @@ def test_an_item_taken_into_hers_whose_answer_was_lost(case, monkeypatch, own, m
      c.members.pull()
      c.alice_edits()
      c.moves(mover)
@@ -7222,7 +7383,7 @@ index 39cb42e..7ca1c86 100644
      c.syncs()
      assert c.read() == ["mine" if own else "old"] * 2
      assert c.history().count("new") == 1
-@@ -566,6 +592,8 @@ def test_a_folder_moved_elsewhere_that_is_a_conflict_here(case, own, keep):
+@@ -566,6 +627,8 @@ def test_a_folder_moved_elsewhere_that_is_a_conflict_here(case, own, keep):
      assert [row["object_id"] for row in c.lap.db.fetchall("SELECT object_id FROM sync_conflicts")] == [c.hers]
      c.client.resolve_conflict(c.hers, keep)
      c.client.push()
@@ -7316,7 +7477,7 @@ index 6ffa1eb..e23fa9f 100644
      assert rows
  
 diff --git a/tests/test_r13_r2_home.py b/tests/test_r13_r2_home.py
-index 0450e9b..918ce45 100644
+index 0450e9b..e8bd6fa 100644
 --- a/tests/test_r13_r2_home.py
 +++ b/tests/test_r13_r2_home.py
 @@ -19,7 +19,7 @@ import pytest
@@ -7364,6 +7525,15 @@ index 0450e9b..918ce45 100644
              revocation.revoke_member(second, second_client, t["carol_id"])
      for _ in range(2):
          client.pull()
+@@ -439,7 +439,7 @@ def test_an_edit_under_fins_next_key_is_read_at_once(server, tmp_path):  # noqa:
+     members.pull()
+     _new_edit(alice, members, y)
+     second.move_node(hers, t["ops"])
+-    second_client.push()
++    _push_and_no_pull(second_client)  # else her edit goes along to Ops with it (package 3.2)
+     client.pull()
+     assert t["laptop"].get_field_value(y, "password") == "new"
+ 
 @@ -509,7 +509,7 @@ def test_what_came_after_the_copy_noted_goes_home_when_it_is_an_edit(  # noqa: F
      else:
          client.pull()
@@ -7447,7 +7617,7 @@ index 37e259a..9ddcfcd 100644
      assert _server_object(db, t["x"])["parent_ref"] == t["fin"]
      _fin_reads(t, url, tmp_path, "v2")
 diff --git a/tests/test_r13_r2_launder_review1.py b/tests/test_r13_r2_launder_review1.py
-index 4ed34a2..216d0d9 100644
+index 4ed34a2..08ccb95 100644
 --- a/tests/test_r13_r2_launder_review1.py
 +++ b/tests/test_r13_r2_launder_review1.py
 @@ -249,6 +249,18 @@ def test_what_an_admin_device_held_goes_back_as_far_as_it_opens(server, tmp_path
@@ -7531,7 +7701,15 @@ index 4ed34a2..216d0d9 100644
          if damaged:
              row = _server_object(db, y)
              payload = _damage(bytes(row["payload"])) if damaged == "fields" else _sealed(
-@@ -759,7 +783,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
+@@ -751,6 +775,7 @@ def test_carols_copy_under_opss_key_does_not_replace_the_one_held(server, tmp_pa
+     _forge_x(db, t)
+     client.pull()
+     assert t["x"] in lap.db.get_meta_json("writes_under_another_folders_key")
++    client.push()  # seals again what has to be
+     row = lap.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (t["x"],))
+     assert misplaced.header_key(row["encrypted_meta"]) == _key_of(lap, t["fin"])
+ 
+@@ -759,7 +784,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
      """The admin's new device re-keys Fin and renames Deep; the server withholds
      those log records from the laptop, whose full resync hangs x in the root
      (Deep is on a key its log does not name). An edit there stays under Fin's
@@ -7541,7 +7719,7 @@ index 4ed34a2..216d0d9 100644
      url, db = server
      t = _team(url, tmp_path)
      lap, client = t["laptop"], _client(t["laptop"], url)
-@@ -780,7 +805,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
+@@ -780,7 +806,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
      assert row["node_id"] == lap.db.get_meta("root_node_id")
      key = misplaced.header_key(row["encrypted_meta"])
      lap.update_entry(x, fields=_pw("edit"))
@@ -7552,9 +7730,18 @@ index 4ed34a2..216d0d9 100644
      client.pull()
      client.push()
 diff --git a/tests/test_r13_r2_launder_review2.py b/tests/test_r13_r2_launder_review2.py
-index dee7d60..018069d 100644
+index dee7d60..e5f3f95 100644
 --- a/tests/test_r13_r2_launder_review2.py
 +++ b/tests/test_r13_r2_launder_review2.py
+@@ -21,7 +21,7 @@ import json
+ import pytest
+ 
+ from sezam import teamlog
+-from sezam.vault import misplaced, reseal_plan, revocation, trash
++from sezam.vault import misplaced, oplock, pending_states, reseal_plan, revocation, trash
+ from sezam.vault.team_log_state import local_team_state
+ from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
+     _client,
 @@ -30,7 +30,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (server: fixtu
      server,
  )
@@ -7564,7 +7751,16 @@ index dee7d60..018069d 100644
  from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
  from tests.test_rekey_rebase_review8 import _server_object
  from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
-@@ -182,8 +182,9 @@ def test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops(server, t
+@@ -94,6 +94,8 @@ def test_an_item_restored_from_the_trash_goes_to_no_new_reader(server, tmp_path,
+     _client(t["laptop"], url).push()
+     vault, client = _laundered(db, t, url, tmp_path, folder, device)
+     trash.restore_entry(vault, t[item])
++    row = vault.db.fetchone("SELECT dek_id, encrypted_meta FROM entries WHERE id = ?", (t[item],))
++    assert row["dek_id"] == misplaced.header_key(row["encrypted_meta"])  # noted with the key it lies under
+     _waits_and_comes_back(db, t, url, tmp_path, vault, client, folder, t[item], value, [t[item]])
+ 
+ 
+@@ -182,8 +184,9 @@ def test_a_new_desktop_seals_no_trash_of_the_admins_own_folder_for_ops(server, t
  
  def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers(server, tmp_path):  # noqa: F811
      """Honest: the laptop makes Q in Mine, with items it deletes again, while
@@ -7576,7 +7772,7 @@ index dee7d60..018069d 100644
      url, db = server
      t = _team(url, tmp_path)
      lap, client = t["laptop"], _client(t["laptop"], url)
-@@ -197,7 +198,12 @@ def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_it
+@@ -197,12 +200,34 @@ def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_it
      client.pull()
      assert client.push()["conflicts"] == []
      trash.restore_entry(lap, a)
@@ -7589,7 +7785,29 @@ index dee7d60..018069d 100644
      assert client.push()["conflicts"] == []
      assert _reads(t["bob"], url, a) == "a"
      assert _header(db, r) == _header(db, a) == _key_of(second, t["mine"])
-@@ -243,7 +249,7 @@ def test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew(server, t
+ 
+ 
++def test_a_delete_a_waiting_rekey_names_goes_under_the_key_its_folder_folds_into(server, tmp_path):  # noqa: F811
++    """What a waiting re-key names goes out as it lies here, until package 3.3."""
++    url, db = server
++    t = _team(url, tmp_path)
++    lap, client = t["laptop"], _client(t["laptop"], url)
++    second, other = _new_desktop(url, tmp_path, "second")
++    a = lap.create_entry(lap.create_node("Q", parent_id=t["mine"]), "a", _pw("a"))
++    with oplock.exclusive(lap.db.path):
++        pending_states.set_rekey_batch(lap.db, {"object_ids": [a]})
++    lap.delete_entry(a)
++    _share_with_logged_member(url, second, t["bob_id"], t["mine"], "read")
++    other.push()
++    client.pull()
++    row = lap.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (a,))
++    assert misplaced.header_key(row["encrypted_meta"]) == _key_of(second, t["mine"])
++
++
+ @pytest.mark.parametrize("carol_in_fin", [True, False])
+ def test_a_folder_named_anew_in_place_stops_no_removal(server, tmp_path, carol_in_fin):  # noqa: F811
+     """Alice's Deep in her Hers, which the forged move put into Ops: the admin
+@@ -243,7 +268,7 @@ def test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew(server, t
      alice.rename_node(deep, "Deeper")
      _client(alice, url).push()
      second.move_node(hers, t["mine"])
@@ -7598,7 +7816,7 @@ index dee7d60..018069d 100644
      for _ in range(2):
          client.pull()
          client.push()
-@@ -363,7 +369,7 @@ def test_an_unsent_edit_is_not_replaced_by_the_copy_a_pull_refused(server, tmp_p
+@@ -363,7 +388,7 @@ def test_an_unsent_edit_is_not_replaced_by_the_copy_a_pull_refused(server, tmp_p
          alice.update_entry(y, fields=_pw(value))
          hers_client.push()
      second.move_node(hers, t["ops"])
@@ -7607,6 +7825,59 @@ index dee7d60..018069d 100644
      client.pull()
      assert y in lap.db.get_meta_json(misplaced.OTHER_KEY_WRITES_META)
      if edited == "after_it":
+diff --git a/tests/test_r13_rekey_net.py b/tests/test_r13_rekey_net.py
+index 248cca1..45bd535 100644
+--- a/tests/test_r13_rekey_net.py
++++ b/tests/test_r13_rekey_net.py
+@@ -20,6 +20,7 @@ import hashlib
+ import json
+ 
+ import pytest
++from nacl.exceptions import CryptoError
+ 
+ from sezam import cli, key_vouchers, teamlog
+ from sezam.crypto.aead import BlobKind, encrypt
+@@ -196,6 +197,19 @@ def test_a_shared_folder_whose_name_does_not_open_is_renamed(server, tmp_path):
+     assert _password(t["bob"], z) == "new" and _password(t["bob"], t["x"]) == "v1"
+ 
+ 
++def test_a_folder_whose_name_does_not_open_can_be_named_before_any_removal(server, tmp_path):  # noqa: F811
++    url, db = server
++    t = _team(url, tmp_path)
++    fin = _bad_item(db, url, t, "the shared folder's title does not open")
++    client = _client(t["laptop"], url)
++    client.pull()
++    with pytest.raises((CryptoError, ValueError)):
++        t["laptop"].read_node(fin)
++    t["laptop"].rename_node(fin, "Fin again")
++    assert client.push()["conflicts"] == []
++    assert t["laptop"].read_node(fin)["name"] == "Fin again"
++
++
+ def test_an_item_its_writer_took_home_stops_no_removal(server, tmp_path):  # noqa: F811
+     """Nobody lies: only the calls every client makes."""
+     url, db = server
+diff --git a/tests/test_r13_rekey_net_page.py b/tests/test_r13_rekey_net_page.py
+index 20c8610..6fb46e3 100644
+--- a/tests/test_r13_rekey_net_page.py
++++ b/tests/test_r13_rekey_net_page.py
+@@ -30,6 +30,7 @@ import pytest
+ 
+ from sezam import cli, key_vouchers, teamlog
+ from sezam.vault import revocation
++from sezam.vault.schema import row_payload
+ from tests.key_changes import change_keys
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (server: fixture)
+ from tests.test_r13_rekey_net import (
+@@ -705,6 +706,8 @@ def test_an_item_with_four_bytes_of_data_is_deleted_as_told(server, tmp_path, da
+     _alice_sends(t, url, db, y, payload[:4 + int.from_bytes(payload[:4], "big")] + data)
+     _remove(t, url, "alice", _key_of(laptop, t["fin"]))
+     assert [line for line in stay_lines(laptop.db) if y in line and "delete it" in line]
++    held = laptop.db.fetchone("SELECT encrypted_meta, encrypted_data FROM entries WHERE id = ?", (y,))
++    assert row_payload(*held) == bytes(_server_object(db, y)["payload"])  # the server's copy, byte for byte
+     laptop.delete_entry(y)
+     for _ in range(2):
+         assert y not in [c["id"] for c in _sync(laptop, url)["conflicts"]]
 diff --git a/tests/test_r13_restore_item_under_lost_key.py b/tests/test_r13_restore_item_under_lost_key.py
 index 40c2ab5..93bf8e3 100644
 --- a/tests/test_r13_restore_item_under_lost_key.py
