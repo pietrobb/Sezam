@@ -57,7 +57,7 @@ index f886386..8d03889 100644
  Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
  nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index e6ac452..8b25c3d 100644
+index e6ac452..616e385 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -103,9 +103,7 @@ RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
@@ -246,6 +246,15 @@ index e6ac452..8b25c3d 100644
      # R13 i14: a DEK wrap that does not open, after the server went back.
      Mutant(
          "WO6", "open", "tests/test_sync_state_machine.py",
+@@ -11475,7 +11313,7 @@ MUTANTS += (
+         "            if folders[pair[0]] not in moves:\n",
+         "            if True:\n",
+         ("tests/test_r13_d15_sa_lost_rekey_record.py::"
+-         "test_the_admin_puts_back_its_re_key_the_lost_log_took_and_every_device_syncs",),
++         "test_the_key_that_re_key_replaced_is_sealed_to_nobody_again",),
+         "the key a lost re-key replaced is sealed again just before that re-key is put back",
+     ),
+     Mutant(
 diff --git a/server/app/unsigned_fields.py b/server/app/unsigned_fields.py
 index 5c5a909..b38f06d 100644
 --- a/server/app/unsigned_fields.py
@@ -33555,7 +33564,7 @@ index ad6214b..dbf5772 100644
  Seed 120504, the deciding run (bisect for capability finding 1063: the same
  failure on d70aba5 and on every R12 commit):
 diff --git a/tests/test_r13_d15_sa_lost_rekey_record.py b/tests/test_r13_d15_sa_lost_rekey_record.py
-index eb06891..ade0431 100644
+index eb06891..682bcb2 100644
 --- a/tests/test_r13_d15_sa_lost_rekey_record.py
 +++ b/tests/test_r13_d15_sa_lost_rekey_record.py
 @@ -1,6 +1,6 @@
@@ -33578,6 +33587,35 @@ index eb06891..ade0431 100644
      {"rule": "member_write", "args": {"op": "add folder"}, "draws": [["member", "index", 1]]},
      {"rule": "second_admin_revokes", "args": {"failure": "before"},
       "draws": [["admin", "index", 0], ["member", "index", 0]]},
+@@ -126,6 +123,28 @@ def test_the_admin_puts_back_its_re_key_the_lost_log_took_and_every_device_syncs
+     _run(SecondAdminMachine, check)
+ 
+ 
++def test_the_key_that_re_key_replaced_is_sealed_to_nobody_again(loopback_server):  # noqa: F811
++    """After A's download, before its next push: the log lets m6 and m7 read F1
++    under K1 again and their envelopes of K1 are withdrawn. A holds the re-key
++    and will put it back, so it makes no new envelope of K1 for them."""
++    SecondAdminMachine.server = loopback_server
++    pull = next(i for i, step in enumerate(STEPS) if step["rule"] == "pull")
++
++    def check(machine):
++        admin = machine._admin_user_id()
++        db = machine.devices["A"].vault.db
++        state = teamlog.replay(machine._server_log())
++        readers = {(teamlog.current_key(state, folder), user) for folder in state.folders
++                   for user, _pk, _level in teamlog.key_recipients(state, folder) if user != admin}
++        replaced = {key for key, _user in readers}
++        assert len(readers) == 2 and len(replaced) == 1, readers
++        assert db.fetchone("SELECT 1 FROM deks WHERE id = ?", (*replaced,))
++        assert not [row["user_id"] for row in db.fetchall(
++            "SELECT user_id FROM access_envelopes WHERE dek_id = ? AND user_id != ?", (*replaced, admin))]
++
++    _run(SecondAdminMachine, check, {**PROGRAM, "name": "d15-sa-pulled", "steps": STEPS[:pull + 1]})
++
++
+ def test_only_this_accounts_own_re_key_of_the_current_key_goes_back(loopback_server, monkeypatch):  # noqa: F811
+     """What the put-back relies on, checked on A right before its handover."""
+     from sezam.vault import lost_rekey_record
 diff --git a/tests/test_r13_i19_held_delete_the_server_collected.py b/tests/test_r13_i19_held_delete_the_server_collected.py
 deleted file mode 100644
 index 2d02e13..0000000
