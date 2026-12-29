@@ -7432,6 +7432,32 @@ index aac830b..d5fe83c 100644
          second = story.new_desktop("second", "dave")
      story.client(story.dave).pull()
      first, late = story.client(story.dave), story.client(second)
+diff --git a/tests/test_r13_phone_member_shared_folder.py b/tests/test_r13_phone_member_shared_folder.py
+index 7c1e5ac..b9c415e 100644
+--- a/tests/test_r13_phone_member_shared_folder.py
++++ b/tests/test_r13_phone_member_shared_folder.py
+@@ -480,8 +480,8 @@ def test_the_phone_names_a_conflict_the_pull_before_its_root_met(server, tmp_pat
+ 
+ 
+ def test_a_push_pulls_first_only_for_a_folder_that_is_not_here(server, tmp_path, monkeypatch):  # noqa: F811
+-    """What a pull inside the push reports is nobody's to read: one is made
+-    only when the server lists a root this laptop may have to take."""
++    """One is made before the request only when the server lists a root this
++    laptop may have to take. (Every push ends with a pull, package 3.2.)"""
+     url, db = server
+     t = _team(url, tmp_path)
+     alice, password, _ = _register("page", url, db, tmp_path, t["laptop"], monkeypatch)
+@@ -497,7 +497,9 @@ def test_a_push_pulls_first_only_for_a_folder_that_is_not_here(server, tmp_path,
+     bob.unlock(PASSWORD)
+     _client(bob, url).push()
+     assert _server_object(db, bob.db.get_meta("root_node_id")), "another member's root is a top-level folder too"
+-    monkeypatch.setattr(type(client), "pull", lambda *_: pytest.fail("pulled"))
++    sent, send, pull = [], type(client)._send_push, type(client).pull
++    monkeypatch.setattr(type(client), "_send_push", lambda *args: sent.append(1) or send(*args))
++    monkeypatch.setattr(type(client), "pull", lambda *args: pull(*args) if sent else pytest.fail("pulled first"))
+     client.push()
+     assert _server_object(db, root)["version"] == 2
+     laptop.lock()
 diff --git a/tests/test_r13_push_answer_is_no_rollback.py b/tests/test_r13_push_answer_is_no_rollback.py
 index 6ffa1eb..e23fa9f 100644
 --- a/tests/test_r13_push_answer_is_no_rollback.py
@@ -7617,10 +7643,18 @@ index 37e259a..9ddcfcd 100644
      assert _server_object(db, t["x"])["parent_ref"] == t["fin"]
      _fin_reads(t, url, tmp_path, "v2")
 diff --git a/tests/test_r13_r2_launder_review1.py b/tests/test_r13_r2_launder_review1.py
-index 4ed34a2..08ccb95 100644
+index 4ed34a2..a5cc45e 100644
 --- a/tests/test_r13_r2_launder_review1.py
 +++ b/tests/test_r13_r2_launder_review1.py
-@@ -249,6 +249,18 @@ def test_what_an_admin_device_held_goes_back_as_far_as_it_opens(server, tmp_path
+@@ -28,6 +28,7 @@ from sezam.vault import misplaced, revocation
+ from sezam.vault.bring_home import HOME_TRIES_META
+ from sezam.vault.rekey_net import stay_lines
+ from sezam.vault.team_log_state import local_team_state
++from sezam.vault.sync_client import SyncClient
+ from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
+     _client,
+     _logged_member,
+@@ -249,6 +250,18 @@ def test_what_an_admin_device_held_goes_back_as_far_as_it_opens(server, tmp_path
          assert _reads(t["bob"], url, z) == "z"
  
  
@@ -7639,7 +7673,7 @@ index 4ed34a2..08ccb95 100644
  def _moved_away(db, t, url, tmp_path, move):
      """Alice's folder Hers with y goes from Fin to Ops: really, by the admin's
      second device while Alice's newer edit of y lands, or forged and signed by
-@@ -266,7 +278,7 @@ def _moved_away(db, t, url, tmp_path, move):
+@@ -266,7 +279,7 @@ def _moved_away(db, t, url, tmp_path, move):
          alice.update_entry(y, fields=_pw("alice2"))
          hers_client.push()
          second.move_node(hers, t["ops"])
@@ -7648,7 +7682,7 @@ index 4ed34a2..08ccb95 100644
      for _ in range(2):
          client.pull()
          client.push()
-@@ -337,7 +349,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
+@@ -337,7 +350,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
          server, tmp_path, monkeypatch, edited, device):  # noqa: F811
      """bfc33ec left y under Fin's key in the admin's own folder. Edited there
      with this version it goes under the folder's key; left as it is, the re-key
@@ -7660,7 +7694,7 @@ index 4ed34a2..08ccb95 100644
      url, db = server
      t = _team(url, tmp_path)
      hers, y, value = _moved_away(db, t, url, tmp_path, "honest")
-@@ -352,6 +367,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
+@@ -352,6 +368,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
          assert client.push()["conflicts"] == []
      value = value if edited == "never" else "private-edit"
      _remove(t, url, tmp_path, device)
@@ -7671,7 +7705,33 @@ index 4ed34a2..08ccb95 100644
      assert lap.get_field_value(y, "password") == value
      assert _server_object(db, y)["parent_ref"] == hers
      assert _sealed_with(_server_object(db, y)) == _key_of(lap, t["mine"])
-@@ -541,7 +560,8 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
+@@ -441,8 +461,8 @@ def test_a_change_in_place_gives_no_new_readers_and_a_move_does(server, tmp_path
+     assert _reads(_new_desktop(url, tmp_path, "next")[0], url, h["y2"]) == "y2"
+ 
+ 
+-@pytest.mark.parametrize("device", ["web", "new_desktop"])
+-def test_a_new_device_takes_nothing_out_of_the_admins_own_folder(server, tmp_path, device):  # noqa: F811
++@pytest.mark.parametrize("device", ["web", "new_desktop", "new_desktop, its closing pulls fail"])
++def test_a_new_device_takes_nothing_out_of_the_admins_own_folder(server, tmp_path, monkeypatch, device):  # noqa: F811
+     """The admin's second device moves Hers into his own folder while Alice's
+     edit of y lands. A new device refuses y there (Fin's key); its removal of
+     Carol leaves it in the folder the admin put it in."""
+@@ -456,11 +476,13 @@ def test_a_new_device_takes_nothing_out_of_the_admins_own_folder(server, tmp_pat
+     alice.update_entry(y, fields=_pw("alice2"))
+     client.push()
+     second.move_node(hers, t["mine"])
+-    other.push()
++    _push_and_no_pull(other)  # else her edit goes along with it (package 3.2)
+     if device == "web":
+         _remove(t, url, tmp_path, "web")
+     else:
+         vault, new = _new_desktop(url, tmp_path)
++        if device != "new_desktop":  # else that pull takes y in and seals it for the folder it is in
++            monkeypatch.setattr(SyncClient, "_closing_pull", lambda *_: False)
+         revocation.revoke_member(vault, new, t["carol_id"])
+         assert new.push()["conflicts"] == []
+     assert _server_object(db, y)["parent_ref"] == hers
+@@ -541,7 +563,8 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
      """B3 (D1, D2). The laptop wrote n (offline, or just sent) before a new
      device re-keyed Fin; its pull of the new key was cut off before n was sealed again. The
      next pull brings the signed forged move: n, under the key before, goes
@@ -7681,7 +7741,7 @@ index 4ed34a2..08ccb95 100644
      url, db = server
      t = _team(url, tmp_path)
      lap, client = t["laptop"], _client(t["laptop"], url)
-@@ -567,6 +587,10 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
+@@ -567,6 +590,10 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
      _forge_folder(db, {**t, "laptop": vault}, t["sub"])
      _signed_by_a_new_device(db, t, url, tmp_path, t["sub"])
      client.pull()
@@ -7692,7 +7752,7 @@ index 4ed34a2..08ccb95 100644
      for _ in range(2):
          assert client.push()["conflicts"] == []
          client.pull()
-@@ -598,7 +622,7 @@ def test_the_last_edit_of_a_member_comes_along(server, tmp_path, device, damaged
+@@ -598,7 +625,7 @@ def test_the_last_edit_of_a_member_comes_along(server, tmp_path, device, damaged
          alice.update_entry(y, fields=_pw("last"))
          hers_client.push()
          second.move_node(hers, t["ops"])
@@ -7701,7 +7761,7 @@ index 4ed34a2..08ccb95 100644
          if damaged:
              row = _server_object(db, y)
              payload = _damage(bytes(row["payload"])) if damaged == "fields" else _sealed(
-@@ -751,6 +775,7 @@ def test_carols_copy_under_opss_key_does_not_replace_the_one_held(server, tmp_pa
+@@ -751,6 +778,7 @@ def test_carols_copy_under_opss_key_does_not_replace_the_one_held(server, tmp_pa
      _forge_x(db, t)
      client.pull()
      assert t["x"] in lap.db.get_meta_json("writes_under_another_folders_key")
@@ -7709,7 +7769,7 @@ index 4ed34a2..08ccb95 100644
      row = lap.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (t["x"],))
      assert misplaced.header_key(row["encrypted_meta"]) == _key_of(lap, t["fin"])
  
-@@ -759,7 +784,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
+@@ -759,7 +787,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
      """The admin's new device re-keys Fin and renames Deep; the server withholds
      those log records from the laptop, whose full resync hangs x in the root
      (Deep is on a key its log does not name). An edit there stays under Fin's
@@ -7719,7 +7779,7 @@ index 4ed34a2..08ccb95 100644
      url, db = server
      t = _team(url, tmp_path)
      lap, client = t["laptop"], _client(t["laptop"], url)
-@@ -780,7 +806,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
+@@ -780,7 +809,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
      assert row["node_id"] == lap.db.get_meta("root_node_id")
      key = misplaced.header_key(row["encrypted_meta"])
      lap.update_entry(x, fields=_pw("edit"))
@@ -7878,6 +7938,22 @@ index 20c8610..6fb46e3 100644
      laptop.delete_entry(y)
      for _ in range(2):
          assert y not in [c["id"] for c in _sync(laptop, url)["conflicts"]]
+diff --git a/tests/test_r13_removal_unnamed.py b/tests/test_r13_removal_unnamed.py
+index 97c1977..84986bf 100644
+--- a/tests/test_r13_removal_unnamed.py
++++ b/tests/test_r13_removal_unnamed.py
+@@ -210,8 +210,10 @@ def test_the_removal_is_made_when_its_second_pull_fails(server, tmp_path, monkey
+ 
+ def test_a_grant_the_log_lost_is_kept_for_a_member_nobody_removed(server, tmp_path, monkeypatch):  # noqa: F811
+     """Only the admin's own removal takes a member's envelope for a re-key:
+-    one the log does not name yet is waited for, as before."""
++    one the log does not name yet is waited for, as before. (Looked at before
++    the pull that ends the push: any pull lets it go, its key is replaced now.)"""
+     run = _set_up(server, tmp_path, monkeypatch)
++    monkeypatch.setattr(SyncClient, "_closing_pull", lambda *_: False)
+     revocation.revoke_member(run.short, _client(run.short, run.url), run.ids["carol"])
+     waiting = run.short.db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+     assert run.ids["dave"] in {envelope["target_user_id"] for envelope in waiting.values()}
 diff --git a/tests/test_r13_restore_item_under_lost_key.py b/tests/test_r13_restore_item_under_lost_key.py
 index 40c2ab5..93bf8e3 100644
 --- a/tests/test_r13_restore_item_under_lost_key.py
