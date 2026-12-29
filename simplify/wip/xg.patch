@@ -1,0 +1,976 @@
+diff --git a/tests/test_guard_an_ordinary_week.py b/tests/test_guard_an_ordinary_week.py
+new file mode 100644
+index 0000000..3242a55
+--- /dev/null
++++ b/tests/test_guard_an_ordinary_week.py
+@@ -0,0 +1,228 @@
++"""A week of ordinary team life, and nothing is ever lost on the server.
++
++The guard for every deletion of code that exists "only for a loss" or "only for
++an old database" (docs/SIMPLIFICATION.md, step 4; packages L1 and X): if a
++deleted line also served one of the plain things a team does, somebody here no
++longer sees what he should, is told something, or has something waiting.
++
++Anna is the admin and has a laptop and the page. Boris joins on his phone and
++has a laptop too. Cyril has a laptop and is away from Tuesday to Friday. Dana has
++only the page and leaves the team on Wednesday.
++"""
++
++from __future__ import annotations
++
++import os
++from collections import Counter
++from contextlib import closing
++
++from sezam import cli
++from sezam.vault import pending_states, revocation
++from sezam.vault.team_migration import hand_over_admin
++from tests.key_changes import change_keys
++from tests.phone_device import flutter
++from tests.test_integration_client_server import (  # noqa: F401  (fixture)
++    NEW_PASSWORD,
++    PASSWORD,
++    _client,
++    _logged_member,
++    _share_with_logged_member,
++    _vault,
++    server,
++)
++from tests.test_r13_phone_member_shared_folder import MEMBER_PASSWORD, _approve
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.three_programs import Desktop, Page, Phone
++
++BORIS_NEW = "Boris-has-a-new-one-2026!"
++
++
++def together(*people) -> None:
++    """Each syncs once. Nobody is told anything."""
++    for person in people:
++        said = person.sync()
++        assert said is None, (type(person).__name__, said)
++
++
++def see(expected: dict, *people) -> None:
++    """All show exactly this after one sync each, or a second one for who was
++    before somebody with something to send."""
++    wanted = set(expected.items())
++    together(*people)
++    together(*(person for person in people if person.shown() != wanted))
++    for person in people:
++        assert person.shown() == wanted, type(person).__name__
++
++
++def waiting(person: Desktop) -> list[str]:
++    """What 'sezam status' lists, less its advice to an admin who is alone."""
++    return [state.summary for state in pending_states.pending_states(person.vault)
++            if state.key != "lone_admin_without_recovery"]
++
++
++def test_an_ordinary_week(server, tmp_path, monkeypatch, caplog):  # noqa: F811
++    url, db = server
++    # Without flutter his phone is a laptop, so that the week runs everywhere.
++    has_a_phone = flutter() is not None or os.environ.get("SEZAM_REQUIRE_FLUTTER") == "1"
++    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
++    with closing(Desktop(url, tmp_path / "anna", "anna")) as anna:
++        ops = anna.vault.create_node("Ops")
++        anna.write("vpn", "v1", ops)
++        anna.sign_in()
++
++        def invite(name: str) -> dict:
++            made = _client(anna.vault, url).create_invitation()
++            return {"token": made["invitation_token"], "genesis": made["genesis_hash"]}
++
++        def on_a_desktop(name: str) -> Desktop:
++            paper = invite(name)
++            person = Desktop(url, tmp_path / name, name)
++            cli._server_register_and_upload(url, person.vault, PASSWORD, is_bootstrap=False,
++                                            invitation_token=paper["token"], genesis_hash=paper["genesis"])
++            ids[name] = _approve(db, anna.vault, url, name)
++            return person
++
++        ids: dict[str, str] = {}
++
++        # ── Monday: three people join, each their own way, and share Ops.
++        if has_a_phone:
++            boris = Phone(url, tmp_path / "boris-phone", "boris")
++        else:
++            boris = on_a_desktop("boris")
++        with closing(boris), closing(on_a_desktop("cyril")) as cyril, \
++                closing(Page(url, tmp_path / "dana", "dana")) as dana:
++            if has_a_phone:
++                paper = invite("boris")
++                assert boris.do("register", username="boris", password=PASSWORD,
++                                invitation=f"{url}/?invite={paper['token']}#g={paper['genesis']}") is None, boris.last
++                ids["boris"] = _approve(db, anna.vault, url, "boris")
++                assert boris.do("approved", username="boris", password=PASSWORD) is None, boris.last
++            paper = invite("dana")
++            joined = dana.tab.register(
++                lambda: ids.update(dana=_approve(db, anna.vault, url, "dana")), username="dana",
++                password=MEMBER_PASSWORD, invitation=paper["token"], genesis=paper["genesis"])
++            assert joined["error"] is None, joined
++            for name in ("boris", "cyril", "dana"):
++                _share_with_logged_member(url, anna.vault, ids[name], ops, "write")
++            everything = {"vpn": "v1"}
++            see(everything, anna, boris, cyril, dana)
++            boris.write("wifi", "w1", ops)
++            cyril.write("router", "r1", ops)
++            dana.write("printer", "p1", ops, send=True)
++            everything |= {"wifi": "w1", "router": "r1", "printer": "p1"}
++            see(everything, anna, boris, cyril, dana)
++
++            # ── Tuesday: the network drops answers. Nothing is there twice.
++            boris.write("switch", "s1", ops)
++            boris.sync_with_a_lost_answer()
++            anna.write("nas", "n1", ops)
++            anna.sync_with_a_lost_answer()
++            dana.write_with_a_lost_answer("scanner", "c1", ops)
++            everything |= {"switch": "s1", "nas": "n1", "scanner": "c1"}
++            see(everything, anna, boris, cyril, dana)
++            held = Counter(row["object_type"] for row in db._storage["vault_objects"] if not row["is_deleted"])
++            assert held["entry"] == len(everything)
++            # Cyril writes one more item on the train, and is away.
++            cyril.write("draft", "d1", ops)
++
++            # ── Wednesday: Anna removes Dana, on the page; what is written next is not for Dana.
++            with closing(Page(url, tmp_path / "anna-page", "anna")) as annas_page:
++                annas_page.sign_in()
++                annas_page.edit("vpn", "v2", send=True)
++                everything |= {"vpn": "v2"}
++                assert annas_page.do("revoke", user_id=ids["dana"], confirm=True) is None, annas_page.last
++                see(everything, annas_page, anna, boris)
++                anna.write("safe", "after Dana", ops)
++                everything |= {"safe": "after Dana"}
++                see(everything, anna, annas_page, boris)
++                assert dana.sync() is not None, "the page of a removed member goes on"
++                assert ("safe", "after Dana") not in dana.shown()
++                dana.new_tab()
++                assert dana.do("login", username="dana", password=MEMBER_PASSWORD) is not None
++
++                # ── Thursday: new passwords, and each device has something unsent.
++                with closing(Desktop(url, tmp_path / "boris-laptop", "boris")) as second:
++                    second.sign_in()
++                    boris.write("hub", "h1", ops)
++                    second.write("camera", "m1", ops)
++                    change_keys(second.vault, PASSWORD, BORIS_NEW)
++                    second.password = BORIS_NEW
++                    boris.password_changed(BORIS_NEW)
++                    change_keys(anna.vault, PASSWORD, NEW_PASSWORD)
++                    anna.password = NEW_PASSWORD
++                    annas_page.new_tab()
++                    annas_page.sign_in(NEW_PASSWORD)
++                    everything |= {"hub": "h1", "camera": "m1"}
++                    see(everything, second, boris, anna, annas_page)
++                    boris.edit("camera", "m2")
++                    everything |= {"camera": "m2"}
++                    see(everything, boris, second, anna, annas_page)
++
++                    # ── Friday: Cyril is back. He missed a removal, a new folder key and two passwords.
++                    everything |= {"draft": "d1"}
++                    see(everything, cyril, anna, annas_page, boris, second)
++                    anna.vault.delete_entry(anna.find("vpn"))
++                    del everything["vpn"]
++                    see(everything, anna, annas_page, boris, second, cyril)
++
++                    # ── The weekend: all is quiet, everything opens, and a new device sees the same.
++                    for person in (anna, second, cyril):
++                        assert waiting(person) == []
++                        assert person.opened_without_the_server() == set(everything.items())
++                    for name, password in (("anna", NEW_PASSWORD), ("boris", BORIS_NEW), ("cyril", PASSWORD)):
++                        with closing(Desktop(url, tmp_path / f"new-{name}", name)) as new:
++                            new.sign_in(password)
++                            see(everything, new)
++                            assert waiting(new) == []
++                    if has_a_phone:
++                        assert boris.opened_without_the_server() == set(everything.items())
++    for word in ("rollback", "went back", "TeamLogMismatch"):
++        assert word not in caplog.text
++
++
++def test_the_admin_role_goes_to_a_colleague_for_a_week_and_comes_back(server, tmp_path):  # noqa: F811
++    """Anna is on holiday. Boris is the admin meanwhile: he removes Dana, which
++    gives Ops a new key, and makes a folder; his other laptop was away."""
++    url, _db = server
++    with closing(Desktop(url, tmp_path / "anna", "anna")) as anna:
++        ops = anna.vault.create_node("Ops")
++        anna.write("vpn", "v1", ops)
++        anna.sign_in()
++        ids, people = {}, {}
++        for name in ("boris", "cyril", "dana"):
++            ids[name], vault = _logged_member(url, tmp_path, anna.vault, name, keep=True)
++            people[name] = Desktop(url, tmp_path / name, name, vault)
++            _share_with_logged_member(url, anna.vault, ids[name], ops, "write")
++        boris, cyril, dana = people.values()
++        with closing(boris), closing(cyril), closing(dana), \
++                closing(Desktop(url, tmp_path / "boris-other", "boris")) as other:
++            other.sign_in()
++            everything = {"vpn": "v1"}
++            see(everything, anna, boris, cyril, dana, other)
++            other.write("on the train", "t1", ops)
++
++            hand_over_admin(anna.vault, _client(anna.vault, url), ids["boris"], lambda _fingerprint: True)
++            together(boris, anna)
++            revocation.revoke_member(boris.vault, _client(boris.vault, url), ids["dana"])
++            assert boris.sync() is None
++            boris.write("safe", "after Dana", ops)
++            projects = boris.vault.create_node("Projects")
++            boris.write("plan", "p1", projects)
++            assert boris.sync() is None
++            _share_with_logged_member(url, boris.vault, ids["cyril"], projects, "write")
++            everything |= {"on the train": "t1", "safe": "after Dana", "plan": "p1"}
++            see(everything, boris, cyril, other)
++            assert dana.sync() is not None and "safe" not in dict(dana.shown())
++
++            hand_over_admin(boris.vault, _client(boris.vault, url), anna.vault.db.get_meta("user_id"), lambda _fp: True)
++            assert anna.sync() is None
++            # What an admin made is his by the role alone: now it has to be shared with him.
++            _share_with_logged_member(url, anna.vault, ids["boris"], projects, "write")
++            see(everything, anna, boris, other, cyril)
++            cyril.write("later", "l1", ops)
++            boris.write("plan 2", "p2", projects)
++            anna.write("back", "b1", ops)
++            everything |= {"later": "l1", "plan 2": "p2", "back": "b1"}
++            see(everything, cyril, boris, other, anna)
++            for person in (anna, boris, other, cyril):
++                assert waiting(person) == []
+diff --git a/tests/test_guard_server_put_back.py b/tests/test_guard_server_put_back.py
+new file mode 100644
+index 0000000..c5e3fec
+--- /dev/null
++++ b/tests/test_guard_server_put_back.py
+@@ -0,0 +1,229 @@
++"""The server is put back to last week's backup: what holds before, during and
++after the old recovery is taken out (docs/SIMPLIFICATION.md, step 4; package X).
++
++Until the new start exists a device does four things after a loss, and nothing
++else is promised: it says in words a person understands what happened, it opens
++without the server, it keeps and shows what was typed before and after, and the
++full resync leaves a saved copy that opens. The desktop and the phone also send
++nothing. What today's devices do beyond that (they put back records of the team
++log, keys and items by themselves) is asked for nowhere here, so these tests
++are green with it and without it.
++
++The page is a case of its own: it opens only with the server, and after "No" to
++its question it still sends what is typed next. So of the page is asked what
++must not be lost: each typed text is on the server, in the page, or in the file
++it downloaded.
++"""
++
++from __future__ import annotations
++
++import re
++from contextlib import closing
++
++import pytest
++
++from sezam import cli
++from tests.key_changes import change_keys
++from tests.test_integration_client_server import (  # noqa: F401  (fixture)
++    NEW_PASSWORD,
++    PASSWORD,
++    _logged_member,
++    _share_with_logged_member,
++    _vault,
++    server,
++)
++from tests.test_review_web import ROOT, pytestmark  # noqa: F401
++from tests.three_programs import (
++    PROGRAMS,
++    Desktop,
++    backup_of,
++    commands_that_do_not_exist,
++    items_on,
++    program,
++    put_back,
++    secret,
++)
++
++BACKUP = {("db01", "old")}
++TYPED = {("sent", "1"), ("db01", "new"), ("unsent", "2"), ("after", "3")}
++
++
++class Team:
++    """Anna, the admin, and Bob, who writes in her folder Servers: item db01."""
++
++    def __init__(self, server, tmp_path):  # noqa: F811
++        (self.url, self.db), self.tmp_path = server, tmp_path
++        self.anna = _vault(tmp_path / "anna", "anna")
++        self.servers = self.anna.create_node("Servers")
++        self.anna.create_entry(self.servers, "db01", secret("old"))
++        cli._server_connect_flow(self.url, self.anna, PASSWORD)
++        self.joins("bob")
++
++    def joins(self, name: str) -> None:
++        """Invited, admitted, and the folder is shared with them: the team's log grows."""
++        member, vault = _logged_member(self.url, self.tmp_path, self.anna, name, keep=True)
++        vault.lock()
++        _share_with_logged_member(self.url, self.anna, member, self.servers, "write")
++
++    def device(self, kind: str, username: str = "anna", name: str = "hers"):
++        return program(kind, self.url, self.tmp_path / name, username)
++
++    def log(self) -> int:
++        return len(self.db._storage["team_log"])
++
++
++@pytest.fixture
++def team(server, tmp_path):  # noqa: F811
++    made = Team(server, tmp_path)
++    yield made
++    made.anna.lock()
++
++
++def says_that_the_server_went_back(kind: str, said: str | None) -> None:
++    """In words a person understands, and it sends nobody to a command this
++    Sezam does not have."""
++    assert said, "the device noticed nothing"
++    if kind == "page":  # the test's page shows the names of its texts
++        assert "sync.rollback_confirm" in said, said
++        source = (ROOT / "web" / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
++        slovak, english = re.findall(r"'sync\.rollback_confirm': '((?:[^'\\]|\\.)*)'", source)
++        assert "zo staršej zálohy" in slovak and "from an older backup" in english, (slovak, english)
++        said = f"{slovak} {english}"
++    elif kind == "phone":  # the Sync button opens this dialog instead of showing the error
++        assert "FullResyncRequired" in said, said
++        source = (ROOT / "mobile" / "lib" / "screens" / "vault_screen.dart").read_text(encoding="utf-8")
++        assert "on FullResyncRequiredException" in source and "restored from an older backup" in source
++    else:
++        assert re.search(r"went back|rollback", said, re.I) and "restored from a backup" in said, said
++    assert not commands_that_do_not_exist(said), said
++
++
++def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None = None) -> None:
++    """The server went back. She syncs, goes on typing, closes and opens it, and
++    then takes the server's state."""
++    on_the_server = items_on(team.db)
++    says_that_the_server_went_back(kind, hers.sync())
++    hers.write("after", "3", team.servers)
++    says_that_the_server_went_back(kind, hers.sync())
++    if kind == "page":
++        hers.new_tab()
++        hers.sign_in(password or hers.password, confirm=True)
++        assert typed <= hers.shown() | hers.saved_copies()
++        return
++    assert hers.opened_without_the_server() >= typed
++    assert hers.sync() is not None
++    assert items_on(team.db) == on_the_server, "something typed went out"
++    refused = hers.take_the_servers_state(password)
++    assert items_on(team.db) == on_the_server, "something typed went out"
++    if refused is None:
++        assert hers.shown() >= BACKUP, "the server's state is not here"
++    else:
++        assert hers.shown() >= typed, f"refused ({refused}), and something is gone"
++    assert typed <= hers.saved_copies(), "the saved copy lacks something"
++
++
++@pytest.mark.parametrize("lost", ["items", "items and a change of the team"])
++@pytest.mark.parametrize("kind", PROGRAMS)
++def test_a_device_says_it_opens_and_keeps_what_was_typed(team, kind, lost):
++    with closing(team.device(kind)) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        if lost != "items":
++            team.joins("carol")
++            assert hers.sync() is None
++        hers.write("sent", "1", team.servers, **({"send": True} if kind == "page" else {}))
++        hers.edit("db01", "new", **({"send": True} if kind == "page" else {}))
++        assert hers.sync() is None
++        hers.write("unsent", "2", team.servers)
++
++        put_back(team.db, backup)
++        if lost != "items":
++            # Another device was quicker: the server's numbers have passed hers.
++            with closing(team.device("desktop", name="quicker")) as quicker:
++                quicker.sign_in()
++                for n in range(8):
++                    quicker.write(f"new {n}", "4", team.servers)
++                assert quicker.sync() is None
++        keeps_what_was_typed(kind, hers, team, TYPED)
++
++
++@pytest.mark.parametrize("kind", PROGRAMS)
++def test_a_password_changed_since_the_backup_shuts_nobody_out(team, kind):
++    """The server knows the old password again. Her device opens with the new
++    one; what she typed is not lost when it takes the old one over."""
++    backup = backup_of(team.db)
++    change_keys(team.anna, PASSWORD, NEW_PASSWORD)
++    with closing(team.device(kind)) as hers:
++        hers.sign_in(NEW_PASSWORD)
++        hers.write("unsent", "2", team.servers)
++        put_back(team.db, backup)
++        if kind == "page":
++            # Its session ended with the account's keys; the old password opens it.
++            assert hers.sync() is not None
++            hers.new_tab()
++            hers.sign_in(PASSWORD, confirm=True)
++            assert hers.shown() == BACKUP
++            assert hers.do("restore_set_aside", password=NEW_PASSWORD, confirm=True) is None, hers.last
++            assert hers.shown() | hers.saved_copies() >= {("unsent", "2")}
++            return
++        says_that_the_server_went_back(kind, hers.sync())
++        assert hers.opened_without_the_server() == BACKUP | {("unsent", "2")}
++        keeps_what_was_typed(kind, hers, team, BACKUP | {("unsent", "2"), ("after", "3")}, PASSWORD)
++
++
++@pytest.mark.parametrize("kind", PROGRAMS)
++def test_a_member_the_backup_does_not_know_keeps_what_was_typed(team, kind):
++    """Carol joined after the backup: the server knows neither her name nor her
++    password. Only the admin can invite her again; until then she reads and types."""
++    backup = backup_of(team.db)
++    team.joins("carol")
++    with closing(team.device(kind, "carol")) as hers:
++        hers.sign_in()
++        hers.write("sent", "1", team.servers, **({"send": True} if kind == "page" else {}))
++        assert hers.sync() is None
++        hers.write("unsent", "2", team.servers)
++        before_the_loss = backup_of(team.db)
++        put_back(team.db, backup)
++        on_the_server = items_on(team.db)
++        said = hers.sync()
++        if kind == "page":
++            # It is signed out, and nobody can sign in. The text stays in the
++            # browser, sealed, for the day the server knows her again.
++            assert said is not None and not hers.last["view"]["unlocked"]
++            hers.new_tab()
++            assert hers.do("login", username="carol", password=PASSWORD) is not None
++            put_back(team.db, before_the_loss)
++            hers.new_tab()
++            hers.sign_in()
++            assert hers.shown() == BACKUP | {("sent", "1"), ("unsent", "2")}
++            return
++        assert "restored from a backup" in said and "export your own items" in said, said
++        assert not commands_that_do_not_exist(said), said
++        hers.write("after", "3", team.servers)
++        assert hers.sync() is not None
++        assert hers.opened_without_the_server() == BACKUP | {("sent", "1"), ("unsent", "2"), ("after", "3")}
++        assert items_on(team.db) == on_the_server
++
++
++@pytest.mark.parametrize("kind", PROGRAMS)
++def test_a_new_device_has_the_state_of_the_backup_and_goes_on(team, kind):
++    backup = backup_of(team.db)
++    team.joins("carol")
++    with closing(Desktop(team.url, team.tmp_path / "anna", "anna", team.anna)) as laptop:
++        laptop.edit("db01", "new")
++        laptop.write("sent", "1", team.servers)
++        assert laptop.sync() is None
++        put_back(team.db, backup)
++
++        with closing(team.device(kind, name="new")) as new:
++            new.sign_in()
++            assert new.shown() == BACKUP
++            new.write("monday", "5", team.servers, **({"send": True} if kind == "page" else {}))
++            assert new.sync() is None
++            assert new.shown() == BACKUP | {("monday", "5")}
++        with closing(team.device("desktop", "bob", name="bobs")) as bobs:
++            bobs.sign_in()
++            assert bobs.shown() == BACKUP | {("monday", "5")}
++        # Her laptop was in the week that is gone: it says so, and shows all of it.
++        says_that_the_server_went_back("desktop", laptop.sync())
++        assert laptop.shown() == {("db01", "new"), ("sent", "1")}
+diff --git a/tests/test_marks_stay.py b/tests/test_marks_stay.py
+index 3dc1fd0..d1e4712 100644
+--- a/tests/test_marks_stay.py
++++ b/tests/test_marks_stay.py
+@@ -4,12 +4,16 @@ It went after 90 days, by a clock of its own. A device that was away for longer
+ then had to start over, and what it did with the items the server no longer
+ knew was a source of errors for years. A mark is 1 to 1.5 KB; a team of 100
+ that deletes 50 items a year each adds about 6 MB a year.
++
++A mark is also the only thing that deletes: what a list from the server leaves
++out was not deleted, and stays or is in the saved copy.
+ """
+ 
+ from __future__ import annotations
+ 
+ import asyncio
+ import time
++from contextlib import closing
+ 
+ import pytest
+ 
+@@ -20,6 +24,9 @@ from tests.test_integration_client_server import (
+     _vault,
+     server,  # noqa: F401  (fixture)
+ )
++from tests.test_r13_x2_push_conflict_no_pull_explains import FROM_ZERO, _leave_out_once, _lists_asked
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.three_programs import PROGRAMS, Desktop, items_on, leaving_out, program, secret
+ 
+ DAY_MS = 86_400_000
+ 
+@@ -42,34 +49,101 @@ def _clean_up_once(db, monkeypatch) -> None:
+             asyncio.run(main._periodic_cleanup(db, ServerConfig(hmac_server_secret="x" * 32)))
+ 
+ 
+-def test_a_device_that_was_away_for_200_days_learns_of_a_delete(server, tmp_path, monkeypatch, caplog):  # noqa: F811
++@pytest.fixture
++def laptop(server, tmp_path):  # noqa: F811
++    """Anna's laptop: Team with the items old, kept and also, and the folder
++    Gone with the item inside."""
+     url, db = server
+-    laptop = _vault(tmp_path / "laptop", "admin")
+-    folder = laptop.create_node("Team")
+-    pw = [{"key": "password", "value": "x", "sensitive": True}]
+-    old, kept = laptop.create_entry(folder, "old", pw), laptop.create_entry(folder, "kept", pw)
+-    gone = laptop.create_node("Gone")
+-    cli._server_connect_flow(url, laptop, PASSWORD)
+-    away = _vault(tmp_path / "away", "admin")
+-    cli._server_connect_flow(url, away, PASSWORD)
+-    assert {e["name"] for e in away.list_entries(folder)} == {"old", "kept"}
+-
+-    laptop.delete_entry(old)
+-    laptop.delete_node(gone)
+-    assert {old, gone} <= {row["id"] for row in _client(laptop, url).push()["accepted"]}
+-    for row in db._storage["vault_objects"]:
+-        row["modified_at"] = int(time.time() * 1000) - 200 * DAY_MS
+-    _clean_up_once(db, monkeypatch)
+-    assert "Periodic cleanup failed" not in caplog.text
+-
+-    marks = {row["id"] for row in db._storage["vault_objects"] if row["is_deleted"]}
+-    assert marks == {old, gone}
+-    # The next pull is an ordinary one: no 410, no question, no start over.
+-    assert not _client(away, url).pull().get("full_resync")
+-    assert [e["id"] for e in away.list_entries(folder)] == [kept]
+-    assert gone not in {n["id"] for n in away.list_nodes()}
+-    laptop.lock()
+-    away.lock()
++    vault = _vault(tmp_path / "laptop", "anna")
++    made = Desktop(url, tmp_path / "laptop", "anna", vault)
++    made.db, made.team, made.gone = db, vault.create_node("Team"), vault.create_node("Gone")
++    for name in ("old", "kept", "also"):
++        made.write(name, "x", made.team)
++    made.write("inside", "x", made.gone)
++    cli._server_connect_flow(url, vault, PASSWORD)
++    with closing(made):
++        yield made
++
++
++@pytest.mark.parametrize("kind", PROGRAMS)
++def test_a_device_that_was_away_for_200_days_learns_of_a_delete(laptop, tmp_path, monkeypatch, caplog, kind):
++    """And what was typed on it and never sent is still there."""
++    db = laptop.db
++    with closing(program(kind, laptop.url, tmp_path / "away", "anna")) as away:
++        away.sign_in()
++        assert away.shown() == {("old", "x"), ("kept", "x"), ("also", "x"), ("inside", "x")}
++        away.edit("kept", "typed and not sent")
++
++        old = laptop.find("old")
++        laptop.vault.delete_entry(old)
++        laptop.vault.delete_node(laptop.gone)
++        assert laptop.sync() is None
++        marks = {row["id"] for row in db._storage["vault_objects"] if row["is_deleted"]}
++        assert marks >= {old, laptop.gone}
++        for row in db._storage["vault_objects"]:
++            row["modified_at"] = int(time.time() * 1000) - 200 * DAY_MS
++        _clean_up_once(db, monkeypatch)
++        assert "Periodic cleanup failed" not in caplog.text
++        assert marks == {row["id"] for row in db._storage["vault_objects"] if row["is_deleted"]}
++
++        # The next pull is an ordinary one: no question, no start over.
++        assert away.sync() is None
++        assert away.shown() == {("kept", "typed and not sent"), ("also", "x")}
++    assert laptop.sync() is None
++    assert laptop.shown() == {("kept", "typed and not sent"), ("also", "x")}
++
++
++def test_a_list_from_0_that_leaves_rows_out_deletes_nothing(laptop, tmp_path):
++    """The desktop asks it by itself when a push meets a copy no pull brought."""
++    with closing(program("desktop", laptop.url, tmp_path / "other", "anna")) as other:
++        other.sign_in()
++        laptop.edit("kept", "the laptop's")
++        assert laptop.sync() is None
++        client = _client(other.vault, laptop.url)
++        _leave_out_once(client, laptop.find("kept"))
++        client.pull()
++        other.edit("kept", "typed here")
++        assert client.push()["conflicts"]
++        laptop.write("later", "x", laptop.team)
++        assert laptop.sync() is None
++
++        asked = _lists_asked(client)
++        with leaving_out(laptop.db, {laptop.find(name) for name in ("old", "kept", "inside")} | {laptop.gone}):
++            assert not client.pull().get("rollback_warning")
++        assert FROM_ZERO in asked, asked
++        here = {("old", "x"), ("kept", "typed here"), ("also", "x"), ("inside", "x"), ("later", "x")}
++        assert other.shown() == here
++        assert not client.pull().get("rollback_warning")
++        assert other.shown() == here
++        assert not [row for row in laptop.db._storage["vault_objects"] if row["is_deleted"]]
++
++
++@pytest.mark.parametrize("kind", PROGRAMS)
++def test_the_servers_whole_state_with_rows_left_out_loses_nothing(laptop, tmp_path, kind):
++    """The other lists from 0: the full resync of the desktop and the phone, and
++    each sign-in of the page. What is typed here and left out there is not lost,
++    and the server is told to delete nothing."""
++    before = {("old", "x"), ("kept", "typed and not sent"), ("also", "x"), ("inside", "x")}
++    with closing(program(kind, laptop.url, tmp_path / "other", "anna")) as other:
++        other.sign_in()
++        other.edit("kept", "typed and not sent")
++        laptop.write("later", "x", laptop.team)  # the server moves on
++        assert laptop.sync() is None
++        on_the_server = items_on(laptop.db)
++        with leaving_out(laptop.db, {laptop.find(name) for name in ("old", "kept", "inside")} | {laptop.gone}):
++            if kind == "page":
++                other.new_tab()
++                other.sign_in()
++            else:
++                assert other.take_the_servers_state() is None
++            assert ("also", "x") in other.shown()
++        assert items_on(laptop.db) == on_the_server
++        if kind == "page":  # it keeps no copies of its own: the next sign-in shows them
++            laptop.write("later still", "x", laptop.team)
++            assert laptop.sync() is None
++            other.new_tab()
++            other.sign_in()
++        assert other.shown() | other.saved_copies() >= before
+ 
+ 
+ @pytest.mark.parametrize("days", ["0", "90", "no number"])
+diff --git a/tests/three_programs.py b/tests/three_programs.py
+new file mode 100644
+index 0000000..7fae4a5
+--- /dev/null
++++ b/tests/three_programs.py
+@@ -0,0 +1,341 @@
++"""One person's desktop, page and phone, told the same things in the same words.
++
++For tests that promise something of all three programs: each is the program
++itself (the desktop's vault and sync, tests/web_tab.py, tests/phone_device.py),
++and every step is what the person does there. Nothing is asserted here but that
++a step the person sees succeed did succeed.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import copy
++import os
++import re
++from pathlib import Path
++from urllib.error import URLError
++
++import click
++import pytest
++
++from sezam import cli
++from sezam.vault import snapshots
++from sezam.vault.crud import Vault
++from sezam.vault.revocation import push_with_queued_revocations
++from sezam.vault.sync_client import KeyEpochStale, SyncClient
++from tests.phone_device import PhoneDevice, flutter
++from tests.test_integration_client_server import PASSWORD, _client, _vault
++from tests.web_tab import WebTab
++
++PROGRAMS = ("desktop", "page", "phone")
++OFFLINE = {"method": "POST", "path": "/api/sync", "mode": "before"}  # the page's request does not leave
++
++
++def secret(value: str) -> list[dict]:
++    return [{"key": "password", "value": value, "sensitive": True}]
++
++
++def read(vault: Vault) -> set[tuple[str, str]]:
++    """Every item the vault opens: (name, password)."""
++    return {(entry["name"], vault.get_field_value(entry["id"], "password"))
++            for node in vault.list_nodes() for entry in vault.list_entries(node["id"])}
++
++
++class Desktop:
++    def __init__(self, url: str, where: Path, username: str, vault: Vault | None = None):
++        self.url, self.where, self.password, self.earlier = url, where, PASSWORD, []
++        self.vault = vault or _vault(where, username)  # vault: signed in already
++
++    def sign_in(self, password: str = PASSWORD) -> None:
++        self.password = password
++        cli._server_connect_flow(self.url, self.vault, password)
++
++    def write(self, name: str, value: str, folder: str) -> None:
++        self.vault.create_entry(folder, name, secret(value))
++
++    def edit(self, name: str, value: str) -> None:
++        self.vault.update_entry(self.find(name), fields=secret(value))
++
++    def find(self, name: str) -> str:
++        return next(entry["id"] for node in self.vault.list_nodes()
++                    for entry in self.vault.list_entries(node["id"]) if entry["name"] == name)
++
++    def sync(self) -> str | None:
++        """'sezam push' and 'sezam pull': what they say if they do not do it. A
++        push that is refused says 'sezam pull' first, so it is tried once more."""
++        try:
++            client = _client(self.vault, self.url)
++            for _again in range(2):
++                pushed = push_with_queued_revocations(self.vault, client)
++                said = pushed.get("rollback_warning") or client.pull().get("rollback_warning")
++                if said:
++                    return said
++                if not pushed["conflicts"]:
++                    return None
++        except RuntimeError as error:
++            return str(error)
++        return f"conflicts: {pushed['conflicts']}"
++
++    def sync_with_a_lost_answer(self) -> None:
++        """The server does what was sent, and its answer never comes."""
++        real, lost = SyncClient._request, []
++
++        def request(client, method, path, *args, **kwargs):
++            answer = real(client, method, path, *args, **kwargs)
++            if method == "POST" and path == "/api/sync" and not lost:
++                lost.append(path)
++                raise URLError("connection reset")
++            return answer
++
++        with pytest.MonkeyPatch.context() as patch:
++            patch.setattr(SyncClient, "_request", request)
++            with contextlib.suppress(OSError):
++                self.sync()
++        assert lost, "nothing was sent"
++
++    def password_changed(self, new: str) -> None:
++        """It was changed on another device; this one asks for it."""
++        with pytest.raises(KeyEpochStale):
++            _client(self.vault, self.url).push()
++        _client(self.vault, self.url).adopt_rotated_key_material(self.vault, new)
++        self.password = new
++
++    def shown(self) -> set[tuple[str, str]]:
++        return read(self.vault)
++
++    def opened_without_the_server(self) -> set[tuple[str, str]]:
++        """Locked, and opened with the password alone."""
++        self.vault.lock()
++        self.vault = Vault(self.where)
++        self.vault.unlock(self.password)
++        return self.shown()
++
++    def take_the_servers_state(self, password: str | None = None) -> str | None:
++        """'sezam pull --full-resync', confirmed; ``password``: the server's, if it asks."""
++        client, resync = _client(self.vault, self.url), {"confirmed": True}
++        try:
++            try:
++                client.full_resync(**resync)
++            except KeyEpochStale:
++                client.adopt_rotated_key_material(self.vault, password or self.password, resync=resync)
++                self.earlier.append(self.password)
++                self.password = password or self.password
++                client.full_resync(**resync)
++        except RuntimeError as said:
++            return str(said)
++        return None
++
++    def saved_copies(self) -> set[tuple[str, str]]:
++        """What the files the full resync left hold, each opened as a vault of
++        its own ('sezam restore PATH' into an empty place)."""
++        found = set()
++        for number, path in enumerate(sorted(self.where.glob("*-unsent-before-full-resync.db"))):
++            place = self.where.with_name(f"{self.where.name}-copy-{number}")
++            place.mkdir(exist_ok=True)
++            snapshots.install_staged(place, snapshots.stage_file(place, path, "copy"))
++            opened = Vault(place)
++            self._unlock_copy(opened)
++            found |= read(opened)
++            opened.lock()
++        return found
++
++    def _unlock_copy(self, copy_: Vault) -> None:
++        """Its password is the one the vault had when it was made, or has now."""
++        for password in dict.fromkeys((self.password, *self.earlier)):
++            with contextlib.suppress(ValueError):
++                return copy_.unlock(password)
++        raise AssertionError("no password of this person opens the saved copy")
++
++    def close(self) -> None:
++        self.vault.lock()
++
++
++class Page:
++    """One browser; its tab is closed and opened again with ``new_tab``."""
++
++    def __init__(self, url: str, where: Path, username: str):
++        where.mkdir(parents=True, exist_ok=True)
++        self.url, self.where, self.username, self.password = url, where, username, PASSWORD
++        self.tab = WebTab(url, where / "tab.log")
++        self.last: dict = {}
++        self.files: list[str] = []
++
++    def do(self, action: str, **step) -> str | None:
++        self.last = self.tab.do(action, **step)
++        assert not str(self.last["error"]).startswith("threw:") and not self.last["rejections"], self.last
++        self.files += self.last["downloads"]
++        said = [self.last["error"], *self.last["confirms"], *self.last["alerts"]]
++        return " | ".join(text for text in said if text) or None if self.last["error"] else None
++
++    def sign_in(self, password: str = PASSWORD, confirm: bool = False) -> None:
++        self.password = password
++        assert self.do("login", username=self.username, password=password, confirm=confirm) is None, self.last
++
++    def new_tab(self) -> None:
++        """The tab is closed; the next one finds what the browser kept."""
++        self.tab = WebTab(self.url, self.where / "tab.log", self.tab.close())
++
++    def write(self, name: str, value: str, folder: str, send: bool = False) -> None:
++        self._save(send, name=name, parent=folder, fields=[{"key": "password", "value": value}])
++
++    def edit(self, name: str, value: str, send: bool = False) -> None:
++        self._save(send, id=self.find(name), name=name, fields=[{"key": "password", "value": value}])
++
++    def _save(self, send: bool, **step) -> None:
++        said = self.do("save_object", mode="entry", **step, **({} if send else {"fail": OFFLINE}))
++        assert send or said and "network down" in said, self.last
++
++    def find(self, name: str) -> str:
++        return next(entry["id"] for entry in self.last["view"]["entries"] if entry["name"] == name)
++
++    def write_with_a_lost_answer(self, name: str, value: str, folder: str) -> None:
++        said = self.do("save_object", mode="entry", name=name, parent=folder, fields=[{"key": "password", "value": value}],
++                       fail={**OFFLINE, "mode": "after"})
++        assert said and self.last["failure"]["fired"], self.last
++
++    def sync(self) -> str | None:
++        """What the page does by itself, and its Retry; a question is answered with No."""
++        said = self.do("refresh")
++        if said is None and self.last["view"]["dirty"]:
++            said = self.do("retry") or self.do("refresh")
++        return said
++
++    def shown(self) -> set[tuple[str, str]]:
++        return {(entry["name"], entry["password"]) for entry in self.last["view"].get("entries") or ()
++                if not entry["undecryptable"]}
++
++    def take_the_servers_state(self, password: str | None = None) -> str | None:
++        """The question is answered with Yes."""
++        return self.do("refresh", confirm=True)
++
++    def saved_copies(self) -> set[tuple[str, str]]:
++        """What another browser of hers shows once each file this one downloaded
++        was imported there (an imported change is shown when it goes out)."""
++        with contextlib.closing(Page(self.url, self.where.with_name(f"{self.where.name}-another"), self.username)) as another:
++            another.sign_in(self.password)
++            for text in self.files:
++                said = another.do("import_unsent", text=text)
++                assert said is None or "sync.import_unsent_done" in said, another.last
++            assert another.do("retry") is None, another.last
++            return another.shown()
++
++    def close(self) -> None:
++        self.tab.kill()
++
++
++class Phone:
++    def __init__(self, url: str, where: Path, username: str):
++        if flutter() is None and os.environ.get("SEZAM_REQUIRE_FLUTTER") != "1":
++            pytest.skip("flutter is not installed")
++        self.username, self.password = username, PASSWORD
++        self.device = PhoneDevice(url, where)
++        self.last: dict = {}
++
++    def do(self, action: str, **step) -> str | None:
++        self.last = self.device.do(action, **step)
++        assert not str(self.last["error"]).startswith("threw:"), self.last
++        return self.last["error"]
++
++    def sign_in(self, password: str = PASSWORD) -> None:
++        self.password = password
++        assert self.do("connect", username=self.username, password=password) is None, self.last
++        assert self.do("sync") is None, self.last
++
++    def write(self, name: str, value: str, folder: str) -> None:
++        assert self.do("create_entry", name=name, value=value, parent=folder) is None, self.last
++
++    def edit(self, name: str, value: str) -> None:
++        assert self.do("edit_entry", id=self.find(name), name=name, value=value) is None, self.last
++
++    def find(self, name: str) -> str:
++        return next(entry["id"] for entry in self.last["view"]["entries"] if entry["name"] == name)
++
++    def sync(self) -> str | None:
++        return self.do("sync")
++
++    def sync_with_a_lost_answer(self) -> None:
++        self.do("sync", fault={"drop": "/api/sync"})
++
++    def password_changed(self, new: str) -> None:
++        """It was changed on another device; the sync asks for it."""
++        assert "KeyEpochStale" in str(self.sync()), self.last
++        assert self.do("adopt", password=new) is None, self.last
++        self.password = new
++
++    def shown(self) -> set[tuple[str, str]]:
++        return {(entry["name"], entry["value"]) for entry in self.last["view"].get("entries") or ()}
++
++    def opened_without_the_server(self) -> set[tuple[str, str]]:
++        """What the lock screen does with the password first; it asks no server."""
++        assert self.do("lock") is None and not self.shown()
++        assert self.do("unlock_offline", password=self.password) is None, self.last
++        return self.shown()
++
++    def take_the_servers_state(self, password: str | None = None) -> str | None:
++        said = self.do("full_resync")
++        if said and "KeyEpochStale" in said:  # the app asks for the password the server has
++            said = self.do("adopt", password=password or self.password) or self.do("full_resync")
++        return said
++
++    def saved_copies(self) -> set[tuple[str, str]]:
++        """What the phone shows once the file it wrote was imported."""
++        self.do("import_unsent")
++        return self.shown()
++
++    def close(self) -> None:
++        self.device.close()
++
++
++def program(kind: str, url: str, where: Path, username: str):
++    """A new device; ``with contextlib.closing(program(...))`` ends it."""
++    return {"desktop": Desktop, "page": Page, "phone": Phone}[kind](url, where, username)
++
++
++# ── The server ──
++
++
++def backup_of(db) -> dict:
++    return copy.deepcopy(db._storage)
++
++
++def put_back(db, backup: dict) -> None:
++    """The database is the one of the backup again."""
++    from server.app import team_log
++
++    db._storage.clear()
++    db._storage.update(copy.deepcopy(backup))
++    team_log.forget_cache()
++
++
++def items_on(db) -> dict:
++    """What the server holds of every folder and item: any write changes it."""
++    return {row["id"]: (row["version"], row["payload_hash"], row["is_deleted"], row["parent_ref"], row["commit_seq"])
++            for row in db._storage["vault_objects"] if row["object_type"] in ("node", "entry")}
++
++
++@contextlib.contextmanager
++def leaving_out(db, hidden: set):
++    """The server's lists lack these rows for a while; it still holds them."""
++    rows = db._storage["vault_objects"]
++    aside = [row for row in rows if row["id"] in hidden]
++    db._storage["vault_objects"] = [row for row in rows if row["id"] not in hidden]
++    try:
++        yield
++    finally:
++        db._storage["vault_objects"] += aside
++
++
++# ── What a program says ──
++
++
++def commands_that_do_not_exist(text: str) -> set[str]:
++    """The commands a text tells the person to run that this Sezam does not have."""
++    missing = set()
++    for words in re.findall(r"\bsezam((?: [a-z][a-z-]+){1,2})", text):
++        first, *rest = words.split()
++        command = cli.main.commands.get(first)
++        if command is None:
++            missing.add(first)
++        elif isinstance(command, click.Group) and rest and rest[0] not in command.commands:
++            missing.add(f"{first} {rest[0]}")
++    return missing
