@@ -16,7 +16,7 @@ index 2186f7b..024a401 100644
    telefón doň práve píše, nové zariadenia tú položku neukážu, alebo sa vráti do
    pôvodného priečinka.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index dfbb47a..1a6c376 100644
+index dfbb47a..ee9ef90 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -16839,7 +16839,7 @@ MUTANTS += (
@@ -39,7 +39,7 @@ index dfbb47a..1a6c376 100644
          (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
          "everything below the account's first top folder is out of sight for good once its key opens again",
      ),
-@@ -17268,6 +17268,188 @@ MUTANTS += (
+@@ -17268,6 +17268,202 @@ MUTANTS += (
      ),
  )
  
@@ -221,6 +221,20 @@ index dfbb47a..1a6c376 100644
 +        '                "WHERE 0"\n',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[a folder-typed on]",),
 +        'what is typed in a folder that lives on in a deleted one is refused on every push',
++    ),
++    Mutant(
++        "WL26", "open", "src/sezam/cli.py",
++        '            skipped["folders"] += 1\n            child_tier = 2\n',
++        '            child_tier = 2\n',
++        ("tests/test_r13_member_export.py::test_a_shared_folder_no_longer_hides_a_folder_left_out[csv]",),
++        'an export that lost the name of a folder says that it is complete',
++    ),
++    Mutant(
++        "WL27", "open", "src/sezam/cli.py",
++        '            skipped["folders"] += 1\n            child_tier = 2\n',
++        '            skipped["folders"] += 1\n',
++        (HELD + "test_what_does_not_open_stands_in_the_list_without_its_name",),
++        'an AI agent may see, after an import, what a folder hid from it whose name and rule are lost',
 +    ),
 +)
 +
