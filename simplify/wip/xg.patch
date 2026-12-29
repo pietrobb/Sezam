@@ -3928,9 +3928,65 @@ index ccab3b1..3d226d8 100644
          "INV-7 (R11-P0-5): an 'off' the server did not take is reported, never silently dropped",
      ),
      # Review 11 R11-P2-4: the review's mutants no test killed at de4a8891.
+diff --git a/tests/model/README.md b/tests/model/README.md
+index 15cbde1..b44a423 100644
+--- a/tests/model/README.md
++++ b/tests/model/README.md
+@@ -54,6 +54,7 @@ windows, the page and the phone, a lying server, a real MariaDB. Those have test
+ | `daily.json` | stories of an ordinary day, without a loss |
+ | `program.py`, `telling.py`, `replay.py` | the real program moved through the same steps; one story told to both; all stories, as tests |
+ | `not_yet.json` | what the program does not do yet |
++| `owed.json` | what the tests of the old recovery promised and the new start still has to keep, held by `tests/test_owed_after_a_loss.py` |
+ | `summary.py`, `coverage.py` | table and shortest stories of many runs; which pairs and triples of failures were searched to the end |
+ 
+ The text of 27 December broke in four places (MODEL.md, section 3); RULES.md has the better sentences. The switches `folder_keys`,
+diff --git a/tests/model/owed.json b/tests/model/owed.json
+new file mode 100644
+index 0000000..a7329ef
+--- /dev/null
++++ b/tests/model/owed.json
+@@ -0,0 +1,38 @@
++[
++{"id": 1, "promise": "The whole server and its information file are gone: Anna's laptop with the code from the console brings the team back with the same ids, items, older keys and audit log, and a new computer signs in with today's password.", "tests": {"4.6b": []}, "was": ["test_ai_r3_reseed::test_empty_server_bootstraps_the_proposed_account_id_and_key_epoch", "test_ai_r3_reseed::test_reseed_pushes_archived_deks", "test_ai_r3_reseed::test_reseed_rebuilds_a_wiped_server_with_the_same_account"]},
++{"id": 2, "promise": "Only the owner of a key can open a waiting server. A wrong key, another server's challenge, a changed id, a login signature and a second use are refused, and nothing on the server changes.", "tests": {"4.4": []}, "was": ["test_ai_r3_reseed::test_reseed_challenge_is_single_use", "test_ai_r3_reseed::test_reseed_proof_is_bound_to_key_account_epoch_and_a_server_challenge", "test_ai_r3_reseed::test_reseed_without_proof_is_refused"]},
++{"id": 3, "promise": "A device that saw what the server lost goes on with one click and keeps its own changes in the list. Somebody who has only a browser gets the same offer on the sign-in screen.", "tests": {"4.5": []}, "was": ["mobile/test/r13_phone_follow_server_test.dart", "mobile/test/r13_phone_fork_way_out_named_test.dart", "test_ai_r3_reseed::test_other_device_of_the_account_keeps_syncing_after_reseed", "test_r13_one_way_handover_after_restore::test_the_third_member_follows_once_the_author_discarded_what_it_lost", "test_r13_one_way_handover_after_restore::test_the_third_member_follows_once_the_role_stays_with_the_new_admin", "test_r13_phone_follow_server_after_restore::test_the_phone_follows_once_its_user_gives_the_lost_records_up", "test_r13_phone_follow_server_after_restore::test_the_phone_names_the_way_out", "test_r13_removal_unnamed::test_an_account_that_is_no_admin_any_more_still_follows", "test_r13_removal_unnamed::test_another_member_still_waits_for_the_other_lost_changes", "test_r13_removal_unnamed::test_another_member_who_saw_the_hand_over_follows", "test_r13_removal_unnamed::test_another_member_who_saw_the_lost_part_follows", "test_r13_restore_requeued_rekey::test_a_member_follows_when_the_lost_re_keys_reason_is_gone", "test_r13_restore_requeued_rekey::test_a_member_who_synced_two_lost_re_keys_follows", "test_r13_web_follow_server_after_restore::test_a_page_closed_before_the_restore_follows_a_fork_its_author_makes_again", "test_r13_web_follow_server_after_restore::test_a_page_closed_before_the_restore_names_the_way_out_and_follows", "test_r13_web_follow_server_after_restore::test_a_page_closed_through_a_restore_that_only_shortened_the_log_puts_it_back", "test_r13_web_follow_server_after_restore::test_the_member_page_follows_once_its_user_gives_the_lost_records_up", "test_r13_web_follow_server_only_for_lost_changes::test_a_fork_refused_for_a_lost_change_of_another_account_offers_it", "test_r16_fork_following::test_a_members_desktop_goes_on_without_what_is_settled_there", "test_r16_fork_following::test_a_members_device_follows_once_the_admin_made_the_lost_changes_again", "test_r16_fork_following::test_a_members_page_goes_on_without_what_is_settled_there", "test_r16_fork_following::test_a_members_phone_goes_on_without_what_is_settled_there", "test_review13_forget_pin::test_a_device_leaves_a_lost_log_and_follows_the_new_one", "test_review13_phone_forget_pin::test_a_phone_leaves_a_lost_team_log", "test_review14_forget_pin_login_web::test_the_sign_in_screen_offers_the_way_out", "test_review9_team_log_restore_web::test_a_fork_of_this_accounts_own_records_is_followed_once_nothing_is_lost", "test_sync_state_machine::test_sync_state_machine_restore_loses_another_accounts_rotation", "test_team_log_desktop::test_a_forked_log_is_refused_while_a_record_seen_here_is_missing", "test_team_log_fork_follow_vectors::test_each_case", "test_team_log_fork_follow_vectors::test_the_page_gives_each_case"]},
++{"id": 4, "promise": "A healthy server lets nobody make a start; no row changes and unsent edits still wait to be sent.", "tests": {"4.4": []}, "was": ["test_ai_r3_reseed::test_reseed_refuses_a_server_that_is_not_empty"]},
++{"id": 5, "promise": "Cut anywhere, the same action again finishes the start. Half a start is no start. Two computers at once end in one start, and nobody stands in the list twice.", "tests": {"4.4": [], "4.5": []}, "was": ["test_ai_r3_reseed::test_refused_bootstrap_clears_the_journal", "test_ai_r3_reseed::test_reseed_resumes_after_a_failed_push", "test_ai_r3_reseed::test_reseed_resumes_after_the_bootstrap_reply_is_lost", "test_r13_archives_of_a_former_admin::test_two_admin_devices_send_the_same_key", "test_r13_f1114_rejoin_resumes::test_a_rejoin_that_waits_for_a_lost_record_resumes_and_ends", "test_r13_i10_reseed_without_the_founder::test_a_backup_from_the_middle_of_the_reseed_gets_the_log_from_dave", "test_r13_i10_reseed_without_the_founder::test_the_log_goes_whole_when_it_is_longer_than_one_upload", "test_r13_removal_unnamed::test_half_of_the_removal_gives_nobody_a_key", "test_r13_restore_lost_key::test_two_devices_that_bring_the_same_item_back", "test_r13_restore_page::test_a_lost_request_undoes_no_removal", "test_r13_restore_requeued_rekey::test_a_second_full_resync_before_the_push_changes_nothing", "test_r13_restore_requeued_rekey::test_the_resync_stopped_after_the_log_was_followed_is_repeated", "test_r13_waiting_rotation_over_a_restored_server::test_the_lost_rotation_goes_out_again_and_every_device_opens_every_key", "test_reseal_after_archive_pruned::test_the_second_desktop_that_sealed_the_same_copy_again_gives_way", "test_review10_restore_before_member::test_a_rejoin_whose_answer_was_lost_finishes_on_the_next_run", "test_sync_state_machine::test_sync_state_machine_phone_org_recovery_push_after_the_log_is_lost", "test_sync_state_machine::test_sync_state_machine_team_admin_resends_a_rotation_the_server_lost", "test_lost_key_change_goes_out_again::test_cut_at_every_request_one_password_opens_it"]},
++{"id": 6, "promise": "A stranger was first on the empty server: the laptop sends him nothing and takes nothing from him. Without the code nobody can be first.", "tests": {"4.6b": []}, "was": ["test_ai_r3_reseed::test_pending_reseed_does_not_resume_against_another_account"]},
++{"id": 7, "promise": "A start gives nobody more than an ordinary request would (random test with forged records), and a bad start is refused within a second and changes nothing. Two old refusals turn round: a listed person without an account gets one, and newer keys count.", "tests": {"4.4": [], "4.5b": []}, "was": ["mobile/test/r16_fork_following_test.dart", "test_inv2_restore_within_append::test_a_restore_holds_one_admin_between_two_rotations", "test_inv2_restore_within_append::test_a_restore_holds_the_users_checks_on_its_history", "test_inv2_restore_within_append::test_counterexample_the_admin_re_adds_a_member_on_keys_of_its_own", "test_inv2_restore_within_append::test_restore_takes_nothing_the_normal_path_refuses", "test_r13_i10_reseed_without_the_founder::test_property_no_restore_takes_more_than_the_main_path", "test_r15_restore_within_append::test_a_former_admin_membership_still_needs_its_keys", "test_r15_restore_within_append::test_a_genesis_under_a_made_up_founder", "test_r15_restore_within_append::test_a_revoked_account_without_key_material_re_added", "test_r15_restore_within_append::test_a_second_admin_on_the_way", "test_r15_restore_within_append::test_a_waiting_account_added_and_removed_again", "test_r15_restore_within_append::test_an_uploader_without_an_account_is_not_the_team_admin", "test_r15_restore_within_append::test_another_admins_superseded_org_recovery", "test_r15_restore_within_append::test_the_admin_puts_back_a_log_with_a_re_added_member", "test_r15_rotation_cycle::test_restore_of_a_rotation_cycle_finishes", "test_r15_rotation_cycle::test_rotation_walk_terminates", "test_r15_rotation_cycle::test_the_cores_restore_check_over_a_rotation_cycle_finishes", "test_r18_reseed_identity_archives::test_the_server_refuses_a_certificate_that_does_not_verify", "test_review13_server_perf::test_a_rejoin_with_keys_the_log_does_not_hold_takes_no_lock", "test_review13_team_log_restore_admin_only::test_a_stolen_member_key_cannot_take_the_member_over_through_restore", "test_review14_team_log_restore_forged_genesis::test_a_forged_genesis_cannot_be_hidden_by_re_adding_the_admin_on_its_real_keys", "test_review14_team_log_restore_forged_genesis::test_a_member_cannot_take_a_server_without_log_over_through_restore", "test_review14_team_log_restore_forged_genesis::test_a_refused_restore_never_takes_the_push_lock", "test_review9_team_log_restore::test_a_member_cannot_found_an_organisation_through_restore", "test_review9_team_log_restore::test_restore_never_gives_a_member_keys_the_account_does_not_hold", "test_sync_state_machine::test_sync_state_machine_team_log_stolen_key_the_member_copy_names"]},
++{"id": 8, "promise": "Whatever an honest team did before the loss, the admin at the end of his own log makes a start and it is taken (random test).", "tests": {"4.4": []}, "was": ["test_inv2_restore_within_append::test_the_admin_puts_back_the_honest_history", "test_r13_i10_reseed_without_the_founder::test_property_the_admin_puts_back_any_history"]},
++{"id": 9, "promise": "The signed log says who is the admin, never the server's table. A former admin does not come back through a loss.", "tests": {"4.4": [], "4.5": []}, "was": ["test_inv1_restore_admin_from_log::test_the_cached_admin_does_not_put_back_a_lost_rotation", "test_inv1_restore_admin_from_log::test_the_restored_logs_admin_puts_it_back", "test_inv1_restore_admin_from_log::test_with_a_held_log_its_admin_puts_the_rotation_back", "test_inv1_restore_admin_from_log::test_with_a_held_log_the_cached_admin_does_not_put_back_a_lost_rotation", "test_r12_inv2_revoked_author_restore::test_a_stale_admin_row_does_not_let_a_revoked_admins_key_make_a_member_admin", "test_r12_inv2_revoked_author_restore::test_a_stale_row_does_not_vouch_for_a_forged_end", "test_r12_inv2_revoked_author_restore::test_the_admin_puts_back_the_log_lost_from_a_handover_on", "test_r13_i10_reseed_without_the_founder::test_a_former_admins_older_log_gives_way_to_the_rest_of_it", "test_r13_i10_reseed_without_the_founder::test_daves_other_desktop_brings_what_the_reseeding_laptop_never_saw", "test_r13_i10_reseed_without_the_founder::test_nobody_else_and_nothing_else_does", "test_r13_i10_reseed_without_the_founder::test_the_admin_the_log_ends_with_puts_it_back", "test_r13_phone_follow_server_after_restore::test_the_phone_follows_once_its_user_gives_the_lost_records_up", "test_r13_phone_follow_server_after_restore::test_the_phone_names_the_way_out", "test_r13_removal_unnamed::test_a_hand_over_to_the_removed_member_goes_whole", "test_r13_removal_unnamed::test_an_account_that_is_no_admin_any_more_still_follows", "test_r13_removal_unnamed::test_another_member_waits_for_what_the_new_admin_signed", "test_r13_removal_unnamed::test_another_member_who_saw_the_hand_over_follows", "test_r13_removal_unnamed::test_half_a_hand_over_to_a_member_still_there_is_waited_for", "test_r13_web_follow_server_after_restore::test_a_page_closed_before_the_restore_names_the_way_out_and_follows", "test_r13_web_follow_server_after_restore::test_the_member_page_follows_once_its_user_gives_the_lost_records_up", "test_sync_state_machine::test_sync_state_machine_the_admin_puts_back_a_handover_and_removal_the_server_lost"]},
++{"id": 10, "promise": "New keys and passwords made after the backup are the ones that count, also when made twice, also when the start is made on an older computer. On a new or late device the right password works, and a refused try leaves nothing behind.", "tests": {"4.4": [], "4.5": [], "4.5b": []}, "was": ["test_inv2_restore_within_append::test_counterexample_a_re_add_on_the_members_own_lost_rotation", "test_inv2_restore_within_append::test_counterexample_the_admin_role_to_a_rotation_the_server_lost", "test_inv2_restore_within_append::test_the_member_with_the_lost_rotation_uploads_the_handover_itself", "test_lost_log_put_back_over_two_rotations_sm21::test_a_device_follows_a_lost_log_put_back_with_one_link_over_its_rotations", "test_r13_fork_over_passed_rotations::test_a_member_follows_the_log_that_goes_on_from_the_keys_it_saw", "test_r13_fork_over_passed_rotations::test_a_members_page_too", "test_r13_fork_over_passed_rotations::test_and_a_members_phone", "test_r13_fork_over_passed_rotations::test_and_when_the_desktop_behind_reseeds_the_server", "test_r13_fork_over_passed_rotations::test_every_desktop_follows_the_log_with_the_rotations_in_between", "test_r13_fork_over_passed_rotations::test_the_page_follows_either_log", "test_r13_fork_over_passed_rotations::test_the_phone_follows_the_log_with_the_rotations_in_between", "test_r13_fork_over_passed_rotations::test_the_rotation_made_since_the_backup_is_linked_again", "test_r13_fork_over_passed_rotations::test_the_rotations_the_backup_has_none_of", "test_r13_i10_reseed_without_the_founder::test_a_rotation_the_account_lacks_comes_with_the_log", "test_r13_i22_envelope_of_a_replaced_key::test_an_identity_rotation_made_in_between_goes_out", "test_r13_phone_sign_in_waits_for_a_rotation::test_the_phone_is_told_what_ends_the_wait_and_signs_in_right_after_it", "test_r13_phone_sign_in_waits_for_a_rotation::test_the_phone_signs_in_after_the_rotated_device_was_lost_for_good", "test_r13_phone_sign_in_waits_for_the_log::test_a_phone_that_tried_signs_in_after_the_team_founded_a_new_log", "test_r13_sign_in_waits_for_a_rotation::test_a_member_is_told_of_the_admins_key_reset", "test_r13_sign_in_waits_for_a_rotation::test_the_only_admin_without_the_rotated_device_gets_everything_back", "test_r13_sign_in_waits_for_a_rotation::test_the_page_is_told_what_ends_the_wait_and_signs_in_right_after_it", "test_r13_waiting_rotation_over_a_restored_server::test_the_lost_rotation_goes_out_again_and_every_device_opens_every_key", "test_r18_deep_reseed_after_rotation::test_a_device_behind_a_rotation_takes_the_new_key_over_after_a_reseed", "test_r18_deep_reseed_pending_rotation::test_a_reseed_puts_the_log_back_with_the_change_of_the_keys", "test_review10_readmit::test_a_member_who_lost_the_rotated_device_is_readmitted", "test_review9_team_log_restore::test_a_restore_from_before_an_identity_rotation_brings_the_rotation_back", "test_rotation_reply_lost_then_log_lost_sm19::test_the_admin_puts_back_a_lost_log_after_its_rotation_reply_was_lost", "test_s2_login_records_mariadb::test_a_new_device_opens_the_vault_with_the_new_password_after_a_restore", "test_sync_state_machine::test_sync_state_machine_phone_org_recovery_push_after_the_log_is_lost", "test_sync_state_machine::test_sync_state_machine_reseed_by_a_device_behind_a_rotation", "test_sync_state_machine::test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_it", "test_sync_state_machine::test_sync_state_machine_takeover_after_a_lost_rotation_went_out_again", "test_sync_state_machine::test_sync_state_machine_team_admin_resends_a_rotation_the_server_lost", "test_sync_state_machine::test_sync_state_machine_team_device_joins_while_the_pinned_log_is_lost", "test_sync_state_machine::test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_failed", "test_sync_state_machine::test_sync_state_machine_team_founder_takes_over_a_rotation_made_without_the_log", "test_sync_state_machine::test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over", "test_sync_state_machine::test_sync_state_machine_team_log_lost_while_a_device_only_pins_it", "test_sync_state_machine::test_sync_state_machine_team_restore_from_before_two_rotations", "test_team_log_web_pull::test_a_reloaded_page_puts_back_nothing_of_its_own_rotation_to_keys_it_does_not_hold", "test_team_log_web_pull::test_an_open_page_puts_back_nothing_of_its_own_rotation_to_keys_it_does_not_hold", "test_lost_key_change_goes_out_again::test_nor_does_the_folder_key_of_somebody_else", "test_lost_rotation_sent_again_sm23b::test_a_lost_rotation_goes_out_again_under_the_kek_the_other_device_holds"]},
++{"id": 11, "promise": "A recovery key cannot block the start and a planted one is refused. The newest printed shares open the account after the loss, also when no device is left.", "tests": {"4.4": [], "4.6a": []}, "was": ["test_inv2_restore_within_append::test_counterexample_a_recovery_key_the_same_batch_retires", "test_r15_restore_within_append::test_another_admins_superseded_org_recovery", "test_r15_restore_within_append::test_the_uploaders_own_org_recovery_after_a_backup_stands", "test_r15_restore_within_append::test_the_uploaders_own_org_recovery_does_not_void_a_setup_the_log_never_heard_of", "test_review10_single_admin::test_a_restored_server_takes_only_the_recovery_key_the_log_names", "test_review10_single_admin::test_a_web_setup_survives_a_server_restore", "test_review10_single_admin::test_lone_admin_recovers_after_the_server_lost_the_recovery_key", "test_review10_single_admin::test_the_browser_recovers_a_lone_admin_after_a_server_restore", "test_org_recovery_in_one_request::test_a_reset_after_the_server_went_back"]},
++{"id": 12, "promise": "No device leaves its team unless its owner says so. Then it can, and personal items and unsent text stay.", "tests": {"4.5": [], "4.6a": []}, "was": ["mobile/test/review13_phone_forget_pin_test.dart", "test_inv7_unlock_never_blocked::test_conflicting_pins_are_left_together_and_the_vault_follows_the_team_again", "test_inv8_forget_acts_only_on_lost::test_the_desktop_forgets_exactly_where_the_log_is_lost", "test_inv8_forget_acts_only_on_lost::test_the_page_forgets_exactly_where_the_log_is_lost", "test_r13_fork_role_handed_after_restore::test_a_device_the_role_is_not_with_still_waits"]},
++{"id": 13, "promise": "What was sent and lost, typed and not sent, or set aside comes back by name with one click, on desktop, page and phone. Nothing is dropped without a yes, and an old copy never brings back what somebody else deleted.", "tests": {"4.3": [], "4.5": []}, "was": ["test_r12_tl2_rejoin_equivocation::test_a_rejoin_reports_and_saves_the_member_copy_the_server_replaces", "test_r13_d13_sae1_saved_copy_holds_it::test_cs_entry_is_in_its_saved_copy_and_one_restore_brings_it_back", "test_r13_d13_sae1_saved_copy_holds_it::test_the_pages_edit_is_in_its_takeover_download_and_its_import_takes_it_in_again", "test_r13_d14_sa_kept_copy_below_a_refused_folder::test_an_own_newer_copy_over_an_older_one_below_a_refused_folder_still_goes_back", "test_r13_d14_sa_r2_waits_end_synced::test_the_folder_the_server_went_back_on_goes_back_from_the_device_that_held_it", "test_r13_d26_sa_reseed_behind_the_log::test_an_item_the_laptop_never_saw_is_named_and_comes_back_under_the_new_key", "test_r13_i9_reseed_leaves_a_folder_out::test_a_member_lowered_since_sends_no_ones_copy_again", "test_r13_i9_reseed_leaves_a_folder_out::test_a_members_page_saves_a_colleagues_copy_only_where_it_writes", "test_r13_i9_reseed_leaves_a_folder_out::test_the_admins_page_alone_brings_back_the_folder_with_every_item", "test_r13_i9_reseed_leaves_a_folder_out::test_the_admins_phone_alone_brings_back_the_folder_with_every_item", "test_r13_i9_reseed_leaves_a_folder_out::test_the_command_names_what_the_server_never_had_and_the_way_back", "test_r13_i9_reseed_leaves_a_folder_out::test_the_desktops_resync_puts_back_the_folder_with_every_item", "test_r13_i9_reseed_leaves_a_folder_out::test_the_desktops_saved_copy_brings_back_a_folder_on_another_accounts_key", "test_r13_i9_reseed_leaves_a_folder_out::test_the_member_who_alone_still_holds_the_folder_brings_it_back_as_the_admin", "test_r13_i9_reseed_leaves_a_folder_out::test_the_page_saves_no_colleagues_copy_the_server_holds_newer", "test_r13_i9_reseed_leaves_a_folder_out::test_the_restore_sends_what_another_device_wrote_in_a_folder_not_shared", "test_r13_phone_own_writes_rekey::test_the_page_of_the_account_was_faster", "test_r13_phone_own_writes_rekey::test_what_the_phone_sent_before_the_next_key_is_not_lost", "test_r13_restore_lost_key::test_a_device_that_holds_the_lost_key_comes_back_later", "test_r13_restore_lost_key::test_an_unsent_change_of_a_removed_members_item", "test_r13_restore_phone_next_key::test_what_the_phone_puts_back_before_the_next_key_is_not_lost", "test_r13_sa3_rejoin_drops_lost_servers_holds::test_a_restored_copy_does_not_judge_again_what_the_server_served_before_it_went_back", "test_r13_saved_copy_restores_in_one_step::test_the_copy_of_a_full_resync_without_a_pull_first_restores_in_one_step", "test_r13_x1_rejoin_replaced_copy_saved::test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced", "test_r15_web_forget_with_queue::test_the_team_trust_forget_leaves_a_lost_log_with_anything_queued", "test_reseal_after_archive_pruned::test_a_change_of_the_users_on_the_copy_sealed_again_stays_a_conflict", "test_restore_resends_lost_keys::test_a_restored_copy_sends_again_the_envelope_of_a_grant_the_server_lost", "test_review14_forget_pin_login_web::test_forgetting_at_sign_in_checks_the_queue_no_pull_loaded_yet", "test_sync_state_machine::test_sync_state_machine_team_log_server_lost_and_reseeded", "test_lost_key_change_goes_out_again::test_without_consent_nothing_is_taken_and_nothing_sent", "test_lost_key_change_goes_out_again::test_the_copy_the_command_names_holds_what_was_never_sent", "test_r11_phone_export_keys::test_a_full_resync_file_still_reads_after_the_next_sync"]},
++{"id": 14, "promise": "A stranger cannot make the server work hard at the doors that need no sign-in.", "tests": {"4.4": [], "4.5b": []}, "was": ["test_r11_p1_2_cheap_refusals_first::test_a_refused_rejoin_spends_its_challenge_before_the_archives", "test_r11_p1_2_cheap_refusals_first::test_a_refused_reseed_spends_its_challenge_before_the_archives", "test_r11_p1_2_cheap_refusals_first::test_a_rejoin_with_keys_the_log_does_not_hold_checks_no_archive"]},
++{"id": 15, "promise": "The computer of a former admin goes on working: his edits go out, he can change his password, and his private folder stays his.", "tests": {"4.5": []}, "was": ["test_r12_former_admin_queues_no_revocation::test_a_former_admin_does_not_wait_on_a_revocation_it_cannot_run", "test_r13_archives_of_a_former_admin::test_a_former_admin_changes_the_password_after_the_admin_sent_his_key", "test_r13_archives_of_a_former_admin::test_the_former_admin_goes_on_after_the_admin_sent_his_key", "test_r13_archives_sent_again::test_an_interim_admins_resync_sends_no_archive", "test_r13_i9_reseed_leaves_a_folder_out::test_a_folder_a_member_made_as_the_admin_comes_back_when_it_rejoins", "test_r13_i9_reseed_leaves_a_folder_out::test_a_rejoin_shows_no_one_a_private_folder_and_does_not_fail_on_one"]},
++{"id": 16, "promise": "After the start every folder opens and takes writes, the trash too, whatever became of its key. A bad item stops nothing and is named. The server's note of the end of the log moves with the start.", "tests": {"4.4": [], "4.6a": []}, "was": ["test_r12_full_resync_keeps_keys_the_log_names::test_full_resync_keeps_the_folder_key_the_log_names", "test_r13_archives_of_a_former_admin::test_a_reseed_before_the_re_key_the_handover_owes", "test_r13_d15_sa_web_lost_rekey::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed", "test_r13_d26_sa_reseed_behind_the_log::test_a_reseed_behind_the_log_puts_back_the_folder", "test_r13_folder_key_lost_with_a_former_admin::test_the_admin_re_keys_a_folder_whose_current_key_the_restore_took", "test_r13_i21_queued_removal::test_a_reseed_without_the_keys_she_made_ends_too", "test_r13_i22_envelope_of_a_replaced_key::test_the_envelopes_of_the_lost_key_do_not_wait_for_ever", "test_r13_phone_own_writes_rekey::test_sealed_but_not_sent_when_the_key_changes_again", "test_r13_phone_own_writes_rekey::test_the_page_of_the_account_was_faster", "test_r13_phone_own_writes_rekey::test_what_the_phone_sent_before_the_next_key_is_not_lost", "test_r13_phone_unsent_delete_rekey::test_the_phones_unsent_delete_goes_under_the_key_made_over_the_lost_one", "test_r13_restore_item_under_lost_key::test_an_item_that_does_not_open_stays_on_the_key_it_names", "test_r13_restore_item_under_lost_key::test_the_admins_desktops_sync_and_a_later_removal_completes", "test_r13_restore_lost_key::test_a_device_that_holds_the_lost_key_comes_back_later", "test_r13_restore_lost_key::test_a_removal_right_after_the_log_was_put_back", "test_r13_restore_lost_key::test_an_admin_with_the_page_only", "test_r13_restore_lost_key::test_one_admin_device_is_enough", "test_r13_restore_lost_key::test_one_item_that_cannot_be_sealed_again_stops_nothing", "test_r13_restore_lost_key::test_the_device_with_the_lost_key_comes_first", "test_r13_restore_lost_key::test_the_folder_takes_writes_again_whoever_comes_first", "test_r13_restore_meets_grant_key::test_the_trash_of_a_deleted_folder_comes_back_under_the_key_made_over_the_lost_one", "test_r13_restore_page::test_what_the_page_seals_over_a_lost_key", "test_r13_restore_phone_next_key::test_the_phone_shows_the_folder_after_the_next_key", "test_r13_restore_phone_next_key::test_what_the_phone_puts_back_before_the_next_key_is_not_lost", "test_r13_restore_requeued_rekey::test_a_re_key_the_server_still_holds_is_named_again", "test_r13_restore_requeued_rekey::test_the_page_and_the_phone_name_a_key_the_server_holds", "test_r13_restore_requeued_rekey::test_the_page_and_the_phone_name_no_key_the_server_lost", "test_r13_restore_requeued_rekey::test_two_re_keys_of_a_folder_the_server_still_holds_are_named_again", "test_r13_sign_in_waits_for_a_rotation::test_the_only_admin_without_the_rotated_device_gets_everything_back", "test_reseal_after_archive_pruned::test_a_members_full_resync_takes_the_owners_copy_with_a_key_only_its_key_store_holds", "test_reseal_after_archive_pruned::test_the_owner_seals_again_another_writers_copy_the_restored_server_holds", "test_reseal_after_archive_pruned::test_the_second_desktop_that_sealed_the_same_copy_again_gives_way", "test_reseal_after_archive_pruned::test_the_three_step_reduction_of_d12_sa1_settles", "test_reseed_sends_every_named_key::test_a_reseed_sends_the_key_of_every_copy_it_sends", "test_restore_keeps_rekey_dek_sm50::test_full_resync_after_a_restore_keeps_the_dek_of_a_lost_rekey", "test_review6_dek_lost_by_restore_resent_sm87::test_push_past_a_restore_sends_the_lost_dek_again", "test_review8_reseed_after_rollback::test_reseed_after_a_detected_rollback_completes", "test_s1_whole_database::test_what_a_device_puts_back_after_a_whole_restore_moves_the_recorded_end", "test_sync_state_machine::test_sync_state_machine_phone_reads_through_own_archive", "test_sync_state_machine::test_sync_state_machine_restore_takes_back_a_member_rekey", "test_sync_state_machine::test_sync_state_machine_team_rekey_waits_for_the_key_a_restore_lost", "test_lost_key_change_goes_out_again::test_a_folder_key_the_backup_does_not_have_stops_nothing", "test_r13_handover_after_a_lost_folder::test_the_role_goes_over_without_the_lost_folders_key"]},
++{"id": 17, "promise": "Who was removed is out: no key he had opens anything that lives. He is told so, not 'wrong password', and can take his own things with him.", "tests": {"4.4": [], "4.5": []}, "was": ["test_r12_seed120504_rejoin_after_a_queued_removal::test_a_rejoin_after_the_queued_removal_landed_is_refused_as_expected", "test_r13_d13_sae1_saved_copy_holds_it::test_no_member_the_log_removed_holds_the_key_of_a_live_object", "test_r13_d15_sa_lost_rekey_record::test_a_revoke_after_the_loss_keeps_the_lost_key_from_becoming_current", "test_r13_i10_reseed_without_the_founder::test_a_removed_founder_stays_out", "test_r13_i18_member_the_backup_does_not_know::test_her_old_desktop_does_not_come_back_after_the_removal", "test_r13_i21_queued_removal::test_a_reseed_sends_the_removal_that_waited", "test_r13_lost_grant_key_rekeyed::test_a_member_the_followed_log_removed_is_queued_by_the_full_resync", "test_r13_lost_grant_key_rekeyed::test_the_full_resync_notes_the_key_of_an_envelope_the_restore_took", "test_removed_member_device_refuses_fork::test_after_a_reseed_the_removed_members_desktop_keeps_its_older_copy"]},
++{"id": 18, "promise": "A removal or a lowered right made after the backup is not forgotten, and the newest news about a person wins in both directions. The device that knows it asks, and 'Remove again' is enough.", "tests": {"4.4": [], "4.5": [], "4.6a": []}, "was": ["test_r13_archives_of_a_former_admin::test_after_a_reseed_any_admin_device_can_tell_whom_the_re_keys_removed", "test_r13_archives_of_a_former_admin::test_the_archive_names_whom_the_former_admin_removed", "test_r13_archives_sent_again::test_a_lowered_member_keeps_what_the_log_gives_and_nobody_is_removed", "test_r13_archives_sent_again::test_the_archives_name_the_removed_after_the_log_is_lost_too", "test_r13_d15_sa_lost_rekey_record::test_a_device_of_the_admin_puts_back_the_re_key_and_the_removal_a_lost_log_took", "test_r13_d15_sa_lost_rekey_record::test_the_admin_puts_back_its_re_key_the_lost_log_took_and_every_device_syncs", "test_r13_d15_sa_web_lost_rekey::test_the_pages_lost_removal_is_put_back_and_the_new_admin_syncs", "test_r13_fork_over_passed_rotations::test_what_the_laptop_changed_on_its_own_log_is_made_again", "test_r13_grant_key::test_a_lowered_member_gets_the_new_key_at_the_lower_level", "test_r13_grant_key::test_a_readmission_made_again_past_a_removal_brings_no_key", "test_r13_grant_key::test_a_removal_behind_lost_lowerings_brings_no_key_either", "test_r13_grant_key::test_nor_does_one_whose_removal_re_keyed_nothing", "test_r13_passed_rotations_rule::test_a_removal_is_made_again_on_the_older_log_and_nothing_is_given_back", "test_r13_r2_launder::test_a_put_back_removal_after_the_signed_move_gives_ops_nothing", "test_r13_refused_grant_of_a_removed_member::test_a_removal_made_elsewhere_withdraws_the_refused_grant", "test_r13_refused_grant_of_a_removed_member::test_a_removal_rekeys_for_a_grant_the_log_lost", "test_r13_rekey_net::test_a_re_key_nobody_was_removed_for_waits_too", "test_r13_rekey_net::test_the_desktop_follows_two_lost_re_keys_in_a_row", "test_r13_rekey_net::test_the_desktop_goes_on_past_a_member_let_in_again_by_this_admin", "test_r13_rekey_net::test_the_desktop_minds_no_member_the_log_has_out", "test_r13_rekey_net::test_the_desktop_seals_nothing_to_a_member_its_lost_removal_named", "test_r13_rekey_net::test_the_page_seals_nothing_to_a_member_its_lost_removal_named", "test_r13_removal_unnamed::test_a_folder_the_log_lost_with_them_is_not_frozen", "test_r13_removal_unnamed::test_a_grant_queued_before_the_removal_goes_with_it", "test_r13_removal_unnamed::test_a_member_removed_and_let_in_again_in_the_lost_part", "test_r13_removal_unnamed::test_a_member_the_log_does_not_name_reads_nothing_after_the_removal", "test_r13_removal_unnamed::test_a_member_the_log_knows_is_added_again_as_before", "test_r13_removal_unnamed::test_a_member_the_log_removed_once_is_removed_again", "test_r13_removal_unnamed::test_a_member_without_a_folder_stays_removed", "test_r13_removal_unnamed::test_a_named_members_lost_grant_on_a_lost_key", "test_r13_removal_unnamed::test_a_readmission_lost_right_after_one_the_pair_repeats", "test_r13_removal_unnamed::test_a_readmission_past_a_removal_the_log_names_is_made_again_as_before", "test_r13_removal_unnamed::test_a_readmission_the_log_lost_is_not_made_again", "test_r13_removal_unnamed::test_a_removal_made_again_when_the_log_names_them", "test_r13_removal_unnamed::test_a_wrong_answer_about_the_keys_reaches_no_record", "test_r13_removal_unnamed::test_another_admins_grant_on_the_folders_own_key_goes_too", "test_r13_removal_unnamed::test_another_admins_lost_grant_goes_with_the_removal", "test_r13_removal_unnamed::test_no_device_lets_them_in_again", "test_r13_removal_unnamed::test_the_laptop_does_not_let_them_in_again", "test_r13_removal_unnamed::test_the_page_removes_another_admins_lost_grant", "test_r13_restore_lost_key::test_a_queued_removal_goes_over_the_lost_key", "test_r13_restore_lost_key::test_a_removal_right_after_the_log_was_put_back", "test_r13_restore_meets_edit_vs_move::test_over_a_lost_key_no_edit_of_the_removed_member_goes_along", "test_r13_restore_page::test_a_lost_request_undoes_no_removal", "test_r13_restore_page::test_who_only_the_page_removed_does_not_keep_the_key", "test_r13_restore_requeued_rekey::test_a_folder_shared_first_after_the_backup_does_not_hold_back_the_removal", "test_r13_restore_requeued_rekey::test_a_level_a_lost_removal_took_does_not_come_back", "test_r13_restore_requeued_rekey::test_a_lowered_members_re_key_is_made_again", "test_r13_restore_requeued_rekey::test_a_removal_the_restore_lost_is_made_again_with_a_new_key", "test_r13_restore_requeued_rekey::test_an_item_kept_under_the_lost_key_names_it_no_more", "test_r13_restore_requeued_rekey::test_the_page_and_the_phone_name_no_key_the_server_lost", "test_r13_restore_requeued_rekey::test_who_took_the_replaced_key_after_the_backup_does_not_keep_it", "test_r13_rotated_and_back::test_a_member_let_in_again_before_the_loss_gets_the_key", "test_r13_rotated_and_back::test_a_removed_member_gets_no_key_for_a_new_identity", "test_r13_rotated_and_back::test_and_keeps_it_when_the_admin_rotates", "test_r13_rotated_and_back::test_nor_when_the_admin_rotates", "test_r13_rotated_and_back::test_nor_when_the_server_hides_that_her_envelope_was_withdrawn", "test_r13_rotated_and_back::test_so_does_one_the_admin_gives_the_folder_after_it", "test_r13_stale_reseeder_keeps_removals::test_a_refused_full_resync_puts_back_the_removals_before_members_rejoin", "test_r13_stale_reseeder_keeps_removals::test_back_after_the_recovery_its_refused_cli_full_resync_ends_the_rejoined_members", "test_r13_stale_reseeder_keeps_removals::test_once_the_server_log_forks_the_full_resync_and_push_make_the_removal_again", "test_r16_fork_following::test_the_desktop_makes_nothing_again_that_its_lost_removal_took", "test_r16_fork_following::test_the_page_makes_nothing_again_that_its_lost_removal_took", "test_r16_fork_following::test_the_phone_makes_nothing_again_that_its_lost_removal_took", "test_reseal_after_archive_pruned::test_the_owner_seals_again_another_writers_copy_the_restored_server_holds", "test_restore_keeps_rekey_dek_sm50::test_full_resync_after_a_restore_keeps_the_dek_of_a_lost_rekey", "test_restore_resends_lost_keys::test_a_restored_copy_sends_again_the_archive_of_its_re_key_and_no_envelope_for_a_removed_member", "test_restore_resends_no_envelope_to_a_removed_member::test_no_envelope_goes_again_for_a_member_the_log_removed", "test_sync_state_machine::test_sync_state_machine_restore_brings_back_a_revoked_envelope", "test_sync_state_machine::test_sync_state_machine_restore_takes_back_a_member_rekey", "test_sync_state_machine::test_sync_state_machine_team_log_lost_grant_to_a_removed_member", "test_team_log_fork_follow_vectors::test_each_case", "test_team_log_fork_follow_vectors::test_the_page_gives_each_case", "test_team_log_web_rekey::test_a_member_already_removed_in_the_log_is_not_removed_again", "test_lost_key_change_goes_out_again::test_a_folder_that_waits_for_its_next_key_stops_nothing", "test_r13_d14_sa_r4_lost_downgrade::test_a_lost_downgrade_and_an_unsent_rename_end_synced", "test_r13_lost_grants_listed::test_a_grant_to_a_member_queued_for_removal_is_not_listed"]},
++{"id": 19, "promise": "A member cannot make somebody else look removed.", "tests": {"4.4": []}, "was": ["test_r13_d15_sa_lost_rekey_record::test_a_forged_archive_that_opens_removes_nobody", "test_r13_d15_sa_lost_rekey_record::test_a_member_holding_the_new_key_cannot_make_the_admin_remove_anyone", "test_r13_d15_sa_lost_rekey_record::test_a_reseed_and_a_new_admin_device_never_remove_the_member_a_forged_tag_names"]},
++{"id": 20, "promise": "A stolen old key, or the key of a former admin, opens nothing after the start and leads nobody with one click.", "tests": {"4.4": [], "4.5": []}, "was": ["test_r12_inv2_revoked_author_restore::test_a_member_with_a_revoked_admins_key_cannot_restore_itself_to_admin", "test_r13_passed_rotations_rule::test_nobody_without_the_last_keys_puts_a_step_in", "test_review10_readmit::test_the_retired_key_alone_still_cannot_rotate", "test_review10_restore_before_member::test_nobody_else_can_take_the_named_id", "test_review9_retired_key_after_restore::test_a_retired_key_is_told_why_where_it_may_not_go", "test_review9_retired_key_after_restore::test_a_retired_key_reads_nothing_written_after_the_restore", "test_review9_retired_key_after_restore::test_the_server_takes_nothing_but_reads_from_a_retired_key", "test_sync_state_machine::test_sync_state_machine_team_restore_from_before_two_rotations"]},
++{"id": 21, "promise": "The role went to Boris on the server that was put back; the start and every device agree on one admin.", "tests": {"4.5": []}, "was": ["test_r13_fork_given_up_follow_server::test_a_fingerprint_that_is_not_the_head_admins_gives_nothing_up", "test_r13_fork_given_up_follow_server::test_only_the_records_given_up_are_followed_without", "test_r13_fork_given_up_follow_server::test_the_third_member_takes_the_named_way_out_and_follows", "test_r13_fork_role_handed_after_restore::test_the_member_the_admin_handed_the_role_to_follows_the_restored_log", "test_r13_fork_role_handed_after_restore::test_the_role_handed_on_reaches_the_member_too"]},
++{"id": 22, "promise": "What was given after the backup is still given, or is named and given again by one click. A folder made after the backup is in the start.", "tests": {"4.4": [], "4.6a": []}, "was": ["test_r13_grant_key::test_a_folder_shared_first_after_the_backup", "test_r13_grant_key::test_a_grant_the_server_lost_whole_brings_its_key", "test_r13_grant_key::test_the_command_the_resync_prints_succeeds", "test_r13_grant_key::test_the_key_a_removal_made_meanwhile_reaches_him", "test_r13_grant_key::test_the_others_get_the_new_key_of_a_folder_the_log_lost_with_the_removed", "test_r13_grant_key::test_whichever_device_makes_the_grant_again", "test_r13_i22_envelope_of_a_replaced_key::test_a_reader_who_lacks_the_new_key_gets_it", "test_r13_remade_grant_waits_in_the_queue::test_the_grant_made_again_waits_in_the_queue_of_the_device_that_made_it", "test_r13_removal_unnamed::test_a_folder_the_log_lost_with_them_is_not_frozen", "test_r13_removal_unnamed::test_a_hand_over_to_the_removed_member_goes_whole", "test_r13_removal_unnamed::test_another_member_still_waits_for_the_other_lost_changes", "test_r13_restore_requeued_rekey::test_a_folder_shared_first_after_the_backup_does_not_hold_back_the_removal", "test_r16_fork_following::test_the_page_makes_the_changes_it_lost_again", "test_r16_fork_following::test_the_page_sets_aside_what_the_log_or_the_server_no_longer_takes", "test_r18_h1_sibling_fork::test_after_a_restore_nobody_wrote_on_the_admin_makes_the_lost_grant_again", "test_r18_h1_sibling_fork::test_the_admin_follows_the_restored_log_and_the_member_gets_the_grant", "test_restore_resends_lost_keys::test_a_restored_copy_sends_again_the_envelope_of_a_grant_the_server_lost", "test_review9_team_log_restore::test_a_restored_server_gets_the_lost_records_back", "test_review9_team_log_restore_web::test_a_server_without_any_log_gets_the_whole_log_back", "test_review9_team_log_restore_web::test_the_browser_puts_back_what_a_restored_server_lost", "test_r13_lost_grants_listed::test_the_full_resync_lists_a_grant_the_restore_took", "test_r13_lost_grants_listed::test_a_grant_the_backup_kept_is_not_listed", "test_r13_lost_grants_listed::test_a_folder_below_with_a_key_of_its_own_is_listed", "test_r12_restore_loses_a_grant_shared_again::test_a_restore_loses_a_grant_and_grant_access_shares_it_again", "test_r13_i23_grant_changed_before_it_went_out::test_it_goes_out_after_the_full_resync_a_restore_asks_for"]},
++{"id": 23, "promise": "Who joined after the backup comes back as the same person with his items and what he typed, also with only a phone or a browser, also when his name was taken meanwhile.", "tests": {"4.4": [], "4.5b": []}, "was": ["mobile/test/phone_rejoin_after_restore_test.dart", "mobile/test/review11_phone_rejoin_name_taken_test.dart", "test_r13_archives_of_a_former_admin::test_a_member_who_is_back_after_a_restore_gets_the_next_key", "test_r13_archives_sent_again::test_a_member_who_joined_after_the_backup_gets_the_next_key", "test_r13_archives_sent_again::test_the_way_out_where_a_new_admin_has_only_the_page", "test_r13_grant_key::test_an_account_the_restored_server_lacks_holds_nobodys_key_back", "test_r13_i18_member_the_backup_does_not_know::test_a_member_with_only_the_page_is_removed_and_invited_again", "test_r13_i18_member_the_backup_does_not_know::test_a_member_with_only_the_phone_rejoins_there", "test_r13_i18_member_the_backup_does_not_know::test_her_desktop_rejoins_and_the_grant_arrives", "test_r13_removal_unnamed::test_a_wrong_answer_about_the_keys_reaches_no_record", "test_r13_removal_unnamed::test_somebody_elses_removal_keeps_nobody_out", "test_r13_restore_meets_grant_key::test_a_member_who_joined_after_the_backup_gets_the_key_made_over_the_lost_one", "test_r13_restore_meets_grant_key::test_and_for_an_identity_she_rotated", "test_review10_rejoin_phone::test_a_member_with_only_a_phone_rejoins_after_the_restore", "test_review10_restore_before_member::test_an_existing_account_is_not_rejoined", "test_review10_restore_before_member::test_nobody_else_can_take_the_named_id", "test_review10_restore_before_member::test_the_admin_device_puts_the_log_back_and_keeps_pulling", "test_review10_restore_before_member::test_the_member_comes_back_under_the_id_the_log_names", "test_review11_rejoin_name_taken::test_a_member_whose_name_was_taken_rejoins_under_another", "test_review11_rejoin_name_taken::test_a_phone_member_whose_name_was_taken_rejoins_under_another", "test_review11_rejoin_name_taken::test_the_cli_names_the_way_out", "test_sync_state_machine::test_sync_state_machine_team_log_server_lost_and_reseeded"]},
++{"id": 24, "promise": "Somebody who stays away stops nobody: removing, new keys and sharing do not wait for him.", "tests": {"4.5": []}, "was": ["test_r13_rekey_without_absent_members::test_a_removal_completes_while_a_member_has_not_rejoined", "test_r13_rekey_without_absent_members::test_an_identity_rotation_after_the_reseed_does_not_wait_either", "test_r13_restore_meets_grant_key::test_with_only_the_page_the_member_gets_the_key_after_he_rejoins", "test_r13_restore_page::test_a_removal_on_the_page_completes_while_a_member_has_not_rejoined", "test_r18_deep_reseed_pending_rotation::test_an_envelope_that_waits_goes_out_under_the_newest_keys", "test_r18_m7_reseed_unknown_target::test_a_current_members_envelope_waits_for_the_rejoin_and_says_so"]},
++{"id": 25, "promise": "The founder gave the role away and is gone; the start works without him, and private folders nobody can see stay as they are.", "tests": {"4.4": []}, "was": ["test_r13_i10_reseed_without_the_founder::test_a_founder_who_is_a_member_now_comes_back_as_one", "test_r13_i10_reseed_without_the_founder::test_the_only_admin_brings_the_whole_team_back", "test_r13_i10_reseed_without_the_founder::test_the_role_changed_hands_and_the_re_key_it_owes_was_not_made_yet", "test_r13_i10_reseed_without_the_founder::test_they_move_into_no_personal_folder", "test_r13_i13_folder_in_a_removed_members_tree::test_a_backup_from_before_it_came_home"]},
++{"id": 26, "promise": "The backup does not know the admin; he makes the start all the same.", "tests": {"4.4": []}, "was": ["test_r13_i10_reseed_without_the_founder::test_a_backup_older_than_daves_account_names_the_way_out"]},
++{"id": 27, "promise": "What was deleted stays deleted, and nothing waits for ever for something only the lost server had.", "tests": {"4.5": []}, "was": ["test_r13_i19_held_delete_the_server_collected::test_deletes_the_server_still_holds_come_in", "test_r13_i25_member_holds_a_collected_delete::test_a_delete_the_server_still_has_comes_in", "test_r13_phone_own_writes_rekey::test_lowered_to_read_it_sends_nothing_and_drops_nothing", "test_r13_phone_unsent_delete_rekey::test_the_phones_unsent_delete_goes_under_the_key_made_over_the_lost_one", "test_r13_restore_lost_key::test_a_waiting_re_key_names_the_way_out", "test_r13_restore_requeued_rekey::test_a_member_does_not_wait_for_what_nobody_makes_again", "test_r13_sa3_rejoin_drops_lost_servers_holds::test_a_full_resync_holds_only_what_the_server_still_serves", "test_r13_sa3_rejoin_drops_lost_servers_holds::test_a_rejoin_does_not_wait_for_what_the_lost_server_served", "test_r13_sa3_rejoin_drops_lost_servers_holds::test_a_restored_copy_does_not_judge_again_what_the_server_served_before_it_went_back", "test_r13_sa3_rejoin_drops_lost_servers_holds::test_the_reseeding_device_finishes_behind_a_members_key_change", "test_r18_m7_reseed_unknown_target::test_a_removed_members_envelope_does_not_refuse_every_push_after_a_reseed", "test_r18_m9_resync_retired_key_envelope::test_a_pulled_grant_under_a_retired_key_is_not_sent_again_after_a_reseed", "test_sync_state_machine::test_a_member_pull_holds_back_only_what_a_retired_key_signed", "test_sync_state_machine::test_sync_state_machine_restore_loses_another_accounts_rotation", "test_sync_state_machine::test_sync_state_machine_team_log_lost_grant_to_a_removed_member"]},
++{"id": 28, "promise": "'AI off' works on the bad day, and the AI switch belongs to the new server at once.", "tests": {"4.4": [], "4.5": [], "4.6b": []}, "was": ["test_r12_seed120504_ai_off_after_a_reseed::test_the_rotated_device_anchors_its_off_before_the_rotation_is_sent_again", "test_r12_seed120504_off_waits_for_the_sibling_rotation::test_the_off_waits_for_the_sibling_and_is_anchored_once_its_rotation_is_sent", "test_r16_ai_anchor_marker::test_a_reseed_seals_the_home_with_the_server_it_names"]},
++{"id": 29, "promise": "A forged move does not get into the start: the item comes out under the key of the folder it belongs to.", "tests": {"4.4": []}, "was": ["test_r13_r2_launder::test_a_put_back_removal_after_the_signed_move_gives_ops_nothing", "test_r13_r2_launder::test_a_reseed_after_the_signed_move_gives_ops_nothing", "test_r13_restore_page::test_what_the_page_seals_over_a_lost_key"]},
++{"id": 30, "promise": "What a removed person wrote before he was removed is in the start, with its text.", "tests": {"4.4": []}, "was": ["test_r13_restore_lost_key::test_an_item_comes_back_after_the_lost_key_did", "test_r13_restore_lost_key::test_an_unsent_change_of_a_removed_members_item", "test_r13_restore_lost_key::test_two_devices_that_bring_the_same_item_back", "test_r13_restore_lost_key::test_what_an_admin_device_held_of_a_lowered_member_comes_back", "test_r13_restore_lost_key::test_what_an_admin_device_held_of_the_removed_member_comes_back", "test_r13_restore_page::test_what_the_page_brings_back_of_writers_who_are_out", "test_r13_restore_requeued_rekey::test_an_item_kept_under_the_lost_key_names_it_no_more", "test_sync_state_machine::test_sync_state_machine_team_log_server_lost_and_reseeded"]},
++{"id": 31, "promise": "What a removed person writes on the server that was put back does not get in, and is shown to the admin by name.", "tests": {"4.4": []}, "was": ["test_r13_restore_lost_key::test_what_the_removed_member_deleted_after_the_restore_comes_back", "test_r13_restore_lost_key::test_what_the_removed_member_wrote_after_the_restore_is_not_taken", "test_r13_restore_meets_edit_vs_move::test_over_a_lost_key_no_edit_of_the_removed_member_goes_along"]},
++{"id": 32, "promise": "After the start neither page nor phone says 'two different texts under one number' without a reason, and both still say it when it is true.", "tests": {"4.5": []}, "was": ["test_r13_restore_page::test_a_browser_that_took_the_restored_server_shows_its_copy", "test_r13_restore_page::test_a_server_that_equivocates_afterwards_is_still_reported", "test_r13_restore_phone_next_key::test_a_server_that_equivocates_afterwards_is_still_reported", "test_r13_restore_phone_next_key::test_the_phone_shows_the_folder_after_the_next_key"]},
++{"id": 33, "promise": "A session that was ended before the loss stays dead at every moment of the recovery.", "tests": {"4.4": [], "4.5b": [], "4.6b": []}, "was": ["test_r13_token_from_before_the_account::test_a_logged_out_token_stays_dead_after_a_reseed", "test_r13_token_from_before_the_account::test_a_token_logged_out_before_the_restore_stays_dead_after_the_rejoin", "test_r13_token_from_before_the_account::test_a_token_revoked_by_a_key_change_stays_dead_after_a_reseed"]},
++{"id": 34, "promise": "The record of events stays readable and stops no sign-in, also with lines of a replaced key and of somebody who has not come back.", "tests": {"4.4": []}, "was": ["test_r18_deep_reseed_after_rotation::test_a_member_reads_the_audit_chain_after_a_reseed_behind_a_rotation", "test_r19_audit_signer_not_rejoined::test_browser_signs_in_on_a_reseeded_server_before_the_former_admin_rejoins", "test_r19_audit_signer_not_rejoined::test_phone_signs_in_on_a_reseeded_server_before_the_former_admin_rejoins"]},
++{"id": 35, "promise": "NEW. An old browser that said yes after a loss of log records and shows only private items sees its shared folders again after the start.", "tests": {"4.5": []}, "was": []},
++{"id": 36, "promise": "NEW. The server refuses an audit record whose parent it lacks, so that no single device closes the door for every new one.", "tests": {"4.4": []}, "was": []}
++]
 diff --git a/tests/test_guard_after_a_backup.py b/tests/test_guard_after_a_backup.py
 new file mode 100644
-index 0000000..ce8b766
+index 0000000..12c26bc
 --- /dev/null
 +++ b/tests/test_guard_after_a_backup.py
 @@ -0,0 +1,213 @@
@@ -3961,7 +4017,7 @@ index 0000000..ce8b766
 +from tests.test_guard_server_put_back import BACKUP, says_that_the_server_went_back, server, team  # noqa: F401  (fixtures)
 +from tests.test_integration_client_server import NEW_PASSWORD, PASSWORD, _client, _share_with_logged_member
 +from tests.test_review_web import pytestmark  # noqa: F401
-+from tests.three_programs import Desktop, backup_of, put_back, read, secret
++from tests.three_programs import backup_of, put_back, read, secret
 +
 +
 +def _keys_of(db, folder: str) -> tuple[int, set]:
@@ -4035,8 +4091,8 @@ index 0000000..ce8b766
 +    (PASSWORD, PASSWORD), (NEW_PASSWORD, NEW_PASSWORD), (NEW_PASSWORD, PASSWORD),
 +], ids=["the same password", "a new password", "a new password, connects with the old one"])
 +@pytest.mark.parametrize("username", ["anna", "bob"])
-+def test_connect_after_a_lost_change_of_keys_shuts_nobody_out(  # noqa: F811
-+        team, monkeypatch, username, changed_to, types):
++def test_connect_after_a_lost_change_of_keys_shuts_nobody_out(
++        team, monkeypatch, username, changed_to, types):  # noqa: F811
 +    """New keys, then the server goes back to the keys before. The person
 +    clicks "connect" once more. Every text still opens, also after a restart."""
 +    with closing(team.device("desktop", username)) as hers:
@@ -4588,12 +4644,94 @@ index 0000000..e049854
 +        assert items_on(team.db) == on_the_server
 +        page.sign_in()
 +        assert page.shown() == in_both | {("note", "2")}
+diff --git a/tests/test_guard_on_the_server.py b/tests/test_guard_on_the_server.py
+new file mode 100644
+index 0000000..1424ed7
+--- /dev/null
++++ b/tests/test_guard_on_the_server.py
+@@ -0,0 +1,76 @@
++"""Two promises the server alone keeps, on an ordinary day.
++
++They were tested only behind a loss of the server's data. These tests need
++none, and they stay while the old recovery after a loss is deleted.
++"""
++
++from __future__ import annotations
++
++import base64
++import os
++import time
++
++import pytest
++
++from sezam import cli
++from sezam.vault.crud import Vault
++from sezam.vault.sync_common import ServerError
++from tests.test_guard_held_back import _id_of
++from tests.test_guard_server_put_back import server, team  # noqa: F401  (fixtures)
++from tests.test_integration_client_server import PASSWORD, _client
++from tests.test_review_web import pytestmark  # noqa: F401
++
++
++@pytest.fixture
++def bobs(team):  # noqa: F811
++    """Bob's own computer."""
++    vault = Vault(team.tmp_path / "bob")
++    vault.unlock(PASSWORD)
++    yield vault
++    vault.lock()
++
++
++def test_somebody_let_in_again_keeps_his_public_links(team, bobs):  # noqa: F811
++    """Anna removes Bob and lets him in again in one step. The link he sent to
++    a customer still opens. Removed for good, he has no open links."""
++    bob = _id_of(team, "bob")
++    member = next(u for u in team.db._storage["users"] if u["id"] == bob)
++    keys = {name: bytes(member[name]).hex() for name in ("signing_pk", "encryption_pk")}
++    link = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
++    cli._server_request(team.url, "POST", "/api/share", {
++        "id": link, "encrypted_blob": base64.b64encode(b"sealed").decode(), "max_views": 5,
++        "expires_at": int(time.time() * 1000) + 3_600_000}, token=_client(bobs, team.url)._token)
++
++    def opened() -> bytes:
++        return base64.b64decode(cli._server_request(team.url, "POST", f"/api/share/{link}", {"pin": None})["encrypted_blob"])
++
++    assert opened() == b"sealed"
++    annas = _client(team.anna, team.url)
++    annas.pull()
++    annas.append_team_log([("member.remove", {"user_id": bob}),
++                           ("member.add", {"user_id": bob, "role": "member", **keys})])
++    assert opened() == b"sealed"
++    annas.append_team_log([("member.remove", {"user_id": bob})])
++    with pytest.raises(ServerError) as gone:
++        opened()
++    assert gone.value.status == 404
++
++
++def test_a_sign_in_older_than_its_account_is_refused(team, bobs):  # noqa: F811
++    """A sign-in from before the account was made (it was removed and made
++    again under the same id) opens nothing. A new sign-in works."""
++    def answers(token: str) -> bool:
++        try:
++            cli._server_request(team.url, "GET", "/api/sync?since=0", token=token)
++        except ServerError as error:
++            assert error.status == 401, error
++            return False
++        return True
++
++    earlier = _client(bobs, team.url)._token
++    assert answers(earlier)
++    row = next(u for u in team.db._storage["users"] if u["id"] == _id_of(team, "bob"))
++    row["created_at"] = int(time.time() * 1000) + 1
++    assert not answers(earlier)
++    time.sleep(0.01)
++    assert answers(_client(bobs, team.url)._token)
 diff --git a/tests/test_guard_removals.py b/tests/test_guard_removals.py
 new file mode 100644
-index 0000000..15e3a95
+index 0000000..5bd7f2a
 --- /dev/null
 +++ b/tests/test_guard_removals.py
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,191 @@
 +"""Who is out stays out, who is in keeps what is his: removals without any loss.
 +
 +Guards for the simplification (docs/SIMPLIFICATION.md, step 4): green before
@@ -4610,18 +4748,17 @@ index 0000000..15e3a95
 +
 +from sezam import cli, teamlog
 +from sezam.vault import revocation
-+from sezam.vault.sync_common import INVALID_PERSONAL_DEK
++from sezam.vault.crud import Vault
 +from sezam.vault.sync_writers import LOG_REFUSED_ENVELOPES_META
 +from sezam.vault.team_migration import add_member, hand_over_admin
-+from tests.key_changes import change_keys
 +from tests.test_guard_after_a_backup import _keys_of, nothing_goes_out
 +from tests.test_guard_held_back import _id_of, anna  # noqa: F401  (fixture)
 +from tests.test_guard_server_put_back import server, team  # noqa: F401  (fixtures)
 +from tests.test_integration_client_server import (
-+    NEW_PASSWORD, PASSWORD, _client, _logged_member, _share_with_logged_member, _vault,
++    PASSWORD, _client, _logged_member, _share_with_logged_member, _vault,
 +)
 +from tests.test_review_web import pytestmark  # noqa: F401
-+from tests.three_programs import leaving_out
++from tests.three_programs import leaving_out, secret
 +
 +
 +def _log(db):
@@ -4709,8 +4846,9 @@ index 0000000..15e3a95
 +@pytest.mark.parametrize("office_saw", ["nothing", "the share"])
 +def test_her_other_computer_finishes_the_removal(team, anna, two_devices, monkeypatch, office_saw):  # noqa: F811
 +    """Her laptop shares Projects with Dana and removes her; its battery dies
-+    before the folder has a new key. The office computer never held the share,
-+    and still takes it back and gives the folder a new key."""
++    before the folder has a new key. The office computer never took the share
++    (it was off, or the server hid the end of the log from it). It takes the
++    share back all the same and gives the folder a new key."""
 +    office, dana, projects = two_devices
 +
 +    def share():
@@ -4720,10 +4858,8 @@ index 0000000..15e3a95
 +    with monkeypatch.context() as offline, pytest.raises(revocation.RekeyPending):
 +        nothing_goes_out(offline, "/api/sync")
 +        revocation.revoke_member(anna.vault, _client(anna.vault, team.url), dana)
-+    print("BEFORE", _shares_with(team.db, dana), _keys_of(team.db, projects))
 +    for _twice in range(2):
 +        assert office.sync() is None
-+    print("AFTER", _shares_with(team.db, dana), _keys_of(team.db, projects))
 +    assert not _shares_with(team.db, dana)
 +    assert _keys_of(team.db, projects) == (2, {_id_of(team, "bob")})
 +    assert anna.sync() is None
@@ -4752,41 +4888,41 @@ index 0000000..15e3a95
 +    assert keys > 1 and holders == {_id_of(team, "bob")}
 +
 +
-+def test_a_key_from_his_day_as_admin_is_not_offered_for_ever(team, anna):  # noqa: F811
-+    """Bob is the admin for a day and makes the folder Machines. Afterwards he
-+    may write in it. The server takes no folder key from him any more. Once Anna
-+    gave the folder its next key, what he changes there goes out."""
-+    anna_id, bob_id = anna.vault.db.get_meta("user_id"), _id_of(team, "bob")
-+    with closing(team.device("desktop", "bob", name="bobs")) as bobs:
-+        bobs.sign_in()
-+        hand_over_admin(anna.vault, _client(anna.vault, team.url), bob_id, lambda _fp: True)
-+        assert bobs.sync() is None
-+        machines = bobs.vault.create_node("Machines")
-+        bobs.write("press", "m1", machines)
-+        assert bobs.sync() is None
-+        hand_over_admin(bobs.vault, _client(bobs.vault, team.url), anna_id, lambda _fp: True)
-+        assert bobs.sync() is None and anna.sync() is None
-+        print("LOG", _log(team.db).folders.get(machines), [(r["object_type"], r["id"][-6:], (r["parent_ref"] or "")[-6:]) for r in team.db._storage["vault_objects"]], anna.shown())
-+        for who in (bobs, anna):
-+            print("DEK", [(r["id"], r["scope"], r["version"], r["id"] in (who.vault.db.get_meta_json("foreign_dek_ids") or [])) for r in who.vault.db.fetchall("SELECT * FROM deks WHERE node_id = ?", (machines,))])
-+            print("ENV", [tuple(r) for r in who.vault.db.fetchall("SELECT dek_id, user_id, created_by FROM access_envelopes")])
-+        _share_with_logged_member(team.url, anna.vault, bob_id, machines, "write")
-+        assert bobs.sync() is None
++@pytest.mark.parametrize("kind", ["desktop", "page"])
++def test_what_a_removed_writer_sent_last_stays_with_whoever_took_it(team, anna, two_devices, kind):  # noqa: F811
++    """Anna's office computer removes Dana. In the second between its last look
++    at the server and the removal, Dana sends an item, and another device of
++    Anna's takes it. The office computer gives the folder a new key without that
++    item. The other device downloads everything again: it keeps the item and
++    brings it back for everybody."""
++    office, dana, projects = two_devices
++    vault = Vault(team.tmp_path / "dana")
++    vault.unlock(PASSWORD)
++    _share_with_logged_member(team.url, anna.vault, dana, projects, "write")
++    danas, removing = _client(vault, team.url), _client(office.vault, team.url)
++    danas.pull()
++    looks_at_the_server = removing.pull
++    with closing(team.device(kind, name="taker")) as taker, closing(team.device("desktop", "bob", name="bobs")) as bobs:
++        for device in (taker, bobs):
++            device.sign_in()
 +
-+        def renamed(to: str) -> list[str]:
-+            bobs.vault.rename_node(machines, to)
-+            client = _client(bobs.vault, team.url)
-+            client.pull()
-+            return [conflict["error"] for conflict in client.push()["conflicts"]]
++        def last_look(*args, **kwargs):
++            removing.pull = looks_at_the_server
++            answer = looks_at_the_server(*args, **kwargs)
++            vault.create_entry(projects, "late", secret("l1"))
++            assert danas.push()["conflicts"] == []
++            assert taker.sync() is None
++            return answer
 +
-+        assert renamed("Presses") == [INVALID_PERSONAL_DEK]
-+        for device in (anna, bobs):  # Anna's sync gives the folder its next key
++        removing.pull = last_look
++        revocation.revoke_member(office.vault, removing, dana)
++        vault.lock()
++        assert _keys_of(team.db, projects)[0] == 2
++        assert ("late", "l1") in taker.shown() - office.shown()
++        assert taker.take_the_servers_state() is None
++        for device in (taker, office, bobs):
 +            assert device.sync() is None
-+        assert _keys_of(team.db, machines) == (2, {anna_id, bob_id})
-+        assert renamed("Heavy presses") == [] and bobs.sync() is None and anna.sync() is None
-+        assert anna.vault.get_node(machines)["name"] == "Heavy presses"
-+        for device in (anna, bobs):
-+            assert ("press", "m1") in device.shown()
++            assert ("late", "l1") in device.shown()
 diff --git a/tests/test_guard_server_put_back.py b/tests/test_guard_server_put_back.py
 new file mode 100644
 index 0000000..c5e3fec
@@ -5185,6 +5321,60 @@ index 3dc1fd0..13dd4b5 100644
  
  
  @pytest.mark.parametrize("days", ["0", "90", "no number"])
+diff --git a/tests/test_owed_after_a_loss.py b/tests/test_owed_after_a_loss.py
+new file mode 100644
+index 0000000..2fdefcb
+--- /dev/null
++++ b/tests/test_owed_after_a_loss.py
+@@ -0,0 +1,48 @@
++"""What the new start after a loss of the server's data still owes.
++
++The old recovery goes before the new start is there. ``tests/model/owed.json``
++keeps what its tests promised, a line for each promise:
++
++- ``tests``: the packages of the simplification that owe a part of it, each with
++  the new tests that hold that part, "test_file::test_name" (of the phone:
++  "mobile/test/file.dart::name"). An empty list is an empty place.
++- ``was``: the old tests that held it. They are deleted; they can be read at the
++  git tag before-old-recovery-goes. Nothing here asks for them.
++
++Whoever fills a place lowers OPEN. The last commit of a package adds its name to
++DONE. Before the new start is given to anybody, OPEN is 0.
++"""
++
++from __future__ import annotations
++
++import json
++import re
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent
++OWED = json.loads((ROOT / "tests/model/owed.json").read_text(encoding="utf-8"))
++PACKAGES = {"4.3", "4.4", "4.5", "4.5b", "4.6a", "4.6b"}
++
++PROMISES = 36  # may only grow
++OPEN = 56  # empty places; may only fall
++DONE: list[str] = []  # packages that are finished
++
++
++def test_no_promise_is_dropped_and_each_has_a_package():
++    assert [line["id"] for line in OWED] == list(range(1, PROMISES + 1))
++    for line in OWED:
++        assert line["promise"] and line["tests"] and set(line["tests"]) <= PACKAGES, line["id"]
++
++
++def test_each_test_that_is_named_exists():
++    for name in {name for line in OWED for names in line["tests"].values() for name in names}:
++        file, _, test = name.partition("::")
++        dart = file.endswith(".dart")
++        text = (ROOT / (file if dart else f"tests/{file}.py")).read_text(encoding="utf-8")
++        assert test and (test in text if dart else re.search(rf"def {re.escape(test)}\(", text)), name
++
++
++def test_the_empty_places_are_counted_and_a_finished_package_has_none():
++    empty = [(package, line["id"]) for line in OWED for package, names in line["tests"].items() if not names]
++    assert len(empty) == OPEN, "a place was filled: lower OPEN" if len(empty) < OPEN else "OPEN may only fall"
++    assert set(DONE) <= PACKAGES and not [place for place in empty if place[0] in DONE]
 diff --git a/tests/test_tooling.py b/tests/test_tooling.py
 index 8096e1a..bd4d23b 100644
 --- a/tests/test_tooling.py

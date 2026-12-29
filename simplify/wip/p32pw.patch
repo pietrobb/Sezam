@@ -1,5 +1,5 @@
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 0c87810..c4608f1 100644
+index 0c87810..3a1a622 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1335,7 +1335,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
@@ -10,6 +10,15 @@ index 0c87810..c4608f1 100644
 +**Mobil: inú `key_epoch` len so zhodným `key_material_hash` (review 7c10379 H9).** Pull prevezme epochu servera (vyššiu aj nižšiu) len vtedy, keď telefón drží presne keypair servera (`_holdsServerKeyMaterial`: SHA-256 uloženého `sezam_encrypted_keypair` = `key_material_hash` z `/api/sync`; telefón ho otvoril tým istým KEK, pod ktorým beží). Inak `KeyEpochStaleException` a telefón pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere` uloží nový keypair). Bez toho by nové kľúče odišli pod starým KEK, ktorý iné zariadenia neotvoria. To je jediné pravidlo: pull, opakovaný push (`_syncOnce`) aj zmena hesla v telefóne (`changePassword`, ktorá najprv synchronizuje) sa pýtajú servera. Predtým rozhodoval aj príznak `kekMatchesServer`, ktorý nastavilo len prihlásenie heslom cez server a zamknutie ho zmazalo; po bežnom zamknutí a odomknutí preto telefón zmenu hesla odmietal, hoci ho nikto inde nezmenil. Testy `tests/test_review7_phone_epoch_key_material_h9.py` (+ `mobile/test/phone_epoch_needs_key_material_test.dart`; desktop otvorí kľúč, ktorý telefón pushol) a `tests/test_phone_password_change.py` (každý spôsob odomknutia). Stavový stroj mobil nemodeluje (#335).
  
  **Mobil: full resync po obnove servera ponechá aj kľúč ponechaného priečinka (review 7c10379 H9).** Prevzatie staršieho hesla obnoveného servera prebalí vlastné DEK na mieste (`planLocalDekRekey`); potvrdený riadok si ponechá podpis starého obalu. Full resync (`rowsTheServerLost`) potom kľúč nepovažoval za vlastný a zahodil ho, priečinok ponechal a poslal ho serveru späť bez kľúča, ktorý nikto nemal. Vlastný je teraz aj DEK, ktorý otvorí KEK trezora (taký obal vyrobí len tento účet, `_ownRewrappedKey`); ponechaný riadok s neplatným podpisom sa pred pushom podpíše znova (`_signedForPush`). Test `tests/test_review7_phone_resync_keeps_rekeyed_key_h9.py` (+ `mobile/test/phone_resync_keeps_rekeyed_key_test.dart`) zlyhá na kóde pred opravou.
+ 
+@@ -1351,7 +1351,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+ 
+ **Zámok synchronizácie na webe (review 7c10379, R7-H).** Stránka sťahuje po prihlásení, po každom uložení aj pri Retry a nič tieto pully neoddeľovalo. Pull, ktorému server odpovedal pred pushom uloženia, ale skončil až po pulle toho uloženia, porovnal staršie seq servera s novším checkpointom: stránka pri bežnom uložení ohlásila ROLLBACK DETECTED a ponúkla prijať „obnovený“ server. Pull tiež zapísal späť frontu neodoslaných zmien, ktorú prečítal skôr, než sa do nej offline zaradila úprava (jej push zlyhal): úprava zmizla z fronty aj po obnovení stránky. Pully a úpravy fronty čítaním a zápisom (`retryAllWebDirtyObjects`, `discardWebConflictedChanges`, `restoreSetAsideWebChanges`) teraz bežia samy (`withWebSyncLock`). Pushe frontu menia len na mieste a môžu sa prekrývať navzájom (review 526419e #2), nie s pullom (`withWebSyncShared`). Kroky pullu (koreňový priečinok, migrácia osobných priečinkov, opečatenie pod nástupcom) volajú funkcie `…Locked`, ktoré predpokladajú držaný zámok. Test: `tests/test_review7_web_overlapping_pulls.py` (skutočné `app.js` a server; pull zadržaný na odpovedi alebo po prečítaní fronty, medzitým uloženie). Na starom kóde padá na ROLLBACK DETECTED a na prázdnej fronte. Stavový stroj také prekrytie v jednej karte nemodeluje: jeho kroky sú celé akcie.
+ 
+-**Re-key a keypair v jednej transakcii (review d615826, mobil).** Prevzatie zmeny hesla, prihlásenie s heslom zmeneným inde a nové napojenie zariadenia presunuli DEK pod nový KEK v jednej DB transakcii a až potom zapísali nový keypair a salt do Keychainu. Telefón zabitý medzi tým držal kľúče, ktoré žiadny uložený salt neodvodí, a neotvorilo ho ani jedno heslo. Stav keypairu (`pending_keypair_migration`) teraz ide do tej istej transakcie ako presun DEK (ako pri importe `.sezam-key`) a každé odomknutie ho dokončí. Offline nevie telefón, či je salt ešte serverov, preto sync raz znova požiada o aktuálne heslo. Test: `tests/test_review6_phone_adopt_killed.py` (zápis do Keychainu zlyhá ako zabitie; nové heslo potom otvorí všetko).
++**Re-key a keypair v jednej transakcii (review d615826, mobil).** Prevzatie zmeny hesla, prihlásenie s heslom zmeneným inde a nové napojenie zariadenia presunuli DEK pod nový KEK v jednej DB transakcii a až potom zapísali nový keypair a salt do Keychainu. Telefón zabitý medzi tým držal kľúče, ktoré žiadny uložený salt neodvodí, a neotvorilo ho ani jedno heslo. Stav keypairu (`pending_keypair_migration`) teraz ide do tej istej transakcie ako presun DEK (ako pri importe `.sezam-key`) a každé odomknutie ho dokončí. Telefón potom drží presne keypair servera, preto sync pokračuje a heslo znova nepýta. Test: `tests/test_review6_phone_adopt_killed.py` (zápis do Keychainu zlyhá ako zabitie; nové heslo potom otvorí všetko).
+ 
+ **Exporty mimo zálohy (review d615826, mobil).** Export `.sezam-key` (zabalený keypair a salt, stačí na offline hádanie hesla) a export neodoslaných zmien išli do Documents, ktoré iOS zálohuje do iCloud/iTunes. Teraz idú do `Application Support/exports` (`DatabaseService.exportDirectory()`), na iOS vylúčeného zo zálohy ako trezor; ak vylúčenie zlyhá, export sa nezapíše. Staršie exporty z Documents sa pri prvom použití presunú tam (nič neprepíšu). Test: `mobile/test/exports_not_backed_up_test.dart`.
  
 diff --git a/mobile/lib/services/auth_service.dart b/mobile/lib/services/auth_service.dart
 index bed0abf..caea8f8 100644
@@ -254,6 +263,32 @@ index ad68464..0264e04 100644
          '/// Biometric unlock stores the KEK itself',
        );
      });
+diff --git a/mobile/test/phone_adopt_killed_test.dart b/mobile/test/phone_adopt_killed_test.dart
+index fee276e..7b87ef5 100644
+--- a/mobile/test/phone_adopt_killed_test.dart
++++ b/mobile/test/phone_adopt_killed_test.dart
+@@ -71,17 +71,11 @@ void main() {
+         r = await auth.unlockOffline(password: newPassword);
+         expect(r.success, isTrue, reason: r.error);
+         await net.settle();
+-        expect(passwords(vault), {'db01': 's3cret'});
+-        // Offline, the phone cannot know the salt is still the server's: the
+-        // app's sync asks for the current password once more, as before.
+-        await expectLater(sync.sync(), throwsA(isA<KeyEpochStaleException>()));
+-        r = await auth.adoptPasswordChangedElsewhere(
+-          currentPassword: newPassword,
+-        );
+-        expect(r.success, isTrue, reason: r.error);
+-        await net.settle();
++        // It holds the keys the server has, and the server says which those
++        // are: the sync that follows the unlock goes on, and so does the next.
++        // Neither asks for the password once more.
++        expect(passwords(vault), {'db01': 's3cret', 'desk': 'after'});
+         await sync.sync();
+-        await vault.reloadData();
+         expect(passwords(vault), {'db01': 's3cret', 'desk': 'after'});
+         await auth.lock();
+         await net.settle();
 diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
 index 7d642cb..c70b748 100644
 --- a/mobile/test/phone_device_test.dart
