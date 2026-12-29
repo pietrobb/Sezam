@@ -39,6 +39,9 @@ from tests.test_web_unsent_until_pulled import ANSWER_LOST, NO_PULL, REQUEST_LOS
 from tests.web_tab import WebTab
 
 ROUNDS = int(os.environ.get("SEZAM_WINDOWS_ROUNDS", "1"))
+# Played in every suite, by "with a new password": the runs that see the two losses of the recheck (the text typed on
+# after the other window sent the first one; set-aside work brought back beside what the other window typed).
+SEES = {False: (23,), True: (9, 33)}
 
 # What becomes of a step's requests: sent and read back; not sent; taken, but the answer or the pull after it is lost.
 HOW = {"online": {}, "lost": {"fail": REQUEST_LOST}, "unanswered": {"fail": ANSWER_LOST}, "unread": {"fail": NO_PULL}}
@@ -392,7 +395,7 @@ def test_no_order_of_steps_in_two_windows_loses_a_text(server, tmp_path, monkeyp
     monkeypatch.setattr(web_tab, "TAB", f"const PROFILE = {json.dumps(str(tmp_path / 'profile'))};\n" + WINDOW)
     browser, runs = Browser(*server, tmp_path), 4 if password else 14
     try:
-        for seed in range(round_ * runs, (round_ + 1) * runs):
+        for seed in (*range(round_ * runs, (round_ + 1) * runs), *(() if round_ else SEES[password])):
             steps = some_steps(random.Random(f"{seed}/{password}"), 9, 3, password)
             try:
                 browser.play(steps, 3)

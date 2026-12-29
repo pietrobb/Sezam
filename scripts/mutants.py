@@ -4271,7 +4271,8 @@ MUTANTS = (
         "PU35", "open", "web/static/js/app.js",
         "    for (const id of chosen) if (mine.objects[id] && !stored.objects[id]) objects[id] = mine.objects[id];\n",
         "",
-        ("tests/test_review3_page.py::test_typed_on_after_the_other_window_sent_the_first_text",),
+        ("tests/test_review3_page.py::test_typed_on_after_the_other_window_sent_the_first_text",
+         "tests/test_web_two_windows_model.py"),
         "recheck 3: typed on after the other window sent the first text, the second one is nowhere",
     ),
     Mutant(
