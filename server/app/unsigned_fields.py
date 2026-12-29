@@ -534,31 +534,28 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **_log_fields("syncWebTeamLog", "webTeamLogRefusal", "replay"),
         **_held_asked("webRekeysTheServerLost"),
         "PushResponse.accepted": Field(
-            HINT, "marks a sent write, a re-key or a member's envelopes landed: the queued copy leaves and "
-            "its own version is the next base; a lie keeps it from the server, which could drop it anyway "
-            "(withholding), and the next pull brings the server's copy checked",
-            ("pushEncryptedVaultObjectLocked", "pushWebRekeyBatch", "sealToRotatedMembers")),
+            HINT, "a sent write is not sent twice in one push, and stays queued until a pull brings it back "
+            "checked; marks a re-key or a member's envelopes landed: a lie keeps them from the server, which "
+            "could drop them anyway (withholding)",
+            ("sendWebChangeLocked", "pushWebRekeyBatch", "sealToRotatedMembers")),
         "PushResponse.conflicts": Field(
             HINT, "a refused write stays queued and is shown; a re-key or envelope batch with one is "
-            "refused and tried again", ("pushEncryptedVaultObjectLocked", "pushWebRekeyBatch")),
+            "refused and tried again", ("sendWebChangeLocked", "pushWebRekeyBatch")),
         "PushResponse.token": Field(HINT, _TOKEN, ("deliverWebKeyRequest",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.server_version": Field(
-            HINT, "shown in the conflict, and blocks the automatic rebase while above the newest signed copy "
-            "seen (webNewestSeen); 'Keep my changes' (the user's choice) builds the queued write on it, one "
-            "above it and every version seen, sent or held. A version outside [0, 2^31-1] (the server's "
-            "SyncObject bound) is no base and raises no floor, and no write above 2^31-1 is sealed (N4 "
-            "review 6 B1): a lie only gets the write refused as a conflict again by the server's version "
-            "check, or leaves the conflict, whose 'Use the server's version' stays its way out, never a "
-            "write the server refuses for good; none lets the next accepted copy settle the refusal, which "
-            "only clears a conflict whose write has landed",
-            ("pushEncryptedVaultObjectLocked", "webNewestSeen", "rebasedOnWebServerCopy")),
+            HINT, "shown in the refusal, and keeps a question open while above the newest signed copy seen "
+            "(webNewestSeen). No base comes from it but for an item the server says it collected (no pull "
+            "brings that one): 'Keep my changes' (the user's choice) builds on it. A version outside "
+            "[0, 2^31-1] (the server's SyncObject bound) is no base and raises no floor, and no write above "
+            "2^31-1 is sealed (N4 review 6 B1): a lie only gets the write refused again, or leaves the "
+            "question, whose 'Use the server's version' stays its way out",
+            ("sendWebChangeLocked", "webRefusal", "webNewestSeen", "keepWebConflictedChanges")),
         "PushObjectResult.server_payload_hash": Field(
-            HINT, "in a conflict it is the base hash 'Keep my changes' "
-            "builds on: a lie is a base the server's version check refuses (a conflict again); one that is "
-            "no SHA-256 hex is none, and Keep builds on no base without a hash (the server refuses a base "
-            "by version only): the conflict stays (N4 review 6 B1)",
-            ("pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
+            HINT, "for an item the server says it collected it is the base hash 'Keep my changes' builds on: "
+            "a lie is a base the server's version check refuses; one that is no SHA-256 hex names no copy, "
+            "and Keep builds on none without a hash: the refusal stays (N4 review 6 B1)",
+            ("webRefusal", "keepWebConflictedChanges")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (
             "PushObjectResult.commit_seq", "PushObjectResult.error", "PushObjectResult.code")},

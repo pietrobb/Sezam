@@ -64,6 +64,7 @@ SCRIPT = f"""
   const kekDekIds = new Set(['{PDEK}']);
   const _sodium = sodium;
   const verifiedSigner = obj => obj.signer;
+  const ownText = {{}}, myKeys = {{}};  // nothing typed here waits to be sent
   const src = pullAndBuildTreeLocked.toString();
   const step = src.slice(src.indexOf('const decryptedNodes = [];'), src.indexOf('// Merge into candidate maps.'));
   const built = eval(step + '\\n;({{ decryptedNodes, decryptedEntries }})');

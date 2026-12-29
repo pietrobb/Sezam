@@ -146,7 +146,7 @@
     "web authority_unauthorized_writes": 1,
     "web authority_write_refusal": 1,
     "web check_state": 1,
-    "web decide_pulled_batch": 1,
+    "web decide_pulled_batch": 2,
     "web equivocation_warning": 1,
     "web folder_key": 1,
     "web folder_key_authors": 1,

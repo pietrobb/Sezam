@@ -40,4 +40,8 @@ def test_the_web_decides_and_warns_alike():
     assert got == ["equivocation", "same", "keep_held", "apply", WANT]
     pull = _function("pullAndBuildTreeLocked")
     told = pull.index("alert(warning)")
-    assert pull.index("webEquivocationWarning(equivocated)") < told < pull.index("reconcileWebDirtyState(")
+    # Package 3.2: the second version of a copy an open question names is told
+    # too (reconcileWebDirtyState finds it, and changes nothing by itself);
+    # the user is told before anything of the pull is kept.
+    assert pull.index("equivocated.push(...reconciledDirtyState.twoVersions)") < pull.index(
+        "webEquivocationWarning(equivocated)") < told < pull.index("await saveWebDirtyState(")

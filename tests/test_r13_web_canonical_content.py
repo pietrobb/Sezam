@@ -1,7 +1,6 @@
 """int8-fix: the page compares two copies of an item by webCanonicalContent.
 
-Two comparisons rest on it: the rebase's webCopiesHoldTheSameContent (N4)
-and, since int8-fix, handleModalSave's check after its pull (deep d15-tl),
+Two comparisons rest on it: webSayTheSame (which question ends, N4) and, since int8-fix, handleModalSave's check after its pull (deep d15-tl),
 which wrote its own canonical JSON before (tests/test_core_ratchet.py took it
 for a copy of the core's team_log_canonical). A copy another client sealed
 again holds the same keys in the order its writer gave them (the desktop's

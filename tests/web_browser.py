@@ -122,6 +122,8 @@ const document = {
 
 const alerts = [];
 const calls = [];
+// A step with `bodies` also keeps what each push held (call.sent), to look into it.
+let keepBodies = false;
 let dropKeyRotation = false;
 // The next request matching {method, path or paths} fails: 'before' it is sent,
 // 'after' the server processed it (the reply is lost), or with 'status'.
@@ -200,6 +202,7 @@ const context = {
         call.objects = objects.map(o => o.id).filter(id => !rekeyed.has(id));
         call.rekeyed = [...rekeyed];
         call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
+        if (keepBodies) call.sent = objects;
       } catch (_) { /* not JSON */ }
     }
     // 'always': every matching request of the step fails (a server down for

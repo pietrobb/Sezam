@@ -37,11 +37,8 @@ def test_an_item_goes_into_a_folder_queued_below_a_team_folder(server, tmp_path)
         assert sub in shown["dirty"], shown  # still queued: the server has not got it
         saved = tab.do("save_object", mode="entry", name="e1", parent=sub,
                        fields=[{"key": "password", "value": "e1"}])
-        # The save sends the item alone; its folder is still queued, so the
-        # server does not take it yet and it stays queued with the folder.
-        assert "team key" not in (saved["error"] or ""), saved
-        assert len(saved["view"]["dirty"]) > len(shown["dirty"]), saved
-        assert tab.do("retry")["error"] is None
+        # The save sends the folder it waits for first (package 3.2).
+        assert saved["error"] is None and not saved["view"]["dirty"], saved
         back = tab.do("refresh")
         assert back["error"] is None and not back["view"]["dirty"], back
         assert _password(back["view"], "e1") == "e1"

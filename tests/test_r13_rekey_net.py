@@ -297,7 +297,8 @@ def test_the_pages_sweep_leaves_what_lies_below_a_refused_folder():
       payloadDekId = obj => (['node', 'entry'].includes(obj.object_type) ? OLD : null);
       const pushed = [];
       resealUnderFolderSuccessor = async held => ({ ...held });
-      pushEncryptedVaultObjectLocked = async obj => { pushed.push(obj.id); };
+      assertTeamLogAllowsWrite = () => {};
+      postWebObjects = async objects => { pushed.push(...objects.map(o => o.id)); };
       (async () => { await resealOwnWritesUnderSuccessors(); return pushed.sort(); })()
     """
     assert _run(SWEEP, script) == ["OWN_ORPHAN", "ROOT", "TEAM"]

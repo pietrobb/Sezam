@@ -2010,8 +2010,8 @@ class TestCrossClientExplicitFullResync:
         assert "await confirmWebServerTakeover(" in pull
         assert "since_commit_seq=0&full_resync=true" in pull
         assert "exportWebDirtyObjects(outbox)" in src
-        assert "state.outbox[vaultObj.id] = vaultObj" in src
-        assert "delete state.outbox[sent.id]" in src
+        assert "state.outbox[id] = vaultObj" in src
+        assert "delete state.outbox[sent.id]" not in src  # package 3.2: only a pull ends it
         assert src.count("apiFetch('/api/sync'") >= 2
         assert "const candidateEntries = isFullPull ? {}" in pull
         assert "await saveSyncCheckpoint(withheld" in pull
@@ -2068,13 +2068,14 @@ class TestWebPushConflictHandling:
         )
         # The response body is now captured (was a bare `await apiFetch(...)`);
         # R11-P0-2: a folder key goes with its folder in one atomic batch.
-        push = src.split("async function pushEncryptedVaultObjectLocked(", 1)[1].split("\nasync function ", 1)[0]
-        assert "resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
-        # R13 tl5: a refused atomic batch stays queued as a conflict.
-        assert "err.code === 'atomic_batch_conflict'" in push
-        # Conflicts are inspected and surfaced as a distinguishable error.
-        assert "resp.conflicts" in src
-        assert "isSyncConflict" in src
+        post = src.split("async function postWebObjects(", 1)[1].split("\nasync function ", 1)[0]
+        assert "return objects.length > 1" in post and ": await apiFetch('/api/sync'" in post
+        # R13 tl5: a refused atomic batch stays queued, refused object by object.
+        assert "err.code === 'atomic_batch_conflict'" in post
+        # Conflicts are inspected and thrown; the change stays queued (package 3.2: only a pull ends it).
+        send = src.split("async function sendWebChangeLocked(", 1)[1].split("\n}\n", 1)[0]
+        assert "conflicts = []" in send and "if (first) throw first;" in send
+        assert "delete state.outbox" not in send and "isSyncConflict" in src
 
     def test_dirty_ciphertext_survives_reload_and_overlays_server_conflict(self):
         import json
@@ -2097,17 +2098,24 @@ class TestWebPushConflictHandling:
         }
         script = f"""
 globalThis.SezamSyncCore = eval(require('fs').readFileSync({json.dumps(str(core_js))}, 'utf8') + ';SezamSyncCore');
+globalThis.state = {{}};
 {helpers}
 SezamSyncCore.ready.then(() => {{
 const local = {json.dumps(local)};
 const server = {json.dumps(server)};
 const conflict = reconcileWebDirtyState([server], {{ OBJ: local }}, {{}});
-const acceptedServer = {{ ...local, client_signature: local.signature }};
-delete acceptedServer.signature;
-const accepted = reconcileWebDirtyState([acceptedServer], {{ OBJ: local }}, conflict.conflicts);
+const arrived = mine => {{
+  const acceptedServer = {{ ...mine, client_signature: mine.signature }};
+  delete acceptedServer.signature;
+  return reconcileWebDirtyState([acceptedServer], {{ OBJ: mine }}, conflict.conflicts);
+}};
+// Below the copy the question is about, my own changes nothing in it (package 3.2); above it, it arrived.
+const older = arrived(local);
+const accepted = arrived({{ ...local, version: 4 }});
 console.log(JSON.stringify({{
   visible: conflict.visibleObjects[0].payload,
   shadow: conflict.conflicts.OBJ.server_object.payload,
+  afterAnOlderOne: [Object.keys(older.outbox).length, older.conflicts.OBJ?.server_object.payload],
   dirtyAfterAccepted: Object.keys(accepted.outbox).length,
   conflictsAfterAccepted: Object.keys(accepted.conflicts).length
 }}));
@@ -2117,17 +2125,15 @@ console.log(JSON.stringify({{
             [node_cmd(), "-e", script], check=True, capture_output=True, text=True
         ).stdout)
         assert observed == {
-            "visible": "LOCAL", "shadow": "SERVER",
+            "visible": "LOCAL", "shadow": "SERVER", "afterAnOlderOne": [1, "SERVER"],
             "dirtyAfterAccepted": 0, "conflictsAfterAccepted": 0,
         }
         assert "encrypted_dirty_state" in src
         assert "await loadWebDirtyState(_sodium)" in src
         assert "await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium)" in src
         assert "if (isFullPull) state.outbox = {}" not in src
-        push = src.split("async function pushEncryptedVaultObject", 1)[1].split(
-            "async function pushVaultObject", 1
-        )[0]
-        assert push.index("await saveWebDirtyState") < push.index("await apiFetch('/api/sync'")
+        send = src.split("async function sendWebChangeLocked(", 1)[1].split("\n}\n", 1)[0]
+        assert send.index("await saveWebDirtyState") < send.index("await postWebObjects(")
 
 
 class TestWebTofuFailClosed:
@@ -3510,7 +3516,6 @@ state.allEntries = [
   {{ id: 'opaque', _undecryptable: true, parent_ref: 'missing' }},
 ];
 state.outbox = {{}};
-state.acceptedBases = {{}};
 {resolver}
 {deleter}
 {bases}
@@ -3538,7 +3543,9 @@ const sha256hexBytes = async () => '00'.repeat(32);
 const hexToBytes = () => new Uint8Array(32);
 const signSyncObject = () => new Uint8Array(64);
 const bytesToHex = () => '00'.repeat(64);
-const pushEncryptedVaultObject = async (obj) => {{ pushedObject = obj; }};
+const withWebSyncShared = (run) => run();
+const queueWebChangeLocked = async (obj) => {{ pushedObject = obj; }};
+const sendWebUnsent = async () => {{}};
 const closeDeleteModal = () => {{}};
 const logFieldAccess = () => {{}};
 const pullAndBuildTree = async () => {{}};

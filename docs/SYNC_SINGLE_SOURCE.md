@@ -113,9 +113,9 @@ Each row: where, what is duplicated, which point removes it.
   `state.syncObjects` copy it was made on.
 - An accepted push sets base = (pushed version, pushed hash); a pull of a
   copy the device took sets base = (server version, server hash). Nothing
-  else writes the base. (Since package 3.2, desktop and phone: for a change that
-  carries something typed only the pull does; the server's answer moves nothing.
-  The web follows with its own.)
+  else writes the base. (Since package 3.2, for a change that carries something
+  typed: only the pull does, and "Keep my changes"; the server's answer moves
+  nothing.)
 - Identity checks ("is this my write?", "is this the copy I built on?") always
   compare the pair.
 
@@ -262,6 +262,30 @@ gone: a key change is one request, stored only after the server took it
 second copy of anything: the phone's `sezam_pending_keypair_migration` sends
 nothing (it finishes a local secure-storage move). Measure: pending operations
 outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
+
+**What ends an unsent change (package 3.2; here the page):** only a pull. The
+server's "accepted" is noted and nothing more: the change stays in the queue,
+marked unsent, until a pull brings it back. A pull ends it (that very copy, or
+one that opens to the same texts), moves it onto a newer copy that changed
+nothing (a re-key; an earlier text of mine), or asks (another text).
+`webPendingWrites`, the answers of one run, is never stored. A change is made on
+the text the user saw: a text that came while the form was open is shown first.
+
+| Cut | After it |
+|---|---|
+| while the change is saved | the change before it, or the new one: one transaction |
+| request lost, answer lost, page closed in between | the change is there, unsent, readable; Retry sends the same bytes again, the server names them taken, the pull ends it |
+| server took it, the pull failed | the same, and the page says that it could not read it back |
+| the same, and I typed on | the pull finds my earlier text (`sent`, signed by me): the new one is built on it, no question |
+| the same, and an admin changed the folder's key | the opened texts are the same: it has arrived |
+| the same, and a colleague wrote after me | a question; both texts are there |
+| both of us deleted it | no question |
+| the server shows a copy no device takes (of somebody who may only read), also with my very bytes and number | it ends no change and no question of mine; mine goes above it, and so does what I made in a new folder of mine shown so |
+| a question is open and an older copy comes, or another one of that number | the question stays as it is (two copies of one number are told) |
+| the other window of this browser typed in the same item | this one keeps nothing of its own over it: it shows that text and says so, its own stays in the form; saved again, it replaces it |
+| the server went back to a backup, and I open the file the page saved | what the server lost is sent again, over an older copy that I signed; about another's I am asked, it may have been typed there since |
+| during a pull | the queue and the copies it was decided on go in one transaction |
+| during "Keep my changes" | the question as before, or my text on their copy; nothing is sealed by it |
 
 ### 4. One core
 

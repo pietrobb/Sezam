@@ -117,12 +117,14 @@ def test_an_unfinished_set_aside_revocation_stays_for_the_next_login():
 
 
 def test_retry_rebuilds_a_refused_rekey_batch_instead_of_resending_it():
-    functions = JOURNAL + ["retryAllWebDirtyObjects", "saveWebDirtyState", "webDirtyStateRecordId",
+    functions = JOURNAL + ["retryAllWebDirtyObjects", "sendWebUnsent", "sendWebRound", "webOfferWaysOut",
+                           "saveWebDirtyState", "webDirtyStateRecordId",
                            "webDirtyStateAAD"] + WEB_DIRTY_SAVE
     script = FAKE_IDB + FAKE_NET + """
       state.kek = newKek;
       state.outbox = {}; state.syncConflicts = {};
       globalThis.oversizedQueuedObjects = () => [];
+      globalThis.renderWebSyncConflicts = () => {};
       await saveWebRekeyJournal({ revoked_user_id: 'BOB', phase: 'prepared', objects: [{ id: 'OLD' }] }, sodium);
       refuse.add('OLD');  // an object in the batch changed on the server since it was built
       await retryAllWebDirtyObjects();

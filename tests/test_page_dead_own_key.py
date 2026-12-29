@@ -39,6 +39,11 @@ SHOWN = """
     stepData = created.slice(from).map(e => e.value).filter(Boolean);
     return null;
   },
+  // The key a change of an item in this folder is sealed under.
+  async sealed_under(step) {
+    stepData = page('resolveWriteDekId')(step.parent, { parent_ref: step.parent, dekId: step.key, tier: step.tier });
+    return null;
+  },
 """
 
 
@@ -156,6 +161,16 @@ def test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open(a
     _client(laptop, url).pull()
     assert laptop.get_field_value(items[0], "password") == "typed"
     assert items[1] not in {e["id"] for e in laptop.list_entries(folder)}
+
+
+def test_another_key_that_opens_says_nothing_of_the_key_of_the_folder(account):
+    """Only an item's own key does. Under any other one a change would be
+    sealed though nobody knows here which key the folder has: it is refused."""
+    _url, _db, laptop, dead = account
+    folder, other = _folder(laptop, "Old lab"), _key(laptop, "root")
+    tab = dead("folder")
+    assert tab.do("sealed_under", parent=folder, key=other, tier=2)["data"] == other
+    assert "tree.why_closed" in str(tab.do("sealed_under", parent=folder, key=other, tier=1)["error"])
 
 
 def test_a_key_the_page_still_has_goes_with_the_new_password(account):

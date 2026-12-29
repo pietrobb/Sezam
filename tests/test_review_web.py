@@ -58,7 +58,7 @@ const input = bundle.input;
 (async () => {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;  // the shared sync core (core/build_web.py)
-  context.state = { acceptedBases: {}, ...(input.state || {}) };
+  context.state = { ...(input.state || {}) };
   const hex = value => Uint8Array.from(Buffer.from(value, 'hex'));
   const result = await vm.runInContext(input.script, Object.assign(context, { hex, assert }));
   console.log(JSON.stringify(result === undefined ? null : result));
@@ -81,7 +81,7 @@ HELPERS = [
     "authorityObjects", "webOneKeyPayload", "sealingDekId", "signedObjectMessage", "hexToBytes",
     "queuedInUnopenedFolders", "replyTeamLogHead", "parseReply", "webPullGate",
     # Plan WP8: named pending states (R4), refused ciphertext (R3), the key store (R1).
-    "webRefusalState", "noteWebRefusedWrite", "webSendsRefusedAgain", "webPendingMessage",
+    "webRefusalState", "webPendingMessage",
     "webKeyStoreKekId", "webKeyStoreAAD", "sealWebKeyStoreRecord", "openWebKeyStoreRecord", "webKeyStoreRecords",
     "webKeyRecord", "keepWebKeys", "webKeysFromStore", "rewrapWebKeysOfOldKek", "forgetWebKeysOfOldKek",
     "adoptWebKeysFromStore",
@@ -92,11 +92,13 @@ HELPERS = [
     "endSessionIfKeyEpochStale",
     # N4 (sadk2 reviews, review 1 of web-rebase): a conflict's base copy and the newest copy seen.
     "webChangeBaseCopy", "webNewestSeen", "webIsNewestSeen",
+    # Package 3.2: what a pull does to a queued change (the core's decide), the reading rule.
+    "webTeamLogJudges", "webDecideItem", "webOnBase", "webSignedByMe", "webKeptKeysFor", "openOwnWebText",
+    "reconcileWebDirtyState", "syncCoreVersion", "webUserNames",
     # N4 review 6 B1 (web-rebase): the object version the server can hold.
     "webObjectVersion",
     # R13 r2-launder: a copy is for the readers of its key.
     "webOneKeyPayload", "webKeyWidens", "webStrayCopies", "webOpensWhole", "noteWebStrays",
-    "webKeepWidens",
     # R13 restore-2: the lost re-keys the page notes, the accounts the server lost.
     "noteWebLostRekeys", "webAccountsTheServerLacks",
     # Package 3.1b: a folder whose own key opens nowhere here (SPEC G4).

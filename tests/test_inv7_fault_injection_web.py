@@ -79,8 +79,12 @@ def test_a_fault_at_any_request_of_a_web_save_or_pull_never_forgets(team, server
                     assert result["view"]["unlocked"], label
                 assert (save if step == "save" else pull)["failure"]["fired"], label
                 if (method, path) != ("POST", "/api/sync"):
-                    # INV-7: only the push's own request can hold the personal change.
-                    assert not save["view"]["dirty"], (label, save)
+                    # INV-7: only the push's own request can hold the personal change
+                    # back. One whose pull failed is on the server, and stays marked
+                    # unsent until a pull brings it back (package 3.2).
+                    there = {o["id"] for o in db._storage["vault_objects"]}
+                    assert set(save["view"]["dirty"]) <= there, (label, save)
+                    assert not pull["view"]["dirty"] or step == "refresh", (label, pull)
                     assert any(e["name"] == name and e["password"] == name for e in pull["view"]["entries"]), label
                 # The next clean pull and retry send what waited and follow the log again.
                 again = tab.do("refresh")

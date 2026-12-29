@@ -2710,6 +2710,14 @@ class SyncMachine(RuleBasedStateMachine):
             assert not dropped, (
                 f"W: {label}: the page dropped {dropped}, which the server refused for the team log it lost\n"
                 + self._trace())
+        elif error and (refused := set(re.findall(
+                r'sync\.pending\.refused_by_server \{"id":"([0-9A-Z]{26})"', error))):
+            # Package 3.2: a refusal that is no newer version (a deleted folder
+            # above, ...) is said with the server's reason; before, the page
+            # called it a "Sync conflict" too. The change waits here with the
+            # same two ways out.
+            assert refused <= set(self.web_view["dirty"]) & set(self.web_view["conflicts"]), (
+                f"W: {label}: a refused change has no way out: {error}\n" + self._trace())
         elif error and not any(ok in error for ok in self.WEB_ERRORS):
             self.web_refused_result = result  # _web_write: what the page kept queued is still W's write
             raise AssertionError(f"W: {label} failed: {error}\n" + self._trace())
@@ -2870,7 +2878,13 @@ class SyncMachine(RuleBasedStateMachine):
                 self._web_note_queued_write(obj, state, before, refused)
             raise
         posted = [i for call in result["calls"] for i in call.get("objects") or []]
-        obj = self._web_written(obj, before, result)
+        # Package 3.2: a change is the page's own from the moment it is queued;
+        # its folder goes first, and what waits is not posted at all.
+        shown = self._web_snap(result["view"])
+        queued = [i for i in result["view"].get("dirty", []) if shown.get(i) == (state if state[0] else None)]
+        posted += queued
+        obj = self._web_written(obj, before, result) or next(
+            (i for i in queued if state[0] and i not in before and i not in self.events_objs()), None)
         if obj is not None and obj in posted and before.get(obj) != state:
             self._event(WEB, obj, state, "write")
             reply = (result.get("failure") or {}).get("reply") or {}

@@ -23,6 +23,7 @@ let state = {
     allNodes: [],     // flat list of all nodes
     invitation: null,       // {token, fragment} taken out of the address by init (R11-P2-6k)
     selectedEntry: null,    // currently displayed entry
+    editing: null,          // the item as the open form shows it
     selectedFolderId: null, // currently selected folder in tree
     rootNodeId: null,       // id of the root "Vault" folder
     ownRootMade: false,     // bringWebFoldersOfRemovedHome made this account's own root
@@ -45,7 +46,7 @@ let state = {
     teamTrustReview: null,      // account/session/genesis displayed by the confirmation form
     // docs/SYNC_SINGLE_SOURCE.md point 3: what waits for the server, by id in
     // send order - each the complete encrypted write with its base. A change
-    // queued again replaces its write in place; an accepted one leaves.
+    // queued again replaces its write in place; only a pull ends one.
     outbox: {},
     // The operations waiting in the same queue record, in send order: a
     // revocation's re-key ({kind: 'rekey', revoked_user_id, phase, objects}).
@@ -56,15 +57,11 @@ let state = {
     // conflicts, ops, sent}): what differs from it is this tab's change.
     outboxBaseline: null,
     outboxLoaded: false,
-    acceptedBases: {},      // node/entry id → {version, payload_hash} the server took, until a pull brings it
     syncConflicts: {},      // object_id → encrypted local/server conflict shadow
     // Plan WP8 (R4): a queued write the server refused, by id: the named
     // pending state the banner shows ({state, reason}), never "[object
-    // Object]" or "Atomic batch conflict"; and (R3) the ciphertext refused
-    // with the team log head this page held then ({payload, head}): it is
-    // never sent again as it was against the same log.
+    // Object]" or "Atomic batch conflict".
     webPendingWrites: {},
-    webRefusedSends: {},
     webKeyStoreKept: {},    // R1: dek id → the KEK id this session already kept it under
     sodium: null,     // libsodium instance
     userKeys: {},     // user_id → Uint8Array[] current + archived signing keys
@@ -1266,10 +1263,12 @@ function setupEventListeners() {
 
     // Entry detail action buttons
     document.getElementById('edit-entry-btn')?.addEventListener('click', () => {
-        if (canEditObject(state.selectedEntry) && !state.selectedEntry._undecryptable) openEntryModal(state.selectedEntry);
+        const entry = state.entries[state.selectedEntry?.id];  // as it is now: a pull may have brought another text
+        if (entry && canEditObject(entry) && !entry._undecryptable) openEntryModal(entry);
     });
     document.getElementById('delete-entry-btn')?.addEventListener('click', () => {
-        if (state.selectedEntry && canEditObject(state.selectedEntry)) openDeleteModal(state.selectedEntry);
+        const entry = state.entries[state.selectedEntry?.id];
+        if (entry && canEditObject(entry)) openDeleteModal(entry);
     });
 
     // Modal buttons
@@ -2522,6 +2521,7 @@ function resetSession() {
     state.nodes = {};
     state.allNodes = [];
     state.selectedEntry = null;
+    state.editing = null;
     state.selectedFolderId = null;
     state.rootNodeId = null;
     state.ownRootMade = false;
@@ -2546,7 +2546,6 @@ function resetSession() {
     state.outboxSent = {};
     state.outboxBaseline = null;
     state.outboxLoaded = false;
-    state.acceptedBases = {};
     state.syncConflicts = {};
     state.userKeys = {};
     state.userEncryptionKeys = {};
@@ -2561,7 +2560,6 @@ function resetSession() {
     document.getElementById('team-no-log-banner')?.remove();
     state.heldForRetiredKey = {};
     state.webPendingWrites = {};
-    state.webRefusedSends = {};
     state.webKeyStoreKept = {};
     document.getElementById('retired-key-held-banner')?.remove();
 
@@ -2660,8 +2658,8 @@ function webHeldDecision(held, pulled, gcFloorSeq) {
 // What this browser sent of an object while it waited in the queue (version,
 // payload hash), as the desktop's object_sent_version: a pulled copy that is
 // one of them is this browser's own earlier push whose reply was lost
-// (review c78fd19, web: the edit after it was a conflict with itself). The
-// last 8 per object.
+// (review c78fd19, web: the edit after it was a conflict with itself), when
+// this account signed it. The last 8 per object.
 function rememberWebSent(sent, obj) {
     if (!['node', 'entry'].includes(obj.object_type) || !obj.payload_hash) return sent;
     const mine = (sent[obj.id] || []).filter(([v, h]) => !(v === Number(obj.version) && h === obj.payload_hash));
@@ -2669,7 +2667,13 @@ function rememberWebSent(sent, obj) {
 }
 
 function webOwnEarlierPush(sent, pulled) {
-    return (sent?.[pulled.id] || []).some(([v, h]) => v === Number(pulled.version) && h === pulled.payload_hash);
+    return webSignedByMe(pulled) &&
+        (sent?.[pulled.id] || []).some(([v, h]) => v === Number(pulled.version) && h === pulled.payload_hash);
+}
+
+/** Whether this account signed `obj`, a copy its pull verified. */
+function webSignedByMe(obj) {
+    return (obj.signer || obj.signature_user_id || obj.owner_id) === state.userId;
 }
 
 /**
@@ -2711,9 +2715,9 @@ function webObjectVersion(value) {
  * signed copies of that version differ (the core's against_held:
  * equivocation). A queued id takes every pulled copy (the core decides it
  * against the queued write, not the held copy), so a server that rolls the
- * id back to an older copy reaches the conflict; the rebase over unchanged
- * content builds only on the newest copy seen
- * (rebaseWebConflictsOverUnchangedContent), never on an older one.
+ * id back to an older copy reaches the conflict; the second pass
+ * (settleWebQuestions) ends a question only over the newest copy seen,
+ * never over an older one.
  */
 function webNewestSeen(prior, copies) {
     const seen = {
@@ -2768,57 +2772,75 @@ function webChangeBaseCopy(localObject, copies) {
         copy.payload_hash === localObject.base_payload_hash) || null;
 }
 
+/** `local` with the server copy `server` as the copy it is made on: its text, number and key stay. */
+function webOnBase(local, server) {
+    return { ...local, base_version: Number(server.version), base_payload_hash: server.payload_hash };
+}
+
+/**
+ * What the core's decide asks of a queued change that meets the server copy
+ * `server`. `base`: the copy the change was made on, when this page holds it:
+ * its folder and delete mark count too. `says`: what only opened texts tell
+ * ({says_mine, says_base}, settleWebQuestions).
+ */
+function webDecideItem(local, base, server, sent, says) {
+    return {
+        unsent: {
+            ...syncCoreVersion(local),
+            base: local.base_version == null ? null : {
+                version: Number(local.base_version), hash: local.base_payload_hash || '',
+                ...(base ? { parent_ref: base.parent_ref || null, is_deleted: !!base.is_deleted } : {}),
+            },
+        },
+        pulled: { ...syncCoreVersion(server), own_earlier_push: webOwnEarlierPush(sent, server), ...says },
+    };
+}
+
+/**
+ * Only a pull ends or moves a queued change: what each copy it brings does to
+ * the one that waits here. A question keeps its first copy when an older one
+ * comes, or another one of the same number (`twoVersions`: the server showed
+ * two). A key this account signed replaces its queued one, never a question.
+ */
 function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, held = null) {
     const nextDirtyObjects = { ...(outbox || {}) };
     const nextConflicts = { ...(priorConflicts || {}) };
     const visibleObjects = new Map(serverObjects.map(obj => [obj.id, obj]));
+    const twoVersions = [];
 
-    const met = serverObjects.filter(obj => nextDirtyObjects[obj.id]);
-    for (const serverObject of met) {
-        nextDirtyObjects[serverObject.id] = withLegacyWebBase(nextDirtyObjects[serverObject.id], serverObject);
-    }
+    // N4 (sadk2 reviews): the copy each queued change was made on, as this
+    // page holds it (verified when pulled, or kept by the question before).
+    // Only the copy of the change's own base (version and hash).
+    const met = serverObjects.filter(obj => nextDirtyObjects[obj.id]).map(server => {
+        const local = nextDirtyObjects[server.id] = withLegacyWebBase(nextDirtyObjects[server.id], server);
+        return { server, local, base: webChangeBaseCopy(local, [priorConflicts?.[server.id]?.base_object,
+            held?.[server.id], state.refusedCopies?.[server.id]?.copy]) };
+    });
     const decisions = met.length ? globalThis.SezamSyncCore.call('decide_pulled_batch', {
-        items: met.map(serverObject => {
-            const localObject = nextDirtyObjects[serverObject.id];
-            return {
-                unsent: {
-                    ...syncCoreVersion(localObject),
-                    base: localObject.base_version == null ? null : {
-                        version: Number(localObject.base_version),
-                        hash: localObject.base_payload_hash || '',
-                    },
-                },
-                pulled: { ...syncCoreVersion(serverObject), own_earlier_push: webOwnEarlierPush(sent, serverObject) },
-            };
-        }),
+        items: met.map(({ local, base, server }) => webDecideItem(local, base, server, sent)),
     }) : [];
-    met.forEach((serverObject, i) => {
-        if (decisions[i] === 'adopt_as_base') {
-            // Its push landed and the reply was lost: the edit after it is a
-            // change of that copy, and leaves with it as its base.
-            nextDirtyObjects[serverObject.id] = {
-                ...nextDirtyObjects[serverObject.id],
-                base_version: Number(serverObject.version), base_payload_hash: serverObject.payload_hash,
-            };
-            delete nextConflicts[serverObject.id];
-        } else if (decisions[i] === 'sent') {
-            delete nextDirtyObjects[serverObject.id];
-            delete nextConflicts[serverObject.id];
-        } else if (decisions[i] === 'conflict') {
-            // N4 (sadk2 reviews): the copy the queued change was made on, as
-            // this page holds it (verified when pulled, or kept by the conflict
-            // before), so a newer server copy that only re-keyed it can be told
-            // apart by its content (rebaseWebConflictsOverUnchangedContent).
-            // Only the copy of the change's own base (version and hash).
-            const localObject = nextDirtyObjects[serverObject.id];
-            const base = webChangeBaseCopy(localObject, [priorConflicts?.[serverObject.id]?.base_object, held?.[serverObject.id]]);
-            const prior = priorConflicts?.[serverObject.id];
-            nextConflicts[serverObject.id] = {
-                local_object: localObject,
-                server_object: serverObject,
+    met.forEach(({ local, base, server }, i) => {
+        // An open question is about the newest copy seen: an older one, or another one
+        // of that number, changes nothing in it, whatever that copy is to my change.
+        const prior = nextConflicts[server.id];
+        const against = prior?.server_object?.payload ? webHeldDecision(prior.server_object, server, 0) : 'apply';
+        if (against === 'equivocation') twoVersions.push(server.id);
+        const stands = ['keep_held', 'equivocation'].includes(against);
+        const decision = stands ? 'conflict' : decisions[i];
+        if (decision === 'sent' || (local.object_type === 'dek' && webSignedByMe(server))) {
+            delete nextDirtyObjects[server.id];
+            delete nextConflicts[server.id];
+        } else if (decision === 'adopt_as_base') {
+            nextDirtyObjects[server.id] = webOnBase(local, server);
+            delete nextConflicts[server.id];
+        } else if (decision === 'conflict') {
+            nextConflicts[server.id] = {
+                local_object: local,
+                server_object: stands ? prior.server_object : server,
                 detected_at: Date.now(),
                 ...(base ? { base_object: base } : {}),
-                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[serverObject.id], serverObject]),
+                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[server.id], server,
+                    state.webPendingWrites?.[server.id]]),
             };
         }
         // keep_unsent: the change builds on this copy (or a newer one).
@@ -2830,6 +2852,7 @@ function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, hel
         outbox: nextDirtyObjects,
         conflicts: nextConflicts,
         visibleObjects: [...visibleObjects.values()],
+        twoVersions,
     };
 }
 
@@ -2973,7 +2996,7 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
         const base = held && !held.is_deleted ? { version: Number(held.version), payload_hash: held.payload_hash } : null;
         // Review 12 of d70aba5: base_* are not signed. A copy whose signed
         // version is not above the server's current one would be sealed one
-        // above it at the push (renumberedAboveBase) and put older content
+        // above it when sent (webOutgoing) and put older content
         // back: it is a conflict, whatever the file's base_* name.
         if (!base || (Number(object.version) > base.version &&
                 Number(raw.base_version) === base.version && raw.base_payload_hash === base.payload_hash)) {
@@ -3173,7 +3196,10 @@ async function saveWebServerTakeover(servedObjects) {
             signature: message ? bytesToHex(_sodium.crypto_sign_detached(message, state.keypair.signingSk))
                 : obj.client_signature || obj.signature,
             write_policy: obj.write_policy,
-            ...(base ? { base_version: base.version, base_payload_hash: base.hash } : {}),
+            // Another's copy may have been typed there since the server went
+            // back: no base, so the import asks before mine goes over it.
+            ...(base && webSignedByMe(servedObjects.find(one => one.id === id))
+                ? { base_version: base.version, base_payload_hash: base.hash } : {}),
         });
     }
     if (objects.length) exportWebDirtyObjects(objects);
@@ -3674,6 +3700,14 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             }
         }
     }
+    // A delta pull does not bring again what is held here: what waits meets that copy
+    // too (another window may have typed it, or sent it, since this one pulled it).
+    const brought = new Set(verifiedObjects.map(obj => obj.id));
+    const reconciledDirtyState = reconcileWebDirtyState(
+        [...verifiedObjects, ...Object.values(state.syncObjects || {}).filter(obj => state.outbox[obj.id] && !brought.has(obj.id))],
+        state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld
+    );
+    equivocated.push(...reconciledDirtyState.twoVersions);
     if (equivocated.length) {
         const warning = webEquivocationWarning(equivocated);
         console.error(warning);
@@ -3681,10 +3715,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         if (warning !== state.equivocationWarning) alert(warning);
         state.equivocationWarning = warning;
     }
-
-    const reconciledDirtyState = reconcileWebDirtyState(
-        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld
-    );
 
     // Re-separate verified objects by type
     nodeObjs.length = 0;
@@ -3808,6 +3838,22 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             // From before a restore the user took: not a version the server is
             // held to (webHeldDecision).
             if (takeoverHeld?.[id]) candidateSyncObjects[id] = { ...takeoverHeld[id], before_restore: true };
+        }
+    }
+    // A copy this page does not take ends no change of mine and no question, also with my
+    // very bytes and number: mine goes above it. My own copy ends mine all the same (the log
+    // may refuse it since), unless its folder waits here above such a copy.
+    for (const mine of webPushOrder(Object.values(state.outbox))) {
+        const { id } = mine;
+        const copy = refusedNow[id]?.copy;
+        const asked = state.syncConflicts[id];
+        const waits = above => refusedNow[above] && reconciledDirtyState.outbox[above];
+        if (!copy || (webSignedByMe(copy) && !waits(copy.parent_ref))) continue;
+        if (asked && !reconciledDirtyState.conflicts[id]) {
+            reconciledDirtyState.outbox[id] = mine;
+            reconciledDirtyState.conflicts[id] = asked;
+        } else if (!reconciledDirtyState.outbox[id]) {
+            reconciledDirtyState.outbox[id] = webOnBase(mine, copy);
         }
     }
     // A refused copy is not decrypted for the view; the copy taken before is,
@@ -4030,6 +4076,22 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // still queued here; owner_id is the server's unsigned ACL owner.
     const verifiedSigner = obj => (reconciledDirtyState.outbox[obj.id]
         ? state.userId : candidateSyncObjects[obj.id]?.signer || null);
+    // Package 3.2: what this account typed and no pull has brought back stays
+    // readable, whatever the team log says of its key today (openOwnWebText).
+    // {id: the key that opens it}. A change that carries nothing typed (only
+    // sealed again here) stays as shut as the log says.
+    const ownText = {};
+    const typedHere = Object.values(reconciledDirtyState.outbox)
+        .filter(obj => ['node', 'entry'].includes(obj.object_type) && !obj.is_deleted)
+        .map(obj => [obj, webChangeBaseCopy(obj, [reconciledDirtyState.conflicts[obj.id]?.base_object,
+            (state.syncObjects || state.fullPullHeld)?.[obj.id], candidateSyncObjects[obj.id], refusedNow[obj.id]?.copy])]);
+    const myKeys = await webKeptKeysFor(typedHere.flat(), _sodium);
+    for (const [obj, base] of typedHere) {
+        const [mine, madeFrom] = [obj, base].map(copy => copy &&
+            openOwnWebText(copy, { ...candidateSuperseded, ...candidateDeks }, myKeys, _sodium));
+        if (mine && !webSayTheSame(obj, mine, base, madeFrom)) ownText[obj.id] = mine.keys;
+    }
+
     const decryptedNodes = [];
     const decryptedEntries = [];
     // Review 18c300f R16-H2: what the sealed content says comes first and the
@@ -4041,7 +4103,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         id: obj.id, parent_ref: obj.parent_ref, version: obj.version || 1, owner_id: obj.owner_id,
         signer: verifiedSigner(obj), write_policy: obj.write_policy || 'owner_only',
     });
-
     for (const obj of nodeObjs) {
         try {
             const payloadBytes = base64ToBytes(obj.payload);
@@ -4049,7 +4110,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             // plaintext one is content no key sealed.
             if (!isEncryptedEnvelope(payloadBytes)) throw new Error('Folder is not sealed');
             const nodeDekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
-            const meta = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium,
+            const meta = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, ownText[obj.id] || candidateDeks, _sodium,
                 BLOB_KIND.NODE_META);
             // A personal folder is this account's (signed by it, TL7) and
             // sealed with a key of its own (its KEK opens it), never one an
@@ -4075,7 +4136,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
                 throw new Error('Item is not in the two-envelope format');
             }
             const entryDekId = new TextDecoder().decode(payloadBytes.slice(7, 33)).replace(/\0/g, '');
-            const decrypted = decryptEntryPayload(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium);
+            const decrypted = decryptEntryPayload(payloadBytes, obj.id, obj.version || 1,
+                ownText[obj.id] || candidateDeks, _sodium);
             decryptedEntries.push({ ...decrypted, ...signedFields(obj), dekId: entryDekId });
         } catch (err) {
             console.warn('Failed to decrypt entry', obj.id, err.message);
@@ -4086,6 +4148,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             });
         }
     }
+
+    Object.values(myKeys).flat().forEach(raw => _sodium.memzero(raw));
 
     // Merge into candidate maps. Full pull starts empty; delta pull clones the
     // trusted maps. Nothing user-visible is mutated before checkpoint commit.
@@ -4116,6 +4180,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // candidateSyncObjects holds now), or none.
         delete candidateEntries[id];
         delete candidateNodes[id];
+        if (reconciledDirtyState.outbox[id]?.is_deleted) continue;
         const entry = decryptedEntries.find(e => e.id === id);
         const node = entry ? null : decryptedNodes.find(n => n.id === id);
         if (entry) candidateEntries[id] = entry;
@@ -4124,6 +4189,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         else if (state.nodes?.[id]) candidateNodes[id] = state.nodes[id];
     }
     for (const id of blockedWrites) {
+        if (ownText[id]) continue;
         delete candidateEntries[id];
         delete candidateNodes[id];
         // A change the team log refuses is not applied: what this browser
@@ -4150,6 +4216,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // Do not retain plaintext from the preceding authorized view in that case.
     for (const [objects, kind] of [[candidateEntries, 'entry'], [candidateNodes, 'node']]) {
         for (const [id, obj] of Object.entries(objects)) {
+            if (ownText[id]) continue;
             if (!refusedTeamKeys.has(obj.dekId) && !(teamLogRefusal && !personalKeys.has(obj.dekId))) continue;
             objects[id] = { id, parent_ref: obj.parent_ref, version: obj.version,
                 dekId: obj.dekId, _undecryptable: true,
@@ -4181,18 +4248,18 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         timestamp: Date.now(),
     };
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    await saveWebDirtyState(
-        reconciledDirtyState.outbox, reconciledDirtyState.conflicts, _sodium
-    );
     // R1: every key this pull opened under the log's authority is kept (not
-    // one the store gave: it is kept already). After the queue's save, which
-    // ends a tab whose KEK another tab replaced (D2: nothing kept under it).
-    await keepWebKeys([
-        ...Object.entries(candidateDeks).filter(([id]) => !fromStore[id]).map(([id, raw]) => [
-            id, raw, kekDekIds.has(id) ? 'kek' : openedByEnvelope.has(id) ? 'envelope' : 'archive']),
-        ...Object.entries(candidateSuperseded).filter(([id]) => !fromStore[id]).map(([id, raw]) => [
-            id, raw, kekDekIds.has(id) ? 'kek' : 'archive']),
-    ], trustedTeam ? teamLog.team : null, _sodium);
+    // one the store gave: it is kept already), in the queue's transaction,
+    // which ends a tab whose KEK another tab replaced (D2: nothing kept under it).
+    const joined = await saveWebDirtyState(reconciledDirtyState.outbox, reconciledDirtyState.conflicts, _sodium, state.outboxOps || [], {
+        keys: [
+            ...Object.entries(candidateDeks).filter(([id]) => !fromStore[id]).map(([id, raw]) => [
+                id, raw, kekDekIds.has(id) ? 'kek' : openedByEnvelope.has(id) ? 'envelope' : 'archive']),
+            ...Object.entries(candidateSuperseded).filter(([id]) => !fromStore[id]).map(([id, raw]) => [
+                id, raw, kekDekIds.has(id) ? 'kek' : 'archive']),
+        ],
+        team: trustedTeam ? teamLog.team : null,
+    });
     // Review e443cbc (INV-2): a refused pull moves the rollback floor too, or
     // a server restored between the last clean pull and this one is taken at
     // the next sign-in. The log's pin stays (above). With a signer's objects
@@ -4214,7 +4281,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.kekDekIds = [...kekDekIds];
     state.entries = candidateEntries;
     state.nodes = candidateNodes;
-    if (refusedTeamKeys.has(state.selectedEntry?.dekId)) {
+    if (refusedTeamKeys.has(state.selectedEntry?.dekId) && !ownText[state.selectedEntry.id]) {
         renderEntry({ id: state.selectedEntry.id, name: '', fields: [] });
         state.selectedEntry = null;
         document.getElementById('entry-detail').classList.add('hidden');
@@ -4225,9 +4292,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.syncObjects = candidateSyncObjects;
     state.refusedCopies = refusedNow;
     state.fullPullHeld = null;
-    for (const [id, base] of Object.entries(state.acceptedBases)) {
-        if (Number(candidateSyncObjects[id]?.version) >= base.version) delete state.acceptedBases[id];
-    }
     state.teamLog = teamLogRefusal?.teamLogCause === 'local_damaged' ? teamLog : teamUsable;
     // Capability run 465: a state with a signer's objects held back is no
     // state of the server's; the next pull is checked against the last one that was.
@@ -4236,6 +4300,10 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     if (responseKeyHash) state.keyMaterialHash = responseKeyHash;
     state.outbox = reconciledDirtyState.outbox;
     state.syncConflicts = reconciledDirtyState.conflicts;
+    for (const row of joined) await showQueuedWebChange(row, _sodium);
+    for (const id of Object.keys(state.webPendingWrites || {})) {
+        if (!state.outbox[id]) delete state.webPendingWrites[id];
+    }
     renderWebSyncConflicts();
     renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal), teamLog?.team, _sodium);
     state.heldForRetiredKey = heldForRetiredKey;
@@ -4244,8 +4312,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // Auto-create root folder if vault is empty (no nodes at all). Review 10
     // section 7 point 4: not when this pull held objects back (a signer whose
     // keys did not come): the server's vault is not empty, and a new root
-    // each pull would be a write nobody made, again on the next pull.
-    if (state.allNodes.length === 0 && !withheld) {
+    // each pull would be a write nobody made, again on the next pull. Nor
+    // while the team log is refused: then no team folder is shown.
+    if (state.allNodes.length === 0 && !withheld && !teamLogRefusal) {
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
         await createRootFolderLocked();
         return; // createRootFolderLocked pulls again
@@ -4301,7 +4370,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         return;
     }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    if (await rebaseWebConflictsOverUnchangedContent(_sodium)) {
+    if (await settleWebQuestions(_sodium)) {
         await pullAndBuildTreeLocked(session);
         return;
     }
@@ -5940,7 +6009,7 @@ function webLoneAccountWithoutLog() {
 
 function canEditObject(obj) {
     if (!obj) return false;
-    if (webIsAdmin()) return true;
+    if (webIsAdmin() || state.outbox?.[obj.id]) return true;  // typing on in my own unsent change
     if (!obj.owner_id) return false;
     if (obj.owner_id === state.userId) return true;
     if (obj.write_policy === 'shared') {
@@ -6662,14 +6731,24 @@ function openWebDirtyState(stored, _sodium) {
     }
 }
 
-async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outboxOps || []) {
+/**
+ * The queue record, whole. `also`: `keys` ([dek id, raw, source], keepWebKeys' form,
+ * under the confirmed log `team`): kept in the same transaction, so what was
+ * typed is never here without the key it lies under. `typed`: what the user
+ * just wrote. What another tab typed since this one last read the record is
+ * never written over, also not by that: it joins this tab's queue, is shown at
+ * once and, over `typed`, said. Returns those rows.
+ */
+async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outboxOps || [], also = null) {
+    const { typed = null, keys = [], team = null } = also || {};
     // A queue this session never loaded is not the one in IndexedDB: saving
     // it would put an empty queue over the stored offline changes.
     if (!state.outboxLoaded) {
         throw new Error('The offline queue of this session is not loaded yet; nothing was saved');
     }
     const id = webDirtyStateRecordId();
-    await withWebDirtyStateLock(id, async () => {
+    return withWebDirtyStateLock(id, async () => {
+        if (typed) objects[typed.id] = typed;  // a save before this one may have put another tab's text there
         // Review 8595ec1 #5: a tab still open from before a password change
         // (in another tab, or a login that took a change from another device)
         // sealed the queue under the old KEK, and every later login failed on
@@ -6700,6 +6779,8 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
             written,
             opens ? openWebDirtyState(live, _sodium) : openWebDirtyState(null, _sodium),
         );
+        const kept = [];
+        if (keys.length) await keepWebKeys(keys, team, _sodium, async record => { kept.push(record); });
         const empty = !Object.keys(merged.objects).length && !Object.keys(merged.conflicts).length &&
             !merged.ops.length;
         const db = await openDB();
@@ -6713,20 +6794,29 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
         } else {
             store.put({ id, ...sealWebDirtyState(merged.objects, merged.conflicts, _sodium, merged.ops, merged.sent) });
         }
+        kept.forEach(record => store.put(record));
         await new Promise((resolve, reject) => {
             tx.oncomplete = resolve;
             tx.onerror = () => reject(tx.error || new Error('Dirty state write failed'));
             tx.onabort = () => reject(tx.error || new Error('Dirty state write aborted'));
+        }).catch(err => {
+            state.webKeyStoreKept = {};  // none of `kept` was
+            throw err;
         });
         // The callers hold these very objects (or make them the session's).
         // Review 8bc70f7 M7: what this tab queued while the record was
         // written (another save, a Retry) stays over it; the next save writes it.
         const now = mergeWebDirtyState(written, { objects, conflicts, ops, sent: state.outboxSent || {} }, merged);
+        const joined = Object.values(now.objects).filter(row => JSON.stringify(row) !== JSON.stringify(objects[row.id]))
+            .sort((one, other) => (other.object_type === 'dek') - (one.object_type === 'dek'));  // keys first
         replaceWebKeyed(objects, now.objects);
         replaceWebKeyed(conflicts, now.conflicts);
         ops.splice(0, ops.length, ...now.ops);
         state.outboxSent = now.sent;
         state.outboxBaseline = JSON.parse(JSON.stringify(merged));
+        for (const row of joined) await showQueuedWebChange(row, _sodium);
+        if (typed && joined.some(row => row.id === typed.id)) throw new Error(t('entry.changed_meanwhile'));
+        return joined;
     });
 }
 
@@ -6739,16 +6829,17 @@ function withWebDirtyStateLock(id, op) {
 /**
  * Each id as this tab has it if this tab changed it since `baseline`, else as
  * stored. What this tab took out (sent, settled) stays when another tab
- * changed it meanwhile: that is a newer write.
+ * changed it meanwhile: that is a newer write; so does what this tab changed,
+ * unless it `wins`.
  */
-function mergeWebKeyed(baseline, mine, stored) {
+function mergeWebKeyed(baseline, mine, stored, wins = true) {
     const has = (map, id) => Object.prototype.hasOwnProperty.call(map, id);
     const same = (a, b, id) => has(a, id) === has(b, id) && JSON.stringify(a[id]) === JSON.stringify(b[id]);
     const merged = { ...stored };
     for (const id of new Set([...Object.keys(baseline), ...Object.keys(mine)])) {
         if (same(baseline, mine, id)) continue;
-        if (has(mine, id)) merged[id] = mine[id];
-        else if (same(baseline, stored, id)) delete merged[id];
+        if (has(mine, id) && (wins || same(baseline, stored, id))) merged[id] = mine[id];
+        else if (!has(mine, id) && same(baseline, stored, id)) delete merged[id];
     }
     return merged;
 }
@@ -6758,10 +6849,11 @@ function mergeWebDirtyState(baseline, mine, stored) {
     const byKey = list => Object.fromEntries(list.map(op => [opKey(op), op]));
     const ops = mergeWebKeyed(byKey(baseline.ops), byKey(mine.ops), byKey(stored.ops));
     const order = [...new Set([...stored.ops, ...mine.ops].map(opKey))];
-    const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects);
-    // A record of what was sent lasts as long as its write waits.
-    const sent = Object.fromEntries(Object.entries(mergeWebKeyed(baseline.sent, mine.sent, stored.sent))
-        .filter(([id]) => objects[id]));
+    const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects, false);
+    // What was sent, by either tab, is remembered as long as its write waits.
+    const sent = Object.fromEntries(Object.keys(objects).map(id => [id, [...new Map(
+        [...(stored.sent[id] || []), ...(mine.sent[id] || [])].map(one => [JSON.stringify(one), one])).values()].slice(-8)])
+        .filter(([, list]) => list.length));
     return {
         objects,
         conflicts: mergeWebKeyed(baseline.conflicts, mine.conflicts, stored.conflicts),
@@ -6897,10 +6989,10 @@ async function saveWebStrays(noted, _sodium) {
 }
 
 async function retryAllWebDirtyObjects() {
-    // The queue in order: its re-key operations first, each the one atomic
-    // batch it was built as. Sent object by object, a partly accepted re-key
-    // leaves folders whose entries and key envelopes disagree (lockout review
-    // M5); the writes after it are resealed under the keys it made.
+    // The queue's re-key operations first, each the one atomic batch it was
+    // built as. Sent object by object, a partly accepted re-key leaves folders
+    // whose entries and key envelopes disagree (lockout review M5); the writes
+    // after it go out under the keys it made.
     const _sodium = await ensureSodium();
     const problems = [];
     for (const revokedUserId of await pendingWebRevocations()) {
@@ -6911,156 +7003,7 @@ async function retryAllWebDirtyObjects() {
             problems.push(err.message);  // the rest of the Retry goes on (S3, H4)
         }
     }
-    // Review d150605 S2: an object queued over the 1 MiB limit (by an older
-    // version) stopped this loop, so nothing after it went out. It stays
-    // queued and is named; the banner can drop it.
-    // INV-7: a refusal is what the last pull saw; the push decides from the
-    // log the server serves now (as the desktop's push reads it again), so a
-    // log put back sends what waited for it.
-    let pulled = !!state.teamLogRefusal;
-    if (pulled) await pullAndBuildTree();
-    let oversized = oversizedQueuedObjects();
-    let waiting = [];
-    let waitingForLog = [];
-    const sent = new Set();
-    // Review 9 W2: a conflict stays queued and named; the rest still goes out
-    // (head of line: the first conflict ended the Retry, as the desktop's
-    // push never did).
-    const conflicted = new Map();
-    // Capability review 725: so is a write the log still refuses after the
-    // re-pull (the account lost the folder offline); the server refuses that
-    // one write of the desktop's push, not the rest.
-    const refusedByLog = new Map();
-    for (;;) {  // at most twice: the second pass runs on a pull
-        waiting = [];
-        waitingForLog = [];
-        let context = {};
-        let refusedByLastPull = false;
-        const pending = webPushOrder(Object.values(state.outbox));
-        for (const object of pending) {
-            // R11-P0-2: or it left the queue with a key or folder (webSendsWith).
-            if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)
-                || refusedByLog.has(object.id) || !state.outbox[object.id]) continue;
-            const resealed = await resealUnderFolderSuccessor(object, object.version, context);
-            if (['dek', 'dek_archive'].includes(object.object_type)) context = {};  // the keys may change
-            if (!resealed) {
-                waiting.push(object.id);  // stays queued until the new key arrives
-                continue;
-            }
-            // R3 (plan WP8, R13 d11-saq3): the very ciphertext the server
-            // refused against this log goes only after a pull, sealed again
-            // if the log moved on; against the same log it waits, named.
-            if (webSendsRefusedAgain(resealed)) {
-                if (pulled) {
-                    const pending = state.webPendingWrites?.[object.id] || { state: 'refused_by_server', reason: '' };
-                    refusedByLog.set(object.id, webPendingMessage(pending.state, object.id, pending.reason));
-                    continue;
-                }
-                refusedByLastPull = true;
-                break;
-            }
-            try {
-                await pushEncryptedVaultObject(resealed);
-                sent.add(object.id);
-            } catch (err) {
-                // A team write waits for the log; the personal ones still go out.
-                if (state.teamLogRefusal && err === state.teamLogRefusal) {
-                    waitingForLog.push(object.id);
-                    continue;
-                }
-                // R4 (plan WP8, R13 tldk3): the server lost its team log; the
-                // write waits for a device to put it back, named, and the rest
-                // of the queue still goes out.
-                if (err.pendingState === 'waits_for_team_log') {
-                    refusedByLog.set(object.id, err.message);
-                    continue;
-                }
-                // R3: refused for its key against the log of the last pull:
-                // pulled, it is sealed again under the key the log names.
-                if (err.pendingState && !pulled) {
-                    refusedByLastPull = true;
-                    break;
-                }
-                if (err.isSyncConflict) {
-                    conflicted.set(object.id, err.message);
-                    continue;
-                }
-                if (err.pendingState) {  // refused again after the pull: it waits, named
-                    refusedByLog.set(object.id, err.message);
-                    continue;
-                }
-                // R16-Z SM17: the rule refused it by the log of this page's last
-                // pull (a folder waiting for a re-key another device has made
-                // since). The server's log decides, as the desktop's push reads
-                // it again: pulled, the write is resealed under the new key.
-                if (!err.teamLogRefused) throw err;
-                // web-p7 (P5): refused again after the pull, a queued folder or
-                // item change whose copy this page took is a conflict with
-                // that copy: Keep my changes seals it again under the key a
-                // write into its folder takes now (another device moved the
-                // folder; the server held back the item's re-seal), "Use the
-                // server's version" drops it. Before, it was refused with no
-                // conflict on every Retry and nothing offered a way out. A
-                // refusal another device's re-key ends still waits as before.
-                // Review 1 B2: so is a new folder or item (no base, no copy
-                // taken: no server version), its Keep sealed again under the key
-                // a write into its folder takes now; and a delete (Use the
-                // server's version drops it). A key is never one (it would drop it).
-                // Review 2 N1: only the write rule's verdict; a gate (the founder
-                // not confirmed here, the confirmed log not downloaded, the
-                // folder's current key not here) waits, named, as before.
-                const copy = err.writeRule && ['node', 'entry'].includes(object.object_type) &&
-                    !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal)
-                    ? state.syncObjects?.[object.id] || (object.base_version == null
-                        ? { id: object.id, version: null, payload_hash: null } : null)
-                    : null;
-                if (pulled && copy) {
-                    state.syncConflicts[object.id] ??= {
-                        local_object: object, server_object: copy, detected_at: Date.now(),
-                        seen: webNewestSeen(null, [copy]),
-                    };
-                    await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-                    renderWebSyncConflicts();
-                    conflicted.set(object.id, `${object.id}: ${err.message}`);
-                    continue;
-                }
-                if (pulled) {
-                    refusedByLog.set(object.id, `${object.id}: ${err.message}`);
-                    continue;
-                }
-                refusedByLastPull = true;
-                break;
-            }
-        }
-        if (!refusedByLastPull) break;
-        pulled = true;
-        await pullAndBuildTree();
-        oversized = oversizedQueuedObjects();
-    }
-    await pullAndBuildTree();
-    // N4: a conflict this Retry met that its pull rebased over a re-key
-    // (rebaseWebConflictsOverUnchangedContent) goes out now.
-    for (const id of [...conflicted.keys()]) {
-        if (!state.outbox[id] || state.syncConflicts[id]) continue;
-        try {
-            await pushEncryptedVaultObject(state.outbox[id]);
-            conflicted.delete(id);
-        } catch (err) {
-            if (!err.isSyncConflict) throw err;
-            conflicted.set(id, err.message);
-        }
-    }
-    problems.push(...conflicted.values(), ...refusedByLog.values());
-    if (waiting.length) {
-        problems.push(t('sync.queued_waits_for_key', { count: waiting.length, ids: waiting.join(', ') }));
-    }
-    if (waitingForLog.length) problems.push(state.teamLogRefusal?.message || waitingForLog.join(', '));
-    if (oversized.length) {
-        problems.push(t('sync.queued_too_large', {
-            count: oversized.length, ids: oversized.map(object => object.id).join(', '),
-        }));
-    }
-    if (problems.length) throw new Error(problems.join('\n'));
+    await sendWebUnsent(null, problems);
 }
 
 // Review c78fd19 (web): the queue went out in the order it was made, so an
@@ -7103,7 +7046,7 @@ function renderWebSyncConflicts() {
     // named by what it waits for (the log the server lost, the folder's
     // current key, ...), not shown as a conflict with "[object Object]".
     const pending = Object.entries(state.webPendingWrites || {})
-        .filter(([id]) => state.outbox?.[id] && !state.syncConflicts?.[id])
+        .filter(([id, { state: name }]) => name && state.outbox?.[id] && !state.syncConflicts?.[id])
         .map(([id, { state: name, reason }]) => webPendingMessage(name, id, reason));
     message.textContent = conflicts.map(conflict => t('sync.conflict', {
         id: conflict.local_object.id,
@@ -7130,7 +7073,7 @@ function renderWebSyncConflicts() {
     useServer.textContent = t('sync.use_server');
     useServer.addEventListener('click', () => {
         if (!window.confirm(t('sync.use_server_confirm', { count: conflicts.length }))) return;
-        exportWebDirtyObjects(conflicts.map(conflict => conflict.local_object));
+        exportWebDirtyObjects(conflicts.map(({ local_object: local }) => state.outbox?.[local.id] || local));
         discardWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
             .catch(err => alert(err.message || err));
     });
@@ -7143,10 +7086,7 @@ function renderWebSyncConflicts() {
         keepMine.type = 'button';
         keepMine.textContent = t('sync.keep_mine');
         keepMine.addEventListener('click', () => {
-            const wider = conflicts.map(conflict => conflict.local_object).filter(webKeepWidens)
-                .map(local => (state.entries?.[local.id] || state.nodes?.[local.id])?.name || local.id);
-            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }) +
-                (wider.length ? '\n\n' + t('sync.keep_mine_other_readers', { items: wider.join(', ') }) : ''))) return;
+            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }))) return;
             keepWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
                 .catch(err => alert(err.message || err));
         });
@@ -7204,60 +7144,35 @@ async function discardWebConflictedChanges(ids) {
 
 /**
  * N4 (sadk2 reviews): "Keep my changes" on the conflicts `ids`, the user's
- * explicit choice (the banner confirms it), as the desktop's 'keep local'
- * and the phone's 'Keep my changes'. Each queued change is sealed again on
- * top of the server's version the conflict names (rebasedOnWebServerCopy:
- * one above it, under the key the core names now) and Retry sends it; the
- * server's version check still decides, so a newer server version since is a
- * conflict again. A change this page cannot open, or whose folder key is not
- * here yet, stays the conflict it was.
+ * explicit choice (the banner confirms it), as the desktop's 'keep local' and
+ * the phone's 'Keep my changes': the server's copy becomes the one my change is
+ * made on, and the question is gone. Nothing is sealed here, so it works while
+ * the folder's new key is not here yet; Retry sends the change, and the
+ * server's version check still decides: a newer server version is asked about again.
  */
 async function keepWebConflictedChanges(ids) {
     const _sodium = await ensureSodium();
     await withWebSyncLock(async () => {
-        const context = {};
-        let kept = 0;
         for (const id of ids) {
-            const conflict = state.syncConflicts[id];
             const local = state.outbox[id];
-            // A refusal of the team log (no server version) is no version to
-            // build on: rebasedOnWebServerCopy takes no base without one ...
-            if (!conflict || !local || !conflict.server_object) continue;
-            // ... web-p7: but its server copy is the one this page holds (the
-            // copy the team log refused, or the one taken): the server judged
-            // the change in a tree it holds that the log refused, and the
-            // change builds on that copy, the folders above it put back.
+            const named = state.syncConflicts[id]?.server_object;
+            if (!local || !named) continue;
+            // web-p7: a refusal names no copy; the one this page holds is it
+            // (the copy the team log refused, or the one taken). None (review
+            // 1 B2, B3): the server never had it, and it has no base.
             const refused = state.refusedCopies?.[id];
-            const server = conflict.server_object.version == null && ['node', 'entry'].includes(local.object_type)
-                ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || conflict.server_object
-                : conflict.server_object;
-            // Review 1 B2, B3: a new folder or item (no base, and no copy of
-            // it on the server) has no copy to build on: refused by the write
-            // rule below a folder another device moved, or by the server below a
-            // folder whose server copy the log refused, it is sealed again
-            // under the key a write into its folder takes in the tree this
-            // page took, one above every version of it this page signed.
-            let next = null;
-            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {
-                const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
-                context.pass ??= resealContext(_sodium);
-                const to = payloadData ? webRebaseWriteKey(local, payloadData, context.pass) : null;
-                const version = Math.max(Number(local.version), ...(state.outboxSent?.[id] || []).map(([v]) => Number(v))) + 1;
-                if (state.deks[to] && version <= WEB_MAX_OBJECT_VERSION) {
-                    const sealed = { ...local, ...await sealVaultObject({ ...local, payloadData, dekId: to, version }) };
-                    if (webWriteRuleTakes(sealed)) next = sealed;
-                }
-            } else {
-                next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);
-            }
-            if (!next) continue;
-            await restoreRefusedFoldersAbove(next, _sodium);
-            state.outbox[id] = next;
+            const server = named.version == null
+                ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) : named;
+            // N4 review 6 B1: a version the server cannot hold, the last one
+            // there is, or one named without its hash is no copy to build on.
+            const version = server ? webObjectVersion(server.version) : 0;
+            if (version === null || version === WEB_MAX_OBJECT_VERSION || (server && !server.payload_hash)) continue;
+            await restoreRefusedFoldersAbove(local, _sodium);
+            if (server) state.outbox[id] = webOnBase(local, server);
             delete state.syncConflicts[id];
             delete state.webPendingWrites?.[id];
-            kept += 1;
         }
-        if (kept) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
     });
     renderWebSyncConflicts();
     await retryAllWebDirtyObjects();
@@ -7833,7 +7748,8 @@ function webKeyRecord(team, dekId) {
  * other bytes under a kept id are kept beside it quarantined, never used
  * (review C7: what was kept first does not change).
  */
-async function keepWebKeys(keys, team, _sodium) {
+async function keepWebKeys(keys, team, _sodium,
+    put = record => idbKeysRequest('readwrite', store => store.put(record))) {
     if (!state.kek || !state.userId) return;
     const kekId = webKeyStoreKekId(state.kek, _sodium);
     state.webKeyStoreKept ??= {};
@@ -7868,7 +7784,7 @@ async function keepWebKeys(keys, team, _sodium) {
             }
         }
         if (held) _sodium.memzero(held);
-        if (record) await idbKeysRequest('readwrite', store => store.put(record));
+        if (record) await put(record);
         const bound = (record && record.state === 'held' ? record : stored)?.genesis != null;
         state.webKeyStoreKept[dekId] = `${kekId}:${bound ? 'bound' : 'unbound'}`;
     }
@@ -9026,12 +8942,23 @@ function buildServerAuditCanonical(id, userId, action, timestamp, requestHash) {
 
 // ── Sync a vault object to server ──
 
+/**
+ * Whether the server holds a copy of `id` my queued change was not made on:
+ * an open question, and the change is not sent before the user answered it. An
+ * entry that names no copy, or the very base, is a refusal: Keep and "Use the
+ * server's version" are offered for it, and Retry sends it again.
+ */
+function webAsks(id) {
+    const server = state.syncConflicts?.[id]?.server_object;
+    const mine = state.outbox?.[id];
+    return Boolean(mine) && server?.version != null &&
+        !(Number(server.version) === Number(mine.base_version) && server.payload_hash === mine.base_payload_hash);
+}
+
 // The tree shows the queued local version of a conflicted object, so a new
-// edit would get local+1 — enough to outrank the colleague's server version
-// and silently overwrite it. Only a retry of the queued version may go out.
-function assertNotStackedOnConflict(vaultObj, conflicts = state.syncConflicts) {
-    const conflict = (conflicts || {})[vaultObj.id];
-    if (conflict && Number(vaultObj.version) > Number(conflict.local_object.version)) {
+// edit would be made on text the user has not decided about yet.
+function assertNotStackedOnConflict(vaultObj) {
+    if (webAsks(vaultObj.id)) {
         const err = new Error(t('sync.edit_blocked'));
         err.isSyncConflict = true;
         throw err;
@@ -9106,10 +9033,6 @@ async function postAtomicSyncBatch(objects, fields, options) {
     return apiFetch('/api/sync', { ...options, method: 'POST', body });
 }
 
-function pushEncryptedVaultObject(vaultObj) {
-    return withWebSyncShared(() => pushEncryptedVaultObjectLocked(vaultObj));
-}
-
 // docs/SYNC_SINGLE_SOURCE.md point 1: a folder or entry change names the
 // server copy it was made on by version AND payload hash. A queued change
 // keeps that base when it is edited again or re-sealed; a new object has none.
@@ -9124,10 +9047,7 @@ function webBase(id) {
     // made on (the edit replaces it), not the copy taken before: the server's
     // version check takes no other base.
     const refused = state.refusedCopies?.[id];
-    const pulled = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];
-    const accepted = state.acceptedBases[id];
-    const copy = accepted && (!pulled || Number(accepted.version) > Number(pulled.version))
-        ? accepted : pulled;
+    const copy = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];
     return copy && copy.payload_hash
         ? { version: Number(copy.version), payload_hash: copy.payload_hash }
         : null;
@@ -9140,31 +9060,6 @@ function withWebBase(vaultObj) {
     const base = webBase(vaultObj.id);
     if (!base) return vaultObj;
     return { ...vaultObj, base_version: base.version, base_payload_hash: base.payload_hash };
-}
-
-/**
- * Review 8bc70f7 M7: an edit saved after a push of the same item whose reply
- * was lost (or while it was out) has that push's version number: the tree had
- * not moved on. The pull takes the landed push as its base (adopt_as_base),
- * and a write not above its base was refused as not newer on every Retry.
- * Sealed again one above its base, as the desktop's edits always are.
- */
-async function renumberedAboveBase(vaultObj) {
-    if (!['node', 'entry'].includes(vaultObj.object_type) || vaultObj.base_version == null ||
-            Number(vaultObj.version) > Number(vaultObj.base_version)) {
-        return vaultObj;
-    }
-    const dekId = payloadDekId(vaultObj);
-    if (!dekId || !state.deks[dekId]) return vaultObj;  // refused as before; the queue keeps it
-    const _sodium = await ensureSodium();
-    const bytes = base64ToBytes(vaultObj.payload);
-    const payloadData = vaultObj.object_type === 'entry'
-        ? decryptEntryPayload(bytes, vaultObj.id, vaultObj.version, state.deks, _sodium)
-        : decryptEnvelope(bytes, vaultObj.id, vaultObj.version, state.deks, _sodium, BLOB_KIND.NODE_META);
-    const sealed = await sealVaultObject({
-        ...vaultObj, payloadData, dekId, version: Number(vaultObj.base_version) + 1,
-    });
-    return { ...sealed, base_version: vaultObj.base_version, base_payload_hash: vaultObj.base_payload_hash };
 }
 
 /**
@@ -9195,149 +9090,313 @@ function webSendsWith(vaultObj) {
     return webPushOrder([...bundle.values()]);
 }
 
-async function pushEncryptedVaultObjectLocked(vaultObj) {
-    vaultObj = await renumberedAboveBase(withWebBase(vaultObj));
+/**
+ * Keep `vaultObj`, a change made here: the whole encrypted write and the copy
+ * it is made on, in one transaction (the key it lies under is kept since the
+ * pull that brought it, or waits in the queue itself). It stays until a pull
+ * brings it back; what it goes out as is decided when it is sent (webOutgoing).
+ * Typing on in a change that waits here is never refused.
+ */
+async function queueWebChangeLocked(vaultObj) {
+    const _sodium = await ensureSodium();
+    const { id } = vaultObj;
+    vaultObj = withWebBase(vaultObj);
     assertNotStackedOnConflict(vaultObj);
-    assertTeamLogAllowsWrite(vaultObj);
+    if (!state.outbox[id]) assertTeamLogAllowsWrite(vaultObj);
     // Never queued: it could never be sent (review 526419e #1).
     assertSyncObjectFits(vaultObj);
-    const _sodium = await ensureSodium();
-    state.outbox[vaultObj.id] = vaultObj;
-    state.outboxSent = rememberWebSent(state.outboxSent || {}, vaultObj);
-    const bundle = webSendsWith(vaultObj);
-    bundle.forEach(assertTeamLogAllowsWrite);
-    await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    // R3 (plan WP8, R13 d11-saq3): the ciphertext the server refused against
-    // the log this page still holds is not sent again (every Retry did); it
-    // waits, named, for a pull and a seal under the key the log names.
-    const refusedAgain = bundle.find(obj => webSendsRefusedAgain(obj));
-    if (refusedAgain) {
-        const pending = state.webPendingWrites?.[refusedAgain.id] || { state: 'refused_by_server', reason: '' };
-        const err = new Error(webPendingMessage(pending.state, refusedAgain.id, pending.reason));
-        err.pendingState = pending.state;
-        err.refusedIds = [refusedAgain.id];
-        throw err;
+    state.outbox[id] = vaultObj;
+    await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium, state.outboxOps || [], { typed: vaultObj });
+    await showQueuedWebChange(vaultObj, _sodium);
+}
+
+/**
+ * What was just typed, here or in another tab, is shown at once, as a pull shows it
+ * (the queued copy over the server's): none may come now. A new folder's key opens.
+ */
+async function showQueuedWebChange(row, _sodium) {
+    if (row.object_type === 'dek') state.deks[row.id] ??= unwrapDEK(base64ToBytes(row.payload), state.kek, row.id, row.version, _sodium);
+    const shown = { node: state.nodes, entry: state.entries }[row.object_type];
+    if (!shown) return;
+    if (row.is_deleted) {
+        delete shown[row.id];
+    } else {
+        const dekId = payloadDekId(row);
+        const kept = await webKeptKeysFor([row], _sodium);
+        const own = openOwnWebText(row, { ...(state.supersededDeks || {}), ...state.deks }, kept, _sodium);
+        const content = openWebCopy(row, own?.keys || {}, _sodium);
+        Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+        shown[row.id] = {
+            ...content, id: row.id, parent_ref: row.parent_ref || null, version: row.version, signer: state.userId,
+            owner_id: shown[row.id]?.owner_id, write_policy: row.write_policy || 'owner_only', dekId,
+            ...(row.object_type === 'node' ? { personal: !!content.personal && (state.kekDekIds || []).includes(dekId) } : {}),
+        };
     }
-    let resp;
+    state.allEntries = Object.values(state.entries);
+    state.allNodes = Object.values(state.nodes);
+    state.tree = buildTree(state.allNodes, state.allEntries);
+    renderTree(state.tree);
+}
+
+/** Why a queued change stays here: named, and no error of the changes sent beside it. `offer`: webOfferWaysOut. */
+function webStays(message, offer = false) {
+    return Object.assign(new Error(message), { webStays: true, offer });
+}
+
+function webQuestionText(id) {
+    const version = state.syncConflicts[id]?.server_object?.version ?? '?';
+    return `Sync conflict: "${id}" was modified on the server (server version ${version}). ` +
+        'Your encrypted local change remains queued for export or retry.';
+}
+
+/** `row` with this account's signature of now. */
+function webSignedRow(row, _sodium) {
+    return { ...row, signature: bytesToHex(signSyncObject(
+        _sodium, row.id, row.object_type, row.parent_ref || null, row.target_user_id || null,
+        row.is_deleted || 0, Number(row.version), hexToBytes(row.payload_hash))) };
+}
+
+/** `whole` (openWebCopy's whole content: every key kept, N4 review 2 B1) sealed as `vaultObj` under `dekId`. */
+function sealWebWhole(vaultObj, whole, dekId, version, _sodium) {
+    const seal = (content, kind) => encryptEnvelope(
+        content, kind, dekId, vaultObj.id, version, state.deks[dekId], _sodium);
+    if (vaultObj.object_type !== 'entry') {
+        return sealVaultObject({ ...vaultObj, rawPayload: seal(whole, BLOB_KIND.NODE_META), version });
+    }
+    const [meta, data] = [seal(whole.meta, BLOB_KIND.ENTRY_META), seal(whole.data, BLOB_KIND.ENTRY_DATA)];
+    const rawPayload = new Uint8Array(4 + meta.length + data.length);
+    new DataView(rawPayload.buffer).setUint32(0, meta.length >>> 0, false);
+    rawPayload.set(meta, 4);
+    rawPayload.set(data, 4 + meta.length);
+    return sealVaultObject({ ...vaultObj, rawPayload, version });
+}
+
+/**
+ * What the queued `row` goes out as now. Its number, key and signature are
+ * given here, right before the request, and nowhere else: as it lies when its
+ * key is the one of now and its number above its base and above every number
+ * ever sent with another hash; else its whole content sealed again one above
+ * them. Throws webStays when it has to wait.
+ */
+async function webOutgoing(row, context, _sodium) {
+    if (!['node', 'entry'].includes(row.object_type)) return row;
+    webTeamLogJudges(row);  // first: without the log there is no team key either
+    const taken = (state.outboxSent?.[row.id] || []).filter(([, hash]) => hash !== row.payload_hash);
+    const floor = Math.max(Number(row.base_version ?? 0), ...taken.map(([version]) => Number(version)));
+    const version = Number(row.version) > floor ? Number(row.version) : floor + 1;
+    if (version > WEB_MAX_OBJECT_VERSION) throw webStays(`${row.id}: version ${floor} is the last one there is`, true);
+    if (row.is_deleted) return webSignedRow({ ...row, version }, _sodium);
+    context.pass ??= resealContext(_sodium);
+    const dekId = payloadDekId(row);
+    const to = dekId && webSealingKeyNow(dekId, context.pass);
+    if (!state.deks[to]) throw webStays(t('sync.queued_waits_for_key', { count: 1, ids: row.id }));
+    if (to === dekId && version === Number(row.version)) return webSignedRow(row, _sodium);
+    let kept = {};
     try {
-        resp = bundle.length > 1
-            ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
+        const own = openOwnWebText(row, { ...(state.supersededDeks || {}), ...state.deks }, {}, _sodium) ||
+            openOwnWebText(row, {}, kept = await webKeptKeysFor([row], _sodium), _sodium);
+        if (!own) throw webStays(t('sync.pending.not_opened', { id: row.id }));
+        return { ...row, ...await sealWebWhole(row, own.whole, to, version, _sodium) };
+    } finally {
+        Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+    }
+}
+
+/** One request with `objects` (several: all or none), as {accepted, conflicts}. */
+async function postWebObjects(objects) {
+    try {
+        return objects.length > 1
+            ? await postAtomicSyncBatch(objects, { key_epoch: state.keyEpoch })
             : await apiFetch('/api/sync', {
-                method: 'POST',
-                body: {
-                    objects: [vaultObj],
-                    atomic_batch: false,
-                    key_epoch: state.keyEpoch,
-                },
+                method: 'POST', body: { objects, atomic_batch: false, key_epoch: state.keyEpoch },
             });
     } catch (err) {
         endSessionIfKeyEpochStale(err);
-        // R13 tl5 (stateful-deep 48930588678): a set-aside edit restored with
-        // the new key it needs went out as one atomic batch; the server
-        // refused the batch for the edit's version conflict (409), which the
-        // page threw raw instead of keeping it queued as a conflict.
-        const refused = err && err.status === 409 && err.code === 'atomic_batch_conflict'
-            ? err.detail?.conflicts : null;
-        if (!Array.isArray(refused) || !refused.length) throw err;
-        if (!refused.every(c => c.error === 'conflict' && !c.code)) {
-            // R4 (plan WP8; R13 d11-saq3, tldk3): the server refused the batch
-            // for what the team log says of a write in it (an old key
-            // generation, the log it lost, ...). Nothing of it landed; it
-            // stays queued under a named pending state, never "Atomic batch
-            // conflict" or "[object Object]".
-            const named = refused.map(c => [c, webRefusalState(c)]).filter(([, name]) => name);
-            if (!named.length) throw err;
-            for (const [c, name] of named) noteWebRefusedWrite(bundle.find(obj => obj.id === c.id), c, name);
-            const [first, name] = named.find(([c]) => c.id === vaultObj.id) || named[0];
-            const pending = new Error(webPendingMessage(name, first.id, first.error || first.code || ''));
-            pending.pendingState = name;
-            pending.refusedIds = named.map(([c]) => c.id);
-            renderWebSyncConflicts();
-            throw pending;
-        }
-        resp = { conflicts: refused, accepted: [] };
+        const conflicts = err?.status === 409 && err.code === 'atomic_batch_conflict' ? err.detail?.conflicts : null;
+        if (!Array.isArray(conflicts) || !conflicts.length) throw err;
+        return { accepted: [], conflicts };
     }
-    const conflicts = (resp && resp.conflicts) || [];
-    const conflict = conflicts.find((c) => c.id === vaultObj.id) ||
-        (conflicts.length ? conflicts[0] : null);
-    // R4/R3 (plan WP8): a write the log refused (no server version) is named
-    // and its ciphertext not sent again as it was against the same log.
-    const named = conflict ? webRefusalState(conflict) : null;
-    const refusalState = named === 'refused_by_server' ? null : named;  // a conflict as before
-    if (refusalState) noteWebRefusedWrite(bundle.find(obj => obj.id === conflict.id) || vaultObj, conflict, refusalState);
-    if (conflict) {
-        const serverVer = conflict.server_version != null ? conflict.server_version : '?';
-        // An atomic batch names the object of the bundle the server refused.
-        const refusedObj = bundle.find(obj => obj.id === conflict.id) || vaultObj;
-        // N4 review 6 B1: both unsigned. The version is shown as named
-        // (Keep takes no base the server cannot hold: rebasedOnWebServerCopy);
-        // a hash that is no SHA-256 hex is none (the server refuses a write
-        // on it with HTTP 422 on every Retry), and Keep takes no base without one.
-        const namedCopy = {
-            id: refusedObj.id,
-            version: conflict.server_version,
-            payload_hash: /^[0-9a-fA-F]{64}$/.test(conflict.server_payload_hash ?? '') ? conflict.server_payload_hash : null,
-        };
-        const before = state.syncConflicts[refusedObj.id];
-        const heldCopy = state.syncObjects?.[refusedObj.id] || state.fullPullHeld?.[refusedObj.id];
-        const baseCopy = webChangeBaseCopy(refusedObj, [before?.base_object, heldCopy]);
-        state.syncConflicts[refusedObj.id] = {
-            local_object: refusedObj,
-            server_object: namedCopy,
-            detected_at: Date.now(),
-            // N4 review 1 B1: the copy the change was made on and what this
-            // page saw of the id stay (a server rolled back since is no copy
-            // to build on; its reply names a version only).
-            ...(baseCopy ? { base_object: baseCopy } : {}),
-            seen: webNewestSeen(before?.seen, [before?.server_object, heldCopy, namedCopy]),
-        };
-        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-        renderWebSyncConflicts();
-        // R16-Z SM22: another device moved the new parent into this folder
-        // first; sent again it is refused again ('Use the server's version').
-        const err = new Error(conflict.code === 'folder_move_cycle'
-            ? `Sync conflict: "${refusedObj.id}" cannot move: the new parent is inside this folder ` +
-              "(moved there on another device). Use the server's version to keep the folder where it is."
-            : `Sync conflict: "${refusedObj.id}" was modified on the server (server version ${serverVer}). ` +
-              'Your encrypted local change remains queued for export or retry.'
-        );
-        err.isSyncConflict = true;
-        err.conflict = conflict;
-        if (refusalState) err.pendingState = refusalState;
-        throw err;
-    }
-    const accepted = (resp && resp.accepted) || [];
-    const missing = bundle.find(obj => !accepted.some((acceptedObj) => acceptedObj.id === obj.id));
-    if (missing) {
-        throw new Error(`Sync failed: object "${missing.id}" was not accepted by the server.`);
-    }
-    for (const sent of bundle) {
-        // Review 526419e #2: only the version that was sent leaves the queue. An
-        // edit saved while this request was out (a Retry racing a new save) was
-        // dropped with it and never reached the server.
-        if (isSameSyncVersion(state.outbox[sent.id], sent)) {
-            delete state.outbox[sent.id];
-        }
-        if (['node', 'entry'].includes(sent.object_type)) {
-            state.acceptedBases[sent.id] = {
-                version: Number(sent.version), payload_hash: sent.payload_hash,
-            };
-        }
-        // A refusal (no server version: the log refused the key it was sealed
-        // with) is settled by any accepted copy - conformance scenario
-        // member_revoked_under_an_unsent_write: resealed under the folder's new
-        // key, the write went out and its refusal stayed as an open conflict.
-        delete state.webPendingWrites?.[sent.id];
-        delete state.webRefusedSends?.[sent.id];
-        const settled = state.syncConflicts[sent.id];
-        if (settled && (Number(settled.local_object.version) < Number(sent.version) ||
-                settled.server_object?.version == null ||
-                isSameSyncVersion(settled.local_object, sent))) {
-            delete state.syncConflicts[sent.id];
-        }
+}
+
+/**
+ * Send the queued change `id` with what must go with it (webSendsWith), the
+ * sync lock held. The answer is only noted: what the server took stays queued
+ * until a pull brings it, and no base, number or question comes from here.
+ * `run.answers`: what this run sent, and the refusal it met (null: taken);
+ * the same bytes do not go twice against the same log. Returns whether a
+ * request was made; throws webStays when the change has to wait.
+ */
+async function sendWebChangeLocked(id, run) {
+    const _sodium = await ensureSodium();
+    const rows = webSendsWith(state.outbox[id]);
+    const asked = rows.find(row => webAsks(row.id));
+    if (asked) throw webStays(webQuestionText(asked.id));
+    const outgoing = [];
+    for (const row of rows) outgoing.push(await webOutgoing(row, run.context, _sodium));
+    outgoing.forEach(assertTeamLogAllowsWrite);
+    const print = obj => JSON.stringify([
+        obj.id, obj.version, obj.payload_hash, obj.is_deleted || 0, obj.base_version ?? null, obj.base_payload_hash ?? null,
+        state.teamLog?.team?.headHash ?? null, Boolean(state.outbox[obj.parent_ref]),
+    ]);
+    const due = outgoing.filter(obj => run.answers.get(print(obj)) !== null);
+    const refused = due.map(obj => run.answers.get(print(obj))).find(Boolean);
+    if (refused) throw refused;
+    // Typed on meanwhile, here or in another tab: the newer text waits for the next round.
+    if (!due.length || rows.some(row => !isSameSyncVersion(state.outbox[row.id], row))) return false;
+    for (const obj of due) {
+        assertSyncObjectFits(obj);
+        state.outbox[obj.id] = obj;
+        state.outboxSent = rememberWebSent(state.outboxSent || {}, obj);
     }
     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+    if (due.some(obj => !isSameSyncVersion(state.outbox[obj.id], obj))) return false;
+    const { accepted = [], conflicts = [] } = await postWebObjects(due) || {};
+    state.webPendingWrites ??= {};
+    for (const obj of due) {
+        if (!accepted.some(one => one.id === obj.id)) continue;
+        run.answers.set(print(obj), null);
+        delete state.webPendingWrites[obj.id];
+    }
+    let first = null;
+    for (const conflict of conflicts) {
+        const obj = due.find(one => one.id === conflict.id);
+        if (!obj) continue;
+        const refusal = webRefusal(conflict);
+        run.answers.set(print(obj), refusal);
+        if (!first || obj.id === id) first = refusal;
+        state.webPendingWrites[obj.id] = {
+            state: webRefusalState(conflict), reason: conflict.error || conflict.code || '',
+            version: conflict.server_version ?? null,
+        };
+    }
+    if (first) throw first;
+    const missing = due.find(obj => run.answers.get(print(obj)) !== null);
+    if (missing) throw new Error(`Sync failed: object "${missing.id}" was not accepted by the server.`);
+    return true;
+}
+
+/** The server's refusal `conflict` of one write as webStays, for the user. */
+function webRefusal(conflict) {
+    const { id } = conflict;
+    const name = webRefusalState(conflict);
+    const waits = ['waits_for_team_log', 'sealed_with_old_generation', 'waits_for_rekey'].includes(name);
+    // R16-Z SM22: another device moved the new parent into this folder
+    // first; sent again it is refused again ('Use the server's version').
+    const text = name ? webPendingMessage(name, id, conflict.error || conflict.code || '')
+        : conflict.code === 'folder_move_cycle'
+            ? `Sync conflict: "${id}" cannot move: the new parent is inside this folder ` +
+              "(moved there on another device). Use the server's version to keep the folder where it is."
+            : `Sync conflict: "${id}" was modified on the server (server version ${conflict.server_version ?? '?'}). ` +
+              'Your encrypted local change remains queued for export or retry.';
+    const collected = conflict.code === 'collected_object' && conflict.server_version != null &&
+        /^[0-9a-f]{64}$/i.test(conflict.server_payload_hash ?? '');
+    return Object.assign(webStays(text, !waits), { pendingState: name, collected: collected
+        ? { id, version: conflict.server_version, payload_hash: conflict.server_payload_hash } : null });
+}
+
+/**
+ * One round over the queue (`run.only`: only these ids), keys and folders
+ * first. What stays is named in `run.problems`; what lies in a new folder that
+ * stays here stays too. Returns how many requests the server took.
+ */
+async function sendWebRound(run) {
+    let taken = 0;
+    run.context = {};
+    run.problems = new Map();
+    const behind = new Map();
+    for (const { id } of webPushOrder(Object.values(state.outbox))) {
+        const row = state.outbox[id];
+        // Review d150605 S2: over the server's limit it is named at the end; the banner can drop it.
+        if (!row || (run.only && !run.only.has(id)) || syncPayloadBytes(row) > MAX_OBJECT_PAYLOAD_BYTES) continue;
+        try {
+            if (behind.has(row.parent_ref)) throw behind.get(row.parent_ref);
+            if (await withWebSyncShared(() => sendWebChangeLocked(id, run))) taken += 1;
+        } catch (err) {
+            if (!err.webStays && !err.teamLogRefused) throw err;
+            run.problems.set(id, err);
+            const there = state.syncObjects?.[id];
+            if (row.object_type === 'node' && (!there || there.is_deleted)) behind.set(id, err);
+        }
+    }
+    return taken;
+}
+
+/**
+ * The one way a queued change leaves this browser (`ids`: only these and the
+ * folders they wait for): at most three rounds, each ending with a pull. A
+ * pull alone ends what arrived, and what it brings (the folder's new key, the
+ * copy a change is made on now) lets the rest go in the next round; the last
+ * one is the closing pull. When only that fails, the changes were sent: said,
+ * no error. What stays is named, after `problems`.
+ */
+async function sendWebUnsent(ids = null, problems = []) {
+    const only = ids && new Set(ids);
+    for (const id of only || []) {
+        const above = state.outbox[state.outbox[id]?.parent_ref];
+        if (above) only.add(above.id);
+    }
+    const run = { only, answers: new Map() };
+    let unread = null;
+    for (let round = 0; round < 3; round += 1) {
+        const before = run.answers.size;
+        await sendWebRound(run);
+        if (round && run.answers.size === before) break;  // nothing new could go: that pull was the last
+        try {
+            await pullAndBuildTree();
+        } catch (err) {
+            unread = err;
+            break;
+        }
+    }
+    await webOfferWaysOut(run.problems);
+    const stay = Object.keys(state.outbox || {}).filter(id => !only || only.has(id));
+    const large = oversizedQueuedObjects().filter(row => stay.includes(row.id));
+    const why = new Set();
+    for (const id of stay) {
+        const err = webAsks(id) ? new Error(webQuestionText(id)) : run.problems.get(id);
+        // A log that is lost or refused holds back every team change alike: said once.
+        const ofAll = err === state.teamLogRefusal || err?.pendingState === 'waits_for_team_log';
+        if (err) why.add(ofAll || err.message.includes(id) ? err.message : `${id}: ${err.message}`);
+    }
+    problems.push(...why);
+    if (large.length) {
+        problems.push(t('sync.queued_too_large', { count: large.length, ids: large.map(row => row.id).join(', ') }));
+    }
     renderWebSyncConflicts();
+    if (unread && ![...run.answers.values()].includes(null)) {
+        if (!problems.length) throw unread;
+        problems.push(unread.message || String(unread));
+    } else if (unread) {
+        alert(t('sync.sent_not_read_back', { error: unread.message || String(unread) }));
+    }
+    if (problems.length) throw new Error(problems.join('\n'));
+}
+
+/**
+ * web-p7 (P5, reviews 1 and 2): what the write rule or the server still
+ * refuses after the last round gets the user's two ways out, Keep my changes
+ * and "Use the server's version", beside the copy held here (none: the server
+ * never had it). Not what a re-key or the team log's return ends, nor a key
+ * (dropping it would lose what lies under it). A collected item's copy is the
+ * one the server's answer names: no pull brings it.
+ */
+async function webOfferWaysOut(refusals) {
+    let offered = 0;
+    for (const [id, err] of refusals) {
+        const row = state.outbox[id];
+        const offer = err.offer || (err.writeRule &&
+            !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal));
+        if (!offer || !['node', 'entry'].includes(row?.object_type) || webAsks(id)) continue;
+        const refused = state.refusedCopies?.[id];
+        const copy = err.collected || (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) ||
+            (row.base_version == null ? { id, version: null, payload_hash: null } : null);
+        if (!copy) continue;  // there is one, and this page does not hold it
+        state.syncConflicts[id] = {
+            local_object: row, server_object: copy, detected_at: Date.now(), seen: webNewestSeen(null, [copy]),
+        };
+        offered += 1;
+    }
+    if (offered) await saveWebDirtyState(state.outbox, state.syncConflicts, await ensureSodium());
 }
 
 /**
@@ -9366,41 +9425,8 @@ function webPendingMessage(name, id, reason) {
     return name === 'waits_for_team_log' ? t('sync.pending.waits_for_team_log') : t(`sync.pending.${name}`, { id, reason });
 }
 
-/** R3/R4: `obj` (sent, refused for `conflict`) waits in a named state; its ciphertext is not sent again as is. */
-function noteWebRefusedWrite(obj, conflict, name) {
-    if (!obj) return;
-    state.webPendingWrites ??= {};
-    state.webRefusedSends ??= {};
-    state.webPendingWrites[obj.id] = { state: name, reason: conflict.error || conflict.code || '' };
-    // What the team log refused is decided by the log, which only a pull
-    // brings; another refusal (a deleted parent, ...) a pull's own repair may
-    // settle without a new ciphertext. A write the server held back for the
-    // log it lost (team_log_required) was not refused for its ciphertext: a
-    // device puts the same log back (the same head) and the same ciphertext
-    // lands, so Retry sends it again (review 1 of WP8, B1).
-    if (name !== 'refused_by_server' && name !== 'waits_for_team_log') {
-        // R13 sa2 (deep run 48956113530): a write into a folder still queued
-        // here is judged by the server without that folder ('sealed with
-        // another folder's team key'); once the folder has gone out, the same
-        // ciphertext is judged again.
-        const queuedParent = obj.parent_ref && state.outbox?.[obj.parent_ref] ? obj.parent_ref : null;
-        state.webRefusedSends[obj.id] = {
-            payload: obj.payload, head: state.teamLog?.team?.headHash ?? null, queuedParent,
-        };
-    }
-}
-
-/** R3: whether `obj` is the very ciphertext the server refused against the log this page holds now (and the same tree: a folder it waited for still queued). */
-function webSendsRefusedAgain(obj) {
-    const refused = state.webRefusedSends?.[obj.id];
-    return Boolean(refused) && refused.payload === obj.payload &&
-        refused.head === (state.teamLog?.team?.headHash ?? null) &&
-        !(refused.queuedParent && !state.outbox?.[refused.queuedParent]);
-}
-
 // Review d150605 S4: also the content. An edit saved while a push of the same
-// object was out gets the same version (the tree has not moved on yet); with
-// the version alone it left the queue with the accepted one and was lost.
+// object was out gets the same version (the tree has not moved on yet).
 function isSameSyncVersion(queued, sent) {
     return Boolean(queued) &&
         Number(queued.version) === Number(sent.version) &&
@@ -9421,33 +9447,22 @@ function webBaseNow(id) {
 }
 
 async function pushVaultObject(obj, openedOn = null) {
-    // Keep the exact encrypted payload until the server explicitly accepts it.
-    // A later full resync can therefore export every unsynchronised change.
     // openedOn (handleModalSave): the base of the copy the user edited, taken
     // before a pull that changed it - the server judges the edit on that copy.
     const base = openedOn || (['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {});
-    try {
-        await pushEncryptedVaultObject({ ...await sealVaultObject(obj), ...base });
-    } catch (err) {
-        // R3 (plan WP8, R13 d11-saq3): the server refused the save for the
-        // key it is sealed with (the log moved on since this page's pull, or
-        // the page had none when it chose the key). The log the server serves
-        // now decides: pulled, the queued save is sealed again under the key
-        // the shared core names (reseal_target) and sent once more. A log the
-        // server lost (team_log_required) is waited for, named.
-        if (!err.pendingState || ['waits_for_team_log', 'refused_by_server'].includes(err.pendingState)) throw err;
-        await pullAndBuildTree();
-        const queued = state.outbox[obj.id];
-        if (!queued) return;  // the pull found it landed
-        const resealed = await resealUnderFolderSuccessor(queued, queued.version);
-        const next = resealed && resealed !== queued ? { ...queued, ...resealed } : queued;
-        if (!resealed || webSendsRefusedAgain(next)) throw err;
-        await pushEncryptedVaultObject(next);
-    }
-}
-
-async function pushVaultObjectLocked(obj) {
-    await pushEncryptedVaultObjectLocked(await sealVaultObject(obj));
+    const sealed = { ...await sealVaultObject(obj), ...base };
+    await withWebSyncShared(async () => {
+        // A pull, or another tab, changed the item since its form opened: seen first.
+        const now = !openedOn && state.editing?.id === obj.id ? state.entries[obj.id] : null;
+        const says = entry => JSON.stringify([entry.name, entry.tags, entry.parent_ref, (entry.fields || []).map(f => [f.key, f.value])]);
+        try {
+            if (now && says(now) !== says(state.editing)) throw new Error(t('entry.changed_meanwhile'));
+            await queueWebChangeLocked(sealed);
+        } finally {  // said once: the form, open still, goes on from what is shown now
+            if (state.editing?.id === obj.id) state.editing = state.entries[obj.id];
+        }
+    });
+    await sendWebUnsent([obj.id]);
 }
 
 /** The DEK named in a node's or entry's ciphertext header, or null. */
@@ -9501,11 +9516,8 @@ function webLostKeysReplaced(_sodium) {
  */
 function resealContext(_sodium) {
     const trusted = Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium);
-    return {
-        trusted,
-        successors: { ...provenDekSuccessors(), ...(trusted ? webLostKeysReplaced(_sodium) : {}) },
-        held: Object.keys(state.deks),
-    };
+    const lost = trusted ? webLostKeysReplaced(_sodium) : {};
+    return { trusted, lost, successors: { ...provenDekSuccessors(), ...lost }, held: Object.keys(state.deks) };
 }
 
 /**
@@ -9546,25 +9558,8 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version, 
         return null;
     }
     const successor = to.send === 'as_is' ? dekId : to.key;
-    const bytes = base64ToBytes(vaultObj.payload);
-    const keys = { ...state.deks, [dekId]: oldKey };
-    if (vaultObj.object_type !== 'entry') {
-        const payloadData = decryptEnvelope(bytes, vaultObj.id, vaultObj.version, keys, _sodium, BLOB_KIND.NODE_META);
-        return sealVaultObject({ ...vaultObj, payloadData, dekId: successor, version });
-    }
-    // N4 review 2 B1: both envelopes as they are, every key kept, as the
-    // re-key seals them (the phone's notes were lost).
-    // (A frame that does not fit leaves an envelope that does not open.)
-    const metaLen = bytes.length < 4 ? 0 : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
-    const sealedNow = [[BLOB_KIND.ENTRY_META, bytes.slice(4, 4 + metaLen)], [BLOB_KIND.ENTRY_DATA, bytes.slice(4 + metaLen)]];
-    const [metaEnv, dataEnv] = sealedNow.map(([kind, sealed]) => encryptEnvelope(
-        decryptEnvelope(sealed, vaultObj.id, vaultObj.version, keys, _sodium, kind),
-        kind, successor, vaultObj.id, version, state.deks[successor], _sodium));
-    const rawPayload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
-    new DataView(rawPayload.buffer).setUint32(0, metaEnv.length >>> 0, false);
-    rawPayload.set(metaEnv, 4);
-    rawPayload.set(dataEnv, 4 + metaEnv.length);
-    return sealVaultObject({ ...vaultObj, rawPayload, dekId: successor, version });
+    const whole = openWebCopy(vaultObj, { ...state.deks, [dekId]: oldKey }, _sodium, true);
+    return sealWebWhole(vaultObj, whole, successor, version, _sodium);
 }
 
 /**
@@ -9620,21 +9615,17 @@ async function resealOwnWritesUnderSuccessors() {
             continue;
         }
         if (!own.has(held.id) && !ownKeys.has(payloadDekId(resealed))) continue;  // a member's
+        if (state.outbox[payloadDekId(resealed)]) continue;  // that key goes first
         try {
-            await pushEncryptedVaultObjectLocked(resealed);
-            sent += 1;
+            assertTeamLogAllowsWrite(resealed);
         } catch (err) {
             if (err.teamLogRefused) continue;  // not this account's to seal there (TL5)
-            if (!err.isSyncConflict) throw err;
-            // Another device wrote it (or resealed it) first. This copy only
-            // changed the key: drop it; the next pull reseals what still needs it.
-            if (isSameSyncVersion(state.outbox[held.id], resealed)) {
-                delete state.outbox[held.id];
-            }
-            delete state.syncConflicts[held.id];
-            await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-            renderWebSyncConflicts();
+            throw err;
         }
+        // Nothing was typed here, so nothing is queued: refused (another device
+        // wrote it or resealed it first), the next pull reseals what still needs it.
+        const reply = await postWebObjects([withWebBase(resealed)]);
+        if (reply?.accepted?.some(({ id }) => id === held.id)) sent += 1;
     }
     return sent;
 }
@@ -10048,32 +10039,50 @@ function webCanonicalContent(value) {
 }
 
 /**
- * N4 (sadk2 reviews): whether the server's newer copy holds what the copy a
- * queued change was made on held - alive, in the same folder, with the same
- * write policy and every key of its decrypted envelopes the same (an item's
- * meta and data, not the merged view the page edits) - so it only sealed it
- * again (a re-key after a
- * removal, a reseed's re-key, a hand-over). Decided by the plaintexts this
- * page opens with the keys it holds and may use (state.deks, and the replaced
- * keys the core lets it open, state.supersededDeks), never by what the server
- * says of the copy: the server could otherwise make the page overwrite
- * another member's edit. A copy the page cannot open is no match.
+ * Every key kept in this browser (R1) under an id the headers of `objects`
+ * name, {dek id: [raw, ...]}: several may be kept under one id, each is tried
+ * (openOwnWebText). The caller wipes them.
  */
-function webCopiesHoldTheSameContent(base, server, _sodium) {
-    if (base.id !== server.id || base.object_type !== server.object_type || base.is_deleted || server.is_deleted ||
-            (base.parent_ref || null) !== (server.parent_ref || null)) {
-        return false;
+async function webKeptKeysFor(objects, _sodium) {
+    const ids = new Set(objects.filter(Boolean).map(payloadDekId));
+    const kept = {};
+    if (!ids.size || !state.kek) return kept;
+    for (const record of Object.values(await webKeyStoreRecords(webKeyStoreKekId(state.kek, _sodium)))) {
+        const raw = ids.has(record.dek_id) ? openWebKeyStoreRecord(record, state.kek, _sodium) : null;
+        if (raw) (kept[record.dek_id] ??= []).push(raw);
     }
-    // N4 review 2 B2: who may write it is part of what another member
-    // changes. An owner's or admin's switch of 'shared' is a version of its
-    // own with the same plaintext; rebased over, the change put back the
-    // policy it was queued with. A server that lies about it gets a conflict.
-    if ((base.write_policy || 'owner_only') !== (server.write_policy || 'owner_only')) return false;
-    const keys = { ...(state.supersededDeks || {}), ...state.deks };
-    const before = openWebCopyOrNull(base, keys, _sodium, true);
-    const now = openWebCopyOrNull(server, keys, _sodium, true);
-    if (!before || !now) return false;  // not opened here: no guessing, the conflict stays
-    return webCanonicalContent(before) === webCanonicalContent(now);
+    return kept;
+}
+
+/**
+ * Package 3.2, the reading rule: what I typed and no pull has brought back
+ * opens with the key its header names, whatever the team log says of that key
+ * today; so does the copy it was made on, to compare them. Nothing else opens
+ * so, and nothing is sent under a key found here. {keys: {dek id: raw},
+ * whole: openWebCopy's whole content}, or null.
+ */
+function openOwnWebText(obj, deks, kept, _sodium) {
+    const dekId = payloadDekId(obj);
+    for (const raw of [deks[dekId], ...(kept[dekId] || [])]) {
+        const whole = raw ? openWebCopyOrNull(obj, { [dekId]: raw }, _sodium, true) : null;
+        if (whole) return { keys: { [dekId]: raw }, whole };
+    }
+    return null;
+}
+
+/**
+ * Whether two copies of a folder or item say the same: both alive, in the same
+ * folder, with the same write policy (N4 review 2 B2: who may write it is part
+ * of what another member changes) and every key of their opened contents the
+ * same (the phone's notes in an item's data too). Then only the key or the
+ * number is new. Decided by the texts this page opened, never by what the
+ * server says of a copy; one that did not open says nothing.
+ */
+function webSayTheSame(one, oneOpened, other, otherOpened) {
+    return !!oneOpened && !!otherOpened && !one.is_deleted && !other.is_deleted &&
+        (one.parent_ref || null) === (other.parent_ref || null) &&
+        (one.write_policy || 'owner_only') === (other.write_policy || 'owner_only') &&
+        webCanonicalContent(oneOpened.whole) === webCanonicalContent(otherOpened.whole);
 }
 
 /** The key a write sealed under `dekId` goes out under now: the shared core's reseal target (one not held here yet while it waits). */
@@ -10083,49 +10092,6 @@ function webSealingKeyNow(dekId, pass) {
         team, successors: pass.successors, held: pass.held, keys: [dekId],
     });
     return to.send === 'as_is' ? dekId : to.key;
-}
-
-/**
- * N4 review 7 B1: the key a write of `local` into its folder takes now - the
- * one an edit made now would take (resolveWriteDekId, the phone's
- * _writeDekId): in a team folder the log's current key, in the personal tree
- * its key, else the key of the copy this page holds of it (the server's, which
- * a move sealed under the new tree's key), each followed to the successor the
- * core names (webSealingKeyNow). Not the change's own key: a folder moved into
- * another tree seals its items again under that tree's key, which is no
- * successor of the old one. Null when the page cannot tell now (the folder's
- * current key not here yet, a folder it does not see: webWriteKeyUnknown): the
- * conflict stays. Any other error is thrown, as at push (int7-fix: the catch
- * swallowed every error).
- */
-function webRebaseWriteKey(local, payloadData, pass) {
-    const copy = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
-    const held = copy && !copy.is_deleted && copy.payload ? copy : null;
-    const from = held ? sealingDekId(held) : payloadDekId(local);
-    if (!from) return null;
-    try {
-        return resolveWriteDekId(local.parent_ref || null, {
-            dekId: webSealingKeyNow(from, pass),
-            parent_ref: held ? held.parent_ref || null : local.parent_ref || null,
-            tier: payloadData?.tier,
-            kept: true,  // the user's Keep, told who will read it (webKeepWidens); on its own only with sameKey
-        }) || null;
-    } catch (err) {
-        if (!webWriteKeyUnknown(err)) throw err;
-        return null;
-    }
-}
-
-/**
- * Whether `err`, thrown while resolveWriteDekId finds the key a write into a
- * folder takes, says only that this page cannot tell that key now: the
- * folder's current key not held yet or a log it refused (teamLogRefused), a
- * key dated in the future (folderKeyFromFuture), a folder it does not show,
- * its own folder it cannot read, a personal folder's key not here or a
- * folder walk that does not end (folderKeyUnknown).
- */
-function webWriteKeyUnknown(err) {
-    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);
 }
 
 /**
@@ -10146,62 +10112,6 @@ function webWriteRuleTakes(next) {
 }
 
 /**
- * The queued change `local` sealed again on top of the server's copy
- * `server`: one version above it (and above every version this browser sent
- * of it, as the desktop's _rebase_local), built on its (version, hash), under
- * the key a write into its folder takes now (webRebaseWriteKey: the folder's
- * current key after a re-key, the new tree's key after a move). With
- * `sameKey` (the automatic rebase) only where that key is the core's
- * successor of the change's own key and the server's copy goes out under it:
- * a copy under another tree's key is no re-key (N4 review 8 B1). Null
- * when this page cannot open the change, does not hold that key yet, or the
- * core's write rule refuses the result. The server's version check still
- * decides when it is sent.
- */
-async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null, sameKey = false) {
-    // N4 review 6 B1: a base the server cannot hold (a refusal's unsigned
-    // version lied) is none, and so is a base by version only (no hash: the
-    // server refuses it on every Retry): the conflict stays.
-    const baseVersion = webObjectVersion(server.version);
-    if (baseVersion === null) return null;
-    if (!server.payload_hash) return null;
-    const dekId = payloadDekId(local);
-    if (!dekId) return null;
-    const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
-    if (!payloadData) return null;
-    context.pass ??= resealContext(_sodium);
-    // The core's successor of the change's own key: one not here yet is a wait.
-    const own = webSealingKeyNow(dekId, context.pass);
-    if (!state.deks[own]) return null;  // the folder's new key is not here yet
-    // N4 review 7 B1: sealed under the key a write into its folder takes now,
-    // not under `own` (a move's re-seal left the change under the old tree's
-    // key, which the core's rule then refused on every Retry).
-    const to = webRebaseWriteKey(local, payloadData, context.pass);
-    if (!to || !state.deks[to]) return null;
-    // N4 review 8 B1: the automatic rebase only follows a re-key, never a
-    // move: it seals only under the core's successor of the change's own key
-    // (`own`). The write key follows a folder move the page took (web-p7:
-    // never one its pull refused, which stays apart), so a copy under another
-    // tree's key is a conflict the user resolves (Keep or "Use the server's
-    // version").
-    if (sameKey && (own !== to || webSealingKeyNow(sealingDekId(server), context.pass) !== to)) return null;
-    // Above every version this page sent, holds or has seen of it (N4 review
-    // 1 B1): it never signs a second copy of a version it knows.
-    const held = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
-    const known = [server.version, held?.version, seen?.version, ...(state.outboxSent?.[local.id] || []).map(([v]) => v)]
-        .map(Number).filter(Number.isSafeInteger);
-    const version = Math.max(...known) + 1;
-    // N4 review 6 B1: never above the top version the server takes (one lied
-    // refusal named it): queued there, the write was refused on every Retry,
-    // no conflict any more, with no way out. The conflict stays ("Use the
-    // server's version" is its way out).
-    if (version > WEB_MAX_OBJECT_VERSION) return null;
-    const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });
-    const next = { ...local, ...sealed, base_version: baseVersion, base_payload_hash: server.payload_hash };
-    return webWriteRuleTakes(next) ? next : null;
-}
-
-/**
  * N4 review 4 B1: whether `held`, the record this page applied of an id (with
  * the signer its pull verified), is the server copy `server` itself.
  */
@@ -10211,56 +10121,71 @@ function webIsAppliedCopy(held, server) {
 }
 
 /**
- * N4 (sadk2 reviews 1 and 2): a queued change met a newer server copy that
- * only sealed the same content again (an admin's re-key after a removal, a
- * reseed's re-key, a hand-over). It was a conflict "modified on the server"
- * for good: Retry could never succeed and the only way out dropped the
- * change. When the conflict's server copy holds what the change's own base
- * held (webCopiesHoldTheSameContent), the change is sealed again on top of
- * it (rebasedOnWebServerCopy) and stays queued; Retry sends it with the
- * server's version check. Any other conflict stays as it was. Returns how
- * many were rebased.
+ * Whether two keys seal for the same readers: both of one shared folder by
+ * the confirmed team log (a key a re-key of mine made and the log lost counts
+ * for the folder it was made for), or neither and both my own.
  */
-async function rebaseWebConflictsOverUnchangedContent(_sodium) {
-    let rebased = 0;
-    const context = {};
-    // N4 review 4 B1: a log the page refused judges no writer (nothing is built on).
-    if (state.teamLogRefusal) return 0;
-    let notToSeal = null;
-    for (const [id, conflict] of Object.entries(state.syncConflicts || {})) {
-        const local = state.outbox?.[id];
-        const server = conflict.server_object;
-        const base = conflict.base_object;
-        if (!local || !base || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;
-        // N4 review 1 B1: only on the newest copy this page has seen of it; a
-        // server that rolled the id back (to a re-key's copy) under a real
-        // edit seen since gets the conflict, not that edit overwritten.
-        if (!webIsNewestSeen(conflict.seen, server)) continue;
-        // N4 review 4 B1: only on a copy whose writer the core's authority
-        // rule accepts (writesNotToSeal: the verified signer, the team log).
-        // A read-only member, or the member just removed (under the replaced
-        // key), with the server, could otherwise serve the base's plaintext
-        // above a real edit, and the page would sign over it. The copy must
-        // be the one the page stores of the id (with the signer its pull
-        // verified; web-p7: a copy the pull refused is kept apart, in
-        // state.refusedCopies, and is never the one stored). The automatic
-        // rebase only ever seals under the successor of the change's own key
-        // (review 8 B1, rebasedOnWebServerCopy).
-        if (!webIsAppliedCopy(state.syncObjects?.[id], server)) continue;
-        notToSeal ??= writesNotToSeal(state.syncObjects, state.userId);
+function webKeysOfOneArea(one, other, pass) {
+    const team = pass.trusted ? state.teamLog.team : null;
+    const folderOf = id => (team && Object.hasOwn(team.dekIndex, id) ? team.dekIndex[id][0] : null);
+    const [a, b] = [one, other].map(id => folderOf(id) || folderOf(pass.lost[id]));
+    return a || b ? a === b : [one, other].every(id => (state.kekDekIds || []).includes(id));
+}
+
+/**
+ * Package 3.2, the second pass over the questions a pull left: opened, the
+ * server's copy may say the same as my change (it has arrived), or the same as
+ * the copy my change was made on (a re-key after a removal, a hand-over: it
+ * becomes that copy, my change waits to be sent). It ends a question only if
+ * - no higher number and no other copy of that number was seen of it (N4
+ *   review 1 B1: a server that rolled it back under a real edit seen since);
+ * - the pull took that copy (webIsAppliedCopy, never one the log refused) and
+ *   its writer may write there by today's log (N4 review 4 B1: a member just
+ *   removed could serve the old text above a real edit);
+ * - the old and the new key seal for the same readers (webKeysOfOneArea).
+ * It makes no question and seals nothing. Returns how many ended.
+ */
+async function settleWebQuestions(_sodium) {
+    if (state.teamLogRefusal) return 0;  // a log the page refused judges no writer
+    const asked = Object.entries(state.syncConflicts || {}).filter(([id, { server_object: server, seen }]) =>
+        state.outbox?.[id] && server?.payload && ['node', 'entry'].includes(server.object_type) &&
+        webIsNewestSeen(seen, server) && webIsAppliedCopy(state.syncObjects?.[id], server));
+    if (!asked.length) return 0;
+    const notToSeal = writesNotToSeal(state.syncObjects, state.userId);
+    const pass = resealContext(_sodium);
+    const deks = { ...(state.supersededDeks || {}), ...state.deks };
+    const kept = await webKeptKeysFor(asked.flatMap(([id, { base_object: base }]) => [state.outbox[id], base]), _sodium);
+    const outbox = { ...state.outbox };
+    const conflicts = { ...state.syncConflicts };
+    const arrived = [];
+    for (const [id, { server_object: server, base_object: base }] of asked) {
         if (notToSeal.has(id)) continue;
-        if (!webCopiesHoldTheSameContent(base, server, _sodium)) continue;
-        const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen, true);
-        if (!next) continue;
-        state.outbox[id] = next;
-        delete state.syncConflicts[id];
-        rebased += 1;
+        const theirs = openOwnWebText(server, deks, {}, _sodium);
+        const says = copy => !!copy && webSayTheSame(copy, openOwnWebText(copy, deks, kept, _sodium), server, theirs);
+        const [decision] = globalThis.SezamSyncCore.call('decide_pulled_batch', { items: [
+            webDecideItem(outbox[id], base, server, state.outboxSent, {
+                says_mine: says(outbox[id]),
+                says_base: says(base) && webKeysOfOneArea(payloadDekId(base), payloadDekId(server), pass),
+            })] });
+        if (decision === 'sent') {
+            delete outbox[id];
+            arrived.push(id);
+        } else if (decision === 'adopt_as_base') {
+            outbox[id] = webOnBase(outbox[id], server);
+        } else {
+            continue;
+        }
+        delete conflicts[id];
     }
-    if (rebased) {
-        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-        renderWebSyncConflicts();
-    }
-    return rebased;
+    Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+    const ended = asked.filter(([id]) => !conflicts[id]).length;
+    if (!ended) return 0;
+    await saveWebDirtyState(outbox, conflicts, _sodium);
+    state.outbox = outbox;
+    state.syncConflicts = conflicts;
+    // Shown from the server's copy by the pull that follows.
+    for (const id of arrived) for (const shown of [state.entries, state.nodes]) delete shown[id];
+    return ended;
 }
 
 /**
@@ -12160,26 +12085,10 @@ function webPersonalWrite(vaultObj) {
 }
 
 function assertTeamLogAllowsWrite(vaultObj) {
-    const refused = state.teamLogRefusal;
-    if (refused) {
-        if (webPersonalWrite(vaultObj)) return;
-        throw refused;
-    }
-    const team = state.teamLog?.team || null;
-    if (state.confirmedTeamGenesis && team?.genesisHash !== state.confirmedTeamGenesis) {
-        throw teamLogRefusedError('the externally confirmed team log is not downloaded');
-    }
-    if (!team || !['node', 'entry'].includes(vaultObj.object_type)) return;
+    if (!webTeamLogJudges(vaultObj)) return;
+    const { team } = state.teamLog;
     const objects = state.syncObjects || {};
-    const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
     const dekId = vaultObj.is_deleted ? null : payloadDekId(vaultObj);
-    const touchesTeam = webTeamFolderAbove(objects, team, vaultObj.parent_ref) !== null ||
-        (held && webTeamFolderAbove(objects, team, held.parent_ref) !== null) ||
-        Object.hasOwn(team.dekIndex, dekId) ||
-        (held && Object.hasOwn(team.dekIndex, sealingDekId(held)));
-    if (touchesTeam && !webTeamLogTrusted(state.sodium)) {
-        throw teamLogRefusedError('the founder is not confirmed on this device');
-    }
     // The push rule is the core's (core/src/authority.rs write_refusal).
     const [{ refusal }] = globalThis.SezamSyncCore.call('authority_write_refusal', {
         writes: [{
@@ -12192,6 +12101,34 @@ function assertTeamLogAllowsWrite(vaultObj) {
     // web-p7 review 2 N1: the rule's own verdict (Retry names only such a
     // refusal a conflict; a gate above waits for what clears it).
     if (refusal) throw Object.assign(teamLogRefusedError(refusal), { writeRule: true });
+}
+
+/**
+ * Whether the team log's rule judges `vaultObj`. Throws while the log that
+ * would is refused, not downloaded or its founder not confirmed here: the
+ * write waits for what clears that, whatever key it is under.
+ */
+function webTeamLogJudges(vaultObj) {
+    const refused = state.teamLogRefusal;
+    if (refused) {
+        if (webPersonalWrite(vaultObj)) return false;
+        throw refused;
+    }
+    const team = state.teamLog?.team || null;
+    if (state.confirmedTeamGenesis && team?.genesisHash !== state.confirmedTeamGenesis) {
+        throw teamLogRefusedError('the externally confirmed team log is not downloaded');
+    }
+    if (!team || !['node', 'entry'].includes(vaultObj.object_type)) return false;
+    const objects = state.syncObjects || {};
+    const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
+    const touchesTeam = webTeamFolderAbove(objects, team, vaultObj.parent_ref) !== null ||
+        (held && webTeamFolderAbove(objects, team, held.parent_ref) !== null) ||
+        Object.hasOwn(team.dekIndex, vaultObj.is_deleted ? null : payloadDekId(vaultObj)) ||
+        (held && Object.hasOwn(team.dekIndex, sealingDekId(held)));
+    if (touchesTeam && !webTeamLogTrusted(state.sodium)) {
+        throw teamLogRefusedError('the founder is not confirmed on this device');
+    }
+    return true;
 }
 
 // What the core's push rule reads: the folders, the keys and who signed
@@ -12525,12 +12462,12 @@ async function createRootFolderLocked() {
     // 2. Wrap DEK with KEK (blob_kind=6)
     const wrappedDek = wrapDEK(dekBytes, dekId, 1, state.kek, _sodium);
 
-    // 3. Push DEK to server as vault_object type='dek'
+    // 3. The DEK as vault_object type='dek'; it goes with its folder (webSendsWith)
     const dekPayloadHash = await sha256hexBytes(wrappedDek);
     const dekSig = signSyncObject(
         _sodium, dekId, 'dek', null, null, 0, 1, hexToBytes(dekPayloadHash)
     );
-    await pushEncryptedVaultObjectLocked({
+    await queueWebChangeLocked({
         id: dekId,
         object_type: 'dek',
         payload: bytesToBase64(wrappedDek),
@@ -12559,7 +12496,7 @@ async function createRootFolderLocked() {
         _sodium, rootId, 'node', null, null, 0, 1, hexToBytes(rootPayloadHash)
     );
 
-    await pushEncryptedVaultObjectLocked({
+    await queueWebChangeLocked({
         id: rootId,
         object_type: 'node',
         payload: rootPayloadB64,
@@ -12569,6 +12506,7 @@ async function createRootFolderLocked() {
         payload_hash: rootPayloadHash,
         signature: bytesToHex(rootSig),
     });
+    await sendWebChangeLocked(rootId, { context: {}, answers: new Map() });
 
     state.rootNodeId = rootId;
     state.selectedFolderId = rootId;
@@ -12653,12 +12591,12 @@ async function createPersonalFolder(name) {
     // 2. Wrap DEK with user's KEK — NO envelopes for other users
     const wrappedDek = wrapDEK(personalDekBytes, personalDekId, 1, state.kek, _sodium);
 
-    // 3. Push personal DEK to server
+    // 3. The personal DEK; it goes with its folder (webSendsWith)
     const dekPayloadHash = await sha256hexBytes(wrappedDek);
     const dekSig = signSyncObject(
         _sodium, personalDekId, 'dek', null, null, 0, 1, hexToBytes(dekPayloadHash)
     );
-    await pushEncryptedVaultObject({
+    await withWebSyncShared(() => queueWebChangeLocked({
         id: personalDekId,
         object_type: 'dek',
         payload: bytesToBase64(wrappedDek),
@@ -12668,10 +12606,11 @@ async function createPersonalFolder(name) {
         payload_hash: dekPayloadHash,
         signature: bytesToHex(dekSig),
         scope: 'personal',
-    });
+    }));
 
     // 4. Store personal DEK in state
     state.deks[personalDekId] = personalDekBytes;
+    state.kekDekIds = [...(state.kekDekIds || []), personalDekId];
 
     // 5. Create node encrypted with personal DEK, with scope marker
     const nodeId = generateULID();
@@ -12686,7 +12625,7 @@ async function createPersonalFolder(name) {
         _sodium, nodeId, 'node', null, null, 0, 1, hexToBytes(nodePayloadHash)
     );
 
-    await pushEncryptedVaultObject({
+    await withWebSyncShared(() => queueWebChangeLocked({
         id: nodeId,
         object_type: 'node',
         payload: nodePayloadB64,
@@ -12695,18 +12634,8 @@ async function createPersonalFolder(name) {
         is_deleted: 0,
         payload_hash: nodePayloadHash,
         signature: bytesToHex(nodeSig),
-    });
-
-    // 6. Add to local state
-    state.nodes[nodeId] = {
-        id: nodeId,
-        name: name,
-        parent_ref: null,
-        version: 1,
-        personal: true,
-    };
-
-    await pullAndBuildTree();
+    }));
+    await sendWebUnsent([nodeId]);
     return nodeId;
 }
 
@@ -12736,6 +12665,7 @@ function openEntryModal(existingEntry) {
     fieldsList.innerHTML = '';
 
     const sharedInput = document.getElementById('modal-shared');
+    state.editing = existingEntry || null;
     if (existingEntry) {
         title.textContent = t('entry.modal.edit');
         idInput.value = existingEntry.id;
@@ -12768,6 +12698,7 @@ function closeEntryModal() {
     document.getElementById('entry-modal').classList.add('hidden');
     document.getElementById('entry-form').reset();
     document.getElementById('modal-fields-list').innerHTML = '';
+    state.editing = null;
 }
 
 // ── Populate parent folder dropdown ──
@@ -12937,20 +12868,19 @@ function resolveInheritedPersonalDekId(parentRef, existing = null) {
     if (webClosedFolders().has(parentRef)) {
         // An item in there with a key of its own that opens keeps it, as on the desktop.
         if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return existing.dekId;
-        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });
+        throw new Error(t('tree.why_closed'));
     }
     const visited = new Set();
     let nodeId = parentRef;
 
     while (nodeId) {
-        // folderKeyUnknown (webWriteKeyUnknown): the page cannot tell the key here.
         if (visited.has(nodeId)) {
-            throw Object.assign(new Error('Folder hierarchy contains a cycle.'), { folderKeyUnknown: true });
+            throw new Error('Folder hierarchy contains a cycle.');
         }
         visited.add(nodeId);
 
         const node = state.nodes[nodeId] || trashedNode(nodeId);
-        if (!node) throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });
+        if (!node) throw new Error('Parent folder is unavailable.');
         if (node._undecryptable) {
             // Review 2052248 #8: a team member cannot read the admin's folders
             // above a shared one. Another user's folder is never OUR personal
@@ -12965,7 +12895,7 @@ function resolveInheritedPersonalDekId(parentRef, existing = null) {
         }
         if (node.personal) {
             if (!node.dekId || !state.deks[node.dekId]) {
-                throw Object.assign(new Error('Personal folder key is unavailable.'), { folderKeyUnknown: true });
+                throw new Error('Personal folder key is unavailable.');
             }
             return node.dekId;
         }
@@ -13221,7 +13151,7 @@ function resolveWriteDekId(parentRef, existing = null) {
     const team = state.teamLog?.team || null;
     const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
     if (teamFolder) {
-        if (existing && !existing.kept && (existing.parent_ref || null) === (parentRef || null) &&
+        if (existing && (existing.parent_ref || null) === (parentRef || null) &&
                 webKeyWidens(team, existing.dekId, teamFolder)) {
             throw teamLogRefusedError('it is sealed for another folder than the one it is in; move it into a folder first');
         }
@@ -13263,14 +13193,6 @@ function webKeyWidens(team, dekId, target) {
     const TL = globalThis.SezamTeamLog;
     const mayRead = new Set(TL.keyRecipients(team, found[0]).map(([user]) => user));
     return TL.keyRecipients(team, target).some(([user]) => !mayRead.has(user));
-}
-
-/** Whether Keep my changes of the queued `local` gives it readers its key has not (webKeyWidens): the confirmation says so. */
-function webKeepWidens(local) {
-    const team = state.teamLog?.team || null;
-    const folder = team && ['node', 'entry'].includes(local.object_type) && !local.is_deleted
-        ? webTeamFolderAbove(state.syncObjects, team, local.parent_ref) : null;
-    return folder ? webKeyWidens(team, payloadDekId(local), folder) : false;
 }
 
 // ── Modal save handler ──
@@ -13364,13 +13286,6 @@ async function handleModalSave(e) {
         } else {
             logFieldAccess(entryId ? 'entry_edit' : 'entry_create', name);
         }
-
-        await pullAndBuildTree();
-
-        // If we edited the currently displayed entry, refresh it
-        if (entryId && state.entries[entryId]) {
-            renderEntry(state.entries[entryId]);
-        }
     } catch (err) {
         errorEl.textContent = err.message || t('entry.save_failed');
         errorEl.classList.remove('hidden');
@@ -13378,6 +13293,8 @@ async function handleModalSave(e) {
     } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t('common.save');
+        // What the item says now, also behind a form that stays open.
+        if (entryId && state.entries[entryId]) renderEntry(state.entries[entryId]);
     }
 }
 
@@ -13629,7 +13546,7 @@ async function handleDeleteConfirm() {
             null, 1, version, hexToBytes(payloadHash)
         );
 
-        await pushEncryptedVaultObject({
+        await withWebSyncShared(() => queueWebChangeLocked({
             id: entryId,
             object_type: 'entry',
             payload: payloadB64,
@@ -13640,7 +13557,8 @@ async function handleDeleteConfirm() {
             signature: bytesToHex(delSig),
             write_policy: entry.write_policy || 'owner_only',
             ...base,
-        });
+        }));
+        await sendWebUnsent([entryId]);
 
         closeDeleteModal();
         logFieldAccess('entry_delete', entry.name || '');
@@ -13649,10 +13567,9 @@ async function handleDeleteConfirm() {
         // Reset detail panel
         document.getElementById('entry-detail').classList.add('hidden');
         document.getElementById('no-selection').classList.remove('hidden');
-
-        await pullAndBuildTree();
     } catch (err) {
         alert(t('entry.delete_failed', { error: err.message || t('common.unknown_error') }));
+        if (state.entries[entryId]) renderEntry(state.entries[entryId]);
     } finally {
         confirmBtn.disabled = false;
         confirmBtn.textContent = t('common.delete');

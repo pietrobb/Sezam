@@ -46,6 +46,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 from tests.test_r13_web_rebase_over_a_forged_move import OFFLINE, _forge, _key_of, _reads
+from tests.test_r13_web_rebase_over_a_move import _kept_and_moved
 from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object
 from tests.test_review_web import pytestmark  # noqa: F401
 from tests.web_tab import WebTab
@@ -289,6 +290,8 @@ def _rollback(db, rows):
         row = _server_object(db, saved["id"])
         row.clear()
         row.update(copy.deepcopy(saved), commit_seq=top + 1 + i)
+    counter = db._storage["commit_counter"][0]  # and the next commit comes after it
+    counter["next_seq"] = max(counter["next_seq"], top + 1 + len(rows))
 
 
 @pytest.mark.parametrize("way_out", ["keep", "use_server"])
@@ -298,9 +301,10 @@ def test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out(server, tmp
     keeps x at v1 (the move's re-seal of x held back). The write rule then
     refused the queued edit ("sealed with another folder's team key") with no
     conflict on every Retry: no Keep, no "Use the server's version" (red on
-    f9e3773). Now it is a conflict: Keep seals it under the key a write into
-    Sub takes now (Ops's: the move is real), "Use the server's version" drops
-    it; either ends with nothing queued."""
+    f9e3773). Now it is a conflict: "Use the server's version" drops
+    it. Keep gives it to no new reader (package 3.2: it was typed for Fin's):
+    it stays, readable and named, until the user puts it into a folder himself;
+    either ends with nothing queued."""
     url, db = server
     t = _team(url, tmp_path)
     laptop = t["laptop"]
@@ -321,8 +325,11 @@ def test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out(server, tmp
         retried = tab.do("retry")
         assert retried["view"]["conflicts"] == [t["x"]] and retried["keep_offered"], retried
         assert _server_object(db, t["x"])["version"] == x_v1["version"]
-        done = tab.do("keep_mine", confirm=True) if way_out == "keep" else tab.do("use_server")
-        assert done["error"] is None and not done["view"]["dirty"] and not done["view"]["conflicts"], done
+        if way_out == "keep":
+            _kept_and_moved(tab, db, t["x"], t["ops"])
+        else:
+            done = tab.do("use_server")
+            assert done["error"] is None and not done["view"]["dirty"] and not done["view"]["conflicts"], done
         again = tab.do("retry")
         assert again["error"] is None and not again["view"]["dirty"], again
     finally:
@@ -330,7 +337,7 @@ def test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out(server, tmp
     row = _server_object(db, t["x"])
     if way_out == "keep":
         assert row["signature_user_id"] == admin_id and row["version"] > x_v1["version"], row
-        assert _server_entry_dek(db, t["x"]) == _key_of(laptop, t["ops"])  # Sub is in Ops for real
+        assert _server_entry_dek(db, t["x"]) == _key_of(laptop, t["ops"])
         assert _reads(t["bob"], url, t["x"]) == "web-edit"
     else:
         assert row["payload_hash"] == x_v1["payload_hash"], row

@@ -345,6 +345,10 @@ def test_what_this_browser_could_not_send_does_not_stop_the_change(account, next
         tab = account.tab(NEW)
     held = tab.do("view")["view"]
     assert len(held["dirty"]) == 4 and held["set_aside"] == [], held
+    # What it saves to a file now opens with the new password alone, the new folder's key too.
+    (file,) = tab.do("export_unsent")["downloads"]
+    elsewhere = account.tab(NEW, fresh=True).do("import_unsent", text=file, fail=down)
+    assert elsewhere["error"] is None and set(elsewhere["view"]["dirty"]) == set(held["dirty"]), elsewhere
     tab.do("retry")
     assert tab.do("view")["view"]["dirty"] == [entry]  # the conflict is the person's to decide
     assert opened(account.tab(NEW, fresh=True).do("view")) == {

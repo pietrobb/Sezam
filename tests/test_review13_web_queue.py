@@ -33,6 +33,9 @@ FUNCTIONS = list(dict.fromkeys(OLD_KEK_FUNCTIONS + ["loadFromIndexedDB"] + [
 TABS = FAKE_IDB + """
   decryptLoginKeypair = () => ({ keypairBytes: new Uint8Array(96) });
   state.kek = newKek;
+  // What the other tab queued is shown (package 3.2).
+  const shown = [];
+  showQueuedWebChange = async row => { shown.push(row.id); };
   // A tab: its own queue in memory, as loaded by its first pull.
   const QUEUE = ['outbox', 'syncConflicts', 'outboxOps', 'outboxSent', 'outboxBaseline'];
   const openTab = async () => {
@@ -64,7 +67,7 @@ def test_a_second_tab_keeps_what_the_first_one_queued():
       const afterA = await loadWebDirtyState(sodium);
       return {
         afterB: [Object.keys(afterB.objects), afterB.ops.map(op => op.revoked_user_id)],
-        tabB: [Object.keys(b.outbox), (b.outboxOps || []).map(op => op.revoked_user_id)],
+        tabB: [Object.keys(b.outbox), (b.outboxOps || []).map(op => op.revoked_user_id)], shown,
         afterA: [Object.keys(afterA.objects), afterA.ops.length],
       };
     """
@@ -72,6 +75,7 @@ def test_a_second_tab_keeps_what_the_first_one_queued():
     # c78fd19: tab B's save put [X], [] over the stored removal.
     assert result["afterB"] == [["X"], ["BOB"]]
     assert result["tabB"] == [["X"], ["BOB"]]  # the other tab's work joins this one
+    assert result["shown"] == ["X"]  # once, in the tab that did not type it
     assert result["afterA"] == [["X"], 0]
 
 
@@ -96,6 +100,29 @@ def test_a_write_one_tab_sent_stays_when_the_other_changed_it_again():
       return (await loadWebDirtyState(sodium)).objects.X?.payload || null;
     """
     assert _run(FUNCTIONS, f"(async () => {{ {script} }})()") == "p2-again"
+
+
+def test_what_is_typed_while_another_save_runs_is_kept():
+    """That save takes the other tab's text for X in; what was typed here
+    meanwhile was out of the queue then, and nobody was told."""
+    script = TABS + """
+      let tail = Promise.resolve();
+      navigator = { locks: { request: (name, fn) => (tail = tail.then(fn)) } };
+      const x = payload => ({ id: 'X', object_type: 'entry', version: 2, payload });
+      const a = await openTab();
+      const b = await openTab();
+      await inTab(a, async () => {
+        state.outbox.X = x('typed in A');
+        await saveWebDirtyState(state.outbox, state.syncConflicts, sodium);
+      });
+      return inTab(b, async () => {
+        const other = saveWebDirtyState(state.outbox, state.syncConflicts, sodium);
+        const typed = state.outbox.X = x('typed in B');
+        await Promise.all([other, saveWebDirtyState(state.outbox, state.syncConflicts, sodium, [], { typed })]);
+        return [state.outbox.X.payload, (await loadWebDirtyState(sodium)).objects.X.payload];
+      });
+    """
+    assert _run(FUNCTIONS, f"(async () => {{ {script} }})()") == ["typed in B", "typed in B"]
 
 
 def test_saves_take_a_lock_all_tabs_share():
@@ -209,12 +236,13 @@ def test_retry_sends_keys_and_folders_first():
       return order.map(o => o.id);
     """
     assert _run(["webPushOrder"], f"(async () => {{ {script} }})()") == ["K", "G", "F", "E"]
-    assert "const pending = webPushOrder(Object.values(state.outbox));" in _function("retryAllWebDirtyObjects")
+    assert "of webPushOrder(Object.values(state.outbox)))" in _function("sendWebRound")
 
 
 def test_a_push_remembers_what_it_sends_before_it_goes():
-    push = _function("pushEncryptedVaultObjectLocked")
-    assert push.index("state.outboxSent = rememberWebSent(") < push.index("apiFetch('/api/sync'")
+    push = _function("sendWebChangeLocked")
+    assert (push.index("state.outboxSent = rememberWebSent(") < push.index("await saveWebDirtyState(")
+            < push.index("await postWebObjects("))
     script = """
       let sent = rememberWebSent({}, { id: 'X', object_type: 'entry', version: 5, payload_hash: 'h5' });
       sent = rememberWebSent(sent, { id: 'X', object_type: 'entry', version: 6, payload_hash: 'h6' });

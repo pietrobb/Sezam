@@ -19,7 +19,7 @@ from tests.test_review_web import _run, pytestmark  # noqa: F401
 
 SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
 REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
-SWEEP = ["resealOwnWritesUnderSuccessors", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
+SWEEP = ["resealOwnWritesUnderSuccessors", "withWebBase", "webBase", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
 
 STATE = r"""
   var ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, MAX_OBJECT_PAYLOAD_BYTES = 1048576, BLOB_KIND = { NODE_META: 1 };
@@ -94,7 +94,8 @@ def test_the_successor_sweep_reseals_only_this_accounts_writes():
       payloadDekId = obj => (['node', 'entry'].includes(obj.object_type) ? OLD : null);
       const pushed = [];
       resealUnderFolderSuccessor = async held => ({ ...held });
-      pushEncryptedVaultObjectLocked = async obj => { pushed.push(obj.id); };
+      assertTeamLogAllowsWrite = () => {};
+      postWebObjects = async objects => { pushed.push(...objects.map(o => o.id)); };
       (async () => { await resealOwnWritesUnderSuccessors(); return pushed.sort(); })()
     """
     # Before: FORGED and FORGED_ITEM came back admin-signed; S6.4: without a

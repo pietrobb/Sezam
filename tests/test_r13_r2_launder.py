@@ -369,9 +369,10 @@ def test_an_open_page_seals_its_item_for_other_readers_only_on_a_move(server, tm
     _fin_reads(t, url, tmp_path, "v2")
 
 
-def test_keep_my_changes_says_who_will_read_them(server, tmp_path):  # noqa: F811
-    """An edit of x queued on the page before the move: Keep is the user's
-    choice (Sub can be in Ops for real), so it names what it gives away."""
+def test_keep_my_changes_gives_them_to_no_new_reader(server, tmp_path):  # noqa: F811
+    """An edit of x queued on the page before the move: Keep answers whose text
+    counts, not who reads it (package 3.2). The change stays here, readable and
+    named, until the user puts x where it may go."""
     url, db = server
     t = _team(url, tmp_path)
     tab = _page(url, tmp_path)
@@ -383,12 +384,15 @@ def test_keep_my_changes_says_who_will_read_them(server, tmp_path):  # noqa: F81
         _signed_by_a_new_device(db, t, url, tmp_path, t["sub"])
         tab.do("refresh")
         assert tab.do("retry")["view"]["conflicts"] == [t["x"]]
-        refused = tab.do("keep_mine", confirm=False)
-        assert "sync.keep_mine_other_readers" in refused["confirms"][-1], refused
-        assert refused["view"]["dirty"] == [t["x"]]
+        kept = tab.do("keep_mine", confirm=True)
+        assert t["x"] in kept["error"] and kept["view"]["dirty"] == [t["x"]], kept
+        assert [e["password"] for e in kept["view"]["entries"] if e["id"] == t["x"]] == ["v2"], kept["view"]
+        assert _reads(t["bob"], url, t["x"]).startswith("<")
+        moved = tab.do("save_object", mode="entry", id=t["x"], name="x", parent=t["fin"], fields=fields)
+        assert moved["error"] is None and not moved["view"]["dirty"], moved
     finally:
         tab.kill()
-    assert _reads(t["bob"], url, t["x"]).startswith("<")
+    _fin_reads(t, url, tmp_path, "v2")
 
 
 @pytest.mark.parametrize("item", ["x", "s"])

@@ -33,7 +33,7 @@ FUNCTIONS = [
     "invitationTeamGenesis", "loadConfirmedTeamGenesis", "saveConfirmedTeamGenesis",
     "forgottenTeamGenesisAad", "loadForgottenTeamGenesis", "saveForgottenTeamGenesis", "importAccountTeamAnchor", "anchorPin",
     "openTeamTrustModal", "closeTeamTrustModal", "handleConfirmTeamFounder",
-    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase",
+    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "queueWebChangeLocked", "webAsks", "sendWebChangeLocked", "postWebObjects", "webSendsWith", "webBase", "withWebBase",
     "encryptAccountKeypair", "encodeAccountKeypair", "decodeAccountKeypair", "parsePreAnchor",
 ]
 ROOT = "01JR0000000000000000000001"
@@ -373,22 +373,25 @@ def test_web_unconfirmed_log_cannot_authorize_queued_writes(operation, trust):
         ensureSodium = async () => sodium;
         assertNotStackedOnConflict = () => {};
         assertSyncObjectFits = () => {};
+        showQueuedWebChange = () => {};
+        webOutgoing = async row => row;
         saveWebDirtyState = async () => { calls.push('saved'); };
         isSameSyncVersion = () => true;
-        renderWebSyncConflicts = () => {};
         apiFetch = async () => { calls.push('sent'); return { accepted: [{ id: obj.id }] }; };
         let refusal = null;
-        try { await pushEncryptedVaultObjectLocked(obj); }
-        catch (err) { refusal = err.message; }
+        try {
+            await queueWebChangeLocked(obj);
+            await sendWebChangeLocked(obj.id, { answers: new Map(), context: {} });
+        } catch (err) { refusal = err.message; }
         return { refusal, calls, dirty: Object.keys(state.outbox),
                  preserved: before === JSON.stringify(state.syncObjects) };
     """, log, me=A if trust == "founder" else B)
     assert result["preserved"]
-    assert result["dirty"] == []
     if trust in ("confirmed", "founder"):
         assert result["refusal"] is None, result
-        assert "sent" in result["calls"]
+        assert "sent" in result["calls"] and result["dirty"] == [ITEM]  # until a pull brings it back
     else:
+        assert result["dirty"] == []
         assert "not confirmed" in (result["refusal"] or ""), result
         assert result["calls"] == []
 

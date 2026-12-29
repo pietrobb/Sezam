@@ -22,7 +22,8 @@ SCRIPT = r"""
     state.syncObjects.E = { id: 'E', object_type: 'entry', version: 2, payload_hash: 'h2' };
     return { id: obj.id, object_type: obj.object_type, version: obj.version, payload: 'p' };
   };
-  globalThis.pushEncryptedVaultObject = async (obj) => { pushed = withWebBase(obj); };
+  globalThis.queueWebChangeLocked = async (obj) => { pushed = withWebBase(obj); };
+  globalThis.sendWebUnsent = async () => {};
   await pushVaultObject({ id: 'E', object_type: 'entry', version: 2, payloadData: {} });
   return { version: pushed.version, base_version: pushed.base_version, base: pushed.base_payload_hash };
 })()

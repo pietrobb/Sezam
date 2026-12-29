@@ -135,7 +135,7 @@ APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
 # web-p7 review 1: the takeover, the new item in a moved folder, the desktop under P7.
 APART_R1 = "tests/test_r13_web_refused_copies_review1.py"
 DESK_BELOW_REFUSED = "tests/test_r13_desktop_conflict_below_refused_folder.py"
-KEEP_RULES = f"{APART_RULES}::test_keep_seals_a_refused_new_item_again_and_builds_an_edit_on_the_copy_the_page_holds"
+KEEP_RULES = f"{APART_RULES}::test_keep_builds_on_the_copy_the_page_holds_and_changes_nothing_else"
 RESTORE_RULES = f"{APART_RULES}::test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write"
 RETRY_RULES = f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"
 # R1 on the phone (review C11): the real server case and the store's rules.
@@ -3056,19 +3056,19 @@ MUTANTS = (
     ),
     Mutant(
         "WB2", "revert", "web/static/js/app.js",
-        "            const named = refused.map(c => [c, webRefusalState(c)]).filter(([, name]) => name);\n",
-        "            const named = [];\n",
+        "    const name = webRefusalState(conflict);\n",
+        "    const name = null;\n",
         ("tests/test_r13_web_refused_write_named.py",),
         "Plan WP8 (R13 d11-saq3, tldk3): a 409 conflicts[] code/error is not mapped to a named pending "
         "state; the page shows 'Atomic batch conflict'",
     ),
     Mutant(
         "WB3", "open", "web/static/js/app.js",
-        "    return Boolean(refused) && refused.payload === obj.payload &&\n",
-        "    return false && refused.payload === obj.payload &&\n",
+        "    const refused = due.map(obj => run.answers.get(print(obj))).find(Boolean);\n",
+        "    const refused = null;\n",
         ("tests/test_r13_web_refused_write_named.py",),
-        "Plan WP8 (R3, R13 d11-saq3): a ciphertext the server refused is sent again unchanged against the "
-        "same log (every Retry did)",
+        "Plan WP8 (R3, R13 d11-saq3): one push sends a ciphertext the server refused again, unchanged, "
+        "against the same log",
     ),
     Mutant(
         "WB4", "open", "web/static/js/app.js",
@@ -3093,14 +3093,6 @@ MUTANTS = (
         ("tests/test_r13_web_key_store_rules.py",),
         "Plan WP8 (R1, review C5b): a kept key's provenance is outside the AEAD's associated data, so an "
         "edited binding in IndexedDB opens under the honest log",
-    ),
-    Mutant(
-        "WB7", "revert", "web/static/js/app.js",
-        "    if (name !== 'refused_by_server' && name !== 'waits_for_team_log') {\n",
-        "    if (name !== 'refused_by_server') {\n",
-        ("tests/test_r13_web_refused_write_named.py",),
-        "Review 1 of WP8 (B1): a write the server held back for the team log it lost is remembered as a "
-        "refused ciphertext; once a device puts the same log back, Retry never sends it again",
     ),
     Mutant(
         "WB9", "open", "web/static/js/app.js",
@@ -3177,8 +3169,11 @@ MUTANTS = (
     # epoch ends the session, named, as the pull's newer epoch does.
     Mutant(
         "KE1", "open", "web/static/js/app.js",
-        "    } catch (err) {\n        endSessionIfKeyEpochStale(err);\n        // R13 tl5",
-        "    } catch (err) {\n        // R13 tl5",
+        "    } catch (err) {\n"
+        "        endSessionIfKeyEpochStale(err);\n"
+        "        const conflicts = err?.status",
+        "    } catch (err) {\n"
+        "        const conflicts = err?.status",
         ("tests/test_r13_web_stale_key_epoch.py",),
         "R13 d13-tle1: a save or Retry refused 409 stale_key_epoch shows the server's raw text and the "
         "session goes on; every Retry repeats the same 409",
@@ -3201,57 +3196,49 @@ MUTANTS = (
     ),
     Mutant(
         "WB25", "open", "web/static/js/app.js",
-        "        refused.head === (state.teamLog?.team?.headHash ?? null) &&\n"
-        "        !(refused.queuedParent && !state.outbox?.[refused.queuedParent]);\n",
-        "        refused.head === (state.teamLog?.team?.headHash ?? null);\n",
+        "state.teamLog?.team?.headHash ?? null, Boolean(state.outbox[obj.parent_ref]),\n",
+        "state.teamLog?.team?.headHash ?? null,\n",
         ("tests/test_r13_web_refused_write_named.py", "tests/test_r13_web_item_in_queued_folder.py"),
-        "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is never sent again "
-        "against the same log, even once the folder went out (Retry stuck for good)",
+        "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is not sent again "
+        "by the push that brought the folder there",
     ),
     # Review B3-1 of WP8 (B2): R3 for an item whose folder is on the server.
-    Mutant(
-        "WB30", "open", "web/static/js/app.js",
-        "        const queuedParent = obj.parent_ref && state.outbox?.[obj.parent_ref] ? obj.parent_ref : null;\n",
-        "        const queuedParent = obj.parent_ref || null;\n",
-        ("tests/test_r13_web_refused_write_named.py",),
-        "Review B3-1 of WP8 (B2): every parent counts as queued at a refusal, so the same refused ciphertext of "
-        "an item whose folder is on the server is sent again at every Retry (R3 off)",
-    ),
     # N4 (sadk2 reviews): the page rebases a queued change over a re-key that changed nothing.
     Mutant(
         "WB31", "revert", "web/static/js/app.js",
-        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld\n",
-        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent\n",
+        "        state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld\n",
+        "        state.outbox, state.syncConflicts, state.outboxSent\n",
         (REBASE,),
         "N4: the pull keeps no copy of a queued change's base with its conflict, so a re-key above it stays a "
         "conflict for good (Retry never succeeds, the only way out drops the change)",
     ),
     Mutant(
         "WB32", "open", "web/static/js/app.js",
-        "    return webCanonicalContent(before) === webCanonicalContent(now);\n",
-        "    return payloadDekId(base) !== payloadDekId(server);  // the server re-keyed it\n",
+        "        webCanonicalContent(oneOpened.whole) === webCanonicalContent(otherOpened.whole);\n",
+        "        payloadDekId(one) !== payloadDekId(other);  // the server re-keyed it\n",
         (REBASE_RULES, REBASE),
         "N4: 'only re-keyed' decided by a hint of the server's copy (its key header), not by the plaintexts: "
         "another member's edit under the new key is overwritten",
     ),
     Mutant(
         "WB33", "open", "web/static/js/app.js",
-        "    if (!before || !now) return false;  // not opened here: no guessing, the conflict stays\n",
-        "    if (!before || !now) return true;\n",
+        "    return !!oneOpened && !!otherOpened && !one.is_deleted && !other.is_deleted &&\n",
+        "    return !oneOpened || !otherOpened || !one.is_deleted && !other.is_deleted &&\n",
         (REBASE_RULES,),
-        "N4: a server copy the page cannot open counts as the same content, and the change is rebased over it",
+        "N4: a server copy the page cannot open says the same as the change's base, and the change is built "
+        "on it",
     ),
     Mutant(
         "WB34", "open", "web/static/js/app.js",
-        "            (base.parent_ref || null) !== (server.parent_ref || null)) {\n",
-        "            false) {\n",
+        "        (one.parent_ref || null) === (other.parent_ref || null) &&\n",
+        "",
         (REBASE_RULES,),
         "N4: the same plaintext in another folder counts as the same content (a move on the server is undone)",
     ),
     Mutant(
         "WB35", "open", "web/static/js/app.js",
-        "    if (base.id !== server.id || base.object_type !== server.object_type || base.is_deleted || server.is_deleted ||\n",
-        "    if (base.id !== server.id || base.object_type !== server.object_type ||\n",
+        "    return !!oneOpened && !!otherOpened && !one.is_deleted && !other.is_deleted &&\n",
+        "    return !!oneOpened && !!otherOpened && !one.is_deleted &&\n",
         (REBASE_RULES,),
         "N4: a server tombstone of the same content counts as unchanged (a delete on the server is undone)",
     ),
@@ -3267,33 +3254,36 @@ MUTANTS = (
     ),
     Mutant(
         "WB37", "open", "web/static/js/app.js",
-        "    const own = webSealingKeyNow(dekId, context.pass);\n",
-        "    const own = dekId;\n",
-        (REBASE_RULES,),
-        "N4: the change's own key is not followed to the successor the core names (review 7: the wait check, "
-        "the key it seals under is webRebaseWriteKey's): a change under the replaced key is never rebased",
+        "    const to = dekId && webSealingKeyNow(dekId, context.pass);\n",
+        "    const to = dekId;\n",
+        (REBASE_RULES, REBASE,),
+        "N4: the sender does not follow the change's key to the one the core names now: it goes out under "
+        "the replaced key, which whom the re-key removed holds",
     ),
     Mutant(
         "WB38", "open", "web/static/js/app.js",
-        "    if (!state.deks[own]) return null;  // the folder's new key is not here yet\n",
+        "    if (!state.deks[to]) throw webStays(t('sync.queued_waits_for_key', { count: 1, ids: row.id }));\n",
         "",
         (REBASE_RULES,),
-        "N4: a change is rebased or kept while the folder's new key is not here yet (the core's wait ignored; "
-        "review 8: on the automatic path own === to also waits, Keep's case keep.waits kills it)",
+        "N4: a change goes on to be sealed while the folder's new key is not here (it is not named as "
+        "waiting)",
     ),
     Mutant(
         "WB39", "open", "web/static/js/app.js",
-        "        if (!local || !base || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;\n",
-        "        if (!local || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;\n",
+        "                says_base: says(base) && webKeysOfOneArea(payloadDekId(base), payloadDekId(server), "
+        "pass),\n",
+        "                says_base: !base || says(base) && webKeysOfOneArea(payloadDekId(base), "
+        "payloadDekId(server), pass),\n",
         (REBASE_RULES,),
-        "N4: a conflict with no copy of the change's own base is rebased all the same (a guess)",
+        "N4: a question with no copy of the change's own base is answered all the same (a guess)",
     ),
     Mutant(
         "WB40", "revert", "web/static/js/app.js",
-        "            await pushEncryptedVaultObject(state.outbox[id]);\n            conflicted.delete(id);\n",
-        "            continue;\n",
+        "    for (let round = 0; round < 3; round += 1) {\n",
+        "    for (let round = 0; round < 1; round += 1) {\n",
         (REBASE,),
-        "N4: a conflict Retry met and its own pull rebased over a re-key is not sent by that Retry",
+        "N4: what a pull of the push made possible (the re-key's copy became its base) is not sent by that "
+        "push",
     ),
     Mutant(
         "WB41", "revert", "web/static/js/app.js",
@@ -3304,59 +3294,41 @@ MUTANTS = (
     ),
     Mutant(
         "WB42", "open", "web/static/js/app.js",
-        "                next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);\n",
-        "                next = await rebasedOnWebServerCopy(local, { version: local.base_version, payload_hash: "
-        "local.base_payload_hash }, context, _sodium);\n",
-        (REBASE_RULES, REBASE),
-        "N4: 'Keep my changes' seals the change on its own base again, not on the server's version: refused "
-        "as a conflict on every Retry",
-    ),
-    Mutant(
-        "WB43", "open", "web/static/js/app.js",
-        "    if (baseVersion === null) return null;\n",
+        "            if (server) state.outbox[id] = webOnBase(local, server);\n",
         "",
-        (REBASE_RULES,),
-        "N4: 'Keep my changes' builds on a team log refusal (no server version) as if it were a version "
-        "(review 6 B1 moved the guard from keepWebConflictedChanges into rebasedOnWebServerCopy's base check)",
+        (REBASE_RULES, REBASE),
+        "N4: 'Keep my changes' leaves the change on its own base, not on the server's version: a question "
+        "again on every Retry",
     ),
     # N4 review 1: B1 (only onto the newest copy seen) and B2 (guards the first tests left unpinned).
     Mutant(
         "WB44", "revert", "web/static/js/app.js",
-        "        if (!webIsNewestSeen(conflict.seen, server)) continue;\n",
-        "",
-        (REBASE, REBASE_RULES),
+        "        webIsNewestSeen(seen, server) && webIsAppliedCopy(state.syncObjects?.[id], server));\n",
+        "        webIsAppliedCopy(state.syncObjects?.[id], server));\n",
+        (REBASE_RULES,),
         "N4 review 1 B1: the page rebases onto a copy older than one it has seen (a server rolled the id back "
         "to the re-key's copy): another member's real edit it showed as a conflict is overwritten",
     ),
     Mutant(
         "WB45", "open", "web/static/js/app.js",
-        "            seen: webNewestSeen(before?.seen, [before?.server_object, heldCopy, namedCopy]),\n",
-        "            seen: webNewestSeen(null, [heldCopy, namedCopy]),\n",
-        (REBASE,),
-        "N4 review 1 B1: a refused push forgets the newest copy the page saw (its reply names only the server's "
-        "version): Retry's own pull then rebases onto the rolled-back copy",
-    ),
-    Mutant(
-        "WB46", "open", "web/static/js/app.js",
-        "    const known = [server.version, held?.version, seen?.version, "
-        "...(state.outboxSent?.[local.id] || []).map(([v]) => v)]\n",
-        "    const known = [server.version, ...(state.outboxSent?.[local.id] || []).map(([v]) => v)]\n",
+        "                    state.webPendingWrites?.[server.id]]),\n",
+        "                    null]),\n",
         (REBASE_RULES,),
-        "N4 review 1 B1: a change kept on an older server copy takes a version the page holds or has seen: it "
-        "signs a second copy of that version",
+        "N4 review 1 B1: the higher number a refusal named is not counted as seen: a copy below it answers "
+        "the question",
     ),
     Mutant(
         "WB47", "open", "web/static/js/app.js",
-        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[serverObject.id], serverObject]),\n",
-        "                seen: webNewestSeen(null, [held?.[serverObject.id], serverObject]),\n",
-        (REBASE,),
+        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[server.id], server,\n",
+        "                seen: webNewestSeen(null, [held?.[server.id], server,\n",
+        (REBASE_RULES,),
         "N4 review 1 B1: a pull forgets what the conflict had seen; the held copy of a queued id follows the "
         "server back, so the rolled-back copy counts as the newest",
     ),
     Mutant(
         "WB48", "open", "web/static/js/app.js",
-        "    return webCanonicalContent(before) === webCanonicalContent(now);\n",
-        "    return webCanonicalContent(before.fields) === webCanonicalContent(now.fields);\n",
+        "        webCanonicalContent(oneOpened.whole) === webCanonicalContent(otherOpened.whole);\n",
+        "        webCanonicalContent(oneOpened.whole.data) === webCanonicalContent(otherOpened.whole.data);\n",
         (REBASE_RULES,),
         "N4 review 1 B2 (A1): 'the same content' is the fields alone: another member's rename, tag or meta "
         "change (or a folder's rename) is overwritten",
@@ -3372,8 +3344,7 @@ MUTANTS = (
     ),
     Mutant(
         "WB50", "open", "web/static/js/app.js",
-        "            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }) +\n"
-        "                (wider.length ? '\\n\\n' + t('sync.keep_mine_other_readers', { items: wider.join(', ') }) : ''))) return;\n",
+        "            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }))) return;\n",
         "",
         (REBASE,),
         "N4 review 1 B2 (A9): 'Keep my changes' replaces another member's edit (nothing exported) without "
@@ -3399,15 +3370,18 @@ MUTANTS = (
     ),
     Mutant(
         "WB53", "revert", "web/static/js/app.js",
-        "        decryptEnvelope(sealed, vaultObj.id, vaultObj.version, keys, _sodium, kind),\n",
-        "        (({ notes, ...kept }) => kept)(decryptEnvelope(sealed, vaultObj.id, vaultObj.version, keys, _sodium, kind)),\n",
+        "        data: decryptEnvelope(bytes.slice(4 + metaLen), obj.id, obj.version, keys, _sodium, "
+        "BLOB_KIND.ENTRY_DATA),\n",
+        "        data: (({ notes, ...kept }) => kept)(\n"
+        "            decryptEnvelope(bytes.slice(4 + metaLen), obj.id, obj.version, keys, _sodium, "
+        "BLOB_KIND.ENTRY_DATA)),\n",
         (REBASE_RULES,),
         "N4 review 2 B1: a write sealed again under the folder's successor keeps only the merged view's keys: "
         "the phone's notes are lost",
     ),
     Mutant(
         "WB54", "revert", "web/static/js/app.js",
-        "    if ((base.write_policy || 'owner_only') !== (server.write_policy || 'owner_only')) return false;\n",
+        "        (one.write_policy || 'owner_only') === (other.write_policy || 'owner_only') &&\n",
         "",
         (f"{REBASE_RULES}::test_a_change_of_who_may_write_is_no_re_key",),
         "N4 review 2 B2: an owner's or admin's switch of 'shared' (same plaintext) counts as a re-key: the "
@@ -3415,11 +3389,9 @@ MUTANTS = (
     ),
     Mutant(
         "WB55", "open", "web/static/js/app.js",
-        "    const before = openWebCopyOrNull(base, keys, _sodium, true);\n"
-        "    const now = openWebCopyOrNull(server, keys, _sodium, true);\n",
-        "    const before = openWebCopyOrNull(base, keys, _sodium);\n"
-        "    const now = openWebCopyOrNull(server, keys, _sodium);\n",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "        const whole = raw ? openWebCopyOrNull(obj, { [dekId]: raw }, _sodium, true) : null;\n",
+        "        const whole = raw ? openWebCopyOrNull(obj, { [dekId]: raw }, _sodium) : null;\n",
+        (REBASE_RULES,),
         "N4 review 2 (notes): the server's copy is compared in the merged view the page edits (the data's "
         "fields only): a change of the phone's notes is rebased over",
     ),
@@ -3435,16 +3407,15 @@ MUTANTS = (
         "WB57", "revert", "web/static/js/app.js",
         "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
         "    const team = null;\n",
-        (f"{REBASE_RULES}::test_the_rebase_seals_under_the_key_the_team_log_names",
-         f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content"),
+        (f"{REBASE_RULES}::test_what_a_change_goes_out_as_is_decided_right_before_the_request",),
         "N4 review 2 B3 (M19): the rebase's key ignores the team log (archives only): with no archive the page "
         "proves, the change is sealed under the key the log replaced",
     ),
     # N4 review 3: B1 (the base after a reload), B2 (the desktop re-key's meta), B3 (the log's trust).
     Mutant(
         "WB58", "revert", "web/static/js/app.js",
-        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld\n",
-        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects\n",
+        "        state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld\n",
+        "        state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects\n",
         (f"{REBASE}::test_a_queued_edit_rebases_after_a_reload",),
         "N4 review 3 B1 (A2): after a reload the pull takes no base from the checkpoint the last tab saved: "
         "an edit made offline before the tab closed stays a conflict over the re-key for good",
@@ -3463,7 +3434,7 @@ MUTANTS = (
         "WB60", "open", "web/static/js/app.js",
         "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
         "    const team = state.teamLog?.team ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
-        (f"{REBASE_RULES}::test_a_team_log_the_page_does_not_trust_steers_no_key",),
+        (f"{REBASE_RULES}::test_what_a_change_goes_out_as_is_decided_right_before_the_request",),
         "N4 review 3 B3 (A3): the rebase's and Keep's key follows a team log the core does not trust (a forged "
         "or unconfirmed genesis, a refused log): it can name the replaced key or a 'wait' over the proven successor",
     ),
@@ -3473,30 +3444,30 @@ MUTANTS = (
         "",
         (f"{REBASE}::test_a_forged_newer_copy_by_a_read_only_member_stays_a_conflict",
          f"{REBASE}::test_a_forged_copy_by_the_removed_member_under_the_old_key_stays_a_conflict",
-         f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content"),
+         f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content"),
         "N4 review 4 B1: the rebase builds on a copy whose writer the core's authority rule refuses (a read-only "
         "member, or the removed member under the replaced key, with the server): the page signs over a real edit",
     ),
     Mutant(
         "WB62", "revert", "web/static/js/app.js",
-        "        if (!webIsAppliedCopy(state.syncObjects?.[id], server)) continue;\n",
-        "",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "        webIsNewestSeen(seen, server) && webIsAppliedCopy(state.syncObjects?.[id], server));\n",
+        "        webIsNewestSeen(seen, server));\n",
+        (f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content",),
         "N4 review 4 B1: the authority rule judges the copy the page holds, not the server's copy it builds on "
         "(another copy of that version, or none): a refused writer's copy passes",
     ),
     Mutant(
         "WB63", "revert", "web/static/js/app.js",
-        "    if (state.teamLogRefusal) return 0;\n",
+        "    if (state.teamLogRefusal) return 0;  // a log the page refused judges no writer\n",
         "",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        (f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content",),
         "N4 review 4 B1: the rebase builds on copies while the page refuses the team log (no writer can be judged)",
     ),
     Mutant(
         "WB64", "open", "web/static/js/app.js",
         "            seen.split = true;\n",
         "",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        (f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content",),
         "N4 review 4 B2 (A1): two signed copies of the newest version seen are no equivocation: the page saw the "
         "re-key's copy, then a real edit of the same version, and rebases over that edit when the re-key's is served again",
     ),
@@ -3504,7 +3475,7 @@ MUTANTS = (
         "WB65", "open", "web/static/js/app.js",
         "    if (!seen?.copy || seen.split || Number(server.version) !== seen.version) return false;\n",
         "    if (!seen?.copy || Number(server.version) !== seen.version) return false;\n",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        (f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content",),
         "N4 review 4 B2 (A2): the rebase ignores an equivocation at the newest version seen and overwrites the real edit",
     ),
     Mutant(
@@ -3518,8 +3489,10 @@ MUTANTS = (
     ),
     Mutant(
         "WB67", "branch", "web/static/js/app.js",
-        "        notToSeal ??= writesNotToSeal(state.syncObjects, state.userId);\n",
-        "        notToSeal ??= unauthorizedWrites(state.syncObjects, state.userId);\n",
+        "    const notToSeal = writesNotToSeal(state.syncObjects, state.userId);\n"
+        "    const pass",
+        "    const notToSeal = unauthorizedWrites(state.syncObjects, state.userId);\n"
+        "    const pass",
         (f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_desktop_re_key",
          f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_web_re_key"),
         "N4 review 5 B1: the rebase judges the writer without the team log (only this account's writes count): "
@@ -3528,45 +3501,37 @@ MUTANTS = (
     # N4 review 6 B1: Keep's version and base never what the server cannot take.
     Mutant(
         "WB68", "revert", "web/static/js/app.js",
-        "    if (version > WEB_MAX_OBJECT_VERSION) return null;\n",
-        "",
-        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",
-         f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable"),
-        "N4 review 6 B1: Keep seals the change one above a lied server_version of 2^31-1: the write at 2^31 is "
-        "refused (422) on every Retry, no conflict any more, and holds the queue behind it",
+        "            if (version === null || version === WEB_MAX_OBJECT_VERSION || (server && "
+        "!server.payload_hash)) continue;\n",
+        "            if (version === null || (server && !server.payload_hash)) continue;\n",
+        (f"{REBASE_RULES}::test_keep_mine_builds_on_no_copy_the_server_cannot_hold",),
+        "N4 review 6 B1: Keep builds the change on a lied version 2^31-1: there is no number above it the "
+        "server takes, and no question left",
     ),
     Mutant(
         "WB69", "revert", "web/static/js/app.js",
         "        const version = webObjectVersion(copy?.version);\n        if (version === null) continue;\n",
         "        const version = Number(copy?.version);\n"
         "        if (copy?.version == null || !Number.isSafeInteger(version)) continue;\n",
-        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",),
+        (f"{REBASE_RULES}::test_a_question_is_about_the_newest_copy_of_another",),
         "N4 review 6 B1: a version the server cannot hold, named once by a refusal, stays the id's floor: Keep "
         "never builds on the server's honest version again",
     ),
     Mutant(
         "WB70", "revert", "web/static/js/app.js",
-        "    const baseVersion = webObjectVersion(server.version);\n",
-        "    const baseVersion = Number(server.version);\n",
-        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",
-         f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable"),
+        "            if (version === null || version === WEB_MAX_OBJECT_VERSION || (server && "
+        "!server.payload_hash)) continue;\n",
+        "            if (version === WEB_MAX_OBJECT_VERSION || (server && !server.payload_hash)) continue;\n",
+        (f"{REBASE_RULES}::test_keep_mine_builds_on_no_copy_the_server_cannot_hold",),
         "N4 review 6 B1: Keep builds on a base version the server cannot hold (a lied -1): refused (422) on "
         "every Retry",
     ),
     Mutant(
-        "WB71", "revert", "web/static/js/app.js",
-        "            payload_hash: /^[0-9a-fA-F]{64}$/.test(conflict.server_payload_hash ?? '') ? "
-        "conflict.server_payload_hash : null,\n",
-        "            payload_hash: conflict.server_payload_hash,\n",
-        (f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable",),
-        "N4 review 6 B1: Keep builds on a refusal's malformed base hash: refused (422) on every Retry",
-    ),
-    Mutant(
         "WB72", "revert", "web/static/js/app.js",
-        "    if (!server.payload_hash) return null;\n",
-        "",
-        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",
-         f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable"),
+        "            if (version === null || version === WEB_MAX_OBJECT_VERSION || (server && "
+        "!server.payload_hash)) continue;\n",
+        "            if (version === null || version === WEB_MAX_OBJECT_VERSION) continue;\n",
+        (f"{REBASE_RULES}::test_keep_mine_builds_on_no_copy_the_server_cannot_hold",),
         "N4 review 6 B1: Keep builds on a base by version only (the reply named no usable hash): the server "
         "refuses it (426) on every Retry",
     ),
@@ -3580,109 +3545,58 @@ MUTANTS = (
     # N4 review 6 notes: the survivors C3, C4, C7 and C8 of its ad hoc mutants.
     Mutant(
         "WB74", "revert", "web/static/js/app.js",
-        "    const known = [server.version, held?.version, seen?.version, "
-        "...(state.outboxSent?.[local.id] || []).map(([v]) => v)]\n",
-        "    const known = [server.version, held?.version, seen?.version]\n",
-        (f"{REBASE_RULES}::test_keep_mine_goes_above_every_version_seen_or_held",),
-        "N4 review 6 (C3): Keep's version ignores the versions this browser sent: it signs a second copy of a "
-        "version it sent (refused, its reply lost)",
+        "    const floor = Math.max(Number(row.base_version ?? 0), ...taken.map(([version]) => "
+        "Number(version)));\n",
+        "    const floor = Number(row.base_version ?? 0);\n",
+        (f"{REBASE_RULES}::test_what_a_change_goes_out_as_is_decided_right_before_the_request",),
+        "N4 review 6 (C3): the sender's number ignores the ones this browser sent: it signs a second copy of "
+        "a number it sent (refused, its reply lost)",
     ),
     Mutant(
         "WB75", "revert", "web/static/js/app.js",
-        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[serverObject.id], serverObject]),\n",
-        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, serverObject]),\n",
+        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[server.id], server,\n",
+        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, server,\n",
         (f"{REBASE_RULES}::test_the_conflict_keeps_the_newest_copy_seen",),
         "N4 review 6 (C4): a pull's conflict does not count the newer copy the page holds as seen: a server "
         "that rolled the id back is built on",
     ),
     Mutant(
         "WB76", "revert", "web/static/js/app.js",
-        "        const baseCopy = webChangeBaseCopy(refusedObj, [before?.base_object, heldCopy]);\n",
-        "        const baseCopy = webChangeBaseCopy(refusedObj, [heldCopy]);\n",
-        (f"{REBASE}::test_a_refused_retry_keeps_the_changes_base_after_a_pull_moved_on",),
-        "N4 review 6 (C7, review 4 A14): a refused push drops the conflict's base once a pull moved the held "
-        "copy past it: a later re-key that changed nothing stays a conflict for good",
+        "base: webChangeBaseCopy(local, [priorConflicts?.[server.id]?.base_object,\n"
+        "            held?.",
+        "base: webChangeBaseCopy(local, [\n"
+        "            held?.",
+        (f"{REBASE_RULES}::test_a_pull_keeps_only_the_changes_own_base_with_its_question",),
+        "N4 review 6 (C7, review 4 A14): a question loses its change's base once a pull moved the held copy "
+        "past it: a later re-key that changed nothing stays a question for good",
     ),
     Mutant(
         "WB77", "revert", "web/static/js/app.js",
-        "    if (base.id !== server.id || base.object_type !== server.object_type || base.is_deleted || "
-        "server.is_deleted ||\n",
-        "    if (base.id !== server.id || base.object_type !== server.object_type || server.is_deleted ||\n",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "    return !!oneOpened && !!otherOpened && !one.is_deleted && !other.is_deleted &&\n",
+        "    return !!oneOpened && !!otherOpened && !other.is_deleted &&\n",
+        (f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content",),
         "N4 review 6 (C8): a change made on a tombstone is compared as if alive and rebased over a re-key",
     ),
     # N4 review 7 B1: the rebase's and Keep's key is the one a write into the folder takes now.
     Mutant(
-        "WB78", "revert", "web/static/js/app.js",
-        "    const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });\n",
-        "    const sealed = await sealVaultObject({ ...local, payloadData, dekId: own, version });\n",
-        (REBASE_MOVE, f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now"),
-        "N4 review 7 B1: the rebase and Keep seal under the target of the change's own key: after a folder "
-        "move into another key tree the core's rule refuses the write on every Retry with no conflict left",
-    ),
-    Mutant(
         "WB79", "open", "web/static/js/app.js",
-        "    if (sameKey && (own !== to || webSealingKeyNow(sealingDekId(server), context.pass) !== to)) return null;\n",
-        "    if (sameKey && own !== to) return null;\n",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
-        "N4 review 7 B1: the automatic rebase builds on a copy under a key that does not lead to the folder's "
-        "current key, as if it were a re-key",
+        "                says_base: says(base) && webKeysOfOneArea(payloadDekId(base), payloadDekId(server), "
+        "pass),\n",
+        "                says_base: says(base),\n",
+        (f"{REBASE_RULES}::test_both_keys_are_for_the_same_readers", REBASE_FORGED_MOVE,),
+        "N4 reviews 7, 8 B1: a copy under a key for other readers (a move, honest or forged) counts as a "
+        "re-key",
     ),
     Mutant(
         "WB80", "open", "web/static/js/app.js",
-        "    return webWriteRuleTakes(next) ? next : null;\n",
-        "    return next;\n",
-        (f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now",),
-        "N4 review 7 B1: a conflict is dropped for a write the core's rule refuses: refused on every Retry, "
-        "no conflict, Use server drops nothing (INV-7)",
-    ),
-    Mutant(
-        "WB81", "revert", "web/static/js/app.js",
-        "    const from = held ? sealingDekId(held) : payloadDekId(local);\n",
-        "    const from = payloadDekId(local);\n",
-        (f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now",),
-        "N4 review 7 B1: outside a team folder the write key starts from the change's own key, not the copy "
-        "the page holds: a moved item's change goes out under the old tree's key (its members read it)",
-    ),
-    Mutant(
-        "WB82", "open", "web/static/js/app.js",
-        "        return resolveWriteDekId(local.parent_ref || null, {\n",
-        "        return webSealingKeyNow(from, pass) || resolveWriteDekId(local.parent_ref || null, {\n",
-        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
-        "N4 review 7 B1: the write key skips the folder's rule (the team log's current key, the personal "
-        "tree's key) and takes the held copy's key as it is",
+        "    outgoing.forEach(assertTeamLogAllowsWrite);\n",
+        "",
+        (f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it",),
+        "N4 review 7 B1, web-p7: a change the core's write rule refuses is sent all the same",
     ),
     # N4 review 8 B1: the automatic rebase follows a re-key only, never a move (honest or forged).
-    Mutant(
-        "WB84", "open", "web/static/js/app.js",
-        "    if (sameKey && (own !== to || webSealingKeyNow(sealingDekId(server), context.pass) !== to)) return null;\n",
-        "    if (sameKey && webSealingKeyNow(sealingDekId(server), context.pass) !== to) return null;\n",
-        (REBASE_FORGED_MOVE, REBASE_MOVE,
-         f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now"),
-        "N4 review 8 B1: the automatic rebase seals under a key that is no successor of the change's own: a "
-        "read member of the folder forges its move into a tree she writes in and the page sends the edit there "
-        "(its readers read it, the folder's writers lose the item: x1)",
-    ),
     # N4 review 8 note E1: Keep seals nothing under a write key the page does not hold.
-    Mutant(
-        "WB85", "open", "web/static/js/app.js",
-        "    if (!to || !state.deks[to]) return null;\n",
-        "    if (!to) return null;\n",
-        (f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now",),
-        "N4 review 8 (E1): Keep seals under a folder write key the page does not hold (sealVaultObject throws "
-        "inside Keep; in the harness the stub seals and the conflict is dropped)",
-    ),
     # N4 review 7 note D14: the refusal's hash is 64 hex characters, not any hex.
-    Mutant(
-        "WB83", "revert", "web/static/js/app.js",
-        "            payload_hash: /^[0-9a-fA-F]{64}$/.test(conflict.server_payload_hash ?? '') ? "
-        "conflict.server_payload_hash : null,\n",
-        "            payload_hash: /^[0-9a-fA-F]+$/.test(conflict.server_payload_hash ?? '') ? "
-        "conflict.server_payload_hash : null,\n",
-        (f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable",),
-        "N4 review 7 (D14): Keep builds on a refusal's short hex hash: the server refuses the base (422) on "
-        "every Retry",
-    ),
     # int7-fix: the rebase's two trials take only their own outcomes as "no"
     # (swallowing_catch_js back to the ceiling of review 10).
     Mutant(
@@ -3692,63 +3606,6 @@ MUTANTS = (
         (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
         "int7-fix: the trial decrypt (openWebCopyOrNull) takes a fault of the page for a copy that does not "
         "open (the conflict stays and nothing says why)",
-    ),
-    Mutant(
-        "IF2", "open", "web/static/js/app.js",
-        "        if (!webWriteKeyUnknown(err)) throw err;\n",
-        "",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: webRebaseWriteKey takes any error of resolveWriteDekId for a key the page cannot tell",
-    ),
-    Mutant(
-        "IF3", "revert", "web/static/js/app.js",
-        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
-        "    return !!(err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: the folder's current key not held yet (or a refused log) fails the rebase, and the pull "
-        "it runs in, instead of keeping the conflict",
-    ),
-    Mutant(
-        "IF4", "revert", "web/static/js/app.js",
-        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
-        "    return !!(err?.teamLogRefused || err?.folderKeyUnknown);\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: a folder key dated in the future fails the rebase, and the pull it runs in",
-    ),
-    Mutant(
-        "IF5", "revert", "web/static/js/app.js",
-        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
-        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture);\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: a folder the page does not show fails the rebase, and the pull it runs in",
-    ),
-    Mutant(
-        "IF6", "revert", "web/static/js/app.js",
-        "            throw Object.assign(new Error('Folder hierarchy contains a cycle.'), { folderKeyUnknown: true });\n",
-        "            throw new Error('Folder hierarchy contains a cycle.');\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: a folder walk that does not end (a cycle the server serves) fails the rebase and its pull",
-    ),
-    Mutant(
-        "IF7", "revert", "web/static/js/app.js",
-        "        if (!node) throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });\n",
-        "        if (!node) throw new Error('Parent folder is unavailable.');\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: a folder the page does not show fails the rebase and its pull",
-    ),
-    Mutant(
-        "IF8", "revert", "web/static/js/app.js",
-        "        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });\n",
-        "        throw new Error(t('tree.why_closed'));\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: this account's own folder it cannot read fails the rebase and its pull",
-    ),
-    Mutant(
-        "IF9", "revert", "web/static/js/app.js",
-        "                throw Object.assign(new Error('Personal folder key is unavailable.'), { folderKeyUnknown: true });\n",
-        "                throw new Error('Personal folder key is unavailable.');\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix: a personal folder whose key is not here fails the rebase and its pull",
     ),
     # int7-fix review 1 B1/B2/N2: the trial's rethrow stays the one class a
     # copy's data cannot cause, on both of its calls.
@@ -3783,14 +3640,6 @@ MUTANTS = (
         (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
         "int7-fix review 1 (B2, AH8): rebasedOnWebServerCopy's decrypt of the change (without whole) takes "
         "a ReferenceError of the page for a copy that does not open",
-    ),
-    Mutant(
-        "IF13", "revert", "web/static/js/app.js",
-        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
-        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown || "
-        "typeof err !== 'object');\n",
-        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "int7-fix review 1 (N2, AH6): a throw that is no Error object is taken for a key the page cannot tell",
     ),
     # web-p7 (review 9 N1, P7): the copies the team log refuses stay apart from those the page took.
     Mutant(
@@ -3844,15 +3693,15 @@ MUTANTS = (
     ),
     Mutant(
         "WB90", "revert", "web/static/js/app.js",
-        "    const pulled = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n",
-        "    const pulled = state.syncObjects?.[id];\n",
+        "    const copy = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n",
+        "    const copy = state.syncObjects?.[id];\n",
         (f"{APART}::test_an_edit_over_a_forged_copy_in_place_replaces_it",),
         "web-p7: an edit over a copy the log refused is made on the copy taken before: a conflict on every "
         "save instead of replacing the refused copy",
     ),
     Mutant(
         "WB91", "revert", "web/static/js/app.js",
-        "            await restoreRefusedFoldersAbove(next, _sodium);\n",
+        "            await restoreRefusedFoldersAbove(local, _sodium);\n",
         "",
         (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
         "web-p7 (P7): Keep does not put the refused folder back: the server judges the edit in its forged "
@@ -3860,10 +3709,10 @@ MUTANTS = (
     ),
     Mutant(
         "WB92", "revert", "web/static/js/app.js",
-        "                ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || conflict.server_object\n",
-        "                ? conflict.server_object\n",
-        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
-        "web-p7 (P7): Keep over the server's team-log refusal has no base: the conflict stays for good",
+        "                ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) : named;\n",
+        "                ? null : named;\n",
+        (KEEP_RULES,),
+        "web-p7 (P7): Keep over a refusal that names no copy does not build on the one the page holds",
     ),
     Mutant(
         "WB93", "open", "web/static/js/app.js",
@@ -3892,8 +3741,8 @@ MUTANTS = (
     # web-p7 (web-rebase P5): a queued change the write rule refuses for good is a conflict.
     Mutant(
         "WB96", "revert", "web/static/js/app.js",
-        "                if (pulled && copy) {\n",
-        "                if (false) {\n",
+        "        if (!offer || !['node', 'entry'].includes(row?.object_type) || webAsks(id)) continue;\n",
+        "        continue;\n",
         (f"{APART}::test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out",
          f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"),
         "web-p5: a queued edit below a folder moved elsewhere (its re-seal held back) is refused with no "
@@ -3901,8 +3750,10 @@ MUTANTS = (
     ),
     Mutant(
         "WB97", "open", "web/static/js/app.js",
-        "                    !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal)\n",
-        "                    true\n",
+        "        const offer = err.offer || (err.writeRule &&\n"
+        "            !['folder waits for a re-key', 'sealed with an old key "
+        "generation'].includes(err.refusal));\n",
+        "        const offer = err.offer || err.writeRule;\n",
         (f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it",),
         "web-p5: a change that waits for another device's re-key is shown as a conflict ('Use the server's "
         "version' drops it before the re-key comes)",
@@ -3931,92 +3782,30 @@ MUTANTS = (
     ),
     Mutant(
         "WB103", "revert", "web/static/js/app.js",
-        '                        ? { id: object.id, version: null, payload_hash: null } : null)\n',
-        '                        ? null : null)\n',
+        "            (row.base_version == null ? { id, version: null, payload_hash: null } : null);\n",
+        "            null;\n",
         (f"{APART_R1}::test_a_queued_new_item_below_a_folder_moved_elsewhere_gets_a_way_out", RETRY_RULES),
         'web-p7 review 1 B2: a queued new item below a folder moved for real is refused on every Retry with no conflict (stuck)',
     ),
     Mutant(
         "WB104", "open", "web/static/js/app.js",
-        '                    ? state.syncObjects?.[object.id] || (object.base_version == null\n',
-        '                    ? state.syncObjects?.[object.id] || (true\n',
+        "            (row.base_version == null ? { id, version: null, payload_hash: null } : null);\n",
+        "            { id, version: null, payload_hash: null };\n",
         (RETRY_RULES,),
         'web-p7 review 1 B2: an edit with no copy taken is named a conflict with no server version (Keep has nothing to build on)',
     ),
     Mutant(
         "WB105", "open", "web/static/js/app.js",
-        "                const copy = err.writeRule && ['node', 'entry'].includes(object.object_type) &&\n",
-        '                const copy = err.writeRule && true &&\n',
+        "        if (!offer || !['node', 'entry'].includes(row?.object_type) || webAsks(id)) continue;\n",
+        "        if (!offer || webAsks(id)) continue;\n",
         (RETRY_RULES,),
         "web-p7 review 1 B5 (RX9): a queued key the rule refuses is a conflict: 'Use the server's version' drops the key",
     ),
     Mutant(
-        "WB106", "revert", "web/static/js/app.js",
-        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
-        '            if (false) {\n',
-        (f"{APART_R1}::test_a_new_item_below_a_forged_folder_move_is_saved_in_fin", KEEP_RULES),
-        'web-p7 review 1 B3: Keep of a new item below a forged folder move does nothing; every Retry refuses it again',
-    ),
-    Mutant(
-        "WB107", "open", "web/static/js/app.js",
-        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
-        "            if (local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep of a new item whose id the server holds seals it again with no base (the server refuses it)',
-    ),
-    Mutant(
-        "WB108", "open", "web/static/js/app.js",
-        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
-        "            if (server.version == null && ['node', 'entry'].includes(local.object_type)) {\n",
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep of an edit over a team-log refusal drops its base (an edit sealed as a new item)',
-    ),
-    Mutant(
-        "WB109", "open", "web/static/js/app.js",
-        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
-        '            if (server.version == null && local.base_version == null) {\n',
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep seals a key as a new item',
-    ),
-    Mutant(
-        "WB110", "open", "web/static/js/app.js",
-        '                const to = payloadData ? webRebaseWriteKey(local, payloadData, context.pass) : null;\n',
-        '                const to = webRebaseWriteKey(local, payloadData, context.pass);\n',
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep seals again a new item this page does not open',
-    ),
-    Mutant(
-        "WB111", "open", "web/static/js/app.js",
-        '                if (state.deks[to] && version <= WEB_MAX_OBJECT_VERSION) {\n',
-        '                if (version <= WEB_MAX_OBJECT_VERSION) {\n',
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep seals a new item under a key this page does not hold (or none)',
-    ),
-    Mutant(
-        "WB112", "open", "web/static/js/app.js",
-        '                if (state.deks[to] && version <= WEB_MAX_OBJECT_VERSION) {\n',
-        '                if (state.deks[to]) {\n',
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep seals a new item above the top version the server takes (refused, 422, on every Retry)',
-    ),
-    Mutant(
-        "WB113", "open", "web/static/js/app.js",
-        '                    if (webWriteRuleTakes(sealed)) next = sealed;\n',
-        '                    next = sealed;\n',
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep drops the conflict of a new item the write rule refuses (refused on every Retry, nothing offered)',
-    ),
-    Mutant(
-        "WB114", "open", "web/static/js/app.js",
-        '                const version = Math.max(Number(local.version), ...(state.outboxSent?.[id] || []).map(([v]) => Number(v))) + 1;\n',
-        '                const version = Number(local.version) + 1;\n',
-        (KEEP_RULES,),
-        'web-p7 review 1: Keep signs a second copy of a version of a new item this page sent',
-    ),
-    Mutant(
         "WB115", "open", "web/static/js/app.js",
-        '            delete state.webPendingWrites?.[id];\n            kept += 1;\n',
-        '            kept += 1;\n',
+        "            delete state.webPendingWrites?.[id];\n"
+        "        }\n",
+        "        }\n",
         (KEEP_RULES,),
         'web-p7 review 1 B5 (RX6): a kept change still shows the refusal the banner named',
     ),
@@ -4064,9 +3853,9 @@ MUTANTS = (
     ),
     Mutant(
         "WB122", "open", "web/static/js/app.js",
-        "            const server = conflict.server_object.version == null && ['node', 'entry'].includes(local.object_type)\n",
-        "            const server = ['node', 'entry'].includes(local.object_type)\n",
-        (KEEP_RULES, KEEP_LIES),
+        "            const server = named.version == null\n",
+        "            const server = true\n",
+        (KEEP_RULES,),
         "web-p7 review 1 B5 (RX5): Keep builds on the page's copy even when the conflict names the server's version",
     ),
     Mutant(
@@ -4155,9 +3944,9 @@ MUTANTS = (
         'web-p7 review 2 RZ4: a change stays named a conflict (or the listing fails) once its folder is no longer refused',
     ),
     Mutant(
-        'WB124', 'open', 'web/static/js/app.js',
-        "                const copy = err.writeRule && ['node', 'entry'].includes(object.object_type) &&\n",
-        "                const copy = ['node', 'entry'].includes(object.object_type) &&\n",
+        "WB124", "open", 'web/static/js/app.js',
+        "        const offer = err.offer || (err.writeRule &&\n",
+        "        const offer = err.offer || (err.teamLogRefused &&\n",
         (f"{APART_R2_RULES}::test_retry_names_a_conflict_only_for_the_write_rule_after_its_pull",),
         "web-p7 review 2 N1: a gate's refusal (founder not confirmed, confirmed log not here, key not here) becomes a conflict whose Use the server's version drops the change",
     ),
@@ -4176,11 +3965,12 @@ MUTANTS = (
         "web-p7 review 2 RY11: Keep overwrites a folder change queued here (an offline rename) with the copy taken: the user's change is lost",
     ),
     Mutant(
-        'WB127', 'open', 'web/static/js/app.js',
-        '                if (pulled && copy) {\n',
-        '                if (copy) {\n',
+        "WB127", "open", 'web/static/js/app.js',
+        "    run.problems = new Map();\n",
+        "    run.problems ??= new Map();\n",
         (f"{APART_R2}::test_a_refusal_retrys_pull_ends_is_sent_not_a_conflict", f"{APART_R2_RULES}::test_retry_names_a_conflict_only_for_the_write_rule_after_its_pull"),
-        "web-p7 review 2 RY7: a refusal Retry's pull would end becomes a conflict first; Use the server's version would drop the change",
+        "web-p7 review 2 RY7: a refusal the push's pull ended is still named, with 'Use the server's "
+        "version' beside it that would drop the change",
     ),
     Mutant(
         'WB128', 'open', 'web/static/js/app.js',
@@ -4204,11 +3994,264 @@ MUTANTS = (
         'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
     ),
     Mutant(
-        'WB131', 'open', 'web/static/js/app.js',
-        '    const pulled = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n',
-        '    const pulled = refused ? refused.copy : state.syncObjects?.[id];\n',
+        "WB131", "open", 'web/static/js/app.js',
+        "    const copy = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n",
+        "    const copy = refused ? refused.copy : state.syncObjects?.[id];\n",
         (f"{APART_R2_RULES}::test_an_edit_builds_on_a_refused_copy_only_when_the_team_log_refused_it",),
         'web-p7 review 2 RY10: an edit builds on a copy held for another reason (its folder has not come)',
+    ),
+    Mutant(
+        "PU1", "revert", "web/static/js/app.js",
+        "        delete state.webPendingWrites[obj.id];\n"
+        "    }\n",
+        "        delete state.webPendingWrites[obj.id];\n"
+        "        delete state.outbox[obj.id];\n"
+        "    }\n",
+        ("tests/test_web_unsent_until_pulled.py::test_taken_by_the_server_and_not_read_back_stays_unsent", "tests/test_web_unsent_until_pulled.py::test_a_colleagues_later_text_is_asked_about",),
+        "package 3.2: the server's 'accepted' ends an unsent change: a colleague's later text takes its "
+        "place without a word",
+    ),
+    Mutant(
+        "PU2", "open", "web/static/js/app.js",
+        "    if (asked) throw webStays(webQuestionText(asked.id));\n",
+        "",
+        ("tests/test_web_unsent_until_pulled.py::test_a_colleagues_later_text_is_asked_about",),
+        "package 3.2: a change with an open question is sent all the same",
+    ),
+    Mutant(
+        "PU3", "open", "web/static/js/app.js",
+        "    return Boolean(mine) && server?.version != null &&\n"
+        "        !(Number(server.version) === Number(mine.base_version) && server.payload_hash === "
+        "mine.base_payload_hash);\n",
+        "    return Boolean(mine) && Boolean(server);\n",
+        ("tests/test_review_web_medium.py", "tests/test_r13_web_refused_copies_apart.py",),
+        "package 3.2: a refusal of a change on its own base counts as a question: typing on is blocked and "
+        "Retry never sends it again",
+    ),
+    Mutant(
+        "PU4", "open", "web/static/js/app.js",
+        "                server_object: stands ? prior.server_object : server,\n",
+        "                server_object: server,\n",
+        (REBASE_RULES,),
+        "package 3.2: an older copy, or another one of the same number, takes the place of the copy a "
+        "question is about",
+    ),
+    Mutant(
+        "PU5", "revert", "web/static/js/app.js",
+        "        if (against === 'equivocation') twoVersions.push(server.id);\n",
+        "",
+        (REBASE_RULES,),
+        "package 3.2: two copies of one number, the first one in a question, are not told to the user",
+    ),
+    Mutant(
+        "PU6", "open", "web/static/js/app.js",
+        "    return webSignedByMe(pulled) &&\n",
+        "    return true &&\n",
+        (REBASE_RULES,),
+        "package 3.2: a copy another account signed counts as my own earlier push",
+    ),
+    Mutant(
+        "PU7", "revert", "web/static/js/app.js",
+        "        if (decision === 'sent' || (local.object_type === 'dek' && webSignedByMe(server))) {\n",
+        "        if (decision === 'sent') {\n",
+        (REBASE_RULES,),
+        "package 3.2: a key I signed that came back wrapped anew leaves the queued one a question",
+    ),
+    Mutant(
+        "PU8", "revert", "web/static/js/app.js",
+        "    await showQueuedWebChange(vaultObj, _sodium);\n",
+        "",
+        ("tests/test_web_unsent_until_pulled.py::test_a_lost_request_or_answer_keeps_the_text",),
+        "package 3.2: what was typed is not shown while no pull comes (the old text is)",
+    ),
+    Mutant(
+        "PU9", "open", "web/static/js/app.js",
+        "    if (!due.length || rows.some(row => !isSameSyncVersion(state.outbox[row.id], row))) return "
+        "false;\n",
+        "    if (!due.length) return false;\n",
+        ("tests/test_web_same_version_edit_r5s4.py",),
+        "package 3.2: what was typed while the change was being sealed is written over by the sealed one",
+    ),
+    Mutant(
+        "PU10", "open", "web/static/js/app.js",
+        "            if (row.object_type === 'node' && (!there || there.is_deleted)) behind.set(id, err);\n",
+        "",
+        ("tests/test_web_same_version_edit_r5s4.py",),
+        "package 3.2: what lies in a new folder that stays here is sent without it",
+    ),
+    Mutant(
+        "PU11", "revert", "web/static/js/app.js",
+        "        alert(t('sync.sent_not_read_back', { error: unread.message || String(unread) }));\n",
+        "",
+        ("tests/test_web_unsent_until_pulled.py::test_taken_by_the_server_and_not_read_back_stays_unsent",),
+        "package 3.2: the closing pull failed and the user is not told (the change stays marked unsent)",
+    ),
+    Mutant(
+        "PU12", "revert", "web/static/js/app.js",
+        "    if (state.allNodes.length === 0 && !withheld && !teamLogRefusal) {\n",
+        "    if (state.allNodes.length === 0 && !withheld) {\n",
+        ("tests/test_web_unsent_until_pulled.py::test_my_text_stays_readable_while_the_team_log_does_not_open_its_key",),
+        "package 3.2: each pull with a refused log makes a member with shared folders only a new root folder",
+    ),
+    Mutant(
+        "PU13", "open", "web/static/js/app.js",
+        "    return a || b ? a === b : [one, other].every(id => (state.kekDekIds || []).includes(id));\n",
+        "    return a === b;\n",
+        (REBASE_RULES,),
+        "package 3.2: two keys the log does not name count as one readership though they are not both this "
+        "account's own",
+    ),
+    Mutant(
+        "PU14", "open", "web/static/js/app.js",
+        "    const team = pass.trusted ? state.teamLog.team : null;\n"
+        "    const folderOf",
+        "    const team = state.teamLog?.team;\n"
+        "    const folderOf",
+        (REBASE_RULES,),
+        "N4 review 3 B3: a log that is not confirmed says which keys are for the same readers",
+    ),
+    Mutant(
+        "PU15", "revert", "web/static/js/app.js",
+        "            reconciledDirtyState.outbox[id] = webOnBase(mine, copy);\n",
+        "",
+        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",),
+        "package 3.2: a reader's delete, which no device takes, ends mine: the item lives on and nobody is told",
+    ),
+    Mutant(
+        "PU16", "open", "web/static/js/app.js",
+        "        if (reconciledDirtyState.outbox[id]?.is_deleted) continue;\n",
+        "",
+        ("tests/test_web_unsent_until_pulled.py::test_a_delete_the_log_refuses_ends_none_of_mine",),
+        "package 3.2: an item deleted here is shown again while its delete waits above a refused copy",
+    ),
+    Mutant(
+        "PU17", "open", "web/static/js/app.js",
+        "        const decision = stands ? 'conflict' : decisions[i];\n",
+        "        const decision = decisions[i];\n",
+        ("tests/test_web_unsent_until_pulled.py::test_only_a_newer_copy_changes_an_open_question",),
+        "package 3.2: an older copy of mine shown again ends the question about a colleague's text, and mine goes over it",
+    ),
+    Mutant(
+        "PU18", "open", "web/static/js/app.js",
+        "    for (const mine of webPushOrder(Object.values(state.outbox))) {\n",
+        "    for (const mine of webPushOrder(Object.values(state.outbox)).filter(row => row.is_deleted)) {\n",
+        ("tests/test_web_unsent_until_pulled.py::test_my_bytes_under_a_strangers_name_are_not_mine_arrived",),
+        "package 3.2: my very bytes under the name of one who may not write end my change: the text is shown nowhere",
+    ),
+    Mutant(
+        "PU19", "open", "web/static/js/app.js",
+        "webSignedByMe(copy) && !waits(copy.parent_ref)",
+        "webSignedByMe(copy)",
+        ("tests/test_web_unsent_until_pulled.py::test_what_lies_in_my_new_folder_waits_with_it",),
+        "package 3.2: what I made in a new folder that still waits here is unsent no more, and after a new start it is nowhere",
+    ),
+    Mutant(
+        "PU20", "open", "web/static/js/app.js",
+        "    for (const mine of webPushOrder(Object.values(state.outbox))) {\n",
+        "    for (const mine of Object.values(state.outbox)) {\n",
+        ("tests/test_web_unsent_until_pulled.py::test_what_lies_in_my_new_folder_waits_with_it",),
+        "package 3.2: an item is judged before the folder it lies in, so it does not wait with it",
+    ),
+    Mutant(
+        "PU21", "open", "web/static/js/app.js",
+        "        if (asked && !reconciledDirtyState.conflicts[id]) {\n",
+        "        if (false) {\n",
+        ("tests/test_web_unsent_until_pulled.py::test_a_copy_nobody_takes_ends_no_question",),
+        "package 3.2: a copy no device takes ends the question about a colleague's text, and mine goes over it",
+    ),
+    Mutant(
+        "PU22", "revert", "web/static/js/app.js",
+        "        [...verifiedObjects, ...Object.values(state.syncObjects || {}).filter(obj => state.outbox[obj.id] && !brought.has(obj.id))],\n",
+        "        verifiedObjects,\n",
+        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_sent_ends_here_too",),
+        "package 3.2: what another window queued never meets the copy this one already holds: it waits until a new start",
+    ),
+    Mutant(
+        "PU23", "open", "web/static/js/app.js",
+        "    const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects, false);\n",
+        "    const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects);\n",
+        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_typed_is_shown_before_it_is_replaced",),
+        "package 3.2: what is typed in one window goes over what the other one typed, and nobody ever saw that",
+    ),
+    Mutant(
+        "PU24", "revert", "web/static/js/app.js",
+        "        for (const row of joined) await showQueuedWebChange(row, _sodium);\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_typed_is_shown_once_this_one_has_it",),
+        "package 3.2: a text from another window lies in this one's queue and the old one is shown: the next save goes over it",
+    ),
+    Mutant(
+        "PU25", "revert", "web/static/js/app.js",
+        "    for (const row of joined) await showQueuedWebChange(row, _sodium);\n"
+        "    for (const id of",
+        "    for (const id of",
+        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_typed_is_shown_once_this_one_has_it",),
+        "package 3.2: the pull that takes in a text from another window shows the old one",
+    ),
+    Mutant(
+        "PU26", "revert", "web/static/js/app.js",
+        "        if (typed && joined.some(row => row.id === typed.id)) throw new Error(t('entry.changed_meanwhile'));\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_typed_is_shown_before_it_is_replaced",),
+        "package 3.2: a text that was not kept, for another window had changed the item, counts as saved",
+    ),
+    Mutant(
+        "PU27", "open", "web/static/js/app.js",
+        "        const entry = state.entries[state.selectedEntry?.id];  // as it is now: a pull may have brought another text\n",
+        "        const entry = state.selectedEntry;\n",
+        ("tests/test_web_two_windows_same_item.py::test_the_form_opens_with_what_the_item_says_now",),
+        "package 3.2: the Edit button opens the text from before the last pull, and its save goes over the newer one",
+    ),
+    Mutant(
+        "PU28", "revert", "web/static/js/app.js",
+        "            if (now && says(now) !== says(state.editing)) throw new Error(t('entry.changed_meanwhile'));\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_the_form_goes_over_no_text_it_never_showed",),
+        "package 3.2: a text that came while the form was open is written over by the form, unseen",
+    ),
+    Mutant(
+        "PU29", "open", "web/static/js/app.js",
+        "        if (typed) objects[typed.id] = typed;  // a save before this one may have put another tab's text there\n",
+        "",
+        ("tests/test_review13_web_queue.py::test_what_is_typed_while_another_save_runs_is_kept",),
+        "package 3.2: a text typed while another save of this window runs is out of the queue, and counts as saved",
+    ),
+    Mutant(
+        "PU30", "revert", "web/static/js/app.js",
+        "    if (row.object_type === 'dek') state.deks[row.id] ??= unwrapDEK(base64ToBytes(row.payload), state.kek, row.id, "
+        "row.version, _sodium);\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_a_new_folder_of_the_other_window_opens_here",),
+        "package 3.2: a new folder from another window has no key here: a save that was kept ends with an error",
+    ),
+    Mutant(
+        "PU31", "revert", "web/static/js/app.js",
+        "            if (state.editing?.id === obj.id) state.editing = state.entries[obj.id];\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_told_once_the_open_form_goes_over_the_other_text",
+         "tests/test_web_two_windows_same_item.py::test_saved_again_my_own_text_is_nobody_elses"),
+        "package 3.2: the open form is told of another text at every Save, also of its own, and never saves",
+    ),
+    Mutant(
+        "PU32", "revert", "web/static/js/app.js",
+        "        if (entryId && state.entries[entryId]) renderEntry(state.entries[entryId]);\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_saved_again_my_own_text_is_nobody_elses",),
+        "package 3.2: after a save that could not be sent the item beside the tree shows the old text",
+    ),
+    Mutant(
+        "PU33", "revert", "web/static/js/app.js",
+        "        if (state.entries[entryId]) renderEntry(state.entries[entryId]);\n",
+        "",
+        ("tests/test_web_two_windows_same_item.py::test_what_the_other_window_typed_is_shown_before_it_is_replaced",),
+        "package 3.2: a delete says that the other window's text is shown and shows the old one",
+    ),
+    Mutant(
+        "PU34", "revert", "web/static/js/app.js",
+        "            ...(base && webSignedByMe(servedObjects.find(one => one.id === id))\n",
+        "            ...(base\n",
+        ("tests/test_web_unsent_until_pulled.py::test_what_a_colleague_typed_on_the_restored_server_is_asked_about",),
+        "package 3.2: the file saved from a server that went back puts my text over a colleague's typed there since",
     ),
     Mutant(
         'WB132', 'open', 'web/static/js/app.js',
@@ -9128,13 +9171,6 @@ MUTANTS += (
         "leak: an edit on the page seals an item of Fin for Ops's readers",
     ),
     Mutant(
-        "RL38", "revert", "web/static/js/app.js",
-        "                (wider.length ? ",
-        "                (false ? ",
-        ('tests/test_r13_r2_launder.py::test_keep_my_changes_says_who_will_read_them',),
-        "leak: Keep my changes gives an item new readers and does not say so",
-    ),
-    Mutant(
         "RL26", "open", "src/sezam/vault/misplaced.py",
         '    return name is None or fields is None or name == fields\n',
         '    return True\n',
@@ -12506,8 +12542,8 @@ MUTANTS += (
     ),
     Mutant(
         "TK8", "branch", 'web/static/js/app.js',
-        "...(trusted ? webLostKeysReplaced(_sodium) : {}) },",
-        "},",
+        "    const lost = trusted ? webLostKeysReplaced(_sodium) : {};\n",
+        "    const lost = {};\n",
         (I12 + "test_what_was_typed_under_a_re_key_the_log_lost_arrives",),
         "lost work: what the page wrote under its re-key is refused for good once the log lost that and has another",
     ),
@@ -16386,8 +16422,8 @@ MUTANTS += (
         "DK47", "open", "web/static/js/app.js",
         "if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return",
         "if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return",
-        ("tests/test_r13_web_rebase_trials_throw_page_faults.py::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
-        "a waiting change is sealed again though nothing says which key its folder has",
+        ("tests/test_page_dead_own_key.py::test_another_key_that_opens_says_nothing_of_the_key_of_the_folder",),
+        "a change is sealed under another key though nothing says which key its folder has",
     ),
     Mutant(
         "DK48", "revert", "src/sezam/vault/crud.py",

@@ -84,6 +84,8 @@ const tabActions = {
       ? (step.mode === 'folder' ? state.nodes[step.id] : state.entries[step.id]) : null;
     if (step.id && !existing) return `no ${step.mode} ${step.id} in the page`;
     page(step.mode === 'folder' ? 'openFolderModal' : 'openEntryModal')(existing || undefined);
+    // The pull that was on its way ends while the user types.
+    if (step.pull_while_open) await page('pullAndBuildTree')();
     document.getElementById('modal-name').value = step.name ?? existing.name;
     if (step.parent !== undefined) {
       document.getElementById('modal-parent').value = step.parent === 'ROOT' ? state.rootNodeId : step.parent;
@@ -97,7 +99,8 @@ const tabActions = {
       })[cls],
     }));
     try {
-      await page('handleModalSave')({ preventDefault() {} });
+      // `taps`: Save again in the same form, which stayed open.
+      for (let taps = step.taps || 1; taps; taps--) await page('handleModalSave')({ preventDefault() {} });
     } finally {
       fieldRows = [];
     }
@@ -314,6 +317,25 @@ const tabActions = {
     return shown.length ? null : 'no key change to accept';
   },
   async view() { return null; },
+  // A second window of the same browser has the same storage: WebTab.share_storage.
+  async dump_idb() { stepData = idbDump(); return null; },
+  async set_idb(step) {
+    for (const rows of Object.values(stores)) rows.clear();
+    return tabActions.load_idb(step);
+  },
+  // The Edit button beside the item shown: the name its form opens with.
+  async edit_button() {
+    page('setupEventListeners')();
+    document.getElementById('edit-entry-btn').listeners.click.pop()();
+    stepData = document.getElementById('modal-name').value;
+    page('closeEntryModal')();
+    return null;
+  },
+  // The banner's Export: the file with the unsent changes (step downloads).
+  async export_unsent() {
+    await page('exportWebDirtyObjects')(Object.values(page('state').outbox));
+    return null;
+  },
   // Settings → import unsent changes, with the file the page downloaded.
   async import_unsent(step) {
     const text = step.text;
@@ -408,6 +430,11 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
 let sessionPassword = null;
 // What a read-only action hands back besides the view (read_set_aside).
 let stepData = null;
+// The page does not wait for its audit note of an action: the step does, so the
+// note's request always belongs to the step that made it.
+const notes = [];
+const noted = context.logFieldAccess;
+context.logFieldAccess = (...args) => { notes.push(noted(...args)); };
 async function runCommand(step) {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;
@@ -424,6 +451,7 @@ async function runCommand(step) {
   const failure = step.fail ? { ...step.fail } : null;
   stepData = null;
   failNext = failure;
+  keepBodies = !!step.bodies;
   dieAt = step.die_at ?? null;
   onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
   confirmAnswer = !!step.confirm;
@@ -439,7 +467,7 @@ async function runCommand(step) {
   try {
     const action = actions[step.action] || tabActions[step.action];
     const out = await Promise.race([
-      action(step),
+      (async () => { try { return await action(step); } finally { await Promise.all(notes.splice(0)); } })(),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('step never settled')), 60000); }),
     ]);
     error = out && out.classList ? (out.classList.contains('hidden') ? null : out.textContent) : (out || null);
@@ -535,6 +563,10 @@ class WebTab:
                 return None
             if line.startswith(MARK):
                 return json.loads(line[len(MARK):])
+
+    def share_storage(self, other: "WebTab") -> None:
+        """What this window stored is there for ``other``, a second window of the same browser."""
+        other.do("set_idb", idb=self.do("dump_idb")["data"])
 
     def close(self) -> dict:
         """Close the tab; returns its IndexedDB for the next one."""

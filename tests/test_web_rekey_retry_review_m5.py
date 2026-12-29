@@ -75,10 +75,11 @@ const deletes = [];
 async function saveWebDirtyState() {{}}
 function withWebSyncLock(op) {{ return op(); }}
 async function pullAndBuildTree() {{}}
-async function pushEncryptedVaultObject(object) {{ singles.push(object.id); }}
-async function resealUnderFolderSuccessor(object) {{ return object; }}
-// Plan WP8 (R3): nothing here was refused by the team log before.
-function webSendsRefusedAgain() {{ return false; }}
+// The sender of the queue (package 3.2), after the re-key batches.
+async function sendWebUnsent(ids, problems) {{
+  singles.push(...Object.keys(state.outbox));
+  if (problems.length) throw new Error(problems.join('\\n'));
+}}
 async function apiFetch(path, options) {{
   if (options.method === 'DELETE') {{ deletes.push(path); return {{}}; }}
   posts.push(options.body);

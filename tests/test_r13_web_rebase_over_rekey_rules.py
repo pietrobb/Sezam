@@ -1,32 +1,31 @@
-"""N4 on the web, the rules of the rebase over a re-key (the page's own functions, real crypto).
+"""N4 on the web, the rules of the second look at an open question (the page's own functions, real crypto).
 
 tests/test_r13_web_rebase_over_rekey.py runs the page against the real server;
-here the server's copy is whatever a lying or honest server could serve, and
-each guard of the rebase has its case:
+here the server's copy is whatever a lying or honest server could serve.
+Package 3.2: a pull asks by number, hash, folder and delete mark. The second
+look (settleWebQuestions) opens the texts and ends the questions that are
+none; it seals nothing and asks nothing. Each of its guards has its case:
 
-* the same content under the folder's new key: rebased, one version above
-  the server's copy, on its (version, hash), under the key the shared core
-  names (never the replaced key the change was sealed under);
+* the same content as the copy the change was made on, under the folder's new
+  key: the server's copy becomes the copy it is made on, the change stays as it
+  lies and waits to be sent; the same content as the change itself: arrived;
 * another content (a real edit), the same content in another folder, a copy
-  the page cannot open, no copy of the change's own base, or the folder's new
-  key not here yet: the conflict stays, nothing is rebased;
-* a pull keeps, as the conflict's base, only the copy of the change's own
+  the page cannot open, no copy of the change's own base: the question stays;
+* a pull keeps, as the question's base, only the copy of the change's own
   base (version and hash), never another copy it holds;
-* only onto the newest copy the page has seen of the id (review 1 B1): a
+* only over the newest copy the page has seen of the id (review 1 B1): a
   server that rolls the id back to an older copy, names a newer version, or
-  serves two copies of one version gets the conflict;
+  serves two copies of one version gets the question;
 * "the same content" is all of it: a rename, a tag or another meta key, a
-  folder's new name each stay a conflict (review 1 B2);
-* "Keep my changes" (the user's explicit choice) puts a chosen conflict's
-  change on top of the server's version, whatever its content; a refusal of
-  the team log (no server version) is not a version to build on;
-* review 7 B1: both seal under the key a write into the folder takes now
-  (a move into another key tree: that tree's key), the automatic rebase only
-  over a copy under that key, and neither drops a conflict for a write the
-  core's write rule refuses;
-* review 8 B1: the automatic rebase seals only under the core's successor
-  of the change's own key (a re-key), never another tree's (a move, honest
-  or forged): a move is a conflict for Keep or "Use the server's version".
+  folder's new name each stay a question (review 1 B2);
+* only a copy its writer may write there by today's log, that the pull took;
+* only where both keys are for the same readers: one shared folder of the
+  confirmed log, or both this account's own (reviews 7 and 8 B1: a copy under
+  another tree's key is a move, honest or forged, that the user answers).
+
+"Keep my changes" makes the server's copy the one the change is made on and
+seals nothing. The key, the number and the signature are given right before
+the request (webOutgoing), and only there: the last tests here.
 """
 
 from __future__ import annotations
@@ -87,8 +86,10 @@ const page = code => vm.runInContext(code, context);
   // Stubs: what the rebase seals (signing needs no keypair here), saving,
   // rendering, and the core's input (the archive OLD -> NEW, both held).
   const sealed = [];
+  context.webSignedRow = row => row;
   context.sealVaultObject = async obj => {
-    sealed.push({ id: obj.id, version: obj.version, key: obj.dekId, content: obj.payloadData, raw: obj.rawPayload });
+    sealed.push({ version: obj.version, raw: obj.rawPayload,
+                  key: context.payloadDekId({ ...obj, payload: b64(obj.rawPayload) }) });
     return { id: obj.id, object_type: obj.object_type, version: obj.version, parent_ref: obj.parent_ref,
              is_deleted: obj.is_deleted || 0, payload: 'resealed', payload_hash: `r${obj.version}` };
   };
@@ -96,7 +97,7 @@ const page = code => vm.runInContext(code, context);
   context.renderWebSyncConflicts = () => {};
   let successors = { [OLD]: NEW };
   let trusted = false;
-  context.resealContext = () => ({ trusted, successors, held: Object.keys(page('state').deks) });
+  context.resealContext = () => ({ trusted, lost: {}, successors, held: Object.keys(page('state').deks) });
   const base = item(2, OLD, 'v1');
   const local = { ...item(3, OLD, 'web-edit'), base_version: 2, base_payload_hash: base.payload_hash };
   // `seen` (the newest copy the page has seen of the id) is the server's
@@ -112,7 +113,8 @@ const page = code => vm.runInContext(code, context);
   const top = { id: F, object_type: 'node', version: 1, parent_ref: null, is_deleted: 0, payload_hash: 'f1',
                 payload: '', signer: OWN };
   async function rebase(server, { withBase = true, deks = { [NEW]: keys[NEW] }, seen = [server], held = undefined,
-                                  mine = local, own = base, signer = OWN } = {}) {
+                                  mine = local, own = base, signer = OWN,
+                                  kek = [OLD, NEW] } = {}) {
     const state = page('state');
     const id = server.id;
     state.deks = deks;
@@ -123,64 +125,37 @@ const page = code => vm.runInContext(code, context);
     state.syncConflicts = { [id]: { local_object: mine, server_object: server, detected_at: 1,
                                     ...(withBase ? { base_object: own } : {}),
                                     ...(seen ? { seen: context.webNewestSeen(null, seen) } : {}) } };
+    state.kekDekIds = kek;
     sealed.length = 0;
-    const count = await context.rebaseWebConflictsOverUnchangedContent(s);
+    const count = await context.settleWebQuestions(s);
     const queued = state.outbox[id];
-    return { count, conflict: Boolean(state.syncConflicts[id]), sealed: [...sealed],
-             queued: { version: queued.version, base_version: queued.base_version ?? null,
-                       base_payload_hash: queued.base_payload_hash ?? null } };
+    if (queued && (sealed.length || queued.payload !== mine.payload || queued.version !== mine.version)) {
+      throw new Error('the second look changed the text or its number');
+    }
+    return { count, conflict: Boolean(state.syncConflicts[id]),
+             queued: queued ? [queued.base_version ?? null, queued.base_payload_hash ?? null] : null };
   }
   const out = {};
   out.rekeyed = await rebase(item(3, NEW, 'v1'));
+  // The change itself, sealed again by another device of this account: it has arrived.
+  out.arrived = await rebase(item(4, NEW, 'web-edit'));
   out.edited = await rebase(item(3, NEW, 'desk-edit'));
   out.unopened = await rebase(item(3, OTHER, 'v1'));
   out.moved = await rebase(item(3, NEW, 'v1', { parent_ref: '01JF0000000000000000000002' }));
-  // Review 7 B1 masked the two guards above in this harness (a key a write
-  // into F takes cannot be found here, so nothing is sealed either way):
-  // the server copy names a key the page holds (NEW) but NEW does not open
-  // it, and F's own key is found (nearestFolderDekId: NEW) for the move.
+  // The server copy names a key the page holds (NEW) but NEW does not open it.
   out.unopened_held_key = await rebase({ ...item(3, NEW, 'v1'), payload_hash: 'h3-forged',
     payload: b64(context.encryptEntryPayload({ name: 'vpn', tags: [], fields: [{ key: 'password', value: 'v1',
       sensitive: true }] }, NEW, E, 3, key(9), s)) });
-  {
-    const nearest = context.nearestFolderDekId;
-    context.nearestFolderDekId = folder => (folder === F ? NEW : nearest(folder));
-    out.moved_key_found = await rebase(item(3, NEW, 'v1', { parent_ref: '01JF0000000000000000000002' }));
-    context.nearestFolderDekId = nearest;
-  }
   out.deleted = await rebase(item(3, NEW, 'v1', { is_deleted: 1 }));
   out.no_base = await rebase(item(3, NEW, 'v1'), { withBase: false });
-  // Review 7 B1: the server's copy under a key that is no successor of the
-  // change's own (a folder moved into another key tree sealed the item again
-  // under that tree's key, OTHER): never rebased under the change's old key.
-  // Review 8 B1: nor under the key a write into the folder takes now (the
-  // copy's own, OTHER): the page stores a move even when its pull refused it
-  // (a forged one), so the automatic rebase follows a re-key only; a move is
-  // a conflict the user resolves (Keep, "Use the server's version").
-  out.no_successor = await rebase(item(3, OTHER, 'v1'), { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } });
-  // ... and only for a write the core's write rule takes (the push's check):
-  // one it refuses is never queued in the conflict's place.
-  {
-    const allows = context.assertTeamLogAllowsWrite;
-    context.assertTeamLogAllowsWrite = () => {
-      throw Object.assign(new Error("sealed with another folder's team key"), { teamLogRefused: true });
-    };
-    out.write_refused = await rebase(item(3, NEW, 'v1'));
-    context.assertTeamLogAllowsWrite = allows;
-  }
+  // Reviews 7 and 8 B1: the server's copy under a key for other readers (a
+  // folder moved into another key tree seals its items again under that tree's
+  // key, OTHER): a move, honest or forged, is a question for the user.
+  out.other_readers = await rebase(item(3, OTHER, 'v1'), { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } });
   // Review 6 (C8): a change made on a tombstone (a restore) is no change of
   // the content a re-key sealed again: its base is not compared, nothing rebased.
   out.tombstone_base = await rebase(item(3, NEW, 'v1'), { own: { ...base, is_deleted: 1 } });
-  successors = { [OLD]: LATER };  // the folder's newest key is not here yet
-  out.waits = await rebase(item(3, NEW, 'v1'));
-  // Review 2 B3: a 'wait' is no key to seal under. The page still holds the
-  // replaced key (no log retired it) and the server's newer copy is sealed
-  // under it with the base's content; the folder's newest key is not here:
-  // sealed under the replaced key, the change would go to the removed member.
-  out.waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
-  // ... and the key comes from the team log the page trusts (the core's
-  // reseal_targets with the team), also where no archive proves it (another
-  // admin's re-key, an archive the server does not serve). The writer's
+  // The readers of a shared folder's keys are the confirmed log's. The writer's
   // authority under a log is the core's: the real-server tests pin both its
   // refusal (the forged copies) and its acceptance (a member's edit over the
   // admin's re-key, review 5 B1); the stub log here has none, so these cases
@@ -189,46 +164,24 @@ const page = code => vm.runInContext(code, context);
   context.writesNotToSeal = () => new Set();
   successors = {};
   trusted = true;
-  // A write into a team folder takes the log's current key (resolveWriteDekId:
-  // nearestFolderDekId); the write rule is the core's (stubbed, as above).
-  context.SezamTeamLog = { mayHoldKey: () => true, currentKey: (team, folder) => team.folders[folder].at(-1)[0] };
-  const teamFolderAbove = context.webTeamFolderAbove;
-  const allowsWrite = context.assertTeamLogAllowsWrite;
-  context.webTeamFolderAbove = (objects, team, id) => (id && Object.hasOwn(team.folders, id) ? id : null);
-  context.assertTeamLogAllowsWrite = () => {};
   const teamOf = (gens, folder = F) => ({ folders: { [folder]: gens.map(k => [k]) },
                                           dekIndex: Object.fromEntries(gens.map((k, i) => [k, [folder, i]])) });
   page('state').teamLog = { team: teamOf([OLD, NEW]) };
-  out.team_rekeyed = await rebase(item(3, NEW, 'v1'));
-  // ... the copy under the replaced key (this account's, no archive proves
-  // the successor): the log names NEW for it too, rebased there.
-  out.team_old_key_copy = await rebase(item(3, OLD, 'v1'));
-  // Review 7 B1: a copy under a key that does not lead to the folder's current
-  // key is no re-key: the automatic rebase needs the copy under that key.
-  out.team_other_key = await rebase(item(3, OTHER, 'v1'), { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } });
-  page('state').teamLog = { team: teamOf([OLD, LATER]) };
-  out.team_waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
-  // Review 3 B3: a log the core does not trust (an unconfirmed or forged
-  // genesis, a log the page refused) steers no successor. Here it names
-  // LATER (not held) over the successor a signed archive proves (OLD -> NEW,
-  // NEW held) for a key of another folder H: the copy under OLD is rebased
-  // under NEW, as with no log at all.
+  const shared = { kek: [] };  // a folder shared with this account: no key of it is its own
+  out.team_rekeyed = await rebase(item(3, NEW, 'v1'), shared);
+  out.team_old_key_copy = await rebase(item(3, OLD, 'v1'), shared);
+  // ... a key the log does not name (a private one of the colleague's), and one of another folder.
+  const both = { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } };
+  out.team_other_key = await rebase(item(3, OTHER, 'v1'), { ...shared, ...both });
+  page('state').teamLog.team.dekIndex[OTHER] = ['01JF0000000000000000000009', 0];
+  out.team_other_folder = await rebase(item(3, OTHER, 'v1'), { ...both, kek: [OLD, NEW, OTHER] });
+  // Review 3 B3: a log that is not confirmed names no readers (a forged one
+  // would name NEW beside OLD): only this account's own keys count then.
   trusted = false;
-  successors = { [OLD]: NEW };
-  page('state').teamLog = { team: teamOf([OLD, LATER], '01JF0000000000000000000009') };
-  out.untrusted_team = await rebase(item(3, OLD, 'v1'));
-  // Review 7 B1: in a folder the log names (F), a write takes the log's
-  // current key, as an edit made now does (and the push's rule refuses a
-  // team write while the log is not trusted): LATER is not here, so the
-  // conflict stays until it is; nothing is sealed under the log's key or OLD.
-  page('state').teamLog = { team: teamOf([OLD, LATER]) };
-  out.untrusted_team_folder = await rebase(item(3, NEW, 'v1'));
+  out.untrusted_team = await rebase(item(3, NEW, 'v1'), shared);
+  out.untrusted_team_own_keys = await rebase(item(3, NEW, 'v1'));
   page('state').teamLog = null;
-  delete context.SezamTeamLog;
-  context.webTeamFolderAbove = teamFolderAbove;
-  context.assertTeamLogAllowsWrite = allowsWrite;
   context.writesNotToSeal = writesNotToSeal;
-  trusted = false;
   successors = { [OLD]: NEW };
   // N4 review 4 B1: only on a copy whose writer the core's authority rule
   // accepts. The server serves the base's plaintext above a real edit signed
@@ -247,20 +200,6 @@ const page = code => vm.runInContext(code, context);
   // ... and while the page refuses the team log, no writer is judged.
   page('state').teamLogRefusal = { teamLogCause: 'forked' };
   out.log_refused = await rebase(item(3, NEW, 'v1'));
-  {
-    // ... also in this account's personal tree (where a write still goes out
-    // under a refused log, INV-7 rule 1, and the key is found): nothing is
-    // built on while the log is refused.
-    const nodes = page('state').nodes;
-    const allows = context.assertTeamLogAllowsWrite;
-    page('state').nodes = { [F]: { ...nodes[F], personal: true, dekId: NEW } };
-    context.assertTeamLogAllowsWrite = () => {};
-    context.webPersonalTree = () => ({ tree: [F] });
-    out.log_refused_personal = await rebase(item(3, NEW, 'v1'));
-    delete context.webPersonalTree;
-    context.assertTeamLogAllowsWrite = allows;
-    page('state').nodes = nodes;
-  }
   page('state').teamLogRefusal = null;
   // Review 1 B2 (A1): "the same content" is all of it, not the fields alone:
   // another member's rename, tag or meta change is a real change.
@@ -332,7 +271,7 @@ const page = code => vm.runInContext(code, context);
     state.outbox = r.outbox;
     state.syncConflicts = r.conflicts;
     sealed.length = 0;
-    out.equivocated_base = { count: await context.rebaseWebConflictsOverUnchangedContent(s),
+    out.equivocated_base = { count: await context.settleWebQuestions(s),
                              conflict: Boolean(state.syncConflicts[E]), sealed: sealed.length };
   }
   // Review 1 B1: what a pull and a refused push leave as the newest copy seen.
@@ -358,8 +297,36 @@ const page = code => vm.runInContext(code, context);
       poisoned: [poisoned.version, poisoned.copy.payload_hash, poisoned.split],
     };
   }
-  // Keep my changes (the user's choice): on top of the server's version the
-  // conflict names, whatever its content; a refusal (no server version) stays.
+  // Package 3.2: which copy a question is about, and what else a pull does.
+  {
+    const about = (server, prior = {}, sent = {}) => {
+      const r = context.reconcileWebDirtyState([server], { [server.id]: server.id === E ? local : dek }, prior, sent, { [E]: base });
+      const asked = r.conflicts[server.id];
+      return { r, asked, brief: [asked ? asked.server_object.payload_hash : null, r.outbox[server.id]?.base_version ?? null,
+                                 r.twoVersions.length] };
+    };
+    const dek = { id: OTHER, object_type: 'dek', version: 1, payload: 'mine', payload_hash: 'mine', parent_ref: null };
+    const v4 = item(4, NEW, 'desk-edit');
+    const first = about(v4).asked;
+    const refusedAt = version => { page('state').webPendingWrites = version ? { [E]: { version } } : {}; };
+    refusedAt(6);  // the server named version 6 when it refused the change
+    const named = about(v4).asked.seen.version;
+    refusedAt(2 ** 40);  // ... and one no server can hold: a lie, no version
+    const lied = about(v4).asked.seen.version;
+    refusedAt(null);
+    out.asks = {
+      older: about(item(3, NEW, 'v1'), { [E]: first }).brief,
+      same_number_other_copy: about(item(4, NEW, 'v1'), { [E]: first }).brief,
+      newer: about(item(5, NEW, 'v1'), { [E]: first }).brief,
+      sent_by_me: about(item(4, NEW, 'typed first', { signer: OWN }), {}, { [E]: [[4, `h4-${NEW}-typed first`]] }).brief,
+      sent_by_another: about(item(4, NEW, 'typed first', { signer: BOB }), {}, { [E]: [[4, `h4-${NEW}-typed first`]] }).brief,
+      key_of_mine: Object.keys(about({ ...dek, payload_hash: 'wrapped again', signer: OWN }).r.outbox).length,
+      key_of_another: Object.keys(about({ ...dek, payload_hash: 'other', signer: BOB }).r.outbox).length,
+      named, lied,
+    };
+  }
+  // Keep my changes (the user's choice): the server's copy the question names
+  // is the one my change is made on now; the change itself stays as it lies.
   context.retryAllWebDirtyObjects = async () => {};
   const keep = async (server, ids = [E], { seen = null, held = null, sent = [], deks = { [NEW]: keys[NEW] } } = {}) => {
     const state = page('state');
@@ -373,7 +340,8 @@ const page = code => vm.runInContext(code, context);
     sealed.length = 0;
     await context.keepWebConflictedChanges(ids);
     const queued = state.outbox[E];
-    return { conflict: Boolean(state.syncConflicts[E]), sealed: sealed.map(x => [x.key, x.version]),
+    if (sealed.length || queued.payload !== local.payload) throw new Error('Keep sealed something');
+    return { conflict: Boolean(state.syncConflicts[E]),
              queued: [queued.version, queued.base_version ?? null, queued.base_payload_hash ?? null] };
   };
   const edited = item(3, NEW, 'desk-edit');
@@ -381,14 +349,9 @@ const page = code => vm.runInContext(code, context);
     edited: await keep(edited),
     named_only: await keep({ id: E, version: 3, payload_hash: edited.payload_hash }),
     refused: await keep({ id: E, version: null, payload_hash: null }),
+    refused_held: await keep({ id: E, version: null, payload_hash: null }, [E], { held: edited }),
+    no_key_here: await keep(edited, [E], { deks: {} }),
     not_chosen: await keep(edited, []),
-    // Review 1 B1: kept on a copy older than one the page has seen or holds,
-    // the change goes one above those (it never signs a second copy of one).
-    above_seen: await keep(edited, [E], { seen: [item(5, NEW, 'desk-edit-2'), edited] }),
-    above_held: await keep(edited, [E], { held: item(6, NEW, 'desk-edit-3') }),
-    // Review 6 (C3): ... and above every version this browser sent of it
-    // (a push refused, its reply lost): never a second copy of a version it signed.
-    above_sent: await keep(edited, [E], { sent: [[7, 'x7']] }),
     // Review 6 B1: a refusal's version is unsigned. Kept one above the top
     // version the server holds (2^31-1, its SyncObject bound), or on a version
     // it cannot hold, the change is refused (HTTP 422) on every Retry for
@@ -399,45 +362,54 @@ const page = code => vm.runInContext(code, context);
     // ... and a base by version only (the reply named no hash, or one that is
     // no SHA-256 hex): the server refuses it (426) on every Retry.
     lied_no_hash: await keep({ id: E, version: 3, payload_hash: null }),
-    // ... and a version the server cannot hold, named once, raises no floor.
-    lied_seen: await keep(edited, [E], { seen: [{ id: E, version: 2 ** 40, payload_hash: 'x' }, edited] }),
-    // Review 7 B1: the item moved into another key tree (the copy the page
-    // holds, the server's, is under OTHER): Keep seals under the key a write
-    // into the folder takes now, never the change's old key's target.
-    moved_key: await keep(item(3, OTHER, 'desk-edit'), [E],
-      { held: item(3, OTHER, 'desk-edit'), deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } }),
   };
+  // The sender: number, key and signature, right before the request.
+  const goes = async (row, { deks = { [NEW]: keys[NEW] }, sent = [], held = null } = {}) => {
+    const state = page('state');
+    state.deks = deks;
+    state.supersededDeks = { [OLD]: keys[OLD] };
+    state.syncObjects = held ? { [E]: held } : {};
+    state.outboxSent = { [E]: sent };
+    sealed.length = 0;
+    try {
+      const out = await context.webOutgoing(row, {}, s);
+      const whole = sealed.map(x => context.openWebCopy(
+        { ...row, version: x.version, payload: b64(x.raw) }, state.deks, s, true).data.fields[0].value);
+      return { version: out.version, key: sealed.length ? sealed[0].key : context.payloadDekId(out), sealed: whole,
+               base: [out.base_version, out.base_payload_hash] };
+    } catch (err) {
+      if (!err.webStays) throw err;
+      return { waits: true };
+    }
+  };
+  context.t = (name, values) => `${name} ${JSON.stringify(values || {})}`;
   {
-    // Review 8 note E1: Keep where the successor of the change's own key is
-    // here (the archive OLD -> NEW) but the key the write rule names for the
-    // folder (resolveWriteDekId, stubbed: LATER) is not. In the page that
-    // rule throws for a team folder whose current key is not here and names
-    // held keys elsewhere; the guard is Keep's last line before sealing:
-    // nothing is sealed under a key the page does not hold, the conflict stays.
-    const resolve = context.resolveWriteDekId;
-    context.resolveWriteDekId = () => LATER;
-    out.keep.write_key_not_held = await keep(edited);
-    context.resolveWriteDekId = resolve;
-  }
-  {
-    // Review 8: the automatic rebase seals only under `own` (so its key wait
-    // is also `to`'s); the core's wait on the change's own key is Keep's.
-    // The change's key OLD leads to LATER (not here yet) while the copy the
-    // page holds is under NEW: Keep waits (nothing sealed under NEW, which
-    // LATER's re-key replaced), the conflict stays.
-    const before = successors;
-    successors = { [OLD]: LATER };
-    out.keep.waits = await keep(edited, [E], { held: item(3, NEW, 'desk-edit') });
-    successors = before;
-  }
-  {
-    // ... and Keep drops no conflict for a write the core's rule refuses.
-    const allows = context.assertTeamLogAllowsWrite;
-    context.assertTeamLogAllowsWrite = () => {
-      throw Object.assign(new Error("sealed with another folder's team key"), { teamLogRefused: true });
+    const current = { ...item(4, NEW, 'web-edit'), base_version: 3, base_payload_hash: 'h3' };
+    out.goes = {
+      as_it_lies: await goes(current),
+      as_it_lies_again: await goes(current, { sent: [[4, current.payload_hash]] }),
+      not_above_its_base: await goes({ ...current, base_version: 4 }),
+      number_used: await goes(current, { sent: [[4, 'x4'], [7, 'x7']] }),
+      old_key: await goes(local),
+      last_number: await goes({ ...current, base_version: 2147483647 }),
     };
-    out.keep.write_refused = await keep(edited);
-    context.assertTeamLogAllowsWrite = allows;
+    successors = { [OLD]: LATER };  // the folder's newest key is not here yet
+    out.goes.waits = await goes(local, { deks: { [OLD]: keys[OLD] } });
+    // The log names the folder's newest key where no archive does; a log not
+    // confirmed names nothing, and the archives count alone.
+    const { webTeamLogJudges } = context;
+    context.webTeamLogJudges = () => true;
+    context.SezamTeamLog = { mayHoldKey: () => true };
+    successors = {};
+    trusted = true;
+    page('state').teamLog = { team: teamOf([OLD, NEW]) };
+    out.goes.no_archive = await goes(local);
+    successors = { [OLD]: NEW };
+    trusted = false;
+    page('state').teamLog = { team: teamOf([OLD, LATER]) };
+    out.goes.log_not_confirmed = await goes(local);
+    page('state').teamLog = null;
+    Object.assign(context, { webTeamLogJudges, SezamTeamLog: undefined });
   }
   // Review 2 B1: a write of this account held under a replaced key is sealed
   // again under the folder's successor with every key of its data (the
@@ -460,10 +432,10 @@ const page = code => vm.runInContext(code, context);
     await context.resealUnderFolderSuccessor(
       { id: E, object_type: 'entry', version: 3, payload: b64(framed), parent_ref: F, is_deleted: 0 }, 4, {});
     const [again] = sealed;
-    const raw = again.raw || new Uint8Array(4);  // (sealed from a merged view: no raw payload)
+    const raw = again.raw;
     const metaLen = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getUint32(0, false);
-    const opened = kind => again.raw ? context.decryptEnvelope(kind === KIND.ENTRY_META ? raw.slice(4, 4 + metaLen)
-      : raw.slice(4 + metaLen), E, 4, { [NEW]: keys[NEW] }, s, kind) : again.content;
+    const opened = kind => context.decryptEnvelope(kind === KIND.ENTRY_META ? raw.slice(4, 4 + metaLen)
+      : raw.slice(4 + metaLen), E, 4, { [NEW]: keys[NEW] }, s, kind);
     out.successor_reseal = { key: again.key, version: again.version, meta: opened(KIND.ENTRY_META),
                              data: opened(KIND.ENTRY_DATA) };
   }
@@ -482,74 +454,46 @@ def _outcome() -> dict:
     return json.loads(out.stdout)
 
 
-def test_the_page_rebases_only_over_the_same_content():
+OLD, NEW, OTHER = (f"01JD00000000000000000000{end}" for end in ("OL", "NW", "OT"))
+MADE_ON = [2, f"h2-{OLD}-v1"]
+
+
+def _moved(out: dict, case: str, base: list) -> None:
+    assert out[case] == {"count": 1, "conflict": False, "queued": base}, (case, out[case])
+
+
+def test_a_question_ends_only_over_the_same_content():
     out = _outcome()
-    # The re-key's copy: sealed again under the folder's current key (not the
-    # replaced one the change was under), one above the server's v3, on it.
-    assert out["rekeyed"]["count"] == 1 and not out["rekeyed"]["conflict"], out["rekeyed"]
-    [sealed] = out["rekeyed"]["sealed"]
-    assert sealed["key"] == "01JD00000000000000000000NW", sealed
-    assert sealed["version"] == 4 and sealed["content"]["fields"][0]["value"] == "web-edit", sealed
-    assert out["rekeyed"]["queued"] == {"version": 4, "base_version": 3,
-                                        "base_payload_hash": "h3-01JD00000000000000000000NW-v1"}
-    # Everything else stays the conflict it was: nothing sealed, the change as queued.
-    stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
-             "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
-             "team_waits_old_key", "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
-             "nothing_applied", "log_refused", "tombstone_base", "team_other_key", "untrusted_team_folder",
-             "no_successor",
-             "unopened_held_key", "moved_key_found", "log_refused_personal")
+    # The re-key's copy: it becomes the copy the change is made on.
+    _moved(out, "rekeyed", [3, f"h3-{NEW}-v1"])
+    # The change itself came back under another number and key: it has arrived.
+    assert out["arrived"] == {"count": 1, "conflict": False, "queued": None}, out["arrived"]
+    # Everything else stays the question it was, the change as queued.
+    stays = ("edited", "unopened", "moved", "deleted", "no_base", "renamed", "tagged", "meta",
+             "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes",
+             "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
+             "nothing_applied", "log_refused", "tombstone_base", "team_other_key", "team_other_folder",
+             "untrusted_team", "other_readers", "unopened_held_key")
     # Review 4 B1: the replaced key's copy with the base's content, signed by
-    # this account, is rebased (so foreign_signer_old_key stays for its signer).
-    assert out["own_signer_old_key"]["count"] == 1 and not out["own_signer_old_key"]["conflict"], out
-    assert [x["key"] for x in out["own_signer_old_key"]["sealed"]] == ["01JD00000000000000000000NW"], out
+    # this account, is one (so foreign_signer_old_key stays for its signer).
+    _moved(out, "own_signer_old_key", [3, f"h3-{OLD}-v1"])
     for case in stays:
-        assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
-        assert out[case]["sealed"] == [], (case, out[case])
-        assert out[case]["queued"]["version"] == 3 and out[case]["queued"]["base_version"] == 2, (case, out[case])
+        assert out[case] == {"count": 0, "conflict": True, "queued": MADE_ON}, (case, out[case])
 
 
-def test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now():
-    """Review 7 B1: the rebase sealed the change under the target of its own
-    key (as_is), not the folder's current key. A folder moved into another
-    key tree seals its items again, the same content, under that tree's key,
-    which is no successor of the old one: rebased under the old tree's key,
-    the write was refused by the core's rule on every Retry with no conflict
-    left (INV-7), and with no team log it went to the old tree's members.
-    Now the key is the one a write into the folder takes now (resolveWriteDekId),
-    the automatic rebase needs the server's copy under that key, and a write
-    the core's rule refuses keeps its conflict.
-    Review 8 B1: the automatic rebase seals only under the core's successor
-    of the change's own key: a copy under another tree's key (a move, honest
-    or forged by a read member with the server) stays a conflict, nothing
-    sealed; Keep (the user's choice) seals under the folder's write key."""
+def test_both_keys_are_for_the_same_readers():
+    """Reviews 7 and 8 B1, 3 B3: a copy under another tree's key is no re-key.
+    Of a shared folder the confirmed log says which keys are its own; a log
+    that is not confirmed says nothing, and this account's own keys are its own."""
     out = _outcome()
-    moved = out["no_successor"]
-    assert moved["count"] == 0 and moved["conflict"] and moved["sealed"] == [], moved
-    assert moved["queued"] == {"version": 3, "base_version": 2,
-                               "base_payload_hash": "h2-01JD00000000000000000000OL-v1"}, moved
-    # The team log's folder: its current key, also from the replaced key's copy.
-    team = out["team_old_key_copy"]
-    assert team["count"] == 1 and [x["key"] for x in team["sealed"]] == ["01JD00000000000000000000NW"], team
-    # A write the core's rule refuses (sealed, then judged as the push judges
-    # it) is not queued: the conflict stays as it was.
-    refused = out["write_refused"]
-    assert refused["count"] == 0 and refused["conflict"], refused
-    assert refused["queued"] == {"version": 3, "base_version": 2,
-                                 "base_payload_hash": "h2-01JD00000000000000000000OL-v1"}, refused
-    keep = out["keep"]
-    assert keep["moved_key"] == {"conflict": False, "sealed": [["01JD00000000000000000000OT", 4]],
-                                 "queued": [4, 3, "h3-01JD00000000000000000000OT-desk-edit"]}, keep["moved_key"]
-    assert keep["write_refused"]["conflict"] and keep["write_refused"]["queued"] == [
-        3, 2, "h2-01JD00000000000000000000OL-v1"], keep["write_refused"]
-    # Review 8 note E1: the folder's write key not held here: nothing sealed.
-    not_held = keep["write_key_not_held"]
-    assert not_held == {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}, not_held
-    # ... and Keep waits for the successor of the change's own key (the core's wait).
-    assert keep["waits"] == not_held, keep["waits"]
+    _moved(out, "team_rekeyed", [3, f"h3-{NEW}-v1"])
+    _moved(out, "team_old_key_copy", [3, f"h3-{OLD}-v1"])
+    _moved(out, "untrusted_team_own_keys", [3, f"h3-{NEW}-v1"])
+    for case in ("team_other_key", "team_other_folder", "untrusted_team", "other_readers"):
+        assert out[case]["conflict"], (case, out[case])
 
 
-def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
+def test_a_pull_keeps_only_the_changes_own_base_with_its_question():
     assert _outcome()["reconcile"] == {
         "held_base": 2,
         "held_other": "none",  # another copy held here is not what the change was made on
@@ -559,35 +503,69 @@ def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
     }
 
 
-def test_keep_mine_puts_the_change_on_top_of_the_servers_version():
+def test_a_question_is_about_the_newest_copy_of_another():
+    """Package 3.2: an older copy, or another one of the same number, never
+    takes the place of the copy a question is about (two versions are told);
+    a copy I sent and signed is no question at all; a key I signed ends the
+    queued one, as the rest seals under it."""
+    asks = _outcome()["asks"]
+    theirs = f"h4-{NEW}-desk-edit"
+    assert asks["older"] == [theirs, 2, 0] and asks["same_number_other_copy"] == [theirs, 2, 1], asks
+    assert asks["newer"] == [f"h5-{NEW}-v1", 2, 0], asks
+    assert asks["sent_by_me"] == [None, 4, 0] and asks["sent_by_another"] == [f"h4-{NEW}-typed first", 2, 0], asks
+    assert (asks["key_of_mine"], asks["key_of_another"]) == (0, 1), asks
+    # A refusal's higher number is seen too, but none that no server can hold.
+    assert (asks["named"], asks["lied"]) == (6, 4), asks
+
+
+def test_keep_mine_builds_on_the_servers_copy_and_seals_nothing():
     keep = _outcome()["keep"]
-    on_top = [4, 3, "h3-01JD00000000000000000000NW-desk-edit"]
-    # Another content: the user chose to keep theirs, sealed under the current key.
-    assert keep["edited"] == {"conflict": False, "sealed": [["01JD00000000000000000000NW", 4]], "queued": on_top}
-    # A conflict a push met names the server's version and hash only: the same.
-    assert keep["named_only"] == keep["edited"]
-    # A refusal of the team log (no server version) and a conflict not chosen stay.
-    for case in ("refused", "not_chosen"):
-        assert keep[case] == {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}, (
-            case, keep[case])
+    on_theirs = {"conflict": False, "queued": [3, 3, f"h3-{NEW}-desk-edit"]}
+    as_it_was = {"conflict": False, "queued": [3, *MADE_ON]}
+    # Another content: the user chose to keep mine; also with no key here at all.
+    assert keep["edited"] == keep["named_only"] == keep["no_key_here"] == keep["refused_held"] == on_theirs, keep
+    # A refusal that names no copy, and none is held here: Retry only sends it again.
+    assert keep["refused"] == as_it_was, keep["refused"]
+    assert keep["not_chosen"] == {"conflict": True, "queued": [3, *MADE_ON]}, keep["not_chosen"]
 
 
-def test_a_folder_rebases_only_over_its_own_name():
+def test_keep_mine_builds_on_no_copy_the_server_cannot_hold():
+    """Review 6 B1: the version a refusal names is unsigned. One lie
+    (server_version 2^31-1, or a version with no hash) and the kept change was
+    refused (HTTP 422, 426) on every Retry with no way out: the question stays
+    ('Use the server's version' is its way out)."""
+    keep = _outcome()["keep"]
+    for case in ("lied_top", "lied_above", "lied_negative", "lied_no_hash"):
+        assert keep[case] == {"conflict": True, "queued": [3, *MADE_ON]}, (case, keep[case])
+
+
+def test_what_a_change_goes_out_as_is_decided_right_before_the_request():
+    """Its number above its base and above every number sent with other bytes,
+    under the folder's key of now; as it lies when it is so already."""
+    goes = _outcome()["goes"]
+    lies = {"version": 4, "key": NEW, "sealed": [], "base": [3, "h3"]}
+    assert goes["as_it_lies"] == goes["as_it_lies_again"] == lies, goes
+    assert goes["not_above_its_base"] == {"version": 5, "key": NEW, "sealed": ["web-edit"], "base": [4, "h3"]}, goes
+    assert goes["number_used"] == {"version": 8, "key": NEW, "sealed": ["web-edit"], "base": [3, "h3"]}, goes
+    # The folder was re-keyed: under the new key, never the one the removed member holds.
+    for case in ("old_key", "no_archive", "log_not_confirmed"):
+        assert goes[case] == {"version": 3, "key": NEW, "sealed": ["web-edit"], "base": MADE_ON}, (case, goes[case])
+    # The new key is not here yet, or there is no number above: it stays, named.
+    assert goes["waits"] == goes["last_number"] == {"waits": True}, goes
+
+
+def test_a_folder_is_the_same_only_under_its_own_name():
     """Review 1 B2 (A1): a folder's content is its name: the re-key of the
-    same name is rebased; another member's rename of it stays a conflict."""
+    same name is no question; another member's rename of it stays one."""
     out = _outcome()
-    assert out["folder_rekeyed"]["count"] == 1 and not out["folder_rekeyed"]["conflict"], out["folder_rekeyed"]
-    [sealed] = out["folder_rekeyed"]["sealed"]
-    assert sealed["key"] == "01JD00000000000000000000NW" and sealed["content"] == {"name": "Ops-web"}, sealed
-    renamed = out["folder_renamed"]
-    assert renamed["count"] == 0 and renamed["conflict"] and renamed["sealed"] == [], renamed
-    assert renamed["queued"]["version"] == 3 and renamed["queued"]["base_version"] == 2, renamed
+    _moved(out, "folder_rekeyed", [3, f"n3-{NEW}-Ops"])
+    assert out["folder_renamed"] == {"count": 0, "conflict": True, "queued": [2, f"n2-{OLD}-Ops"]}, out["folder_renamed"]
 
 
 def test_an_equivocated_base_is_no_base():
     """Review 1 B2 (A2): the page holds a copy of the base's version with
     another hash; the server's newer copy re-keys that content. Not the
-    change's base: no base kept, nothing rebased, the conflict stays."""
+    change's base: no base kept, the question stays."""
     out = _outcome()
     assert out["reconcile"]["held_base_version_other_hash"] == "none"
     assert out["equivocated_base"] == {"count": 0, "conflict": True, "sealed": 0}
@@ -606,28 +584,6 @@ def test_the_conflict_keeps_the_newest_copy_seen():
     assert seen["poisoned"] == [3, "h3-01JD00000000000000000000NW-v1", False]
 
 
-def test_keep_mine_goes_above_every_version_seen_or_held():
-    keep = _outcome()["keep"]
-    assert keep["above_seen"]["queued"] == [6, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_seen"]
-    assert keep["above_held"]["queued"] == [7, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_held"]
-    assert keep["above_sent"]["queued"] == [8, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_sent"]
-
-
-def test_keep_mine_never_goes_above_what_the_server_holds():
-    """Review 6 B1: the version a refusal names is unsigned. Keep put the
-    change one above it, with no bound: one lie (server_version 2^31-1) and
-    the user's Keep queued a write at 2^31, which the server refuses (HTTP
-    422) on every Retry, also once honest again; no longer a conflict, it had
-    no way out. A version the server cannot hold is no base and no floor, a
-    base by version only (no hash) is none, and one above the top is not
-    sealed: the conflict stays ('Use the server's version' is its way out)."""
-    keep = _outcome()["keep"]
-    stays = {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}
-    for case in ("lied_top", "lied_above", "lied_negative", "lied_no_hash"):
-        assert keep[case] == stays, (case, keep[case])
-    assert keep["lied_seen"] == keep["edited"], keep["lied_seen"]
-
-
 def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
     """Review 2 B1: the page's own write held under a replaced folder key is
     sealed again under the successor as it is - the phone's notes in its data
@@ -642,40 +598,11 @@ def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
 def test_a_change_of_who_may_write_is_no_re_key():
     """Review 2 B2: an admin restricts the item to owner_only (a version of
     its own, the same plaintext); the owner's page had an edit queued while it
-    was shared. Rebased over, the edit put 'shared' back with no prompt. The
+    was shared. Built on it, the edit put 'shared' back with no question. The
     policy is compared (a missing one is owner_only on both sides): a
-    policy-only change stays a conflict either way; the same policy is a
+    policy-only change stays a question either way; the same policy is a
     re-key."""
     out = _outcome()
     for case in ("policy_changed", "policy_opened"):
-        assert out[case]["count"] == 0 and out[case]["conflict"] and out[case]["sealed"] == [], (case, out[case])
-    assert out["policy_default"]["count"] == 1 and not out["policy_default"]["conflict"], out["policy_default"]
-
-
-def test_the_rebase_seals_under_the_key_the_team_log_names():
-    """Review 2 B3: with a team log the page trusts, the key the change goes
-    out under is the one the log names for the folder now (the core's
-    reseal_targets with the team), with no archive to prove it. In a pull the
-    queue's reseal already moves the change there; this is the rebase's own
-    choice, as Keep uses it too."""
-    out = _outcome()
-    team = out["team_rekeyed"]
-    assert team["count"] == 1 and not team["conflict"], team
-    [sealed] = team["sealed"]
-    assert sealed["key"] == "01JD00000000000000000000NW" and sealed["version"] == 4, sealed
-
-
-def test_a_team_log_the_page_does_not_trust_steers_no_key():
-    """Review 3 B3: the key choice takes the team log only when the core
-    trusts it (team_log_trusted: a confirmed genesis, no refusal). A log it
-    does not trust names a key the page does not hold (or the replaced key
-    the removed member holds) over the successor a signed archive proves;
-    the change is rebased under that successor all the same. Review 7 B1:
-    in a folder the log names, a write takes the log's current key, as any
-    edit made now does (untrusted_team_folder: not here, the conflict
-    waits); the case is a key of another folder of the log."""
-    out = _outcome()
-    untrusted = out["untrusted_team"]
-    assert untrusted["count"] == 1 and not untrusted["conflict"], untrusted
-    [sealed] = untrusted["sealed"]
-    assert sealed["key"] == "01JD00000000000000000000NW" and sealed["version"] == 4, sealed
+        assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
+    _moved(out, "policy_default", [3, f"h3-{NEW}-v1"])

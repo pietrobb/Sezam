@@ -1,29 +1,23 @@
-"""N4 on the web: the rebase's two trials take only their own outcomes as "no".
+"""N4 on the web: the trial decrypt takes only its own outcomes as "no".
 
-The rebase of a queued change over a re-key (web-rebase, N4) tries two
-things that may fail as an expected outcome, and its catches gave up with
-null on every error (docs/METRICS_RATCHET.json counted them as swallowing
-catches above the ceiling of review 10):
-
-* openWebCopyOrNull, the trial decrypt: a copy sealed under a key the page
-  does not hold, an envelope those keys do not open, a frame or header that
-  is no envelope (libsodium throws a TypeError for a ciphertext too short)
-  is "does not open" (null), and so is a copy sealed with the right key
-  whose plaintext is not JSON (a SyntaxError) or shorter than its frame (a
-  RangeError): a write member can seal those, and a pull that failed on them
-  would fail on every try. A ReferenceError (a name the page does not define)
-  is the one class a copy's data cannot cause: it is thrown, not taken for a
-  copy that does not open (the conflict stayed and nothing said why);
-* webRebaseWriteKey: resolveWriteDekId throws when the page cannot tell the
-  key a write into the folder takes now - the folder's current key not held
-  yet or a refused log (teamLogRefused), a key dated in the future
-  (folderKeyFromFuture), a folder it does not show, its own folder it cannot
-  read, a personal folder's key not here, a folder walk that does not end
-  (folderKeyUnknown) - and that is null: the conflict stays. Any other error
-  is thrown, as at push.
+A queued change, the copy it was made on and the server's copy are opened to
+compare them (settleWebQuestions) and to send the change (webOutgoing), with
+openWebCopyOrNull. Its catch gave up with null on every error
+(docs/METRICS_RATCHET.json counted it as a swallowing catch): a copy sealed
+under a key the page does not hold, an envelope those keys do not open, a
+frame or header that is no envelope (libsodium throws a TypeError for a
+ciphertext too short) is "does not open" (null), and so is a copy sealed with
+the right key whose plaintext is not JSON (a SyntaxError) or shorter than its
+frame (a RangeError): a write member can seal those, and a pull that failed on
+them would fail on every try. A ReferenceError (a name the page does not
+define) is the one class a copy's data cannot cause: it is thrown, not taken
+for a copy that does not open (the question stayed and nothing said why).
 
 The page's own functions, real crypto (app.js loaded whole, as
-tests/test_r13_web_rebase_over_rekey_rules.py).
+tests/test_r13_web_rebase_over_rekey_rules.py). The second trial of the old
+rebase (webRebaseWriteKey, which key a write takes now) went with it in
+package 3.2: the sender gives the key right before the request and names the
+change that has to wait for it, with no catch.
 """
 
 from __future__ import annotations
@@ -67,7 +61,6 @@ const page = code => vm.runInContext(code, context);
   const key = n => context.Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + n) & 255);
   const K = '01JD00000000000000000000K1';
   const E = '01JE0000000000000000000001', F = '01JF0000000000000000000001', G = '01JF0000000000000000000003';
-  const OWN = '01JU000000000000000000000W', BOB = '01JU000000000000000000000B';
   const keys = { [K]: key(1) };
   const b64 = bytes => Buffer.from(bytes).toString('base64');
   const item = (version, parent_ref = F) => ({
@@ -85,8 +78,7 @@ const page = code => vm.runInContext(code, context);
   };
   const out = {};
 
-  // 1. openWebCopyOrNull (`whole` as webCopiesHoldTheSameContent calls it;
-  // rebasedOnWebServerCopy calls it without).
+  // openWebCopyOrNull (`whole`: every key of the content, as openOwnWebText calls it).
   const opens = (obj, held, whole = true) => outcome(() => page('openWebCopyOrNull')(obj, held, s, whole) !== null);
   // An envelope sealed with the right key over `padded` (the plaintext as
   // padPlaintext frames it, or not), real AEAD and the page's own AAD.
@@ -161,56 +153,10 @@ const page = code => vm.runInContext(code, context);
   const buildAAD = context.buildAAD;
   context.buildAAD = page('(() => () => aNameThePageDoesNotDefine)()');
   out.trial.page_fault = opens(sealed, keys);
-  // ... and without `whole`, as rebasedOnWebServerCopy opens the change.
+  // ... and without `whole`.
   out.trial.page_fault_part = opens(sealed, keys, false);
   context.buildAAD = buildAAD;
 
-  // 2. webRebaseWriteKey: the folder walk of resolveWriteDekId, real.
-  const state = page('state');
-  state.userId = OWN;
-  state.teamLog = null;
-  state.teamLogRefusal = null;
-  state.deks = { ...keys };
-  state.supersededDeks = {};
-  state.outbox = {};
-  state.entries = {};
-  const pass = { trusted: false, successors: {}, held: [K] };
-  const writeKey = (parent_ref, nodes) => {
-    state.nodes = nodes;
-    state.syncObjects = { [E]: item(2, parent_ref) };
-    return outcome(() => page('webRebaseWriteKey')({ ...item(3, parent_ref) }, { tier: 1 }, pass));
-  };
-  const ops = { [F]: { id: F, name: 'Ops', parent_ref: null, version: 1, signer: OWN } };
-  out.walk = {
-    shown: writeKey(F, ops),
-    not_shown: writeKey('01JF00000000000000000000NO', ops),
-    cycle: writeKey('01JF0000000000000000000A01', {
-      '01JF0000000000000000000A01': { id: '01JF0000000000000000000A01', name: 'a', parent_ref: '01JF0000000000000000000A02', signer: OWN },
-      '01JF0000000000000000000A02': { id: '01JF0000000000000000000A02', name: 'b', parent_ref: '01JF0000000000000000000A01', signer: OWN },
-    }),
-    own_unreadable: writeKey(F, { [F]: { id: F, parent_ref: null, _undecryptable: true, signer: OWN } }),
-    personal_key_not_here: writeKey(F, { [F]: { id: F, name: 'Mine', parent_ref: null, personal: true,
-                                                dekId: '01JD00000000000000000000PX', signer: OWN } }),
-  };
-  // ... and what else resolveWriteDekId may throw.
-  const resolve = context.resolveWriteDekId;
-  const throwing = make => {
-    context.resolveWriteDekId = page(`(() => () => { throw ${make}; })()`);
-    try {
-      return writeKey(F, ops);
-    } finally {
-      context.resolveWriteDekId = resolve;
-    }
-  };
-  out.thrown = {
-    team_log_refused: throwing("teamLogRefusedError(\"this browser does not hold the folder's current key\")"),
-    key_from_future: throwing("Object.assign(new Error('from the future'), { folderKeyFromFuture: true })"),
-    folder_key_unknown: throwing("Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true })"),
-    other_error: throwing("new Error('the core refused its input')"),
-    page_fault: throwing("new ReferenceError('aNameThePageDoesNotDefine is not defined')"),
-    // Not an Error object at all: nothing says the key is unknown.
-    not_an_error: throwing("'the core refused its input'"),
-  };
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
 """
@@ -265,19 +211,3 @@ def test_a_copy_sealed_with_the_right_key_that_holds_no_copy_does_not_open():
             assert got["cause"] == {"thrown": cls, "page_realm": True}, (name, how, got)
             # ... and the trial takes it for a copy that does not open.
             assert got["trial"] == {"value": False}, (name, how, got)
-
-
-def test_the_write_key_is_none_only_when_the_page_cannot_tell_it():
-    result = _outcome()
-    walk, thrown = result["walk"], result["thrown"]
-    assert walk["shown"] == {"value": "01JD00000000000000000000K1"}, walk
-    # A folder it does not show, its own it cannot read, a personal folder's
-    # key not here, a walk that does not end: the page cannot tell the key.
-    for case in ("not_shown", "cycle", "own_unreadable", "personal_key_not_here"):
-        assert walk[case] == {"value": None}, (case, walk)
-    for case in ("team_log_refused", "key_from_future", "folder_key_unknown"):
-        assert thrown[case] == {"value": None}, (case, thrown)
-    # Anything else is thrown, as at push.
-    assert thrown["other_error"] == {"thrown": "Error", "message": "the core refused its input"}, thrown
-    assert thrown["page_fault"].get("thrown") == "ReferenceError", thrown
-    assert thrown["not_an_error"].get("thrown") == "String", thrown

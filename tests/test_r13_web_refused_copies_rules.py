@@ -9,8 +9,8 @@ server. Here:
   where the core's write rule lets this account write it; a copy refused for
   another reason (held for a folder that has not come, one a pull may still
   take) or one with no hash to build on is left as it is;
-* Retry names a queued change the write rule still refuses after its pull a
-  conflict with the copy the page took (Keep, "Use the server's version"),
+* Retry offers the two ways out of a queued change the write rule still
+  refuses after its last pull, beside the copy the page took,
   unless another device's re-key ends the refusal ('folder waits for a
   re-key', 'sealed with an old key generation'), or the page took no copy.
 """
@@ -18,8 +18,7 @@ server. Here:
 from __future__ import annotations
 
 from tests.test_review_web import pytestmark  # noqa: F401
-from tests.test_web_push_limits import STUBS, _run
-from tests.test_web_queued_too_large_r5s2 import PUSH
+from tests.test_web_push_limits import SEND, STUBS, _run
 
 RESTORE = r"""
 globalThis.WEB_MAX_OBJECT_VERSION = 2147483647;
@@ -97,7 +96,7 @@ globalThis.WEB_MAX_OBJECT_VERSION = 2147483647;
 globalThis.pendingWebRevocations = async () => [];
 let pulledYet = false;
 globalThis.pullAndBuildTree = async () => { pulledYet = true; };
-globalThis.resealUnderFolderSuccessor = async (o) => o;
+globalThis.webOutgoing = async (o) => o;
 globalThis.webPushOrder = (objects) => objects;
 let reason = '';
 // Review 2: a gate's refusal (N1), not the write rule's verdict; and one the
@@ -130,8 +129,7 @@ const created = { id: 'X', object_type: 'entry', parent_ref: 'SUB', version: 1 }
 
 def test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it():
     result = _run(
-        PUSH + ["retryAllWebDirtyObjects", "oversizedQueuedObjects", "teamLogRefusedError",
-                "webNewestSeen", "webObjectVersion", "webHeldDecision"],
+        SEND + ["retryAllWebDirtyObjects", "teamLogRefusedError", "webNewestSeen", "webObjectVersion", "webHeldDecision"],
         STUBS + RETRY + """
         return {
             moved: await retry("sealed with another folder's team key"),
@@ -139,9 +137,8 @@ def test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it():
             rekey: await retry('folder waits for a re-key'),
             old_generation: await retry('sealed with an old key generation'),
             not_taken: await retry("sealed with another folder's team key", null),
-            // Review 1 B2: a new item (no base, no copy taken) is a conflict
-            // with no server version; Keep seals it again, Use the server's
-            // version drops it.
+            // Review 1 B2: a new item (no base, no copy taken): beside no
+            // server version; Keep sends it again, Use the server's version drops it.
             created: await retry("sealed with another folder's team key", null, created),
             created_no_access: await retry('team log gives no write access here', null, created),
             created_rekey: await retry('folder waits for a re-key', null, created),
@@ -169,41 +166,24 @@ def test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it():
 KEEP = r"""
 globalThis.WEB_MAX_OBJECT_VERSION = 2147483647;
 globalThis.withWebSyncLock = async (fn) => fn();
-globalThis.resealContext = () => ({});
 globalThis.retryAllWebDirtyObjects = async () => {};
-let opened = true;
-let writeKey = 'FIN_KEY';
-let ruleTakes = true;
 const restored = [];
-const rebasedOn = [];
-globalThis.openWebCopyOrNull = (obj) => (opened ? { name: 'n' } : null);
-globalThis.webRebaseWriteKey = () => writeKey;
-globalThis.sealVaultObject = async (obj) => ({ ...obj, payload: `sealed-${obj.dekId}-${obj.version}` });
-globalThis.webWriteRuleTakes = () => ruleTakes;
 globalThis.restoreRefusedFoldersAbove = async (next) => { restored.push(next.id); return 0; };
-globalThis.rebasedOnWebServerCopy = async (local, server) => {
-    rebasedOn.push(server.payload_hash || null);
-    // As the page's: no base without a version and a hash.
-    return server.version == null || !server.payload_hash ? null : { ...local, version: Number(local.version) + 1 };
-};
 const refusal = { id: 'N', version: null, payload_hash: null };
-const keep = async (local, { server = refusal, sent = [], refused = null, taken = null } = {}) => {
-    state.deks = { FIN_KEY: 1 };
-    state.supersededDeks = {};
-    state.outboxSent = { N: sent };
+const keep = async (local, { server = refusal, refused = null, taken = null } = {}) => {
     state.syncObjects = taken ? { N: taken } : {};
     state.refusedCopies = refused ? { N: refused } : {};
     state.outbox = { N: local };
     state.syncConflicts = { N: { local_object: local, server_object: server, detected_at: 1 } };
     state.webPendingWrites = { N: { state: 'refused_by_team_log', reason: "sealed with another folder's team key" } };
     restored.length = 0;
-    rebasedOn.length = 0;
     await keepWebConflictedChanges(['N']);
     const queued = state.outbox.N;
+    const { base_version, base_payload_hash, ...rest } = queued;
+    const { base_version: _v, base_payload_hash: _h, ...typed } = local;
     return {
-        conflict: Boolean(state.syncConflicts.N), pending: Boolean(state.webPendingWrites.N),
-        queued: [queued.version, queued.payload, queued.base_version ?? null], restored: [...restored],
-        rebased_on: [...rebasedOn],
+        conflict: Boolean(state.syncConflicts.N), pending: Boolean(state.webPendingWrites.N), restored: [...restored],
+        base: [base_version ?? null, base_payload_hash ?? null], as_typed: JSON.stringify(rest) === JSON.stringify(typed),
     };
 };
 const created = { id: 'N', object_type: 'entry', parent_ref: 'SUB', version: 1, payload: 'mine' };
@@ -214,59 +194,32 @@ const copyOf = (hash) => ({ id: 'N', object_type: 'entry', parent_ref: 'SUB', ve
 """
 
 
-def test_keep_seals_a_refused_new_item_again_and_builds_an_edit_on_the_copy_the_page_holds():
-    """Review 1 B2, B3, B5: Keep my changes of a change with no server copy.
+def test_keep_builds_on_the_copy_the_page_holds_and_changes_nothing_else():
+    """Review 1 B2, B3, B5, and package 3.2: Keep my changes seals nothing.
 
-    A new item (no base) is sealed again under the key a write into its folder
-    takes in the tree the page took, one above every version this page signed
-    of it, and the folders the log refused above it are put back; only where
-    the page opens it, holds that key, the version is one the server takes and
-    the write rule takes it. An edit (a base) is built on the copy the page
-    holds of the id (the refused one, or the one taken), and on the
-    conflict's own copy when it names a version. Keep clears the refusal the
-    banner named."""
+    The change stays as it was typed; the sender gives it its key and number.
+    An edit is built on the copy the page holds of the id (the one the log
+    refused, or the one taken), and on the question's own copy when it names a
+    version. A new item keeps having no base. The folders the log refused
+    above it are put back, and Keep clears the refusal the banner named."""
     result = _run(
         ["keepWebConflictedChanges"],
         STUBS + KEEP + """
         const out = {};
         out.created = await keep(created);
-        out.created_sent = await keep(created, { sent: [[4, 'x']] });
-        opened = false;
-        out.unopened = await keep(created);
-        opened = true;
-        writeKey = 'OPS_KEY';
-        out.key_not_here = await keep(created);
-        writeKey = null;
-        out.no_key = await keep(created);
-        writeKey = 'FIN_KEY';
-        ruleTakes = false;
-        out.rule = await keep(created);
-        ruleTakes = true;
-        out.top = await keep({ ...created, version: 2147483647 });
-        out.key_object = await keep({ ...created, object_type: 'dek' });
         // A new item whose id the server holds (a version named): built on that copy.
         out.created_versioned = await keep(created, { server: { ...copyOf('s'), version: 5 } });
         out.edit_refused = await keep(edited, { refused: { copy: copyOf('r'), byTeamLog: true }, taken: copyOf('t') });
         out.edit_held = await keep(edited, { refused: { copy: copyOf('r'), byTeamLog: false }, taken: copyOf('t') });
-        // An edit with no copy anywhere (no base to take): the conflict stays.
+        // An edit with no copy anywhere: Retry only sends it again, on its own base.
         out.edit_no_copy = await keep(edited);
         out.edit_versioned = await keep(edited, { server: { ...copyOf('s'), version: 5 },
                                                   refused: { copy: copyOf('r'), byTeamLog: true } });
         return out;
         """,
     )
-    created = result["created"]
-    assert not created["conflict"] and not created["pending"], result
-    assert created["queued"] == [2, "sealed-FIN_KEY-2", None] and created["restored"] == ["N"], result
-    assert result["created_sent"]["queued"][:2] == [5, "sealed-FIN_KEY-5"], result
-    for case in ("unopened", "key_not_here", "no_key", "rule", "top"):
-        assert result[case]["conflict"] and result[case]["queued"][1:] == ["mine", None], (case, result)
-        assert result[case]["restored"] == [] and result[case]["rebased_on"] == [], (case, result)
-    # A key is not sealed as a new item (rebasedOnWebServerCopy builds nothing on no version).
-    assert result["key_object"]["rebased_on"] == [None], result
-    assert result["edit_refused"]["rebased_on"] == ["r" * 64] and not result["edit_refused"]["pending"], result
-    assert result["edit_held"]["rebased_on"] == ["t" * 64], result
-    assert result["edit_versioned"]["rebased_on"] == ["s" * 64], result
-    assert result["created_versioned"]["rebased_on"] == ["s" * 64], result
-    assert result["edit_no_copy"]["rebased_on"] == [None] and result["edit_no_copy"]["conflict"], result
-    assert result["edit_no_copy"]["queued"] == [3, "mine", 2], result
+    bases = {"created": [None, None], "created_versioned": [5, "s" * 64], "edit_refused": [2, "r" * 64],
+             "edit_held": [2, "t" * 64], "edit_no_copy": [2, "b" * 64], "edit_versioned": [5, "s" * 64]}
+    for case, base in bases.items():
+        assert result[case] == {"conflict": False, "pending": False, "restored": ["N"], "base": base,
+                                "as_typed": True}, (case, result)

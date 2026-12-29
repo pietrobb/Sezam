@@ -200,7 +200,6 @@ globalThis.pendingWebRevocations = async () => (journal ? ['BOB'] : []);
 globalThis.loadWebRekeyJournal = async () => (journal ? JSON.parse(JSON.stringify(journal)) : null);
 globalThis.saveWebRekeyJournal = async (value) => { journal = JSON.parse(JSON.stringify(value)); };
 globalThis.clearWebRekeyJournal = async () => { calls.push('clear'); journal = null; };
-globalThis.pullAndBuildTree = async () => {};
 globalThis.resealUnderFolderSuccessor = async (o) => o;
 globalThis.buildWebRekeyBatch = async () => ({ objects: [obj('NEW', 10)], folders_rekeyed: 1,
                                               team_log: [{ body: 'remove-bob', sig: 'S' }] });
@@ -223,6 +222,7 @@ def test_web_keeps_a_refused_removal_and_the_rest_of_a_retry_goes_on():
     result = _run(FUNCTIONS, STUBS + WEB_SETUP + """
         const first = await attempt(() => finishWebRevocation('BOB', {}));
         state.outbox = { U1: { ...obj('U1', 10), version: 2 } };
+        pulled = () => { delete state.outbox.U1; };  // package 3.2: the pull brings it back
         const retry = await attempt(() => retryAllWebDirtyObjects());
         return { first, retry, calls, journal: journal && journal.revoked_user_id,
                  left: Object.keys(state.outbox) };

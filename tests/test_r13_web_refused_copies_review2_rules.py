@@ -1,7 +1,7 @@
 """web-p7 review 2 (B2, N1): the page's own functions, each guard with its case.
 
 * Retry names a conflict only for the write rule's own verdict after its
-  pull (N1): a gate (the founder not confirmed here, the confirmed log not
+  last pull (N1): a gate (the founder not confirmed here, the confirmed log not
   downloaded, the folder's current key not here) waits, named, and the next
   Retry sends it once the gate is gone; a refusal Retry's pull ends goes out
   at once (RY7), never a conflict whose "Use the server's version" drops it.
@@ -18,11 +18,10 @@ from __future__ import annotations
 
 from tests.test_r13_web_refused_copies_rules import RESTORE, RETRY
 from tests.test_review_web import pytestmark  # noqa: F401
-from tests.test_web_push_limits import STUBS, _run
-from tests.test_web_queued_too_large_r5s2 import PUSH
+from tests.test_web_push_limits import SEND, STUBS, _run
 
-RETRY_FUNCTIONS = PUSH + ["retryAllWebDirtyObjects", "oversizedQueuedObjects", "teamLogRefusedError",
-                          "webNewestSeen", "webObjectVersion", "webHeldDecision"]
+RETRY_FUNCTIONS = SEND + ["retryAllWebDirtyObjects", "teamLogRefusedError", "webNewestSeen", "webObjectVersion",
+                          "webHeldDecision"]
 
 
 def test_retry_names_a_conflict_only_for_the_write_rule_after_its_pull():
@@ -47,7 +46,8 @@ def test_retry_names_a_conflict_only_for_the_write_rule_after_its_pull():
         assert result[case]["conflict"] is None and result[case]["left"] == ["X"], (case, result)
         assert result[case]["err"] and "X" in result[case]["err"], (case, result)
     for case in ("ended", "ended_created"):
-        assert result[case] == {"err": None, "conflict": None, "left": []}, (case, result)
+        # Taken in the next round; only a pull that brings it back ends it (package 3.2).
+        assert result[case] == {"err": None, "conflict": None, "left": ["X"]}, (case, result)
     assert result["rule"]["conflict"] == 1 and result["rule"]["left"] == ["X"], result
 
 
@@ -100,7 +100,6 @@ def test_an_edit_builds_on_a_refused_copy_only_when_the_team_log_refused_it():
         ["webBase"],
         STUBS + """
         state.outbox = {};
-        state.acceptedBases = {};
         state.syncObjects = { X: { id: 'X', version: 1, payload_hash: 'b'.repeat(64) } };
         const carol = { id: 'X', version: 2, payload_hash: 'a'.repeat(64) };
         state.refusedCopies = { X: { copy: carol, byTeamLog: false } };

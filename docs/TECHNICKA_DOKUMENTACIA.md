@@ -600,10 +600,9 @@ istej transakcii, v ktorej prevezme zmenu, ktorú už má server (`takeOverWebPa
 `webKeysSealedAgain`; 10.2). Pečatenie sa nemení: tímový
 priečinok pečatí aktuálny kľúč z denníka. Zápis, ktorý server odmietol pre denník,
 nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šifrový text
-(okrem `waits_for_team_log` a `refused_by_server`) sa proti tej istej hlave denníka znova
-nepošle (`state.webRefusedSends`,
-`webSendsRefusedAgain`); `pushVaultObject` a Retry najprv stiahnu denník a zapečatia
-zápis znova (`resealUnderFolderSuccessor` → jadro `reseal_targets`).
+sa v tom istom odoslaní proti tej istej hlave denníka znova nepošle (`sendWebChangeLocked`,
+`run.answers`); kľúč, číslo a podpis dostane zmena až tesne pred odoslaním (`webOutgoing` →
+jadro `reseal_targets`) a z fronty ju berie len pull (docs/SYNC_SINGLE_SOURCE.md, bod 3).
 ### 4.4b Uložené kľúče na telefóne (`key_store`, R1, plán WP10, review C11)
 
 Telefón (`mobile/lib/services/key_store.dart`, databáza verzie 11) drží rovnakú tabuľku
@@ -1046,7 +1045,10 @@ Okno úpravy sa zavrie až vtedy, keď je text uložený. Keď sa uložiť nedal
 
 Vlastný neodoslaný text telefón otvorí aj kľúčom, ktorý už priečinku nepatrí, a ukáže ho, aj keď tímový denník odmietol (`_openedHere`). Testy `tests/test_phone_unsent_edit.py`, `mobile/test/phone_unsent_edit_test.dart`, `mobile/test/stale_form_keeps_text_test.dart`; mutanty US1 až US91.
 
-**Označenie ako odoslané na webe** (review 526419e #2): prijatý objekt sa označí ako odoslaný len vo verzii, ktorá sa naozaj poslala (web vyradí z fronty len rovnakú verziu). Úprava uložená počas pushu ostane neodoslaná a odíde pri ďalšom. Review d150605 S4: web (`isSameSyncVersion`) porovná aj payload — úprava uložená počas pushu dostane rovnakú verziu, lebo strom sa ešte neposunul; prijatý push ju nevyradí z fronty ani nezmaže jej konflikt.
+**Neodoslaná zmena na stránke (balík 3.2).** Tie isté pravidlá; prerušenia a čo po nich ostane sú v docs/SYNC_SINGLE_SOURCE.md, bod 3:
+- *Zmenu z fronty vyradí len pull*, ktorý ju prinesie späť. Odpoveď servera sa pamätá len počas toho istého odoslania (`run.answers`); ďalšie Retry sa servera opýta znova. `sendWebUnsent` beží v najviac troch kolách a každé končí pullom.
+- *Otázku o ničom* zavrie druhý prechod po pulle (`settleWebQuestions`): hovorí kópia servera to isté čo moja zmena, zmena dorazila; hovorí to isté čo jej základ, je novým základom. Platí len pre najnovšiu videnú kópiu, ktorú tento pull prijal, od autora, ktorý tam smie písať, a pod kľúčmi pre tých istých ľudí (`webKeysOfOneArea`). Porovnáva `webSayTheSame`.
+- *„Ponechať moje zmeny“* dá zmene kópiu servera za základ a nič nepečatí. Kópia, ktorú stránka neprijme (podpísal ju, kto smie len čítať), mojej neodoslanej zmene nič neurobí; moja ide nad ňu.
 
 ### 7.3 Server push processing
 

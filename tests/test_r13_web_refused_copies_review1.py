@@ -36,6 +36,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 from tests.test_r13_web_rebase_over_a_forged_move import OFFLINE, _key_of, _reads
+from tests.test_r13_web_rebase_over_a_move import _kept_and_moved
 from tests.test_r13_web_refused_copies_apart import (
     _assert_saved_in_fin, _forge_move, _never_under_ops, _parent_shown, _team,
 )
@@ -85,7 +86,8 @@ def test_a_restore_taken_with_a_forged_move_takes_no_move(server, tmp_path, wher
 @pytest.mark.parametrize("way_out", ["keep", "use_server"])
 def test_a_queued_new_item_below_a_folder_moved_elsewhere_gets_a_way_out(server, tmp_path, way_out):  # noqa: F811
     """B2, an honest server. Red on d353ee1: every Retry refused the item
-    ('sealed with another folder's team key'), no conflict, no Keep."""
+    ('sealed with another folder's team key'), no conflict, no Keep. Package
+    3.2: what was typed for Fin's readers waits, named, for a move of the user's own."""
     url, db = server
     t = _team(url, tmp_path)
     laptop = t["laptop"]
@@ -103,8 +105,11 @@ def test_a_queued_new_item_below_a_folder_moved_elsewhere_gets_a_way_out(server,
         assert tab.do("refresh")["error"] is None
         retried = tab.do("retry")
         assert retried["view"]["conflicts"] == [new] and retried["keep_offered"], retried
-        done = tab.do("keep_mine", confirm=True) if way_out == "keep" else tab.do("use_server")
-        assert done["error"] is None and not done["view"]["dirty"] and not done["view"]["conflicts"], done
+        if way_out == "keep":
+            _kept_and_moved(tab, db, new, t["ops"])
+        else:
+            done = tab.do("use_server")
+            assert done["error"] is None and not done["view"]["dirty"] and not done["view"]["conflicts"], done
         again = tab.do("retry")
         assert again["error"] is None and not again["view"]["dirty"], again
     finally:
@@ -112,7 +117,7 @@ def test_a_queued_new_item_below_a_folder_moved_elsewhere_gets_a_way_out(server,
     rows = [o for o in db._storage["vault_objects"] if o["id"] == new]
     if way_out == "keep":
         assert rows and rows[0]["signature_user_id"] == admin_id, rows
-        assert _server_entry_dek(db, new) == _key_of(laptop, t["ops"])  # Sub is in Ops for real
+        assert _server_entry_dek(db, new) == _key_of(laptop, t["ops"])
         assert _reads(t["bob"], url, new) == "new"
     else:
         assert not rows, rows
@@ -172,10 +177,13 @@ def test_a_queued_edit_is_shown_as_queued_over_refused_copies(server, tmp_path):
                        fields=[{"key": "password", "value": "web-edit"}], fail=OFFLINE)
         assert saved["view"]["dirty"] == [t["x"]], saved
         _forge_move(db, t)
-        view = tab.do("refresh")["view"]
-        assert _parent_shown(view, t["sub"]) == t["fin"], view["nodes"]
-        shown = [e for e in view["entries"] if e["id"] == t["x"]]
-        assert [(e["password"], e["parent_ref"], e["undecryptable"]) for e in shown] == [
-            ("web-edit", t["sub"], False)], shown
+        views = [tab.do("refresh")["view"]]
+        tab = WebTab(url, tmp_path / "again.log", tab.close())  # and where nothing is shown yet
+        views.append(tab.do("login", username="admin", password=PASSWORD, fail=OFFLINE)["view"])
+        for view in views:
+            assert _parent_shown(view, t["sub"]) == t["fin"], view["nodes"]
+            shown = [e for e in view["entries"] if e["id"] == t["x"]]
+            assert [(e["password"], e["parent_ref"], e["undecryptable"]) for e in shown] == [
+                ("web-edit", t["sub"], False)], shown
     finally:
         tab.kill()

@@ -12,23 +12,16 @@ name and tags.
 from __future__ import annotations
 
 from tests.test_review_web import APP, VENDOR, _function, pytestmark  # noqa: F401
-from tests.test_web_push_limits import STUBS, _run
-
-PUSH = [
-    "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
-    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase", "isSameSyncVersion",
-]
+from tests.test_web_push_limits import SEND, STUBS, _run
 
 
 def test_retry_sends_the_rest_and_names_the_oversized_change():
     result = _run(
-        PUSH + ["retryAllWebDirtyObjects"] + (
-            ["oversizedQueuedObjects"] if "function oversizedQueuedObjects" in APP else []
-        ),
+        SEND + ["retryAllWebDirtyObjects"],
         STUBS + """
         globalThis.pendingWebRevocations = async () => [];
-        globalThis.pullAndBuildTree = async () => {};
-        globalThis.resealUnderFolderSuccessor = async (o) => o;
+        // The pull brings SMALL back: it has arrived.
+        pulled = () => { if (sent.length) delete state.outbox.SMALL; };
         const big = obj('BIG', 1100 * 1024);
         const small = { ...obj('SMALL', 10), version: 2 };
         state.outbox = { BIG: big, SMALL: small };
@@ -84,7 +77,8 @@ def test_deleting_an_oversized_entry_sends_a_tombstone_that_fits():
         const alerts = [];
         globalThis.alert = (m) => alerts.push(m);
         const pushed = [];
-        globalThis.pushEncryptedVaultObject = async (o) => {
+        globalThis.sendWebUnsent = async () => {};
+        globalThis.queueWebChangeLocked = async (o) => {
             if (Buffer.from(o.payload, 'base64').length > 1024 * 1024) {
                 throw new Error('sync.object_too_large');
             }

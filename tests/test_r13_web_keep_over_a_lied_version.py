@@ -15,9 +15,8 @@ above the top version is not sealed, and a malformed hash is no base hash:
 the conflict stays with its ways out, nothing the server refuses for good is
 queued, and the rest of the queue goes out. Once the server is honest, Keep
 puts the change on top (under the folder's current key, which the removed
-member does not get); where the lie raised the page's floor to the top
-version (it never signs a second copy of a version it has seen named), "Use
-the server's version" is the way out.
+member does not get). Package 3.2: also where the lie named the top version:
+no number comes from an answer any more, so it raises no floor.
 """
 
 from __future__ import annotations
@@ -71,15 +70,18 @@ def test_a_lied_refusal_never_makes_keep_unsendable(server, tmp_path, lie):  # n
         _queue_edit(tab, entry, "web-edit")
         _real_edit(laptop, url, entry)
         desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
-        assert tab.do("refresh")["view"]["conflicts"] == [entry]
-        # One Retry meets a 409 reply that lies about the server's copy.
+        # One Retry meets a 409 reply that lies about the server's copy. (No
+        # pull before it: a change with an open question is not sent.)
         row = _server_object(db, entry)
         field, value = LIES[lie]
         honest = row[field]
         row[field] = value
         lied = tab.do("retry")
         row[field] = honest  # the server is honest from here on
-        assert lied["view"]["conflicts"] == [entry], lied
+        assert any(entry in call["objects"] and call["path"] == "/api/sync" for call in lied["calls"]), lied
+        _no_refusal_for_good(lied)
+        assert lied["error"] and lied["view"]["dirty"] == [entry], lied
+        assert tab.do("refresh")["view"]["conflicts"] == [entry]
         kept = tab.do("keep_mine", confirm=True)
         _no_refusal_for_good(kept)
         # Another item's offline edit queued after it goes out with Retry.
@@ -94,17 +96,8 @@ def test_a_lied_refusal_never_makes_keep_unsendable(server, tmp_path, lie):  # n
             assert retried["keep_offered"] and retried["view"]["dirty"] == [entry], retried
             kept = tab.do("keep_mine", confirm=True)
             _no_refusal_for_good(kept)
-        if lie == "top_version":
-            # The page saw 2^31-1 named: Keep cannot go above it, the conflict
-            # stays, and "Use the server's version" is the way out.
-            assert kept["view"]["conflicts"] == [entry] and kept["view"]["dirty"] == [entry], kept
-            used = tab.do("use_server")
-            assert used["error"] is None, used
-            assert not used["view"]["conflicts"] and not used["view"]["dirty"], used
-            expected = "desk-edit"
-        else:
-            assert not kept["view"]["conflicts"] and not kept["view"]["dirty"], kept
-            expected = "web-edit"
+        assert not kept["view"]["conflicts"] and not kept["view"]["dirty"], kept
+        expected = "web-edit"
     finally:
         tab.kill()
     row = _server_object(db, entry)

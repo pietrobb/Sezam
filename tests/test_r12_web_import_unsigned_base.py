@@ -3,7 +3,7 @@
 A copy in the file of unsent changes is signed; its base_version and
 base_payload_hash are not. The import queued a copy over the server's
 current one when the file's base_* named that one, and the push sealed a
-copy not above its base again one above it (renumberedAboveBase): a file
+copy not above its base again one above it (as the sender still does): a file
 whose base_* named the newest server copy put an older signed content of
 the item back over it, on every device, with no conflict shown.
 
