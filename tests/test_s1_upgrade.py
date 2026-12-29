@@ -194,6 +194,15 @@ def test_a_server_killed_anywhere_while_it_makes_a_new_database_finishes_it():
         assert [row["next_seq"] for row in maria.storage["commit_counter"]] == [1], statement
 
 
+def test_the_next_sezam_finishes_a_new_database_this_one_was_killed_in(the_next_one):
+    """The tables that are there get their step before all are compared."""
+    maria = Maria(TODAY)
+    maria.lose_table("team_log")
+    db = _start(maria)
+    assert maria.tables() == set(database.SCHEMA_SHAPE) and len(db.instance_id) == 32
+    assert maria.storage["server_instance"][0]["schema_version"] == VERSION + 1
+
+
 @pytest.mark.usefixtures("the_next_one")
 def test_the_steps_run_in_order_and_only_the_missing_ones(monkeypatch, backups):
     maria = _old()
