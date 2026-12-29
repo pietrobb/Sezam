@@ -812,7 +812,10 @@ class ResyncMixin:
             not_held = f" WHERE id NOT IN ({','.join('?' for _ in as_they_are)})" if as_they_are else ""
             for table in ("nodes", "entries", "deks"):
                 self._db.execute(f"UPDATE {table} SET version = 0{not_held}", tuple(as_they_are))
-            self._db.set_meta_json("foreign_dek_ids", [])
+            # A row that stays as it is stays whose it is: unmarked, a colleague's
+            # key was named as one of this account's that does not open.
+            self._db.set_meta_json("foreign_dek_ids", sorted(
+                set(self._db.get_meta_json("foreign_dek_ids") or []) & retired_held.keys()))
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, {})  # the snapshot decides
             self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, {})  # what it refuses is held again below
             # What a retired key signed that the server still serves; the rest

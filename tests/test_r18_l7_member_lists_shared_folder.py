@@ -34,7 +34,7 @@ def test_a_member_lists_and_finds_a_folder_shared_from_the_admin_root(server, tm
         bob.lock()
         bob.unlock(PASSWORD)  # as 'sezam list' / 'sezam search' open the vault
         tops = [n for n in bob.list_nodes() if n["id"] == folder]
-        assert tops, bob.get_tree()
+        assert len(tops) == 1, bob.get_tree()
         name = tops[0]["name"]
         assert name == f"(shared folder {folder[-8:]})"
         assert any("vpn" in line for line in bob.get_tree())

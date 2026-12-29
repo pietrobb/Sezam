@@ -14797,6 +14797,22 @@ MUTANTS += (
         "a root that became a personal folder is listed as that folder and, a second time, as part of the root",
     ),
     Mutant(
+        "DK54", "revert", "src/sezam/vault/sync_resync.py",
+        '            self._db.set_meta_json("foreign_dek_ids", sorted(\n'
+        '                set(self._db.get_meta_json("foreign_dek_ids") or []) & retired_held.keys()))\n',
+        '            self._db.set_meta_json("foreign_dek_ids", [])\n',
+        (DOKF + "test_a_colleagues_key_is_not_taken_for_a_dead_one_of_mine",),
+        "a colleague's private folder is named as one of the admin's own that does not open, for good",
+    ),
+    Mutant(
+        "DK55", "open", "src/sezam/vault/crud.py",
+        """d.id = n.dek_id AND d.scope = 'root' "\n""",
+        """d.id = n.dek_id "\n""",
+        ("tests/test_r18_l7_member_lists_shared_folder.py::"
+         "test_a_member_lists_and_finds_a_folder_shared_from_the_admin_root",),
+        "a member sees each folder shared with him twice",
+    ),
+    Mutant(
         "UK01", "open", "src/sezam/teamlog.py",
         '    except (CryptoError, ValueError):\n        return False\n    return True\n\n\ndef key_recipients',
         '    except (CryptoError, ValueError):\n        return True\n    return True\n\n\ndef key_recipients',

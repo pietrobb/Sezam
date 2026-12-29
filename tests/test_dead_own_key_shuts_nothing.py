@@ -30,6 +30,9 @@ from tests.test_key_change_cut_everywhere import (  # noqa: F401
     NEW, _change, _learns, _never_kept, _syncs, _wrap_instead, pair,
 )
 from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
+from tests.test_r13_sa3_rejoin_drops_lost_servers_holds import _admin_behind_the_members_key_change
+from tests.test_rollback_commit_token_sm7 import _restore
+from tests.test_team_log_desktop import _forget_server_cache, team  # noqa: F401
 
 SECRETS = {"gone": "treasure", "shelf": "r4ck", "db01": "s3cret", "bank": "pin", "only-me": "deep", "top": "floor"}
 LATER = {"meanwhile": "kept"}
@@ -265,6 +268,33 @@ def test_a_new_password_keeps_the_saved_copy_that_still_opens_the_key(tmp_path, 
         copies.append(_all_read(copy))
         copy.lock()
     assert set(SECRETS) in copies
+
+
+def test_a_colleagues_key_is_not_taken_for_a_dead_one_of_mine(team, server, tmp_path):  # noqa: F811
+    """The server went back to before Bob's new keys. A full resync leaves the
+    rows his old ones signed as they are, and so whose they are: his private
+    folder is no folder of the admin's that does not open, and a new password
+    of the admin deletes the copies the old one opens."""
+    from sezam.vault.snapshots import list_snapshots, snapshots_of_other_passwords, take_snapshot, vault_salt
+
+    url, db = server
+    laptop, backups = _vault(tmp_path / "laptop", "admin"), []
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    _admin_behind_the_members_key_change(team, url, behind=laptop, backups=backups)
+    _restore(db, backups[0])
+    _forget_server_cache()
+    assert _client(laptop, url).pull()["rollback_warning"]
+    _client(laptop, url).full_resync(confirmed=True, dirty_export_path=tmp_path / "kept.db")
+    for _ in range(2):
+        assert laptop.closed() == set() and [n["name"] for n in laptop.list_nodes()] == ["Ops"]
+        _in_step(laptop, url)
+
+    path = laptop.db.path.parent
+    take_snapshot(laptop.db, "import")
+    _change(laptop, url, "password")
+    laptop.lock()
+    laptop.unlock(NEW)
+    assert not snapshots_of_other_passwords(path, vault_salt(path)), list_snapshots(path)
 
 
 # ── Every way to open ──
