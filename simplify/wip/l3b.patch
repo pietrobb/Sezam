@@ -698,7 +698,7 @@ index d7d61be..0000000
 -    def api_restart_command(self) -> str:
 -        return f"docker restart {shlex.quote(self.api_container_name)}"
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 0f51dfc..e1d0a12 100644
+index 0f51dfc..ccab3b1 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -6398,8 +6398,8 @@ MUTANTS = (
@@ -860,6 +860,17 @@ index 0f51dfc..e1d0a12 100644
      Mutant(
          "LR18", "open", S2C,
          'older = account["login"] in hashes or ',
+@@ -14325,7 +14374,9 @@ def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True,
+     # The tree's own code first; then the caller's path (a core binding built
+     # outside site-packages).
+     paths = [*filter(None, [binding]), str(work / "src"), str(work), *filter(None, [os.environ.get("PYTHONPATH")])]
+-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
++    # No stored bytecode: Python takes it for a file of the same size and second,
++    # so a mutant could be judged by the code of the one before it.
++    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1")
+     return subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
+ 
+ 
 diff --git a/scripts/setup_demo.py b/scripts/setup_demo.py
 deleted file mode 100644
 index d114b26..0000000
@@ -6756,6 +6767,36 @@ index dff9e0a..43a0225 100644
          raise AssertionError("replaced without the password")
      except RuntimeError as exc:
          assert "403" in str(exc)
+diff --git a/tests/test_mutants_harness.py b/tests/test_mutants_harness.py
+index 2e90cd3..0f67097 100644
+--- a/tests/test_mutants_harness.py
++++ b/tests/test_mutants_harness.py
+@@ -6,6 +6,8 @@ mutant whose tests were merely slow was reported caught.
+ 
+ from __future__ import annotations
+ 
++import os
++
+ from scripts import mutants as mutants_module
+ from scripts.mutants import MUTANTS, ROOT, Mutant, check
+ 
+@@ -109,3 +111,16 @@ def test_the_pull_request_subset_has_what_review_10_asked_for():
+     job = workflow.split("\n  mutants-pr:\n", 1)[-1].split("\n\n  ", 1)[0]
+     assert "if: github.event_name == 'pull_request'" in job
+     assert "python scripts/mutants.py --here --pr" in job
++
++
++def test_a_mutant_is_never_judged_by_the_code_of_the_one_before_it(tmp_path):
++    """Two mutants of one file, of the same length and written in the same second."""
++    (tmp_path / "src").mkdir()
++    code, check = tmp_path / "src" / "judged_module.py", tmp_path / "check_it.py"
++    check.write_text("import judged_module\n\n\ndef test_it():\n    assert judged_module.VALUE == 1\n")
++    codes = []
++    for value in (1, 2):
++        code.write_text(f"VALUE = {value}\n")
++        os.utime(code, (1_700_000_000, 1_700_000_000))
++        codes.append(mutants_module._run_tests(tmp_path, ["check_it.py"], False).returncode)
++    assert codes == [0, 1]
 diff --git a/tests/test_org_recovery_blob_epoch_3b.py b/tests/test_org_recovery_blob_epoch_3b.py
 index a76df75..f01de6a 100644
 --- a/tests/test_org_recovery_blob_epoch_3b.py
@@ -7699,7 +7740,7 @@ index 80b7a5e..b52171a 100644
 -    assert by_user.status_code == 403
 -    assert _user(mock_db, USER)["status"] == "revoked"
 diff --git a/tests/test_s1_upgrade.py b/tests/test_s1_upgrade.py
-index 564f309..3a3e6fe 100644
+index 564f309..c91082d 100644
 --- a/tests/test_s1_upgrade.py
 +++ b/tests/test_s1_upgrade.py
 @@ -4,8 +4,10 @@ The server of 16893f6 refused every database an older one had made and told the
@@ -7793,7 +7834,7 @@ index 564f309..3a3e6fe 100644
      maria.sql.clear()
      _start(maria)
      assert maria.changes() == []
-@@ -96,91 +104,129 @@ def test_a_database_of_a_newer_sezam_is_refused_and_not_touched():
+@@ -96,91 +104,138 @@ def test_a_database_of_a_newer_sezam_is_refused_and_not_touched():
      assert maria.changes() == []
  
  
@@ -7880,8 +7921,8 @@ index 564f309..3a3e6fe 100644
      # tells s2 to keep the first one).
 -    assert backups == [0] * (1 + 2 * len(statements))
 +    assert backups == [VERSION] * (1 + 2 * len(statements))
-+
-+
+ 
+ 
 +def test_a_server_killed_anywhere_while_it_makes_a_new_database_finishes_it():
 +    """The last two rows, which say that it is finished, come together."""
 +    tables = sorted(database.SCHEMA_SHAPE)
@@ -7897,8 +7938,17 @@ index 564f309..3a3e6fe 100644
 +        assert maria.tables() == set(tables) and len(db.instance_id) == 32, statement
 +        assert maria.storage["server_instance"][0]["schema_version"] == upgrade.SCHEMA_VERSION
 +        assert [row["next_seq"] for row in maria.storage["commit_counter"]] == [1], statement
- 
- 
++
++
++def test_the_next_sezam_finishes_a_new_database_this_one_was_killed_in(the_next_one):
++    """The tables that are there get their step before all are compared."""
++    maria = Maria(TODAY)
++    maria.lose_table("team_log")
++    db = _start(maria)
++    assert maria.tables() == set(database.SCHEMA_SHAPE) and len(db.instance_id) == 32
++    assert maria.storage["server_instance"][0]["schema_version"] == VERSION + 1
++
++
 +@pytest.mark.usefixtures("the_next_one")
  def test_the_steps_run_in_order_and_only_the_missing_ones(monkeypatch, backups):
 -    from server.app import upgrade
@@ -7950,7 +8000,7 @@ index 564f309..3a3e6fe 100644
      if lost == "row":
          maria.storage["server_instance"][:] = []
      else:
-@@ -189,21 +235,9 @@ def test_a_database_that_lost_its_number_is_not_taken_for_a_new_one(lost):
+@@ -189,21 +244,9 @@ def test_a_database_that_lost_its_number_is_not_taken_for_a_new_one(lost):
      assert maria.changes() == []
  
  

@@ -468,7 +468,7 @@ index 0000000..c5e3fec
 +        says_that_the_server_went_back("desktop", laptop.sync())
 +        assert laptop.shown() == {("db01", "new"), ("sent", "1")}
 diff --git a/tests/test_marks_stay.py b/tests/test_marks_stay.py
-index 3dc1fd0..d1e4712 100644
+index 3dc1fd0..13dd4b5 100644
 --- a/tests/test_marks_stay.py
 +++ b/tests/test_marks_stay.py
 @@ -4,12 +4,16 @@ It went after 90 days, by a clock of its own. A device that was away for longer
@@ -494,11 +494,11 @@ index 3dc1fd0..d1e4712 100644
  )
 +from tests.test_r13_x2_push_conflict_no_pull_explains import FROM_ZERO, _leave_out_once, _lists_asked
 +from tests.test_review_web import pytestmark  # noqa: F401
-+from tests.three_programs import PROGRAMS, Desktop, items_on, leaving_out, program, secret
++from tests.three_programs import PROGRAMS, Desktop, items_on, leaving_out, program
  
  DAY_MS = 86_400_000
  
-@@ -42,34 +49,101 @@ def _clean_up_once(db, monkeypatch) -> None:
+@@ -42,34 +49,104 @@ def _clean_up_once(db, monkeypatch) -> None:
              asyncio.run(main._periodic_cleanup(db, ServerConfig(hmac_server_secret="x" * 32)))
  
  
@@ -567,6 +567,9 @@ index 3dc1fd0..d1e4712 100644
 +        assert marks == {row["id"] for row in db._storage["vault_objects"] if row["is_deleted"]}
 +
 +        # The next pull is an ordinary one: no question, no start over.
++        if kind == "desktop":  # 'sezam pull' alone; the others pull within their sync
++            assert not _client(away.vault, laptop.url).pull().get("rollback_warning")
++            assert away.shown() == {("kept", "typed and not sent"), ("also", "x")}
 +        assert away.sync() is None
 +        assert away.shown() == {("kept", "typed and not sent"), ("also", "x")}
 +    assert laptop.sync() is None
@@ -629,10 +632,10 @@ index 3dc1fd0..d1e4712 100644
  @pytest.mark.parametrize("days", ["0", "90", "no number"])
 diff --git a/tests/three_programs.py b/tests/three_programs.py
 new file mode 100644
-index 0000000..7fae4a5
+index 0000000..6236aeb
 --- /dev/null
 +++ b/tests/three_programs.py
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,342 @@
 +"""One person's desktop, page and phone, told the same things in the same words.
 +
 +For tests that promise something of all three programs: each is the program
@@ -818,7 +821,8 @@ index 0000000..7fae4a5
 +
 +    def _save(self, send: bool, **step) -> None:
 +        said = self.do("save_object", mode="entry", **step, **({} if send else {"fail": OFFLINE}))
-+        assert send or said and "network down" in said, self.last
++        # A page that stops by itself after a loss does not come as far as the network.
++        assert send or said and re.search("network down|ROLLBACK DETECTED", said), self.last
 +
 +    def find(self, name: str) -> str:
 +        return next(entry["id"] for entry in self.last["view"]["entries"] if entry["name"] == name)
