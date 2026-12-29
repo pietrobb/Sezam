@@ -1,15 +1,5 @@
 [
  {
-  "package": "3.2",
-  "kind": "later",
-  "why": "An edit is sealed when it is typed. After a new folder key an edit that waited elsewhere no longer fits, and its owner is asked for the version to keep although nobody else edited.",
-  "stories": {
-   "remove somebody while an edit waits elsewhere": "step 3: Boris's laptop asks which version of the shared item",
-   "remove somebody, with a second device of the admin that has an unsent edit": "step 3: Anna's desktop asks which version of the shared item"
-  },
-  "cuts": {}
- },
- {
   "package": "3.3a",
   "kind": "later",
   "why": "A removal is several requests: the name in the log, the new folder key, the edits. When the line breaks between them the rest waits in a queue, and until it has gone out the removed person's old key opens the items. An open conflict of the admin holds up the new key.",

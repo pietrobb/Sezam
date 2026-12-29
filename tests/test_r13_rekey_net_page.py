@@ -30,6 +30,7 @@ import pytest
 
 from sezam import cli, key_vouchers, teamlog
 from sezam.vault import revocation
+from sezam.vault.schema import row_payload
 from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (server: fixture)
 from tests.test_r13_rekey_net import (
@@ -705,6 +706,8 @@ def test_an_item_with_four_bytes_of_data_is_deleted_as_told(server, tmp_path, da
     _alice_sends(t, url, db, y, payload[:4 + int.from_bytes(payload[:4], "big")] + data)
     _remove(t, url, "alice", _key_of(laptop, t["fin"]))
     assert [line for line in stay_lines(laptop.db) if y in line and "delete it" in line]
+    held = laptop.db.fetchone("SELECT encrypted_meta, encrypted_data FROM entries WHERE id = ?", (y,))
+    assert row_payload(*held) == bytes(_server_object(db, y)["payload"])  # the server's copy, byte for byte
     laptop.delete_entry(y)
     for _ in range(2):
         assert y not in [c["id"] for c in _sync(laptop, url)["conflicts"]]

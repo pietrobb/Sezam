@@ -3,7 +3,8 @@
 A held edit (re-key rebase) and 'keep local' on a conflict were resealed
 under the DEK the local copy was written with. When that is the folder DEK a
 member re-key retired, the kept copy went to the server under the revoked
-member's key. Both now reseal under the folder's current DEK.
+member's key. Both go out under the folder's current DEK: a held edit is
+sealed again when it comes back, a kept copy when it is sent (package 3.2).
 """
 
 from __future__ import annotations
@@ -97,7 +98,7 @@ def test_a_held_edit_under_the_retired_dek_comes_back_under_the_new_one(
     phone.lock()
 
 
-def test_keep_local_of_a_copy_under_the_retired_dek_seals_it_with_the_new_one(
+def test_keep_local_of_a_copy_under_the_retired_dek_sends_it_with_the_new_one(
     server, tmp_path  # noqa: F811
 ):
     url, db = server
@@ -106,9 +107,9 @@ def test_keep_local_of_a_copy_under_the_retired_dek_seals_it_with_the_new_one(
     )
     _seal_local_under(laptop, entry, old_dek_id)
 
-    client.resolve_conflict(entry, "local")
-    assert _local_entry_deks(laptop, entry) == {new_dek_id}
+    client.resolve_conflict(entry, "local")  # seals nothing: the sender gives the key
     assert client.push()["conflicts"] == []
+    assert _local_entry_deks(laptop, entry) == {new_dek_id}
     assert _server_entry_dek(db, entry) == new_dek_id
     _client(phone, url).pull()
     assert _entry_value(phone, "Ops", "vpn", "password") == "v2-laptop"

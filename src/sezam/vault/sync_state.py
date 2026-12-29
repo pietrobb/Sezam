@@ -509,8 +509,7 @@ class SyncStateMixin:
     def _stamp_base_versions(self, objects: list[dict]) -> None:
         """Send folders and entries as changes of the server copy they were
         made on (stateful test SM1), and remember what was sent."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             self._work_on_left_rows_takes_their_base()
             for obj in objects:
                 if obj["object_type"] not in ("node", "entry"):
@@ -533,10 +532,6 @@ class SyncStateMixin:
                     "VALUES (?, ?, ?)",
                     (obj["id"], obj["version"], obj["payload_hash"]),
                 )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
     def _record_server_seq(self, object_id: str, commit_seq, modified_at=None) -> None:
         if isinstance(commit_seq, int) and commit_seq > 0:

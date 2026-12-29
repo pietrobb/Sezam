@@ -22,24 +22,22 @@ Here the log decides (INV-1, INV-9):
   The append-only lineage of review C12 is a follow-up
   (docs/ZNAME_OBMEDZENIA.md).
 - ``may_reseal``: who seals again (review C13), today's rules kept.
-- ``server_holds_this_reseal``: the second desktop of the owner that sealed
-  the same server copy again gives way to it (sibling lone-admin, review of
-  its first pass).
+
+The second desktop of the owner that sealed the same server copy again gives
+way to it in the pull (second_pass.py).
 """
 
 from __future__ import annotations
 
-import struct
 from typing import Iterable, Optional
 
 from nacl.exceptions import CryptoError
 
 from .. import teamlog
-from ..crypto.aead import BlobKind, decrypt, parse_envelope
-from ..models import bytes_to_ulid, ulid_to_bytes
-from . import outbox, pending_states
+from ..crypto.aead import BlobKind, parse_envelope
+from ..models import bytes_to_ulid
+from . import pending_states
 from .sealed import open_sealed
-from .sync_common import logger
 from .team_log_local import local_team_state
 
 
@@ -224,86 +222,3 @@ def held_now(dek_mgr, ids: Iterable[str]) -> set[str]:
             continue
         held.add(dek_id)
     return held
-
-
-def _blobs(kind: str, meta: bytes, data: bytes) -> list[tuple[bytes, BlobKind]]:
-    if kind == "node":
-        return [(bytes(meta), BlobKind.NODE_META)]
-    return [(bytes(meta), BlobKind.ENTRY_META), (bytes(data), BlobKind.ENTRY_DATA)]
-
-
-def server_holds_this_reseal(client, obj: dict, payload: bytes) -> bool:
-    """Is the queued write of folder or item ``obj["id"]`` no more than this
-    device's own seal of what the verified pulled copy ``obj`` holds? Then
-    the write is dropped and the caller applies the copy, as 'keep the
-    server's copy' of a conflict does; True.
-
-    Every desktop of the folder's owner that holds both keys seals the same
-    server copy again, each at the same version with its own nonce. The one
-    that sends second was refused ('conflict') and kept a conflict to settle
-    by hand, one per item, with the same content on both sides.
-
-    The pulled copy passed the pull's checks before it came here (signed by
-    an account the team log lets write there, under the folder's current
-    key: sync_writers._unauthorized_writes). Asked here: both sides live,
-    the same parent, the pulled name's key the one the log names current for
-    its folder, and the very same plaintext (R13 restore-2: this device's seal
-    may be under the key before it: another one of the admin's made the next
-    key between this one's full resync and its push). Anything else, a key this device
-    does not open included, stays the conflict it was (False): the user
-    decides. A row of this device's unsent re-key batch stays queued (it
-    carries the batch's new key; SecondAdminMachine@40).
-    """
-    kind, obj_id = obj["object_type"], obj["id"]
-    if kind not in ("node", "entry") or client._dek_mgr is None:
-        return False
-    table, parent, data = (
-        ("nodes", "parent_id", "NULL") if kind == "node" else ("entries", "node_id", "encrypted_data")
-    )
-    db = client._db
-    row = db.fetchone(
-        f"SELECT {parent} AS parent, version, is_deleted, encrypted_meta, {data} AS encrypted_data "
-        f"FROM {table} WHERE id = ?", (obj_id,),
-    )
-    if row is None or row["is_deleted"] or obj.get("is_deleted"):
-        return False
-    if (row["parent"] or None) != (obj.get("parent_ref") or None):
-        return False
-    if obj_id in (pending_states.rekey_batch(db).get("object_ids") or []):
-        return False
-    if kind == "node":
-        pulled_meta, pulled_data = payload, b""
-    else:
-        if len(payload) < 4 or 4 + struct.unpack(">I", payload[:4])[0] > len(payload):
-            return False
-        cut = 4 + struct.unpack(">I", payload[:4])[0]
-        pulled_meta, pulled_data = payload[4:cut], payload[cut:]
-    mine = _blobs(kind, row["encrypted_meta"], row["encrypted_data"] or b"")
-    raw_id = ulid_to_bytes(obj_id)
-    theirs = _blobs(kind, pulled_meta, pulled_data)
-    try:
-        name_key = bytes_to_ulid(parse_envelope(theirs[0][0]).dek_id)
-        team = confirmed_team(db)
-        found = team.dek_index.get(name_key) if team is not None else None
-        if found is None or teamlog.current_key(team, found[0]) != name_key:
-            return False
-        for (held, blob_kind), (pulled, _kind) in zip(mine, theirs):
-            dek, their_dek = (
-                client._dek_mgr.unlock_dek(bytes_to_ulid(parse_envelope(blob).dek_id)) for blob in (held, pulled))
-            if decrypt(held, dek, raw_id, row["version"], expected_blob_kind=blob_kind) != decrypt(
-                    pulled, their_dek, raw_id, obj.get("version", 1), expected_blob_kind=blob_kind):
-                return False
-    except (CryptoError, KeyError, ValueError):
-        return False
-    logger.info(
-        "The server holds %s %s sealed again as here (version %s); this device's own seal gives way",
-        kind, obj_id, obj.get("version"),
-    )
-    # The seal given up was never a write the server took.
-    for sent in ("object_sent_version", "object_sent_base"):
-        db.execute(f"DELETE FROM {sent} WHERE object_id = ? AND version = ?", (obj_id, row["version"]))
-    outbox.drop_write(db, obj_id)
-    db.execute(f"UPDATE {table} SET version = 0 WHERE id = ?", (obj_id,))
-    db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj_id,))
-    client._push_cache.pop(obj_id, None)
-    return True

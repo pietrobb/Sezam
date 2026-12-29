@@ -202,14 +202,14 @@ def test_the_second_desktop_that_sealed_the_same_copy_again_gives_way(server, tm
     """Every desktop of the owner that holds both keys seals the same server
     copy again. The one that sends second kept a conflict to settle by hand
     for every item, with the same content on both sides; its own seal now
-    gives way to the server's copy (reseal_plan.server_holds_this_reseal)."""
+    gives way to the server's copy (second_pass.py)."""
     db, (entry, sub), new_key, (laptop, desk), (second, second_client) = _two_desktops_resynced_after_the_restore(
         server, tmp_path)
 
     assert desk.push()["conflicts"] == []
     desk.pull()
     if push_first:  # refused once: the server holds the laptop's seals of those versions
-        assert {c["id"] for c in second_client.push()["conflicts"]} == {entry, sub}
+        assert {c["id"] for c in second_client._push()["conflicts"]} == {entry, sub}  # before the pull that ends a push
     second_client.pull()
     for _ in range(2):
         for client in (desk, second_client):
@@ -231,9 +231,11 @@ def test_the_second_desktop_that_sealed_the_same_copy_again_gives_way(server, tm
         vault.lock()
 
 
-def test_a_change_of_the_users_on_the_copy_sealed_again_stays_a_conflict(server, tmp_path):  # noqa: F811
+def test_a_change_of_the_users_on_the_copy_sealed_again_goes_out_above_it(server, tmp_path):  # noqa: F811
     """What the give-way relies on: only the very same content gives way. An
-    edit the user made here on top is theirs to decide about."""
+    edit the user made here on top stays. It is no question either since
+    package 3.2: the server's copy says what the edit was made on, only its key
+    is new."""
     db, (entry, _sub), new_key, (laptop, desk), (second, second_client) = _two_desktops_resynced_after_the_restore(
         server, tmp_path)
     second.update_entry(entry, fields=[{"key": "password", "value": "edited-here", "sensitive": True}])
@@ -241,10 +243,15 @@ def test_a_change_of_the_users_on_the_copy_sealed_again_stays_a_conflict(server,
     assert desk.push()["conflicts"] == []
     second_client.pull()
 
-    assert [c["id"] for c in second_client.get_pull_conflicts()] == [entry]
+    assert second_client.get_pull_conflicts() == []
     assert second.get_field_value(entry, "password") == "edited-here"
     assert _queued(second, entry)
     assert _entry_dek(db, entry) == new_key
+
+    assert second_client.push()["conflicts"] == []
+    assert not _queued(second, entry) and _entry_dek(db, entry) == new_key
+    desk.pull()
+    assert laptop.get_field_value(entry, "password") == "edited-here"
     for vault in (laptop, second):
         vault.lock()
 

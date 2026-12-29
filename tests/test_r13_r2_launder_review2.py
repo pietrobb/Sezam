@@ -21,7 +21,7 @@ import json
 import pytest
 
 from sezam import teamlog
-from sezam.vault import misplaced, reseal_plan, revocation, trash
+from sezam.vault import misplaced, oplock, pending_states, reseal_plan, revocation, trash
 from sezam.vault.team_log_state import local_team_state
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     _client,
@@ -30,7 +30,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (server: fixtu
     server,
 )
 from tests.test_r13_r2_launder import _forge_folder, _new_desktop, _page, _signed_by_a_new_device, _team
-from tests.test_r13_r2_launder_review1 import _pw, _sealed, _serve, _with_hr
+from tests.test_r13_r2_launder_review1 import _push_and_no_pull, _pw, _sealed, _serve, _with_hr
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
 from tests.test_rekey_rebase_review8 import _server_object
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
@@ -94,6 +94,8 @@ def test_an_item_restored_from_the_trash_goes_to_no_new_reader(server, tmp_path,
     _client(t["laptop"], url).push()
     vault, client = _laundered(db, t, url, tmp_path, folder, device)
     trash.restore_entry(vault, t[item])
+    row = vault.db.fetchone("SELECT dek_id, encrypted_meta FROM entries WHERE id = ?", (t[item],))
+    assert row["dek_id"] == misplaced.header_key(row["encrypted_meta"])  # noted with the key it lies under
     _waits_and_comes_back(db, t, url, tmp_path, vault, client, folder, t[item], value, [t[item]])
 
 
@@ -203,6 +205,23 @@ def test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_it
     assert _header(db, r) == _header(db, a) == _key_of(second, t["mine"])
 
 
+def test_a_delete_a_waiting_rekey_names_goes_under_the_key_its_folder_folds_into(server, tmp_path):  # noqa: F811
+    """What a waiting re-key names goes out as it lies here, until package 3.3."""
+    url, db = server
+    t = _team(url, tmp_path)
+    lap, client = t["laptop"], _client(t["laptop"], url)
+    second, other = _new_desktop(url, tmp_path, "second")
+    a = lap.create_entry(lap.create_node("Q", parent_id=t["mine"]), "a", _pw("a"))
+    with oplock.exclusive(lap.db.path):
+        pending_states.set_rekey_batch(lap.db, {"object_ids": [a]})
+    lap.delete_entry(a)
+    _share_with_logged_member(url, second, t["bob_id"], t["mine"], "read")
+    other.push()
+    client.pull()
+    row = lap.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (a,))
+    assert misplaced.header_key(row["encrypted_meta"]) == _key_of(second, t["mine"])
+
+
 @pytest.mark.parametrize("carol_in_fin", [True, False])
 def test_a_folder_named_anew_in_place_stops_no_removal(server, tmp_path, carol_in_fin):  # noqa: F811
     """Alice's Deep in her Hers, which the forged move put into Ops: the admin
@@ -243,7 +262,7 @@ def test_a_folder_of_a_member_in_the_admins_own_tree_can_be_named_anew(server, t
     alice.rename_node(deep, "Deeper")
     _client(alice, url).push()
     second.move_node(hers, t["mine"])
-    other.push()
+    _push_and_no_pull(other)  # else the new name goes along with it (package 3.2)
     for _ in range(2):
         client.pull()
         client.push()
@@ -363,7 +382,7 @@ def test_an_unsent_edit_is_not_replaced_by_the_copy_a_pull_refused(server, tmp_p
         alice.update_entry(y, fields=_pw(value))
         hers_client.push()
     second.move_node(hers, t["ops"])
-    other.push()
+    _push_and_no_pull(other)  # else her edit goes along to Ops with it (package 3.2)
     client.pull()
     assert y in lap.db.get_meta_json(misplaced.OTHER_KEY_WRITES_META)
     if edited == "after_it":

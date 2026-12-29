@@ -31,7 +31,7 @@ from ..models import (
     new_ulid,
     ulid_to_bytes,
 )
-from . import key_store, oplock, outbox, pending_states, sync_core
+from . import key_store, oplock, outbox, pending_states, queued_base, sync_core
 from .audit import AuditLog
 from .db import (
     IdentityChangedElsewhere,
@@ -3233,7 +3233,7 @@ class Vault:
 
                     entry_id = entry_row["id"]
                     version = entry_row["version"]
-                    new_version = version + 1
+                    new_version = queued_base.number_above_all(self._db, entry_id)
 
                     # Decrypt with old DEK
                     deleted = bool(entry_row["is_deleted"])
@@ -3313,8 +3313,9 @@ class Vault:
                         continue
                     meta_node_id = meta_row["id"]
                     meta_version = meta_row["version"]
+                    new_version = queued_base.number_above_all(self._db, meta_node_id)
                     why = stays_because(
-                        ((blob, BlobKind.NODE_META),), meta_node_id, meta_version, meta_version + 1, old_dek,
+                        ((blob, BlobKind.NODE_META),), meta_node_id, meta_version, new_version, old_dek,
                         deleted=bool(meta_row["is_deleted"]),
                     )
                     if why is not None:
@@ -3334,10 +3335,10 @@ class Vault:
                                 dek=new_dek,
                                 dek_id=ulid_to_bytes(new_dek_id),
                                 object_id=ulid_to_bytes(meta_node_id),
-                                version=meta_version + 1,
+                                version=new_version,
                                 blob_kind=BlobKind.NODE_META,
                             ),
-                            meta_version + 1,
+                            new_version,
                             meta_node_id,
                         ),
                     )

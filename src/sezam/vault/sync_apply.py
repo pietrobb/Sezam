@@ -16,7 +16,6 @@ from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed_removal
 from .misplaced import PULLED_MOVES_META, leaves_its_folder, note_pulled_move
-from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
 
 from .sync_common import (
@@ -57,6 +56,8 @@ class ApplyMixin:
                 (obj_id,),
             )
             if local_row and local_row["queued"]:
+                if self._question_stands(obj):
+                    return
                 found = self._base(obj_id)
                 # The shared core decides (docs/SYNC_SINGLE_SOURCE.md 4b,
                 # sezam-sync-core pull::decide). The cases it was built from:
@@ -85,8 +86,7 @@ class ApplyMixin:
                     unsent={**mine, "base": None if found is None else {
                         "version": found[0], "hash": found[1] or "",
                         **queued_base.place(self._db, obj_id, found)}},
-                    # (The row's number goes out as it is until the sender gives it, package 3.2 B2.)
-                    pulled={**theirs, "own_earlier_push": sent_by_me and version <= mine["version"]},
+                    pulled={**theirs, "own_earlier_push": sent_by_me},
                 )
                 in_batch = decision == "sent" and obj_id in (
                     pending_states.rekey_batch(self._db).get("object_ids") or [])
@@ -95,7 +95,9 @@ class ApplyMixin:
                         obj, local_row, typed=found is None or found[1] != held_hash)):
                     gives_way, decision = False, "conflict"
                 if decision in ("sent", "adopt_as_base"):
-                    self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
+                    # An open question about an earlier copy goes with it.
+                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj_id,))
+                    self._set_base(obj_id, version, payload_hash, own=sent_by_me, parent=parent_ref or "")
                     # Review 8 B1: a drop goes back to the copy the change now builds on.
                     queued_base.follow(self._db, obj_id, object_type, version, payload, parent_ref,
                                        is_deleted, payload_hash)
@@ -106,12 +108,7 @@ class ApplyMixin:
                 # it on every push. It stays queued at its new base.
                 if decision == "sent" and not in_batch:
                     outbox.drop_write(self._db, obj_id)
-                # R13 d12-sa1 (plan WP3): another device of the folder's owner
-                # sealed the same server copy again first; this device's own
-                # seal of it gives way and the copy is applied below.
-                gives_way = gives_way or (
-                    decision == "conflict" and server_holds_this_reseal(self, obj, payload))
-                if decision == "conflict" and not gives_way:
+                if decision == "conflict":  # one that says the same goes at the end of the pull (second_pass)
                     self._record_pull_conflict(obj, payload, local_row["version"])
                 if not gives_way:
                     return
@@ -133,6 +130,27 @@ class ApplyMixin:
             self._apply_audit(obj_id, payload, obj)
         else:
             raise ValueError(f"Unknown pulled object type {object_type!r} for id {obj_id}")
+
+    def _question_stands(self, obj: dict) -> bool:
+        """An open question is about the newest copy seen: an older one changes
+        nothing in it. Another copy of the same number neither: the server
+        showed two versions, and the pull reports that."""
+        asked = self._db.fetchone(
+            "SELECT server_version AS version, server_payload_hash AS hash, COALESCE(server_parent_ref, '') AS parent, "
+            "server_is_deleted AS is_deleted FROM sync_conflicts WHERE object_id = ?", (obj["id"],))
+        if asked is None or obj["version"] > asked["version"]:
+            return False
+        theirs = (obj["version"], obj.get("payload_hash"), obj.get("parent_ref") or "", int(bool(obj.get("is_deleted"))))
+        if theirs == tuple(asked):
+            return False
+        self._verified_entries.pop(obj["id"], None)  # as for a copy held here that stays
+        if obj["version"] == asked["version"]:
+            logger.warning("EQUIVOCATION DETECTED on %s at version %d, which a question is open about",
+                           obj["id"], obj["version"])
+            self._equivocations.append({
+                "id": obj["id"], "type": obj["object_type"], "version": obj["version"],
+                "local_hash": str(asked["hash"])[:16], "server_hash": str(theirs[1])[:16]})
+        return True
 
     def _keeps_held_copy(
         self, kind: str, obj_id: str, existing, local_hash: str, version: int,

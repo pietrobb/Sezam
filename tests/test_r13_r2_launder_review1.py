@@ -28,6 +28,7 @@ from sezam.vault import misplaced, revocation
 from sezam.vault.bring_home import HOME_TRIES_META
 from sezam.vault.rekey_net import stay_lines
 from sezam.vault.team_log_state import local_team_state
+from sezam.vault.sync_client import SyncClient
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     _client,
     _logged_member,
@@ -249,6 +250,18 @@ def test_what_an_admin_device_held_goes_back_as_far_as_it_opens(server, tmp_path
         assert _reads(t["bob"], url, z) == "z"
 
 
+def _push_and_no_pull(client):
+    """A push whose closing pull does not get through."""
+    def no_pull():
+        raise RuntimeError("no connection")
+
+    client.pull = no_pull
+    try:
+        assert client.push()["not_confirmed"]
+    finally:
+        del client.pull
+
+
 def _moved_away(db, t, url, tmp_path, move):
     """Alice's folder Hers with y goes from Fin to Ops: really, by the admin's
     second device while Alice's newer edit of y lands, or forged and signed by
@@ -266,7 +279,7 @@ def _moved_away(db, t, url, tmp_path, move):
         alice.update_entry(y, fields=_pw("alice2"))
         hers_client.push()
         second.move_node(hers, t["ops"])
-        other.push()
+        _push_and_no_pull(other)  # else Alice's edit goes along to Ops with it (package 3.2)
     for _ in range(2):
         client.pull()
         client.push()
@@ -441,8 +454,8 @@ def test_a_change_in_place_gives_no_new_readers_and_a_move_does(server, tmp_path
     assert _reads(_new_desktop(url, tmp_path, "next")[0], url, h["y2"]) == "y2"
 
 
-@pytest.mark.parametrize("device", ["web", "new_desktop"])
-def test_a_new_device_takes_nothing_out_of_the_admins_own_folder(server, tmp_path, device):  # noqa: F811
+@pytest.mark.parametrize("device", ["web", "new_desktop", "new_desktop, its closing pulls fail"])
+def test_a_new_device_takes_nothing_out_of_the_admins_own_folder(server, tmp_path, monkeypatch, device):  # noqa: F811
     """The admin's second device moves Hers into his own folder while Alice's
     edit of y lands. A new device refuses y there (Fin's key); its removal of
     Carol leaves it in the folder the admin put it in."""
@@ -456,11 +469,13 @@ def test_a_new_device_takes_nothing_out_of_the_admins_own_folder(server, tmp_pat
     alice.update_entry(y, fields=_pw("alice2"))
     client.push()
     second.move_node(hers, t["mine"])
-    other.push()
+    _push_and_no_pull(other)  # else her edit goes along with it (package 3.2)
     if device == "web":
         _remove(t, url, tmp_path, "web")
     else:
         vault, new = _new_desktop(url, tmp_path)
+        if device != "new_desktop":  # else that pull takes y in and seals it for the folder it is in
+            monkeypatch.setattr(SyncClient, "_closing_pull", lambda *_: False)
         revocation.revoke_member(vault, new, t["carol_id"])
         assert new.push()["conflicts"] == []
     assert _server_object(db, y)["parent_ref"] == hers
@@ -598,7 +613,7 @@ def test_the_last_edit_of_a_member_comes_along(server, tmp_path, device, damaged
         alice.update_entry(y, fields=_pw("last"))
         hers_client.push()
         second.move_node(hers, t["ops"])
-        other.push()
+        _push_and_no_pull(other)  # else her edit goes along to Ops with it (package 3.2)
         if damaged:
             row = _server_object(db, y)
             payload = _damage(bytes(row["payload"])) if damaged == "fields" else _sealed(
@@ -751,6 +766,7 @@ def test_carols_copy_under_opss_key_does_not_replace_the_one_held(server, tmp_pa
     _forge_x(db, t)
     client.pull()
     assert t["x"] in lap.db.get_meta_json("writes_under_another_folders_key")
+    client.push()  # seals again what has to be
     row = lap.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (t["x"],))
     assert misplaced.header_key(row["encrypted_meta"]) == _key_of(lap, t["fin"])
 
@@ -759,7 +775,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
     """The admin's new device re-keys Fin and renames Deep; the server withholds
     those log records from the laptop, whose full resync hangs x in the root
     (Deep is on a key its log does not name). An edit there stays under Fin's
-    key and waits: sealed for the root, Alice lost x to it."""
+    key and waits: sealed for the root, Alice lost x to it. The pull that ends
+    the push brings the log and x in Deep: a question from then on (package 3.2)."""
     url, db = server
     t = _team(url, tmp_path)
     lap, client = t["laptop"], _client(t["laptop"], url)
@@ -780,7 +797,8 @@ def test_an_edit_of_what_hangs_in_the_root_while_the_log_is_withheld_takes_it_fr
     assert row["node_id"] == lap.db.get_meta("root_node_id")
     key = misplaced.header_key(row["encrypted_meta"])
     lap.update_entry(x, fields=_pw("edit"))
-    assert x in client.push()["reseal_waits"]
+    sent = client.push()
+    assert [c["id"] for c in sent["conflicts"]] == [x] and "reseal_waits" not in sent
     db._storage["team_log"] = whole
     client.pull()
     client.push()

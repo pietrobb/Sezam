@@ -52,6 +52,10 @@ def _sync(desk, rounds=3):
 def _edit_conflicts(url, db, t, only_sub):
     laptop = t["laptop"]
     _forge_move(db, t, only_sub=only_sub)
+    if only_sub:  # the server serves its x with the refused Sub: held back below it
+        counter = db._storage["commit_counter"][0]
+        _server_object(db, t["x"])["commit_seq"] = counter["next_seq"]
+        counter["next_seq"] += 1
     desk = _client(laptop, url)
     desk.pull()
     assert laptop.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (t["sub"],))[0] == t["fin"]

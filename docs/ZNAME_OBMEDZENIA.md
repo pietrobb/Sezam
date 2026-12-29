@@ -73,6 +73,16 @@ nestane nič; ako to beží, je v TECHNICKA_DOKUMENTACIA.md 10.2. Z toho ostáva
   ako pred krokom 3.1. Člen sa pripojí na novom trezore heslom, ktoré má teraz
   server. Doriešiť to má krok 4.
 
+## Neodoslané úpravy na desktope (balík 3.2, časť B1)
+
+Ako to funguje, je v `docs/TECHNICKA_DOKUMENTACIA.md` („Neodoslaná úprava na
+desktope“). Nič napísané sa v nižšie uvedených prípadoch nestratí:
+
+- **Otázka navyše.** Server úpravu prijal, záverečný pull zlyhal a medzitým
+  (a) kolega zmenil tú istú položku, alebo (b) admin zmenil kľúč priečinka
+  a ja som písal ďalej: opýta sa. Rovnako keď záverečný pull po mojom zmazaní
+  zlyhal a ja som položku vzal z koša: opýta sa na moje vlastné zmazanie.
+
 ## Obnova servera po strate dát
 
 Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
@@ -105,7 +115,10 @@ používateľ nespraví tento postup:
    jeden krok (R13 d13-sae1): keď odpoveď full resyncu ukáže, že server išiel
    späť (rovnaká brána ako pri pulle, aj keď pred full resyncom nebežal pull),
    kópia nesie príznak rollbacku; obnovená sa synchronizuje od nuly a najprv
-   znova zaradí, čo zariadenie odoslalo a server stratil. Kópia uložená proti
+   znova zaradí, čo zariadenie odoslalo a server stratil. Kópiu, ktorú server
+   má, nahradí len keď ju samo odoslalo alebo keď na nej úprava stojí; pri
+   každej inej (medzitým ju napísal niekto iný) sa opýta
+   (`tests/test_the_saved_copy_goes_up_after_a_restore.py`). Kópia uložená proti
    serveru, ktorý späť nešiel, príznak nemá: čo iné zariadenie medzitým zmazalo
    a GC servera zozbieral, sa po jej obnove znova neodošle
    (`tests/test_r13_saved_copy_restores_in_one_step.py`).

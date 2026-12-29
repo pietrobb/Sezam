@@ -173,7 +173,8 @@ def _two_devices(url, tmp_path):
     assert other.read_entry(entry)["name"] == "wifi"  # behind, and the cursor is past it
 
     other.update_entry(entry, name="wifi (other)")
-    assert [c["id"] for c in phone.push()["conflicts"]] == [entry]
+    # Without the pull that ends a push: it asks for the copy itself.
+    assert [c["id"] for c in phone._push()["conflicts"]] == [entry]
     return laptop, desk, other, phone, folder, entry
 
 
@@ -318,7 +319,7 @@ def _member_with_a_conflict_at_rest(team, tmp_path):  # noqa: F811
 
     bob.update_entry(door, name="door (bob)")
     head = db._storage["commit_counter"][0]["next_seq"]
-    pushed = client.push()
+    pushed = client._push()  # without the pull that ends a push: it asks for the copy itself
     assert not pushed["accepted"] and door in {c["id"] for c in pushed["conflicts"]}, pushed
     assert db._storage["commit_counter"][0]["next_seq"] == head  # nothing committed
     return admin, desk, bob, client, ops, door

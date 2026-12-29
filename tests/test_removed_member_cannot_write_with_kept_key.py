@@ -61,6 +61,7 @@ def test_a_removed_member_keeps_the_key_it_opened_and_cannot_write_with_it(serve
     member.unlock(PASSWORD)
     mine = _client(member, url)
     mine.pull()
+    assert _kept(member, old_key)  # by the pull itself: nothing was opened or typed yet
     assert [e["name"] for e in member.list_entries(team)] == ["Mail"]
 
     # Written while still holding the folder; sent after the removal.

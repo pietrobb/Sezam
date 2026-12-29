@@ -17,7 +17,7 @@ import sqlite3
 from pathlib import Path
 
 import tests.test_sync_state_machine as smm
-from sezam.vault import pending_states
+from sezam.vault import pending_states, sync_pull
 from sezam.vault.sync_apply import ApplyMixin
 from sezam.vault.sync_common import pull_warnings
 from sezam.vault.sync_pull import PullMixin
@@ -66,6 +66,12 @@ def test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced(loopbac
 
     monkeypatch.setattr(ApplyMixin, "_keeps_held_copy", spy_keeps)
     monkeypatch.setattr(PullMixin, "pull", spy_pull)
+    # B is asked as before package 3.2: else its unsent delete goes above m6's
+    # re-key of the item without a question, lands, and the program meets
+    # another story than the rejoin's.
+    settle = sync_pull.answer_what_says_the_same
+    monkeypatch.setattr(sync_pull, "answer_what_says_the_same", lambda client: (
+        None if Path(client._db.path).parent.name == "B" else settle(client)))
     _run_program(SecondAdminMachine, program)
 
     assert replaced, "the x1 program no longer replaces a copy the rejoin held back"

@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from sezam.vault import revocation, sync_push
+from sezam.vault import revocation, sync_send
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_edit_vs_move import NAME, case  # noqa: F401  (fixture)
 from tests.test_r13_r2_launder import _new_desktop, _page
@@ -41,7 +41,7 @@ def test_an_older_copy_stays_below_an_edit_that_is_to_come_home(case, monkeypatc
         c.alice_edits()
         c.moves("second")
         with monkeypatch.context() as cut:
-            cut.setattr(sync_push, "bring_home", lambda _client: set())
+            cut.setattr(sync_send, "bring_home", lambda _client: set())
             revocation.revoke_member(c.second, c.second_client, c.t["alice_id"])
         edit = _server_object(c.db, c.y)
         assert edit["signature_user_id"] == c.t["alice_id"]

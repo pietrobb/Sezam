@@ -113,7 +113,8 @@ Each row: where, what is duplicated, which point removes it.
   `state.syncObjects` copy it was made on.
 - An accepted push sets base = (pushed version, pushed hash); a pull of a
   copy the device took sets base = (server version, server hash). Nothing
-  else writes the base.
+  else writes the base. (Desktop since package 3.2: for a change that carries
+  something typed only the pull does; web and phone follow with theirs.)
 - Identity checks ("is this my write?", "is this the copy I built on?") always
   compare the pair.
 

@@ -58,13 +58,14 @@ def _member(url, inviter_client, tmp_path, monkeypatch, name: str):
     return vault
 
 
-def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edits: bool = False):
+def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edits=False, phone_edits_on=False):
     """Bob makes Sub in the account's team folder F; the laptop puts an item
     in it and removes Bob (F, Sub and the item re-keyed); the phone edits the
     item. Then the server serves Bob's copy of Sub from before the re-key,
     and the laptop runs a full resync. ``laptop_edits``: the laptop edits
     the item instead, and the server serves the item's copy before that
-    edit (on the current key) too."""
+    edit (on the current key) too. ``phone_edits_on``: the phone, which never
+    saw the laptop's edit, edits the item on that server."""
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
@@ -95,6 +96,10 @@ def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edit
     assert editor_client.push()["conflicts"] == []
     good_sub = copy.deepcopy(_row(db, sub))
     _serve(db, served)
+    if phone_edits_on:
+        phone.update_entry(entry, fields=[{"key": "password", "value": "phone", "sensitive": True}])
+        phone_client.push()
+        assert _row(db, entry)["version"] == served[entry]["version"] + 1
     laptop_client.full_resync(confirmed=True)
     return db, laptop, phone, laptop_client, phone_client, entry, sub, good_sub, bob
 
@@ -167,6 +172,27 @@ def test_an_own_newer_copy_over_an_older_one_below_a_refused_folder_still_goes_b
     assert _value(laptop, entry) == "edit"
     phone_client.pull()
     assert _value(phone, entry) == "edit"
+    for vault in (laptop, phone, bob):
+        vault.lock()
+
+
+def test_two_copies_of_one_number_below_a_refused_folder_are_a_question(server, tmp_path, monkeypatch):  # noqa: F811
+    """Package 3.2: the server went back behind the laptop's edit, and the
+    phone's edit took its number. Once the folder is let in, the pull named a
+    second version and kept the laptop's: neither edit ever reached the other
+    device. It asks, and nothing is replaced before that."""
+    db, laptop, phone, laptop_client, phone_client, entry, sub, good_sub, bob = _removed_members_folder_served(
+        server, tmp_path, monkeypatch, laptop_edits=True, phone_edits_on=True)
+    for _ in range(2):
+        laptop_client.push()
+        laptop_client.pull()
+    assert [c["id"] for c in laptop_client.get_pull_conflicts()] == [entry]
+    assert _value(laptop, entry) == "edit" and outbox.has_write(laptop.db, entry)
+    laptop_client.resolve_conflict(entry, "local")
+    assert laptop_client.push()["conflicts"] == []
+    phone_client.pull()
+    assert _value(phone, entry) == _value(laptop, entry) == "edit"
+    assert not outbox.has_write(laptop.db, entry)
     for vault in (laptop, phone, bob):
         vault.lock()
 

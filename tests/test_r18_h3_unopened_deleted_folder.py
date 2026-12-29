@@ -51,7 +51,9 @@ def test_the_new_admin_syncs_past_a_deleted_folder_it_cannot_open(team, server, 
     for _ in range(2):  # not once: on every sync
         revocation.push_with_queued_revocations(bob, bob_client)
         bob_client.pull()
-    assert teamlog.current_key(bob_client.team_state(), side) != old_key  # the removal finished
+    # The re-key waits for the question about that work (package 3.2: the pull
+    # that ends a push asks it before the re-key; before, only an earlier pull).
+    assert [c["id"] for c in bob_client.get_pull_conflicts()] == [in_side]
     assert bob.db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (side,))["is_deleted"] == 1
     states = {s.key: s for s in pending_states.pending_states(bob)}
     assert "work_in_unopened_deleted_folder" in states, states
@@ -68,5 +70,6 @@ def test_the_new_admin_syncs_past_a_deleted_folder_it_cannot_open(team, server, 
         revocation.push_with_queued_revocations(bob, bob_client)
         bob_client.pull()
     assert not outbox.has_write(bob.db, in_side)
+    assert teamlog.current_key(bob_client.team_state(), side) != old_key  # the removal finished
     assert "work_in_unopened_deleted_folder" not in {s.key for s in pending_states.pending_states(bob)}
 

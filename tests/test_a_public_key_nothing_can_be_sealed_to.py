@@ -110,7 +110,9 @@ def test_he_is_left_out_and_named_and_the_others_are_served(team):
     for _ in range(2):  # and every sync after it
         assert team.names_him(pull_warnings(team.client().pull()))
         said = push_with_queued_revocations(team.alice, team.client())
-        assert not said["conflicts"] and team.names_him(line for _warning, line in push_report(team.alice, said))
+        assert not said["conflicts"]
+        # Once, though the pull that ends the push says it too.
+        assert [team.names_him([line]) for _warning, line in push_report(team.alice, said)].count(True) == 1
     assert team.served() == {team.bob_id, team.carol_id}
     _in_step(team.carol, team.url)
     assert _reads(team.carol, "vpn") == "ops-pw"

@@ -112,7 +112,7 @@ def test_a_list_from_0_that_leaves_rows_out_deletes_nothing(laptop, tmp_path):
         _leave_out_once(client, laptop.find("kept"))
         client.pull()
         other.edit("kept", "typed here")
-        assert client.push()["conflicts"]
+        assert client._push()["conflicts"]  # only the sending: push() pulls by itself afterwards
         laptop.write("later", "x", laptop.team)
         assert laptop.sync() is None
 

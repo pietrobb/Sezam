@@ -6,12 +6,14 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
 
 from __future__ import annotations
 
+from typing import Optional
+
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import EntryData, bytes_to_ulid, ulid_to_bytes
 from . import outbox, pending_states
 from .lost_log_key import forget_superseded_own_keys
 from .personal_root import dek_parent_ref, personal_root_ids
-from .schema import row_payload
+from .schema import row_payload, row_payload_hash
 from .sealed import open_sealed
 from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
 from .sync_limits import payload_too_large
@@ -39,23 +41,29 @@ class CollectMixin:
             blob_kind=BlobKind.ENTRY_DATA,
         )
 
+    def _cached(self, row) -> Optional[dict]:
+        """The object made for this very row before. The number alone does not
+        say so: a row can come to the same number twice with other content."""
+        cached = self._push_cache.get(row["id"])
+        if cached is None or (cached["version"], cached["is_deleted"], cached["parent_ref"]) != (
+                row["version"], row["is_deleted"], row["parent"]):
+            return None
+        same = cached["payload_hash"] == row_payload_hash(row["encrypted_meta"], row["encrypted_data"])
+        return cached if same or row["is_deleted"] else None
+
     def _collect_dirty_objects(self) -> list[dict]:
         """Collect the vault objects with a queued write (outbox order) for push."""
         objects = []
 
         rows = self._db.fetchall(
-            "SELECT n.id, n.parent_id, n.encrypted_meta, n.dek_id, n.version, n.is_deleted "
+            "SELECT n.id, n.parent_id AS parent, n.encrypted_meta, NULL AS encrypted_data, n.version, n.is_deleted "
             "FROM nodes n JOIN outbox o ON o.kind = 'write' AND o.object_id = n.id "
             "ORDER BY o.seq"
         )
         for row in rows:
             obj_id = row["id"]
-            cached = self._push_cache.get(obj_id)
-            if (
-                cached is not None
-                and cached["version"] == row["version"]
-                and cached["is_deleted"] == row["is_deleted"]
-            ):
+            cached = self._cached(row)
+            if cached is not None:
                 objects.append(cached)
                 continue
             payload = row["encrypted_meta"]
@@ -63,7 +71,7 @@ class CollectMixin:
                 id=obj_id,
                 object_type="node",
                 payload=payload,
-                parent_ref=row["parent_id"],
+                parent_ref=row["parent"],
                 version=row["version"],
                 is_deleted=row["is_deleted"],
             )
@@ -75,18 +83,14 @@ class CollectMixin:
 
         # Entries (length-prefixed binary format)
         rows = self._db.fetchall(
-            "SELECT e.id, e.node_id, e.encrypted_meta, e.encrypted_data, e.version, e.is_deleted "
+            "SELECT e.id, e.node_id AS parent, e.encrypted_meta, e.encrypted_data, e.version, e.is_deleted "
             "FROM entries e JOIN outbox o ON o.kind = 'write' AND o.object_id = e.id "
             "ORDER BY o.seq"
         )
         for row in rows:
             obj_id = row["id"]
-            cached = self._push_cache.get(obj_id)
-            if (
-                cached is not None
-                and cached["version"] == row["version"]
-                and cached["is_deleted"] == row["is_deleted"]
-            ):
+            cached = self._cached(row)
+            if cached is not None:
                 objects.append(cached)
                 continue
             meta_bytes = bytes(row["encrypted_meta"])
@@ -98,7 +102,7 @@ class CollectMixin:
                 id=obj_id,
                 object_type="entry",
                 payload=payload,
-                parent_ref=row["node_id"],
+                parent_ref=row["parent"],
                 version=row["version"],
                 is_deleted=row["is_deleted"],
             )

@@ -6,14 +6,14 @@ Each package fills in what it changed and leaves the rest. A number that got wor
 
 | | Before (3e68a17) | Now | Goal |
 |---|---|---|---|
-| Names under which the desktop keeps side notes | 110 | 110 | 1 |
-| Kinds of stored operations and tables | 34 | 34 | falls |
-| Waiting states of the desktop | 26 | 26 | 4 |
+| Names under which the desktop keeps side notes | 110 | 106 | 1 |
+| Kinds of stored operations and tables | 34 | 32 | falls |
+| Waiting states of the desktop | 26 | 24 | 4 |
 | Exceptions in "download again" | not counted | not counted | none besides RULES.md, section 11 |
 | Clicks after a loss, for each other device | not limited | not limited | 1, checked by the replay |
 | Stories the program passes, of the model's | 10 of 54, 2 of them without a step to tell | the same | all |
-| Stories the program passes, of an ordinary day | 20 of 31 | 20 of 31 | all |
-| Entries on the list "not yet" (stories and kinds of cuts) | 71 | 71 | 0 |
+| Stories the program passes, of an ordinary day | 20 of 31 | 22 of 31 | all |
+| Entries on the list "not yet" (stories and kinds of cuts) | 71 | 62 | 0 |
 | Excuses in the judge of the random model ("because it waits") | about 20 | about 20 | 0 |
 | Mutants whose subject the simplification takes away | 886 of 1,751 | 886 | 0 |
 | Program lines | 125,844 | 125,844 | about 3,000 fewer by step 4 |

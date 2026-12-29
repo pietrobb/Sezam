@@ -378,6 +378,7 @@ class TestRekeyRevocation:
 
         requests = []
         client = SyncClient(vault.db, "https://sync.invalid", vault.keypair, vault._user_id)
+        client.set_dek_manager(vault.dek_mgr)
         client.token = "test-token"
 
         def fake_request(method, path, body=None, auth=False, extra_headers=None):

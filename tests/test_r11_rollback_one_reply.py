@@ -92,7 +92,7 @@ def test_a_consistent_reply_clears_the_flag_and_the_push_goes_out(server, tmp_pa
     assert "b" in _names(phone)
 
 
-def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
+def test_a_server_that_went_back_gets_no_push(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
@@ -109,9 +109,12 @@ def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
     assert client.pull().get("rollback_warning")
     assert laptop.db.get_meta(SERVER_ROLLBACK_META) is not None
     _add(laptop, "x")
+    sent, send = [], SyncClient._send_push
+    monkeypatch.setattr(SyncClient, "_send_push", lambda *args: sent.append(1) or send(*args))
     pushed = client.push()
 
     assert pushed.get("rollback_warning") and not pushed["accepted"], pushed
+    assert not sent  # nor does it only rely on the server's refusal
     phone_client.pull()
     assert "x" not in _names(phone)
 

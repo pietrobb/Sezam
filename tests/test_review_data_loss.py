@@ -277,6 +277,12 @@ def test_root_audit_and_tier2_deks_are_pushed_once(vault):
     }
     assert {scopes[d] for d in pushed_deks} >= {"root", "audit", "folder", "tier2"}
     client.push()
-    assert not [
-        o for o in client._collect_dirty_objects() if o["object_type"] == "dek"
-    ]
+
+    def left():
+        return {scopes[o["id"]] for o in client._collect_dirty_objects() if o["object_type"] == "dek"}
+
+    # The key of a folder or an item goes with it until a pull has brought it
+    # (package 3.2), and this stand-in for the server cannot answer one.
+    assert left() == {"folder", "tier2"}
+    outbox.drop_all_writes(vault.db)
+    assert left() == set()

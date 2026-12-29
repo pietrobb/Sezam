@@ -480,8 +480,8 @@ def test_the_phone_names_a_conflict_the_pull_before_its_root_met(server, tmp_pat
 
 
 def test_a_push_pulls_first_only_for_a_folder_that_is_not_here(server, tmp_path, monkeypatch):  # noqa: F811
-    """What a pull inside the push reports is nobody's to read: one is made
-    only when the server lists a root this laptop may have to take."""
+    """One is made before the request only when the server lists a root this
+    laptop may have to take. (Every push ends with a pull, package 3.2.)"""
     url, db = server
     t = _team(url, tmp_path)
     alice, password, _ = _register("page", url, db, tmp_path, t["laptop"], monkeypatch)
@@ -497,7 +497,9 @@ def test_a_push_pulls_first_only_for_a_folder_that_is_not_here(server, tmp_path,
     bob.unlock(PASSWORD)
     _client(bob, url).push()
     assert _server_object(db, bob.db.get_meta("root_node_id")), "another member's root is a top-level folder too"
-    monkeypatch.setattr(type(client), "pull", lambda *_: pytest.fail("pulled"))
+    sent, send, pull = [], type(client)._send_push, type(client).pull
+    monkeypatch.setattr(type(client), "_send_push", lambda *args: sent.append(1) or send(*args))
+    monkeypatch.setattr(type(client), "pull", lambda *args: pull(*args) if sent else pytest.fail("pulled first"))
     client.push()
     assert _server_object(db, root)["version"] == 2
     laptop.lock()

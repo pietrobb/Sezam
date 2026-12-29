@@ -19,7 +19,7 @@ import pytest
 
 from sezam.crypto.aead import BlobKind, encrypt
 from sezam.models import new_ulid, ulid_to_bytes
-from sezam.vault import bring_home, misplaced, outbox, revocation, sync_push
+from sezam.vault import bring_home, misplaced, outbox, revocation, sync_send
 from sezam.vault.sync_common import ServerError
 from sezam.vault.sync_limits import payload_too_large
 from sezam.vault.sync_writers import CYCLE_REFUSED_WRITES_META
@@ -31,7 +31,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (server: fixtu
     server,
 )
 from tests.test_r13_r2_launder import _forge_folder, _new_desktop, _page, _signed_by_a_new_device, _team
-from tests.test_r13_r2_launder_review1 import _pw, _removed, _sealed, _serve
+from tests.test_r13_r2_launder_review1 import _push_and_no_pull, _pw, _removed, _sealed, _serve
 from tests.test_r13_r2_launder_review2 import _header
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
 from tests.test_rekey_rebase_review8 import _server_object
@@ -98,7 +98,7 @@ def test_a_desktop_that_stops_after_the_re_key_brings_them_home_later(  # noqa: 
     monkeypatch.setattr(client, "_send_push", lambda objects, atomic, *args: (
         sent.extend(obj["id"] for obj in objects if atomic), send(objects, atomic, *args))[1])
     with monkeypatch.context() as patch:
-        patch.setattr(sync_push, "bring_home", lambda _client: set())  # the process ends here
+        patch.setattr(sync_send, "bring_home", lambda _client: set())  # the process ends here
         revocation.revoke_member(vault, client, t[f"{removed}_id"])
     assert sent and not outside & set(sent)
     assert _header(db, y) == old
@@ -203,7 +203,7 @@ def test_refused_copies_keep_no_other_one_waiting(server, tmp_path, monkeypatch,
     _serve(db, t, items[4], "alice", deep, 10, _sealed(t, items[4], old, 10, NAME, FIELDS))
     vault, client = _new_desktop(url, tmp_path)
     with monkeypatch.context() as patch:
-        patch.setattr(sync_push, "bring_home", lambda _client: set())
+        patch.setattr(sync_send, "bring_home", lambda _client: set())
         revocation.revoke_member(vault, client, t["carol_id"])
     monkeypatch.setattr(bring_home, "MAX_HOME", 2)
     monkeypatch.setattr(bring_home, "MAX_REFUSED", 2)
@@ -378,7 +378,7 @@ def test_no_older_copy_goes_above_an_edit_after_a_crash(  # noqa: F811
         tab.kill()
     else:
         with monkeypatch.context() as patch:
-            patch.setattr(sync_push, "bring_home", lambda _client: set())
+            patch.setattr(sync_send, "bring_home", lambda _client: set())
             revocation.revoke_member(second, second_client, t["carol_id"])
     for _ in range(2):
         client.pull()
@@ -439,7 +439,7 @@ def test_an_edit_under_fins_next_key_is_read_at_once(server, tmp_path):  # noqa:
     members.pull()
     _new_edit(alice, members, y)
     second.move_node(hers, t["ops"])
-    second_client.push()
+    _push_and_no_pull(second_client)  # else her edit goes along to Ops with it (package 3.2)
     client.pull()
     assert t["laptop"].get_field_value(y, "password") == "new"
 
@@ -509,7 +509,7 @@ def test_what_came_after_the_copy_noted_goes_home_when_it_is_an_edit(  # noqa: F
     else:
         client.pull()
         with monkeypatch.context() as patch:
-            patch.setattr(sync_push, "bring_home", lambda _client: set())
+            patch.setattr(sync_send, "bring_home", lambda _client: set())
             revocation.revoke_member(vault, client, removed)
     assert _header(db, y) == old
     payload = _sealed(t, y, old, 12, NAME, json.dumps({"fields": _pw("new")}).encode())
@@ -545,7 +545,7 @@ def test_an_item_its_writer_took_into_her_own_tree_stops_no_removal(server, tmp_
     alice.update_entry(y, fields=_pw("new"))
     hers_client.push()
     second.move_node(hers, t["ops"])
-    second_client.push()
+    _push_and_no_pull(second_client)  # else her edit goes along to Ops with it (package 3.2)
     client.pull()
     hers_client.pull()
     alice.move_entry(y, root)
@@ -662,7 +662,7 @@ def test_another_old_copy_than_the_one_judged_comes_home_nowhere(  # noqa: F811
     if not tab:
         vault, client = _new_desktop(url, tmp_path)
         with monkeypatch.context() as patch:
-            patch.setattr(sync_push, "bring_home", lambda _client: set())
+            patch.setattr(sync_send, "bring_home", lambda _client: set())
             revocation.revoke_member(vault, client, t[removed])
     else:
         assert tab.do("revoke", user_id=t[removed], fail={
@@ -717,7 +717,7 @@ def test_only_an_admin_with_a_trusted_log_brings_home(server, tmp_path, monkeypa
     theirs = _client(t["bob"], url)
     theirs.pull()
     with monkeypatch.context() as patch:
-        patch.setattr(sync_push, "bring_home", lambda _client: set())
+        patch.setattr(sync_send, "bring_home", lambda _client: set())
         revocation.revoke_member(vault, client, t["carol_id"])
     client = theirs if who == "member" else client
     client.pull()
@@ -787,7 +787,7 @@ def test_what_the_desktop_takes_for_a_copy_elsewhere(server, tmp_path, monkeypat
     _signed_by_a_new_device(db, t, url, tmp_path, hers)
     [z] = _in_ops(db, t, url)
     client.pull()
-    monkeypatch.setattr(sync_push, "bring_home", lambda _client: set())
+    monkeypatch.setattr(sync_send, "bring_home", lambda _client: set())
     revocation.revoke_member(vault, client, t["carol_id"])
 
     def strays():

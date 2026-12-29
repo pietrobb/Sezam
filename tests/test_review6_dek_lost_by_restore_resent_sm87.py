@@ -8,6 +8,9 @@ unchecked past the restore (SM39) and resent the lost audit records, but not
 the lost DEK: the laptop counted it as held by the server. The deleted entry
 landed under a key no other device could get, and the phone could not open
 it in the trash. The DEKs the restored server lost now go out again too.
+
+Since package 3.2 only a pull moves an unsent change, and none ends a push that
+met a restored server: the delete waits for the full resync the warning names.
 """
 
 from __future__ import annotations
@@ -43,10 +46,15 @@ def test_push_past_a_restore_sends_the_lost_dek_again(server, tmp_path):  # noqa
 
     laptop.delete_entry(entry)
     assert laptop.rekey_after_revocation(second) == 1
-    client.push()
+    sent = client.push()
     assert any(o["id"] == lost_dek for o in db._storage["vault_objects"])
+    assert sent["rollback_warning"] and [c["id"] for c in sent["conflicts"]] == [entry]
+    assert client.full_resync(confirmed=True)["dirty_exported"] == 1  # in the copy it saves
+    laptop.delete_entry(entry)
+    assert client.push()["conflicts"] == []
 
     _client(phone, url).pull()
+    assert phone.dek_mgr.unlock_dek(lost_dek)
     trash.restore_entry(phone, entry)
     assert phone.read_entry(entry)["name"] == "vpn"
     laptop.lock()

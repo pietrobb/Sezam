@@ -42,7 +42,7 @@ HERE = Path(__file__).resolve().parent
 STORIES = {s["name"]: s for f in ("stories.json", "daily.json") for s in json.loads((HERE / f).read_text(encoding="utf-8"))}
 NOT_YET = HERE / "not_yet.json"
 pytestmark = pytest.mark.usefixtures("real_clock")  # the real server's own time
-LISTED = 64                  # stories and kinds of cuts on the list "not yet": never raise it
+LISTED = 62                  # stories and kinds of cuts on the list "not yet": never raise it
 
 
 def groups() -> list[dict]:
@@ -182,11 +182,19 @@ def _never_again(client, **how):
     """An own edit whose reply was lost comes back with this pull; after that the device takes nothing any more."""
     if client._db.get_meta("locked out"):
         raise RuntimeError("locked out")
-    waited = client._db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write'")
     result = PULL(client, **how)
-    if waited and not client._db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write'"):
+    if client._db.get_meta("reply lost") and not client._db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write'"):
         client._db.set_meta("locked out", "1")
     return result
+
+
+def _reply_noted(client):
+    """Every push ends with a pull: only this tells the pull after a lost reply."""
+    try:
+        return PUSH(client)
+    except Exception:
+        client._db.set_meta("reply lost", "1")
+        raise
 
 
 RESOLVE, REMOVE, REKEY, PUSH = SyncClient.resolve_conflict, P.Program.remove, DEKManager.rekey_folder, SyncClient.push
@@ -231,6 +239,7 @@ def test_a_planted_mistake_turns_the_replay_red(monkeypatch, mistake):
 def test_the_list_excuses_no_lock_out(monkeypatch):
     """Listed by its kind, "the device says something else for good" of one story would excuse it in every other one."""
     monkeypatch.setattr(SyncClient, "pull", _never_again)
+    monkeypatch.setattr(SyncClient, "push", _reply_noted)
     found = {kind for _how, kind, _d in tell.__wrapped__("edit again before the answer to the first one is there").cuts}
     assert any(kind == "push" and what.startswith("for good: ") for kind, what in found - cuts_listed()), found
 

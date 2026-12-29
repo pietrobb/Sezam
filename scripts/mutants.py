@@ -2335,20 +2335,18 @@ MUTANTS = (
         "R13 d12-sa1: a full resync's 'held' comes from the mirror it prunes, not from what the device opens",
     ),
     Mutant(
-        "GW1", "revert", "src/sezam/vault/sync_apply.py",
-        "gives_way = gives_way or (\n"
-        "                    decision == \"conflict\" and server_holds_this_reseal(self, obj, payload))\n",
-        "pass\n",
-        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+        "GW1", "revert", "src/sezam/vault/sync_pull.py",
+        "            answer_what_says_the_same(self)\n",
+        "",
+        ("tests/test_reseal_after_archive_pruned.py",
+         "tests/test_reseal_ownership_rules.py"),
         "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
     ),
     Mutant(
-        "GW2", "open", "src/sezam/vault/reseal_plan.py",
-        "            if decrypt(held, dek, raw_id, row[\"version\"], expected_blob_kind=blob_kind) != decrypt(\n"
-        "                    pulled, their_dek, raw_id, obj.get(\"version\", 1), expected_blob_kind=blob_kind):\n"
-        "                return False\n",
-        "",
-        ("tests/test_reseal_after_archive_pruned.py",),
+        "GW2", "open", "src/sezam/vault/second_pass.py",
+        '        row["parent"] or None, bool(row["is_deleted"])) and _content(theirs["text"]) == _content(mine.text)\n',
+        '        row["parent"] or None, bool(row["is_deleted"]))\n',
+        ("tests/test_a_needless_question_goes.py::test_a_copy_that_differs_in_anything_stays_a_question",),
         "a queued change of the user's gives way to a server copy with other content (their edit is dropped)",
     ),
     # Plan WP3, review 1 B1: the owner of a team folder is the log's admin.
@@ -2436,8 +2434,8 @@ MUTANTS = (
     ),
     Mutant(
         "MK5", "open", "src/sezam/vault/rekey_log_wait.py",
-        "    objects = [obj for obj in client._collect_dirty_objects() if obj[\"id\"] not in held]\n",
-        "    objects = list(client._collect_dirty_objects())\n",
+        '    objects = [obj for obj in client._to_send(client._reseal_waits) if obj["id"] not in held]\n',
+        "    objects = list(client._to_send(client._reseal_waits))\n",
         ("tests/test_rekey_rebase_waits_for_missing_key.py",),
         "WP6 d11 saq1 (sibling RW3): the push beside a waiting re-key sends the batch's own objects",
     ),
@@ -6169,11 +6167,10 @@ MUTANTS = (
     ),
     Mutant(
         "DS53", "revert", "src/sezam/vault/sync_pull.py",
-        "                queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over\n"
-        "                    self._db, object_id, object_type, server_version, payload,\n"
-        '                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])\n',
+        '        queued_base.follow(self._db, object_id, question["object_type"], version,\n'
+        '                           bytes(question["server_payload"]), parent, question["server_is_deleted"], server_hash)\n',
         "",
-        (f"{DESK_FOLLOWS}::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
+        ("tests/test_r13_desktop_drop_follows_base.py::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
         "web-p7 review 8 B1 (b): --keep local over an honest conflict does not move the copy held; the drop goes back to v1 while the server holds v2",
     ),
     Mutant(
@@ -9113,11 +9110,10 @@ MUTANTS += (
         'security: a key is made by a log this device does not trust',
     ),
     Mutant(
-        "RT67", "revert", "src/sezam/vault/reseal_plan.py",
-        '            if decrypt(held, dek, raw_id, row["version"], expected_blob_kind=blob_kind) != decrypt(\n',
-        '            if parse_envelope(held).dek_id != parse_envelope(pulled).dek_id or decrypt(\n'
-        '                    held, dek, raw_id, row["version"], expected_blob_kind=blob_kind) != decrypt(\n',
-        ('tests/test_r13_restore_lost_key.py::test_two_devices_that_bring_the_same_item_back',),
+        "RT67", "revert", "src/sezam/vault/second_pass.py",
+        "        if _same(theirs, row, opened(dek_mgr, object_id, row)):\n",
+        '        if theirs["key"] == header_key(row["meta"]) and _same(theirs, row, opened(dek_mgr, object_id, row)):\n',
+        ("tests/test_a_needless_question_goes.py::test_the_same_text_under_another_key_has_arrived_too_and_is_the_only_one_of_its_number",),
         "a conflict to settle by hand per item of the removed member, the same content on both sides",
     ),
     Mutant(
@@ -9330,7 +9326,7 @@ MUTANTS += (
         "RL67", "open", "src/sezam/vault/misplaced.py",
         '    if widens(team, key, target):\n        raise OtherReaders(',
         '    if False:\n        raise OtherReaders(',
-        (f'{RL_R1}::test_an_edit_an_older_version_made_in_place_goes_to_nobody_new',),
+        (f'{RL_R1}::test_what_an_admin_device_held_goes_back_as_far_as_it_opens[laptop-carol]',),
         "leak: the re-seal under the next key seals an item of Fin for Ops's readers",
     ),
     Mutant(
@@ -9365,7 +9361,7 @@ MUTANTS += (
         "RL74", "open", "src/sezam/vault/reseal_plan.py",
         '    return sealed_for_readers_here(db, team, dek_id, folder_id) and ',
         '    return False and ',
-        (f'{RL_R1}::test_an_edit_an_older_version_made_in_place_goes_to_nobody_new',),
+        (f'{RL_R1}::test_what_an_admin_device_held_goes_back_as_far_as_it_opens[laptop-carol]',),
         "leak: the own batch's key takes an item only Fin's readers may read",
     ),
     Mutant(
@@ -9531,18 +9527,18 @@ MUTANTS += (
     ),
     # R13 r2-home: what a re-key left elsewhere under the replaced key comes home after it.
     Mutant(
-        "RH1", "revert", "src/sezam/vault/sync_push.py",
-        '        came = bring_home(self)\n',
-        '        came = set()\n',
-        ('tests/test_r13_r2_launder.py::test_the_removal_by_a_new_device_keeps_the_items_of_fin',),
+        "RH1", "revert", "src/sezam/vault/sync_send.py",
+        "        bring_home(self)\n",
+        "",
+        ("tests/test_r13_r2_launder.py::test_the_removal_by_a_new_device_keeps_the_items_of_fin",),
         "lockout: after the desktop's re-key nothing comes home",
     ),
     Mutant(
-        "RH2", "revert", "src/sezam/vault/sync_push.py",
-        'if i not in came}',
-        '}',
-        ('tests/test_r13_r2_home.py::test_a_desktop_that_stops_after_the_re_key_brings_them_home_later',),
-        'a push says an item waits that just came home',
+        "RH2", "revert", "src/sezam/vault/sync_send.py",
+        'if i in unsent and not unsent[i]["asked"]}',
+        'if i not in unsent or not unsent[i]["asked"]}',
+        ("tests/test_r13_r2_home.py::test_a_desktop_that_stops_after_the_re_key_brings_them_home_later",),
+        "a push says an item waits that just came home",
     ),
     Mutant(
         "RH3", "revert", "src/sezam/vault/bring_home.py",
@@ -10276,14 +10272,14 @@ MUTANTS += (
         "EM27", "revert", "src/sezam/vault/sync_rekey.py",
         '                    return newest_held(self._db, self._dek_mgr, cand.team, old_id, folder_id)',
         '                    return None',
-        (f'{EV}::test_an_unsent_delete_gives_the_removed_member_nothing_new',),
+        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
         "security: an unsent delete takes the member's new edit along under the key a removed member holds",
     ),
     Mutant(
         "EM28", "revert", "src/sezam/vault/sync_rekey.py",
         'if tomb:  # nothing waits for it (R18-H3)',
         'if tomb and isinstance(to, FolderKeyNotHeld):',
-        (f'{EV}::test_a_members_unsent_delete_gives_the_removed_member_nothing_new',),
+        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
         "security: the same on a member's device, whose log gives it no key of the new place",
     ),
     Mutant(
@@ -10297,14 +10293,14 @@ MUTANTS += (
         "EM29", "revert", "src/sezam/vault/misplaced.py",
         'reversed(line[line.index(key) + 1:])',
         'line[line.index(key) + 1:]',
-        (f'{EV}::test_an_unsent_delete_goes_under_the_newest_key_held',),
+        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
         "security: after two removals the delete goes under a key the second one replaced",
     ),
     Mutant(
         "EM30", "revert", "src/sezam/vault/misplaced.py",
         '            continue\n    return None\n',
         '            break\n    return None\n',
-        (f'{EV}::test_an_unsent_delete_goes_under_the_newest_key_held',),
+        (f'{EV}::test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held',),
         "security: the newest key withheld, the delete stays on the oldest one",
     ),
     Mutant(
@@ -10353,8 +10349,8 @@ MUTANTS += (
         "RL98", "revert", "src/sezam/vault/personal_root.py",
         "(is_deleted = 0 OR id IN (SELECT object_id FROM outbox WHERE kind = 'write'))",
         'is_deleted = 0',
-        (f'{RL_R2}::test_what_was_deleted_offline_in_a_folder_shared_meanwhile_comes_back_for_its_readers',),
-        'what was deleted offline in a folder shared meanwhile never goes out again once restored',
+        (f'{RL_R2}::test_a_delete_a_waiting_rekey_names_goes_under_the_key_its_folder_folds_into',),
+        'a delete a waiting re-key names stays on the key its folder folded away',
     ),
     Mutant(
         "RL99", "revert", "src/sezam/vault/crud.py",
@@ -10770,7 +10766,7 @@ MUTANTS += (
         "RN49", "revert", "src/sezam/vault/crud.py",
         '        except (CryptoError, ValueError):\n            meta = NodeMeta(name=new_name)',
         '        except ZeroDivisionError:\n            meta = NodeMeta(name=new_name)',
-        ('tests/test_r13_rekey_net.py::test_a_shared_folder_whose_name_does_not_open_is_renamed',),
+        ('tests/test_r13_rekey_net.py::test_a_folder_whose_name_does_not_open_can_be_named_before_any_removal',),
         'a folder whose name does not open cannot be renamed, the way out the admin is told',
     ),
     Mutant(
@@ -12259,8 +12255,8 @@ MUTANTS += (
     ),
     Mutant(
         "IN11", "revert", 'src/sezam/vault/sync_push.py',
-        'lost_by_server(confirmed_copies(self, {row["id"] for row in sent}, served), served)',
-        '[]',
+        "lost_by_server(confirmed_copies(self, known, served) + made_on, served)",
+        "lost_by_server(made_on, served)",
         (I9 + "test_the_restore_sends_what_another_device_wrote_in_a_folder_not_shared",),
         "loss: a restore sends only what this device wrote; a colleague's item stays on it alone, unnamed",
     ),
@@ -12695,11 +12691,11 @@ WRITERS, APP = "src/sezam/vault/sync_writers.py", "web/static/js/app.js"
 COUNTS, PAGE_COUNTS = I13 + "test_what_counts_as_left_with_its_owner", I13 + "test_what_the_page_counts_as_left_with_its_owner"
 MUTANTS += (
     Mutant(
-        "FH1", "revert", "src/sezam/vault/sync_push.py",
-        '        bring_removed_members_folders_home(self)\n',
-        '',
-        (I13 + "test_the_removal_brings_the_folder_home",),
-        'loss: no new device of the admin shows the folder, and with the old desktop gone none does',
+        "FH1", "revert", "src/sezam/vault/sync_send.py",
+        "        bring_removed_members_folders_home(self)\n",
+        "",
+        ("tests/test_r13_i13_folder_in_a_removed_members_tree.py::test_the_removal_brings_the_folder_home",),
+        "loss: no new device of the admin shows the folder, and with the old desktop gone none does",
     ),
     Mutant(
         "FH2", "revert", WRITERS,
@@ -13373,25 +13369,26 @@ MUTANTS += (
     # server notices what a review of one module would not (package 5.1).
     Mutant(
         "MR1", "branch", "src/sezam/vault/sync_apply.py",
-        '"own_earlier_push": sent_by_me and version <= mine["version"]}',
+        '"own_earlier_push": sent_by_me}',
         '"own_earlier_push": False}',
-        (STORY + "[edit again before the answer to the first one is there]",),
+        ("tests/model/replay.py::test_the_program_follows_the_rules[edit again before the answer to the first one is there]",),
         "an own earlier edit whose reply was lost becomes a conflict",
     ),
     Mutant(
         "MR2", "open", "src/sezam/vault/sync_apply.py",
-        'decision == "conflict" and server_holds_this_reseal(self, obj, payload))',
-        'decision == "conflict")',
-        (STORY + "[edit at the same time, keep mine]",),
+        "                if not gives_way:\n"
+        "                    return\n",
+        '                if not gives_way and decision != "conflict":\n'
+        "                    return\n"
+        "                outbox.drop_write(self._db, obj_id)\n",
+        ("tests/model/replay.py::test_the_program_follows_the_rules[edit at the same time, keep mine]",),
         "lost text: a pull puts a colleague's text over an unsent edit and asks nobody",
     ),
     Mutant(
         "MR3", "branch", "src/sezam/vault/sync_pull.py",
-        '''if keep == "server":
-                table =''',
-        '''if keep:
-                table =''',
-        (STORY + "[edit at the same time, keep mine]",),
+        '            (self._take_theirs if keep == "server" else self._keep_mine)(shadow)\n',
+        "            self._take_theirs(shadow)\n",
+        ("tests/model/replay.py::test_the_program_follows_the_rules[edit at the same time, keep mine]",),
         "lost text: 'keep mine' keeps theirs",
     ),
     Mutant(
@@ -13553,13 +13550,13 @@ MUTANTS += (
     ),
     Mutant(
         "MR20", "open", "src/sezam/vault/sync_apply.py",
-        """                    outbox.drop_write(self._db, obj_id)
-                # R13 d12-sa1 (plan WP3)""",
-        """                    outbox.drop_write(self._db, obj_id)
-                    if not teamlog.is_admin(self.team_state(), self._user_id):
-                        self._advance_commit_anchor(2 ** 40, "own")
-                # R13 d12-sa1 (plan WP3)""",
-        (STORY + "[edit again before the answer to the first one is there]",),
+        "                    outbox.drop_write(self._db, obj_id)\n"
+        '                if decision == "conflict":  # one',
+        "                    outbox.drop_write(self._db, obj_id)\n"
+        "                    if not teamlog.is_admin(self.team_state(), self._user_id):\n"
+        '                        self._advance_commit_anchor(2 ** 40, "own")\n'
+        '                if decision == "conflict":  # one',
+        ("tests/model/replay.py::test_the_program_follows_the_rules[edit again before the answer to the first one is there]",),
         "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
     ),
     Mutant(
@@ -14585,25 +14582,24 @@ MUTANTS += (
     ),
     Mutant(
         "OT2", "open", "src/sezam/vault/own_text.py",
-        """    if row is None or (row["version"], row_payload_hash(row["meta"], row["data"])) == (
-            row["base_version"], row["base_hash"]):
-""",
-        "    if row is None:\n",
-        (OTT + "test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
+        '    if (row["version"], row_payload_hash(row["meta"], row["data"])) == base and (\n'
+        "            made_from is None or same_place or _hung_here(db, row, made_from)):\n",
+        "    if False:\n",
+        ("tests/test_own_unsent_text_opens.py::test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
         "an unchanged item that is queued to carry something counts as typed and opens with a kept key",
     ),
     Mutant(
         "OT3", "revert", "src/sezam/vault/own_text.py",
-        'for k in ("parent", "is_deleted")):\n',
-        'for k in ("is_deleted",)):\n',
-        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
+        'for k in ("parent", "is_deleted"))\n',
+        'for k in ("is_deleted",))\n',
+        ("tests/test_own_unsent_text_opens.py::test_every_reader_shows_my_unsent_text[new_key_not_here]",),
         "a folder I moved and did not rename is not shown while its new folder's key is not here",
     ),
     Mutant(
         "OT4", "revert", "src/sezam/vault/own_text.py",
-        'for k in ("parent", "is_deleted")):\n',
-        'for k in ("parent",)):\n',
-        (OTT + "test_every_reader_shows_my_unsent_text[new_key_not_here]",),
+        'for k in ("parent", "is_deleted"))\n',
+        'for k in ("parent",))\n',
+        ("tests/test_own_unsent_text_opens.py::test_every_reader_shows_my_unsent_text[new_key_not_here]",),
         "an item I took out of the trash is not shown while its folder's key is not here",
     ),
     Mutant(
@@ -14722,8 +14718,343 @@ MUTANTS += (
     ),
 )
 
-# Review 10 section 7 point 5: these run on every pull request too (the
-# whole list nightly). The ones this review asked for plus the vouchers'.
+# Package 3.2 part B1 (desktop): only a pull ends or moves an unsent edit.
+OPT = "tests/test_only_a_pull_ends_an_unsent_edit.py::"
+SGT = "tests/test_only_the_sender_gives_the_key.py::"
+NQT = "tests/test_a_needless_question_goes.py::"
+SCT = "tests/test_the_saved_copy_goes_up_after_a_restore.py::"
+MUTANTS += (
+    Mutant(
+        "PE1", "revert", "src/sezam/vault/sync_push.py",
+        '                if obj is None or not (obj["object_type"] not in ("node", "entry") or obj_id in in_batch or (\n'
+        '                        obj.get("base_version"), obj.get("base_payload_hash")) == (obj["version"], obj["payload_hash"])):\n',
+        "                if obj is None:\n",
+        (OPT + "test_accepted_ends_nothing_and_sent_again_it_is_already_there",
+         OPT + "test_what_a_colleague_writes_on_top_before_my_pull_is_a_question"),
+        "the server's answer ends what was typed, and a colleague's text over it is taken without a question",
+    ),
+    Mutant(
+        "PE2", "branch", "src/sezam/vault/sync_push.py",
+        "obj_id in in_batch or (\n"
+        '                        obj.get("base_version"), obj.get("base_payload_hash")) == (obj["version"], obj["payload_hash"])):\n',
+        "obj_id in in_batch):\n",
+        ("tests/test_r13_demoted_writer_keeps_her_items.py",
+         "tests/test_sync_conformance.py",
+         "tests/test_integration_client_server.py"),
+        "a folder queued only to carry something stays marked unsent for good",
+    ),
+    Mutant(
+        "PE3", "open", "src/sezam/vault/sync_send.py",
+        "pending_states.reseed_state(self._db) or not (\n",
+        "not (\n",
+        (OPT + "test_no_pull_during_a_re_seed_or_after_the_server_went_back[reseed]",),
+        "a push of a half done re-seed pulls from a server that is not complete",
+    ),
+    Mutant(
+        "PE4", "open", "src/sezam/vault/sync_send.py",
+        '        if resp.get("rollback_warning") or pending_states',
+        "        if pending_states",
+        (OPT + "test_no_pull_during_a_re_seed_or_after_the_server_went_back[went_back]",),
+        "the push pulls from a server that just went back",
+    ),
+    Mutant(
+        "PE5", "revert", "src/sezam/vault/sync_send.py",
+        "MAX_ROUNDS = 3\n",
+        "MAX_ROUNDS = 1\n",
+        (OPT + "test_what_was_typed_on_goes_on_top_of_what_was_accepted",),
+        "what was typed on after an accepted push waits for the next sync",
+    ),
+    Mutant(
+        "PE6", "open", "src/sezam/vault/sync_send.py",
+        "MAX_ROUNDS = 3\n",
+        "MAX_ROUNDS = 9\n",
+        (OPT + "test_at_most_three_rounds",),
+        "a push goes round as long as somebody types",
+    ),
+    Mutant(
+        "PE7", "open", "src/sezam/vault/sync_send.py",
+        '            resp["not_confirmed"] = str(exc) or repr(exc)\n'
+        "            return False\n",
+        "            raise\n",
+        (OPT + "test_what_the_closing_pulls_had_to_say_is_passed_on",),
+        "a push that was accepted fails because its pull did",
+    ),
+    Mutant(
+        "PE8", "revert", "src/sezam/vault/sync_send.py",
+        '        resp["pulled"] = {**pulled, **{\n'
+        "            key: before[key] + pulled[key] if pulled.get(key) else before[key]  # a list, or how many\n"
+        "            for key in _TOLD_ONCE if before.get(key)}}\n",
+        '        resp["pulled"] = pulled\n',
+        (OPT + "test_what_the_closing_pulls_had_to_say_is_passed_on",),
+        "what the pull of the first round warned about is told to nobody",
+    ),
+    Mutant(
+        "PE10", "open", "src/sezam/vault/sync_send.py",
+        "                or _form(row) not in self._tried\n"
+        "                and (row",
+        "                or (row",
+        (OPT + "test_what_the_server_refuses_for_good_is_asked_once",),
+        "the same request goes out three times to the same refusal",
+    ),
+    Mutant(
+        "PE12", "revert", "src/sezam/vault/sync_send.py",
+        'if c.get("id") not in settled] + asked\n',
+        'if c.get("id") not in settled]\n',
+        (OPT + "test_an_edit_with_an_open_question_stays_and_is_named",),
+        "a push does not say that an edit waits for an answer",
+    ),
+    Mutant(
+        "PE14", "revert", "src/sezam/vault/sync_collect.py",
+        'same = cached["payload_hash"] == row_payload_hash(row["encrypted_meta"], row["encrypted_data"])',
+        "same = True",
+        (OPT + "test_the_same_number_with_other_content_is_signed_again",),
+        "the push sends the text it signed before under that number, not the one typed",
+    ),
+    Mutant(
+        "PE9", "revert", "src/sezam/vault/sync_send.py",
+        'refused_server_copy(self._db, row["id"], refused.get(row["id"]) or {})\n'
+        "                or _form",
+        "                _form",
+        ("tests/test_r13_r2_launder.py",),
+        "a change refused over a copy no log takes waits for the next sync",
+    ),
+    Mutant(
+        "PE11", "open", "src/sezam/vault/sync_send.py",
+        '                if row["asked"]:\n'
+        '                    asked.add(row["id"])\n'
+        "                    continue\n",
+        "",
+        (OPT + "test_an_edit_with_an_open_question_stays_and_is_named",),
+        "an edit with an open question goes out over the colleague's text",
+    ),
+    Mutant(
+        "PE13", "revert", "src/sezam/vault/sync_send.py",
+        '[c for c in resp.get("conflicts") or [] if c.get("id") not in settled]',
+        'list(resp.get("conflicts") or [])',
+        ("tests/test_only_a_pull_ends_an_unsent_edit.py",),
+        "a push names a refusal its own pull has settled",
+    ),
+    Mutant(
+        "PE15", "revert", "src/sezam/vault/sync_apply.py",
+        "                if self._question_stands(obj):\n"
+        "                    return\n",
+        "",
+        (OPT + "test_a_question_is_about_the_newest_copy_seen",),
+        "an older copy takes the place of the colleague's text a question is about",
+    ),
+    Mutant(
+        "PE16", "open", "src/sezam/vault/sync_apply.py",
+        '        if obj["version"] == asked["version"]:\n'
+        '            logger.warning("EQUIV',
+        "        if False:\n"
+        '            logger.warning("EQUIV',
+        (OPT + "test_a_question_is_about_the_newest_copy_seen",),
+        "the server shows two texts under one number and nobody is told",
+    ),
+    Mutant(
+        "PE17", "revert", "src/sezam/vault/sync_apply.py",
+        '                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj_id,))\n'
+        "                    self._set_base(",
+        "                    self._set_base(",
+        (OPT + "test_a_question_goes_when_the_pull_ends_the_mark_or_moves_the_base",),
+        "a question stays open about an edit that arrived",
+    ),
+    Mutant(
+        "PE18", "open", "src/sezam/vault/second_pass.py",
+        '                or (not_taken.get(object_id) or 0) >= question["server_version"]\n'
+        '                or base == (question["server_version"], question["server_payload_hash"])):\n',
+        '                or (not_taken.get(object_id) or 0) >= question["server_version"]):\n',
+        (OPT + "test_a_question_whose_copy_is_the_base_stays",
+         NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question"),
+        "a question the re-key asked on purpose is answered without the user",
+    ),
+    Mutant(
+        "PE19", "revert", "src/sezam/vault/sync_pull.py",
+        '        self._set_base(object_id, version, server_hash, parent=parent or "")\n'
+        "        queued_base.follow(self._db, object_id, question",
+        '        self._rebase_local(object_id, question["object_type"], version, server_hash, server_parent=parent or "")\n'
+        "        queued_base.follow(self._db, object_id, question",
+        (OPT + "test_keep_mine_seals_nothing_and_the_push_numbers_it",),
+        "'keep mine' fails while the folder's new key is not here",
+    ),
+    Mutant(
+        "PE20", "revert", "src/sezam/vault/sync_send.py",
+        '            self._set_base(row["id"], None, None)\n',
+        "            pass\n",
+        ("tests/test_only_the_sender_gives_the_key.py::"
+         "test_the_new_key_of_the_folder_is_given_by_the_sender_in_one_push",),
+        "a new item numbered anew names a base without its hash: 'Update the Sezam app' on every push",
+    ),
+    Mutant(
+        "PE21", "revert", "src/sezam/vault/crud.py",
+        "                    new_version = queued_base.number_above_all(self._db, entry_id)\n",
+        "                    new_version = version + 1\n",
+        (SGT + "test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over",),
+        "after 'keep mine' the key change gives an item the number the server's copy has",
+    ),
+    Mutant(
+        "PE22", "revert", "src/sezam/vault/crud.py",
+        "                    new_version = queued_base.number_above_all(self._db, meta_node_id)\n",
+        "                    new_version = meta_version + 1\n",
+        (SGT + "test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over",),
+        "after 'keep mine' the key change gives a folder the number the server's copy has",
+    ),
+    Mutant(
+        "PE24", "revert", "src/sezam/vault/sync_resync.py",
+        "                    if obj_id in two_copies:\n"
+        "                        outbox.queue_write(self._db, obj_id)\n"
+        '                        self._set_base(obj_id, 0, NO_SERVER_COPY_HASH, parent="")\n'
+        "                        continue\n",
+        "",
+        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py::test_two_copies_of_one_number_below_a_refused_folder_are_a_question",),
+        "two devices hold two texts under one number for good, and nobody is asked",
+    ),
+    Mutant(
+        "PE25", "open", "src/sezam/vault/pending_states.py",
+        '                        db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (row["id"],))\n',
+        "",
+        ("tests/test_r18_h3_unopened_deleted_folder.py",),
+        "the question about work that was discarded stops the re-key of its folder for good",
+    ),
+    Mutant(
+        "NQ1", "open", "src/sezam/vault/second_pass.py",
+        "        if (row is None or object_id in batch or",
+        "        if (row is None or",
+        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
+        "an item drops out of the waiting re-key",
+    ),
+    Mutant(
+        "NQ2", "open", "src/sezam/vault/second_pass.py",
+        " or object_id in two_versions\n",
+        "\n",
+        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
+        "one of two copies the server shows under one number counts as arrived",
+    ),
+    Mutant(
+        "NQ3", "open", "src/sezam/vault/second_pass.py",
+        "    not_taken = {i: copy[0] for i, copy in (db.get_meta_json(REFUSED_COPIES_META) or {}).items()}\n",
+        "    not_taken = {}\n",
+        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
+        "a copy counts as the newest though a newer one was refused",
+    ),
+    Mutant(
+        "NQ4", "open", "src/sezam/vault/second_pass.py",
+        '            not_taken[object_id] = max(not_taken.get(object_id) or 0, obj.get("version") or 0)\n',
+        "            pass\n",
+        (NQT + "test_only_the_newest_copy_the_pull_took_answers_a_question",),
+        "a copy counts as the newest though a newer one is held back",
+    ),
+    Mutant(
+        "NQ5", "open", "src/sezam/vault/second_pass.py",
+        '        if made_from is None or made_from.get("hung"):\n',
+        "        if made_from is None:\n",
+        (NQT + "test_a_change_whose_first_copy_is_not_known_keeps_its_question",),
+        "an item a pull hung below the root is taken for one moved there",
+    ),
+    Mutant(
+        "NQ6", "open", "src/sezam/vault/second_pass.py",
+        'and _one_area(db, team, before.dek_id, theirs["key"]):\n',
+        "and True:\n",
+        (NQT + "test_a_copy_for_other_readers_is_not_the_one_the_change_was_made_on",),
+        "a copy under another folder's key becomes what the change was made on",
+    ),
+    Mutant(
+        "NQ7", "open", "src/sezam/vault/second_pass.py",
+        "    return was is not None and now is not None and was[0] == now[0]\n",
+        "    return True\n",
+        (NQT + "test_a_copy_for_other_readers_is_not_the_one_the_change_was_made_on",),
+        "a copy under another shared folder's key becomes what the change was made on",
+    ),
+    Mutant(
+        "NQ8", "open", "src/sezam/vault/second_pass.py",
+        '        return not {old, new} & set(db.get_meta_json("foreign_dek_ids") or [])\n',
+        "        return True\n",
+        (NQT + "test_between_private_keys_only_my_own_are_one_place",),
+        "another account's private key counts as my own",
+    ),
+    Mutant(
+        "NQ9", "open", "src/sezam/vault/second_pass.py",
+        '(theirs["parent"] or None, bool(theirs["is_deleted"])) == (\n'
+        '        row["parent"] or None, bool(row["is_deleted"])) and _content',
+        "_content",
+        (NQT + "test_a_copy_that_differs_in_anything_stays_a_question",),
+        "a copy in another folder, or a deleted one, says the same as the change",
+    ),
+    Mutant(
+        "NQ10", "revert", "src/sezam/vault/second_pass.py",
+        "        return [json.dumps(json.loads(text[kind]), sort_keys=True) for kind in sorted(text)]\n",
+        "        return sorted(text.items())\n",
+        (NQT + "test_a_copy_that_says_what_was_typed_here_has_arrived",),
+        "the same text written by another program in another order is a question",
+    ),
+    Mutant(
+        "NQ11", "revert", "src/sezam/vault/second_pass.py",
+        '            db.execute("DELETE FROM object_sent_version WHERE object_id = ? AND version = ? AND payload_hash <> ?",\n'
+        '                       (object_id, question["server_version"], question["server_payload_hash"]))\n',
+        "",
+        ("tests/test_a_needless_question_goes.py::test_the_same_text_under_another_key_has_arrived_too_and_is_the_only_one_of_its_number",),
+        "a number the server never took from here still counts as sent",
+    ),
+    Mutant(
+        "PE26", "open", "src/sezam/vault/sync_push.py",
+        "                if builds_on:\n",
+        "                if base:\n",
+        (SCT + "test_what_somebody_typed_on_the_restored_server_is_asked_about",
+         SCT + "test_a_colleagues_older_copy_is_asked_about_too"),
+        "a saved copy takes the place of what somebody typed on the restored server, and nobody is asked",
+    ),
+    Mutant(
+        "PE27", "revert", "src/sezam/vault/sync_push.py",
+        "                builds_on = theirs == self._base(object_id)\n",
+        "                builds_on = False\n",
+        (SCT + "test_a_change_that_got_lost_on_the_way_goes_up_on_the_copy_it_was_made_on",),
+        "a change is asked about over the very copy it was made on",
+    ),
+    Mutant(
+        "PE28", "revert", "src/sezam/vault/sync_push.py",
+        "confirmed_copies(self, known, served) + made_on, served)",
+        "confirmed_copies(self, known, served), served)",
+        (SCT + "test_what_the_server_lost_goes_up_again_from_the_saved_copy[edit, typed on]",),
+        "an unsent change made on a copy the server lost is refused for good, and nobody is asked",
+    ),
+    Mutant(
+        "PE29", "revert", "src/sezam/vault/sync_push.py",
+        "                outbox.queue_write(self._db, object_id)  # first: it takes the row itself for the base\n"
+        "                if builds_on:\n"
+        '                    self._set_base(object_id, *theirs, parent=parents.get(object_id, ""))\n'
+        "                else:  # none, or an older one: the pull knows whether this device sent it, else it asks\n"
+        '                    self._set_base(object_id, 0, NO_SERVER_COPY_HASH, parent="")\n',
+        "                if builds_on:\n"
+        '                    self._set_base(object_id, *theirs, parent=parents.get(object_id, ""))\n'
+        "                else:\n"
+        '                    self._set_base(object_id, 0, NO_SERVER_COPY_HASH, parent="")\n'
+        "                outbox.queue_write(self._db, object_id)\n",
+        (SCT + "test_what_the_server_lost_goes_up_again_from_the_saved_copy",),
+        "what this desktop had sent and the server lost never goes up again from the saved copy",
+    ),
+    Mutant(
+        "PE30", "open", "src/sezam/vault/sync_push.py",
+        '.union(pending_states.rekey_batch(self._db).get("object_ids") or [])\n        made_on',
+        "\n        made_on",
+        (SCT + "test_what_a_waiting_new_key_names_keeps_its_base",),
+        "a restored copy touches the rows of a waiting re-key",
+    ),
+    Mutant(
+        "NQ12", "revert", "src/sezam/vault/second_pass.py",
+        "            client._keep_mine(question)\n",
+        "            pass\n",
+        (NQT + "test_a_copy_that_says_what_the_change_was_made_on_becomes_its_base",),
+        "a mere new key of the folder is a question about a text nobody changed",
+    ),
+    Mutant(
+        "SG26", "revert", "src/sezam/vault/own_text.py",
+        "made_from is None or same_place or _hung_here(db, row, made_from)):",
+        "made_from is None or same_place):",
+        ("tests/test_r13_i10_reseed_without_the_founder.py::test_daves_other_desktop_brings_what_the_reseeding_laptop_never_saw",),
+        "a folder whose name does not open here keeps back everything in it after a loss of the server",
+    ),
+)
+
 PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
 # Review 11 R11-P2-4: and these after the python job's suite on every push.
 PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")

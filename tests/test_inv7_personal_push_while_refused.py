@@ -25,6 +25,15 @@ def _on_server(db, obj_id: str) -> bool:
     return any(o["id"] == obj_id for o in db._storage["vault_objects"])
 
 
+def _a_second_push_brings_nothing_new(db, client) -> bool:
+    """No pull can say while the log is refused that what was sent arrived: it
+    stays marked unsent (package 3.2) and goes again, to an 'already there'."""
+    before = [dict(o) for o in db._storage["vault_objects"]]
+    with pytest.raises(TeamLogMismatch):
+        client.push()
+    return [dict(o) for o in db._storage["vault_objects"]] == before
+
+
 def _refused_member(team, state):  # noqa: F811
     db, admin, admin_client, bob, bob_client = team
     _found_with_bob(admin_client, bob)
@@ -61,7 +70,7 @@ def test_the_personal_tree_goes_out_while_the_log_is_refused(team, state):  # no
     assert "personal change(s) went out" in str(waits.value) and str(waits.value).endswith(refusal), waits.value
     assert waits.value.cause == ("anchor_conflict" if state == "anchor_names_other" else "local_damaged")
     assert ("forget-pin" in str(waits.value)) is (state == "anchor_names_other"), waits.value
-    assert not bob.db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write' AND object_id IN (?, ?)", (sub, entry))
+    assert _a_second_push_brings_nothing_new(db, client)
 
 
 @pytest.mark.parametrize("state", STATES)

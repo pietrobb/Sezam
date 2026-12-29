@@ -76,6 +76,7 @@ from .sync_pull import PullMixin
 from .sync_push import PushMixin
 from .sync_rekey import RekeyMixin
 from .sync_resync import ResyncMixin
+from .sync_send import SendMixin
 from .sync_state import SyncStateMixin
 from .. import key_vouchers, teamlog
 from .sync_vouchers import VoucherMixin
@@ -103,7 +104,7 @@ __all__ = [
 
 
 class SyncClient(
-    PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, OrphansMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
+    SendMixin, PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, OrphansMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
     TeamLogMixin, VoucherMixin, OrgRecoveryMixin, HeldEditsMixin,
 ):
     """Handles sync operations with the Sezam server."""
@@ -116,6 +117,9 @@ class SyncClient(
         self._token: Optional[str] = None
         self._push_cache: dict[str, dict] = {}  # id -> serialized sync object
         self._dek_mgr: Optional[DEKManager] = None
+        # sync_send: the unsent items the last push left here, and why; what it tried to send.
+        self._waits: dict[str, str] = {}
+        self._tried: set[tuple] = set()
         self._equivocations: list[dict] = []
         self._served_older: list[dict] = []  # copies older than held, no write queued
         # The server's tombstone GC floor as of the pull being applied.

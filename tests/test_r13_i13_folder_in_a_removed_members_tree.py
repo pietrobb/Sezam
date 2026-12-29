@@ -22,7 +22,7 @@ import pytest
 
 from sezam import cli, teamlog
 from sezam.models import NodeMeta
-from sezam.vault import outbox, rekey_net, revocation, sync_push, team_folders_home
+from sezam.vault import outbox, rekey_net, revocation, sync_send, team_folders_home
 from sezam.vault.misplaced import OTHER_KEY_WRITES_META
 from sezam.vault.reseed import ReseedError, rejoin_server
 from sezam.vault.sealed import MAX_OBJECT_VERSION
@@ -117,7 +117,7 @@ def story(server, tmp_path, monkeypatch):  # noqa: F811
 def _as_before(story):
     """What Dave's desktop did on 4f5cd84: it removes the founder, Deep stays."""
     with story.monkeypatch.context() as patch:
-        patch.setattr(sync_push, "bring_removed_members_folders_home", lambda client: [])
+        patch.setattr(sync_send, "bring_removed_members_folders_home", lambda client: [])
         story.dave_leads(removed=True)
     assert story.place() == (story.work, 1, story.founder_id)
 
@@ -299,7 +299,7 @@ def test_the_page_was_first(story):
     """A desktop that synced before the page brought it home follows."""
     _as_before(story)
     with story.monkeypatch.context() as patch:
-        patch.setattr(sync_push, "bring_removed_members_folders_home", lambda client: [])
+        patch.setattr(sync_send, "bring_removed_members_folders_home", lambda client: [])
         second = story.new_desktop("second", "dave")
     page = story.page("p", "dave")
     assert story.place() == (story.own_root(story.dave), 2, story.dave_id)
@@ -311,7 +311,7 @@ def test_the_page_was_first(story):
 def test_the_second_of_two_desktops_is_refused_and_follows(story):
     _as_before(story)
     with story.monkeypatch.context() as patch:
-        patch.setattr(sync_push, "bring_removed_members_folders_home", lambda client: [])
+        patch.setattr(sync_send, "bring_removed_members_folders_home", lambda client: [])
         second = story.new_desktop("second", "dave")
     story.client(story.dave).pull()
     first, late = story.client(story.dave), story.client(second)

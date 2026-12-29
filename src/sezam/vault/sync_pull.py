@@ -22,6 +22,7 @@ from .personal_root import (
 from . import key_store, oplock, outbox, pending_states, queued_base, sync_core, sync_reask
 from .sealed import open_sealed
 from .rekey_trash import conflicts_below_refused, resolve_below_refused
+from .second_pass import answer_what_says_the_same
 from .sync_writers import WRITES_AUDITED_META
 from .team_log_state import log_retired_signing_keys
 
@@ -368,6 +369,7 @@ class PullMixin:
                 pending_states.requeue_withdrawn_holders(
                     self._db, lambda u: u in team.members and not team.members[u].active)
             key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what this pull lets it open
+            answer_what_says_the_same(self)
 
             if any(obj.get("object_type") == "audit" for obj in objects):
                 try:
@@ -610,11 +612,11 @@ class PullMixin:
     def resolve_conflict(self, object_id: str, keep: str) -> Optional[str]:
         """Settle a pull conflict by keeping the local or the server copy.
 
-        ``"local"`` re-seals the local copy one version above the server's,
-        so the next push supersedes the server copy instead of conflicting
-        on every sync. ``"server"`` replaces the local copy with the verified
-        server copy kept in the conflict shadow. Below a copy the pulls
-        refused (web-p7 review 7 B2) it drops the change and returns the
+        ``"local"`` builds the local copy on the server's and seals nothing
+        (also while the folder's new key is not here): the next push gives it
+        a number above the server's. ``"server"`` replaces the local copy with
+        the verified server copy kept in the conflict shadow. Below a copy the
+        pulls refused (web-p7 review 7 B2) it drops the change and returns the
         file the vault was saved to first.
         """
         if keep not in ("local", "server"):
@@ -622,11 +624,7 @@ class PullMixin:
         below = resolve_below_refused(self, object_id, keep)  # web-p7 review 1 B4
         if below:
             return below if isinstance(below, str) else None
-        shadow = self._db.fetchone(
-            "SELECT object_type, server_version, server_payload, server_parent_ref, "
-            "server_is_deleted, server_payload_hash FROM sync_conflicts WHERE object_id = ?",
-            (object_id,),
-        )
+        shadow = self._db.fetchone("SELECT * FROM sync_conflicts WHERE object_id = ?", (object_id,))
         if shadow is None:
             raise KeyError(f"No sync conflict for {object_id}")
         object_type = shadow["object_type"]
@@ -637,42 +635,49 @@ class PullMixin:
         )
         if self._dek_mgr is None:
             raise RuntimeError("Unlock the vault to resolve conflicts")
-        server_version = shadow["server_version"]
-        payload = bytes(shadow["server_payload"])
         self._db.begin()
         try:
             # The server copy can sit below a folder this vault no longer has
             # (its tombstone collected, a full resync since): checked once the
             # orphan hangs below the root, as a pull does (nightly c78fd19).
             self._db.execute("PRAGMA defer_foreign_keys = ON")
-            if keep == "server":
-                table = "nodes" if object_type == "node" else "entries"
-                outbox.drop_write(self._db, object_id)
-                self._db.execute(f"UPDATE {table} SET version = 0 WHERE id = ?", (object_id,))
-                apply = self._apply_node if object_type == "node" else self._apply_entry
-                apply(
-                    object_id, shadow["server_parent_ref"], payload, server_version,
-                    shadow["server_is_deleted"],
-                )
-                self._resolve_entry_deks()
-                self._detach_orphan_deks()
-                self._reattach_orphans()
-            else:
-                self._rebase_local(
-                    object_id, object_type, server_version, shadow["server_payload_hash"],
-                    server_parent=shadow["server_parent_ref"] or "",
-                )
-                queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over
-                    self._db, object_id, object_type, server_version, payload,
-                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])
+            (self._take_theirs if keep == "server" else self._keep_mine)(shadow)
             # Keeping the server's delete of a folder that holds unsent work
             # here left that work refused on every push (stateful test SM3).
             self._revive_folders_of_unsent()
-            self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (object_id,))
             self._db.commit()
         except BaseException:
             self._db.rollback()
             raise
+
+    def _take_theirs(self, question) -> None:
+        """The server's copy an open question (its row) is about replaces the
+        change made here. The caller holds the transaction, foreign keys deferred."""
+        object_id, is_node = question["object_id"], question["object_type"] == "node"
+        outbox.drop_write(self._db, object_id)
+        self._db.execute(f"UPDATE {'nodes' if is_node else 'entries'} SET version = 0 WHERE id = ?", (object_id,))
+        (self._apply_node if is_node else self._apply_entry)(
+            object_id, question["server_parent_ref"], bytes(question["server_payload"]),
+            question["server_version"], question["server_is_deleted"])
+        self._resolve_entry_deks()
+        self._detach_orphan_deks()
+        self._reattach_orphans()
+        self._question_ends(object_id)
+
+    def _keep_mine(self, question) -> None:
+        """The change made here builds on the server's copy an open question is
+        about; that one is the copy it was made on from now (review 8 B1).
+        Nothing is sealed: the sender numbers it. In the caller's transaction."""
+        object_id, version = question["object_id"], question["server_version"]
+        parent, server_hash = question["server_parent_ref"], question["server_payload_hash"]
+        outbox.queue_write(self._db, object_id)
+        self._set_base(object_id, version, server_hash, parent=parent or "")
+        queued_base.follow(self._db, object_id, question["object_type"], version,
+                           bytes(question["server_payload"]), parent, question["server_is_deleted"], server_hash)
+        self._question_ends(object_id)
+
+    def _question_ends(self, object_id: str) -> None:
+        self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (object_id,))
         self._push_cache.pop(object_id, None)
 
     def _rebase_local(

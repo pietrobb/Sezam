@@ -50,6 +50,7 @@ def _behind_the_log(team, url, laptop, deleted, last):  # noqa: F811
     revocation.grant_member(admin, admin_client, bob.db.get_meta("user_id"), folder, "write")
     item = admin.create_entry(folder, "db", [{"key": "password", "value": "db-pw"}])
     if deleted:
+        assert admin_client.push()["conflicts"] == []  # what never left the device is not sent when it is deleted
         admin.delete_node(folder)
     assert admin_client.push()["conflicts"] == []
     cli._server_connect_flow(url, laptop, PASSWORD)

@@ -12,8 +12,7 @@ from typing import Optional
 from .. import key_vouchers
 from ..models import new_ulid, ulid_to_bytes
 from .. import teamlog
-from .bring_home import bring_home
-from . import key_resend, oplock, outbox, pending_states, sync_reask
+from . import key_resend, outbox, pending_states, sync_reask
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused, take_root_made_meanwhile
@@ -35,7 +34,7 @@ from .sync_limits import (
     require_fits_atomic_unit,
     split_for_push,
 )
-from .team_folders_home import bring_removed_members_folders_home
+from .sync_send import unsent_rows
 from .team_log_local import TeamLogMismatch, local_team_state, projected_team_state, rekey_changes
 
 from .sync_common import (
@@ -77,11 +76,8 @@ _MAX_REVOKED_ENVELOPE_RETRIES = 100
 class PushMixin:
     """SyncClient methods: push: collect, sign and send local changes (spec 8.2)."""
 
-    @oplock.held
-    def push(self) -> dict:
-        """Push dirty objects to server.
-
-        Returns: {accepted: [{id, commit_seq}], conflicts: [{id, error}]}
+    def _push_round(self) -> dict:
+        """Everything that may go, once (sync_send.push makes the rounds).
 
         A member re-key the server refused because another device changed
         one of its objects meanwhile is pulled, carried over those changes
@@ -122,10 +118,6 @@ class PushMixin:
         refused = self._push_team_grants()
         if refused:
             resp = {**resp, "conflicts": list(resp.get("conflicts") or []) + refused}
-        came = bring_home(self)
-        if came and resp.get("reseal_waits"):
-            resp["reseal_waits"] = {i: why for i, why in resp["reseal_waits"].items() if i not in came}
-        bring_removed_members_folders_home(self)
         return resp
 
     def _envelope_object(self, row) -> dict:
@@ -188,10 +180,12 @@ class PushMixin:
         same work aside again. It syncs from scratch now (snapshots
         _forget_server_that_went_back). Before its first pull, every folder
         and item whose sent copy the server does not hold, or holds at an
-        older version, is queued on the server's copy (the shared core's
-        lost_by_server, as on the web and the phone), with the audit records
-        the server lost: a record sent again on a parent the server no longer
-        held broke every other device's pull.
+        older version, is queued (the shared core's lost_by_server, as on the
+        web and the phone): on the server's copy if that is the one it was
+        made on, else on none. The pull after it takes an older copy this
+        device sent for its base, and asks about any other. With the audit
+        records the server lost: a record sent again on a parent the server
+        no longer held broke every other device's pull.
         """
         snapshot = self._fetch_pull_pages(0, full_resync=True) or {}
         parents = {obj["id"]: obj.get("parent_ref") or "" for obj in snapshot.get("objects") or []}
@@ -207,19 +201,25 @@ class PushMixin:
         ]
         served = snapshot.get("objects") or []
         self._refresh_team_log()  # R13 i9: who writes where, as of now
+        # What an unsent change was made on can be lost too, though it was not sent itself.
+        known = {row["id"] for row in sent}.union(pending_states.rekey_batch(self._db).get("object_ids") or [])
+        made_on = [{"id": i, "version": row["base_version"], "is_deleted": 0, "payload_hash": row["base_hash"]}
+                   for i, row in unsent_rows(self._db).items() if row["base_version"] and i not in known]
         lost = lost_by_server(sent, served) + [
-            copy for copy in lost_by_server(confirmed_copies(self, {row["id"] for row in sent}, served), served)
+            copy for copy in lost_by_server(confirmed_copies(self, known, served) + made_on, served)
             if not copy["conflict"]
         ]
         with self._db.transaction():
             for copy in lost:
-                base = copy.get("base")
-                if base is None:
-                    self._set_base(copy["id"], 0, NO_SERVER_COPY_HASH, parent="")
-                else:
-                    self._set_base(copy["id"], base["version"], base["hash"], parent=parents.get(copy["id"], ""))
-                outbox.queue_write(self._db, copy["id"])
-                self._push_cache.pop(copy["id"], None)
+                object_id, base = copy["id"], copy.get("base") or {}
+                theirs = base.get("version"), base.get("hash")
+                builds_on = theirs == self._base(object_id)
+                outbox.queue_write(self._db, object_id)  # first: it takes the row itself for the base
+                if builds_on:
+                    self._set_base(object_id, *theirs, parent=parents.get(object_id, ""))
+                else:  # none, or an older one: the pull knows whether this device sent it, else it asks
+                    self._set_base(object_id, 0, NO_SERVER_COPY_HASH, parent="")
+                self._push_cache.pop(object_id, None)
             # C3: and the archives, envelopes and keys that open what it sent.
             key_resend.requeue_keys_lost_by_restore(
                 self._db, self._dek_mgr, self._user_id, snapshot.get("objects") or [], self._push_cache)
@@ -320,8 +320,6 @@ class PushMixin:
                     result = self._push_once()
             except _RekeyBatchConflict as exc:
                 return self._rekey_batch_conflict(exc)
-        if getattr(self, "_reseal_waits", None):
-            result = {**result, "reseal_waits": dict(self._reseal_waits)}
         return result
 
     def _push_once(self) -> dict:
@@ -366,10 +364,7 @@ class PushMixin:
         # such folders, so the push now does it too before collecting.
         with self._db.transaction():
             self._revive_folders_of_unsent()
-        objects = self._collect_dirty_objects()
-        # Review 9 E3: an item waiting for its folder's new key stays here;
-        # the rest goes out (it went under the key a removed member reads).
-        objects = [obj for obj in objects if obj["id"] not in waits]
+        objects = self._to_send(waits)
         atomic_batch = bool(pending_rekey)
         required_ids = unit_ids(self._db, pending_rekey)
         missing_ids = required_ids - {obj["id"] for obj in objects}
@@ -496,7 +491,7 @@ class PushMixin:
                 }
 
         if deferred:
-            rest = self.push()
+            rest = self._push_round()
             resp = {
                 **resp,
                 "accepted": list(resp.get("accepted", [])) + list(rest.get("accepted", [])),
@@ -526,7 +521,7 @@ class PushMixin:
                 return bool(key_nodes.get(obj["id"])) and in_personal_tree(self._db, key_nodes[obj["id"]], roots)
             return False
 
-        collected = self._collect_dirty_objects()
+        collected = self._to_send({})
         objects = [obj for obj in collected if personal(obj)]
         too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
         resp = {"accepted": [], "conflicts": [
@@ -760,13 +755,18 @@ class PushMixin:
         # was marked pushed too and never reached the server.
         sent = {obj["id"]: obj for obj in objects}
         accepted_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
+        in_batch = set(pending_rekey.get("object_ids") or [])
         self._db.begin()
         try:
             if pending_rekey:  # before the withdrawals below land
                 self.carry_held_keys(pending_rekey.get("envelope_tombstones") or [])
             for obj_id in accepted_ids:
                 obj = sent.get(obj_id)
-                if obj is None:
+                if obj is None or not (obj["object_type"] not in ("node", "entry") or obj_id in in_batch or (
+                        obj.get("base_version"), obj.get("base_payload_hash")) == (obj["version"], obj["payload_hash"])):
+                    # Package 3.2: only a pull ends what was typed. What stands at
+                    # its base carries nothing typed, and the server may never
+                    # serve it again; a re-key's rows end with it, as ever.
                     continue
                 self._hold_signed(obj, self._user_id, bytes(self._keypair.signing_pk))
                 if obj["object_type"] in ("node", "entry"):
@@ -823,16 +823,6 @@ class PushMixin:
                             "AND t.is_deleted = 1)",
                             (obj["id"], obj["id"], obj["version"]),
                         )
-                elif obj and obj["object_type"] in ("node", "entry") and self._own_sent_version(
-                    obj["id"], conflict.get("server_version"), conflict.get("server_payload_hash")
-                ):
-                    # The server holds what this device sent earlier (that
-                    # reply never arrived): build on it, and send again.
-                    self._set_base(
-                        obj["id"], conflict["server_version"], conflict["server_payload_hash"],
-                        own=True,
-                    )
-                    self._rebased_on_own_write = True
                 elif (
                     obj and obj["object_type"] in ("node", "entry")
                     and conflict.get("code") == COLLECTED_OBJECT

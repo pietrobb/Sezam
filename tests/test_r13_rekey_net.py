@@ -20,6 +20,7 @@ import hashlib
 import json
 
 import pytest
+from nacl.exceptions import CryptoError
 
 from sezam import cli, key_vouchers, teamlog
 from sezam.crypto.aead import BlobKind, encrypt
@@ -194,6 +195,19 @@ def test_a_shared_folder_whose_name_does_not_open_is_renamed(server, tmp_path): 
     assert client.push()["conflicts"] == []
     _sync(t["bob"], url)
     assert _password(t["bob"], z) == "new" and _password(t["bob"], t["x"]) == "v1"
+
+
+def test_a_folder_whose_name_does_not_open_can_be_named_before_any_removal(server, tmp_path):  # noqa: F811
+    url, db = server
+    t = _team(url, tmp_path)
+    fin = _bad_item(db, url, t, "the shared folder's title does not open")
+    client = _client(t["laptop"], url)
+    client.pull()
+    with pytest.raises((CryptoError, ValueError)):
+        t["laptop"].read_node(fin)
+    t["laptop"].rename_node(fin, "Fin again")
+    assert client.push()["conflicts"] == []
+    assert t["laptop"].read_node(fin)["name"] == "Fin again"
 
 
 def test_an_item_its_writer_took_home_stops_no_removal(server, tmp_path):  # noqa: F811

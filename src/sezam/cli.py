@@ -2930,7 +2930,6 @@ def push(server: Optional[str]):
 
     from .vault.revocation import push_report, push_with_queued_revocations
     from .vault.sync_client import KeyEpochStale, SyncClient
-    from .vault.sync_common import TEAM_LOG_REQUIRED
     client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
     client.set_dek_manager(vault.dek_mgr)
     try:
@@ -2958,12 +2957,6 @@ def push(server: Optional[str]):
         if conflicts:
             for c in result["conflicts"]:
                 click.echo(f"  Conflict: {c['id']} — {c.get('error', '')}", err=True)
-            # R18-M3: a refusal for want of a team log has no copies to choose.
-            if any(c.get("code") != TEAM_LOG_REQUIRED for c in result["conflicts"]):
-                click.echo(
-                    "Run 'sezam pull', then 'sezam conflicts' to choose which copies to keep.",
-                    err=True,
-                )
         _check_org_recovery_registration(vault)
     except RuntimeError as e:
         click.echo(f"Push failed: {e}", err=True)

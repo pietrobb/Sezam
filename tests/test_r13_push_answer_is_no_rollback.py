@@ -121,7 +121,7 @@ def test_one_wrong_push_answer_then_an_honest_pull_is_no_rollback(server, tmp_pa
     laptop, phone, client, phone_client = _synced(url, tmp_path)
     left = _wrong_push_answers(monkeypatch, LIES[lie])
     _add(laptop, "b")
-    assert client.push()["accepted"]
+    assert client._push()["accepted"]  # without the pull that ends a push: that one settles it by itself (package 3.2)
     assert left == [0]
     assert _anchor(laptop)["seq"] != _server_anchor(db)["seq"] or _anchor(laptop)["token"] != _server_anchor(db)["token"]
 
@@ -198,7 +198,7 @@ def test_a_server_that_lost_the_push_is_a_rollback(server, tmp_path):  # noqa: F
     client.pull()
     backup = copy.deepcopy(db._storage)
     _add(laptop, "lost")
-    assert client.push()["accepted"]
+    assert client._push()["accepted"]  # the pull that ends a push did not get through
 
     _restore(db, backup)
     for name in ("q1", "q2", "q3"):
@@ -221,10 +221,10 @@ def test_a_server_that_lost_one_of_two_pushes_is_a_rollback(server, tmp_path):  
     laptop, phone, client, phone_client = _synced(url, tmp_path)
     client.pull()
     _add(laptop, "kept")
-    assert client.push()["accepted"]
+    assert client._push()["accepted"]  # the pull that ends a push did not get through
     backup = copy.deepcopy(db._storage)
     _add(laptop, "lost")
-    assert client.push()["accepted"]
+    assert client._push()["accepted"]
 
     _restore(db, backup)
     for name in ("q1", "q2", "q3"):
@@ -251,7 +251,7 @@ def test_a_server_that_went_back_behind_the_last_pull_is_a_rollback_whatever_it_
     client.pull()  # the laptop's anchor: a commit the backup does not hold
     _add(laptop, "sent")
     head = db._storage["commit_counter"][0]["next_seq"] - 1
-    assert client.push()["accepted"]
+    assert client._push()["accepted"]  # the pull that ends a push did not get through
     rows = [copy.deepcopy(o) for o in db._storage["vault_objects"] if o["commit_seq"] > head]
     assert rows
 

@@ -191,6 +191,8 @@ class Telling:
         try:
             if self.lose and self.lose[0] == number:
                 first, self.lose = self.lose[1:] == (1, "request"), None
+                if label[0] == "push":                      # what can go only after a pull goes out in the same push
+                    after.append(self._sent(self._contact(new, d), d))
                 self._program(label, new, self.lost)
                 if self.line.pulled:                        # it asked at once whether the server has it, and knows more now
                     s, sent, *after = [self._contact(M.type_password(x, d) or x, d) for x in (s, sent, *after)]
@@ -201,6 +203,7 @@ class Telling:
             self.requests[number] = self.line.sent
             if label[0] in MESSAGES:
                 after = [self._contact(label[0] == "password" and M.type_password(x, d) or x, d) for x in after]
+                after = [self._send_all(x, d) for x in after] if label[0] == "push" else after
                 self.program.contact(d)
         except P.NotYet as lacking:
             return new, Difference(number, sentence, str(lacking), "", "", lacking.package)
@@ -242,10 +245,14 @@ class Telling:
 
     def _send_all(self, s, d: int):
         """What waits on this device goes out, and it pulls."""
-        waited = s
+        sent = self._sent(s, d)
+        return s if sent is s else self._contact(sent, d)
+
+    def _sent(self, s, d: int):
+        """What can go goes out; no reply is heard."""
         for i in range(len(self.world.items)):
             s = M.push(s, d, i) or s
-        return s if s is waited else self._contact(s, d)
+        return s
 
     def _contact(self, s, d: int):
         """The device asks until it has everything: the model takes the login record and the rows in two steps."""

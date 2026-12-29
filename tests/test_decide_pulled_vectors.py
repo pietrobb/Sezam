@@ -36,9 +36,8 @@ def test_the_page_module_gives_each_case():
     assert got == [c["expect"] for c in CASES]
 
 
-# The second pass (B2) asks these two; in the pull they are questions. And the
-# row's number goes out as it is until the sender gives it (B2 too).
-DESKTOP = {5: "conflict", 6: "conflict", "my_own_with_a_number_above_the_rows": "conflict"}
+# The second pass asks these two; in the pull they are questions.
+DESKTOP = {5: "conflict", 6: "conflict"}
 
 
 @pytest.fixture(scope="module")

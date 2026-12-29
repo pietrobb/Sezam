@@ -1646,6 +1646,7 @@ class TestDesktopPullConflicts:
         ]
         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
         client.set_dek_manager(self._FakeDEKManager(dek_id))
+        client._dek_mgr._db = db  # as the real one: what is typed in an unsent row is looked at
         client.token = "token"
         client._request = lambda *args, **kwargs: {
             "objects": objects,
@@ -1856,6 +1857,7 @@ class TestExplicitFullResync:
         db.set_meta("root_node_id", node_id)
         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
         client.set_dek_manager(self._FakeDEKManager(dek_id))
+        client._dek_mgr._db = db  # as the real one: what is typed in an unsent row is looked at
         client._token = "token"
         return client, db, node_id
 

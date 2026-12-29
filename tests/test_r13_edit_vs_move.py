@@ -23,7 +23,7 @@ import pytest
 from sezam import cli
 from sezam.crypto.aead import BlobKind, encrypt
 from sezam.models import ulid_to_bytes
-from sezam.vault import misplaced, revocation, trash
+from sezam.vault import misplaced, oplock, pending_states, revocation, trash
 from sezam.vault.sealed import open_sealed
 from tests.phone_device import flutter
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
@@ -239,7 +239,7 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
     c.moves("second")
     if then == "fin_deleted":
         c.second.delete_node(c.t["fin"])
-        c.second_client.push()
+        c.second_client._push()  # as in moves: the pull after it would take Alice's edit along, a question here
     c.client.pull()
     if then == "alice":
         c.removes("alice")
@@ -272,16 +272,50 @@ def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monk
     assert _reads(c.lap, c.url, c.y) == "new"
 
 
+@pytest.mark.parametrize("device", ["laptop", "laptop, the newest key withheld", "alices"])
+def test_a_delete_a_waiting_rekey_names_goes_under_the_newest_key_held(case, monkeypatch, device):
+    """What a waiting re-key names goes out as it lies here (until package 3.3),
+    so a pull seals it again: under Ops's key it cannot, and Carol holds the one it is on."""
+    c = case()
+    vault, client = c.lap, c.client
+    if device == "alices":
+        vault = _vault(c.tmp_path / "twin", "alice")
+        cli._server_connect_flow(c.url, vault, PASSWORD)
+        client = _client(vault, c.url)
+        client.pull()
+    vault.delete_entry(c.y)
+    with oplock.exclusive(vault.db.path):
+        pending_states.set_rekey_batch(vault.db, {"object_ids": [c.y]})
+    keys = [_key_of(c.second, c.t["fin"])]
+    for member in ("carol", "alice")[:1 if device == "alices" else 2]:
+        _second_removes(c, member)
+        keys.append(_key_of(c.second, c.t["fin"]))
+    c.moves("second")
+    if "withheld" in device:
+        real = vault.dek_mgr.unlock_dek
+
+        def unlock(key):
+            if key == keys[-1]:
+                raise KeyError(key)
+            return real(key)
+
+        monkeypatch.setattr(vault.dek_mgr, "unlock_dek", unlock)
+    client.pull()
+    held = vault.db.fetchone("SELECT encrypted_data FROM entries WHERE id = ?", (c.y,))["encrypted_data"]
+    assert misplaced.header_key(held) == keys[-2 if "withheld" in device else -1]
+
+
 @pytest.mark.parametrize("withheld", [False, True])
 def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, withheld):
     """Two removals: Alice holds the key the first one made. The newest one
-    withheld by the server: the newest the laptop opens is still not Carol's."""
+    withheld by the server: the newest the laptop opens is still not Carol's.
+    That y is for the readers of Ops now is a question first (package 3.2); then
+    the delete goes, or waits, named, for the key that was withheld."""
     c = case()
     c.lap.update_entry(c.y, fields=_pw("mine"))
     c.lap.delete_entry(c.y)
     keys, sent = _keys(c, "carol", "fin", "ops"), _sent_by(c.client, monkeypatch)
     _second_removes(c, "carol")
-    expected = _key_of(c.second, c.t["fin"])
     if not withheld:
         keys = {**keys, **_keys(c, "alice", "fin")}
     _second_removes(c, "alice")
@@ -297,10 +331,11 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
 
         monkeypatch.setattr(c.lap.dek_mgr, "unlock_dek", unlock)
     c.client.pull()
-    held = c.lap.db.fetchone("SELECT encrypted_data FROM entries WHERE id = ?", (c.y,))["encrypted_data"]
-    assert misplaced.header_key(held) == (expected if withheld else newest)
-    c.client.push()
-    assert c.y in [obj["id"] for obj in sent]
+    assert [one["id"] for one in c.client.push()["conflicts"]] == [c.y]
+    assert c.y not in [obj["id"] for obj in sent]
+    c.client.resolve_conflict(c.y, "local")
+    waits = c.client.push().get("reseal_waits") or {}
+    assert (c.y in waits, c.y in [obj["id"] for obj in sent]) == (withheld, not withheld)
     assert _opened(sent, keys) == []
 
 
@@ -312,6 +347,8 @@ def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
     c.alice_edits("first")
     c.client.pull()
     c.client.resolve_conflict(c.y, "local")
+    for value in ("mine, too", "mine, again", "mine"):
+        c.lap.update_entry(c.y, fields=_pw(value))
     c.alice_edits("second")
     c.moves("laptop")
     sent = c.lap.db.fetchone("SELECT version FROM entries WHERE id = ?", (c.y,))["version"]

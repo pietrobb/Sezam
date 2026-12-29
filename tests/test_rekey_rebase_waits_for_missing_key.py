@@ -47,9 +47,9 @@ import pytest
 from sezam import teamlog
 from sezam.crypto.aead import parse_envelope
 from sezam.models import bytes_to_ulid
-from sezam.vault import key_store
+from sezam.vault import key_store, oplock
 from sezam.vault.crud import Vault
-from sezam.vault.pending_states import rekey_batch
+from sezam.vault.pending_states import clear_rekey_batch, rekey_batch, set_rekey_batch
 from sezam.vault.team_log_local import local_team_state
 from tests import test_sync_state_machine as sm
 from tests.test_integration_client_server import PARAMS, PASSWORD
@@ -317,6 +317,14 @@ def test_an_unsent_change_under_a_key_held_elsewhere_waits(machine, monkeypatch)
     assert "other device that holds it" in states[0].summary, states
     told = [int(n) for s in states for n in re.findall(r"^(\d+) unsent change\(s\) wait", s.summary)]
     assert sum(told) == len(reseal_waits), (told, states)
+    # Named by a waiting re-key they are not the sender's: the seal after a pull names them,
+    # and what it names does not go out under the old key (the re-key waits with it).
+    with oplock.exclusive(b.vault.db.path):
+        set_rekey_batch(b.vault.db, {"object_ids": sorted(waiting)})
+        named = b.client._reseal_under_successors()
+        sent = {obj["id"] for obj in b.client._to_send(named)}
+        clear_rekey_batch(b.vault.db)
+    assert waiting <= named.keys() and not waiting & sent
     # Without a copy B reads nothing under m6's keys either; the settle (the
     # state machine checks every view on every step) runs with its store.
     monkeypatch.setattr(key_store, "open_held", real)
@@ -336,7 +344,9 @@ def test_a_delete_sealed_with_the_former_admins_key_opens_everywhere(machine):
         if row["parent_id"] in made_by_m6
     )
     machine.delete_folder(_Scripted(device="B", folder=below))
-    machine._push("B")
+    # B is stopped once it was sent: the pull that ends a push brings the log,
+    # and what follows it replaces the key the server lost.
+    assert below in {o["id"] for o in b.client._push()["accepted"]}, machine._trace()
     sealed_with = _sealing_key(next(o for o in machine.db._storage["vault_objects"] if o["id"] == below))
     assert sealed_with in made_by_m6.values(), machine._trace()
     machine._push("A")

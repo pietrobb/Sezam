@@ -481,6 +481,7 @@ def discard_work_in_unopened_folders(db) -> int:
                 ):
                     if outbox.has_write(db, row["id"]):
                         outbox.drop_write(db, row["id"])
+                        db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (row["id"],))
                         dropped += 1
                     db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (row["id"],))
         db.set_meta_json(UNOPENED_DELETED_FOLDERS_META, [])

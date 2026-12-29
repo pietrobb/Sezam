@@ -210,8 +210,10 @@ def test_the_removal_is_made_when_its_second_pull_fails(server, tmp_path, monkey
 
 def test_a_grant_the_log_lost_is_kept_for_a_member_nobody_removed(server, tmp_path, monkeypatch):  # noqa: F811
     """Only the admin's own removal takes a member's envelope for a re-key:
-    one the log does not name yet is waited for, as before."""
+    one the log does not name yet is waited for, as before. (Looked at before
+    the pull that ends the push: any pull lets it go, its key is replaced now.)"""
     run = _set_up(server, tmp_path, monkeypatch)
+    monkeypatch.setattr(SyncClient, "_closing_pull", lambda *_: False)
     revocation.revoke_member(run.short, _client(run.short, run.url), run.ids["carol"])
     waiting = run.short.db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
     assert run.ids["dave"] in {envelope["target_user_id"] for envelope in waiting.values()}

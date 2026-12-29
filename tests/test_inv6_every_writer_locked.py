@@ -373,7 +373,7 @@ LOCK_SITES = {
     ("sezam/vault/sync_client.py", "SyncClient._request", "oplock.network"),
     ("sezam/vault/sync_client.py", "SyncClient.take_over", "@oplock.held"),
     ("sezam/vault/sync_pull.py", "PullMixin.pull", "@oplock.held"),
-    ("sezam/vault/sync_push.py", "PushMixin.push", "@oplock.held"),
+    ("sezam/vault/sync_send.py", "SendMixin.push", "@oplock.held"),
     ("sezam/vault/sync_rekey.py", "RekeyMixin.close_rekey_if_landed", "@oplock.held"),
     ("sezam/vault/sync_resync.py", "ResyncMixin.full_resync", "@oplock.held"),
     # caed6b9 (R14-M1): the push before it, the envelopes and the role records

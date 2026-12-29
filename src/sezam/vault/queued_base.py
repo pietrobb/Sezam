@@ -88,9 +88,8 @@ def made_from(db: Any, object_id: str, base: tuple) -> Optional[dict]:
     if held is None:
         return None
     if "server" in held:
-        payload, name = held["server"]["payload"], held["hash"]
-        cut = 4 + int.from_bytes(payload[:4], "big")
-        meta, data = (payload, None) if held["object_type"] == "node" else (payload[4:cut], payload[cut:])
+        name = held["hash"]
+        meta, data = blobs(held["object_type"], held["server"]["payload"])
         held = {"version": held["version"], "parent": held["server"]["parent_ref"],
                 "is_deleted": held["server"]["is_deleted"], "meta": meta, "data": data}
     else:
@@ -98,6 +97,12 @@ def made_from(db: Any, object_id: str, base: tuple) -> Optional[dict]:
         # A pull hangs below the root what it holds no folder of (_reattach_orphans).
         held["hung"] = held["parent"] == db.get_meta("root_node_id")
     return held if (held["version"], name) == tuple(base) else None
+
+
+def blobs(object_type: str, payload: bytes) -> tuple[bytes, Optional[bytes]]:
+    """(meta, data) of a server copy's payload, as its table row holds them."""
+    cut = 4 + int.from_bytes(payload[:4], "big")
+    return (payload, None) if object_type == "node" else (payload[4:cut], payload[cut:])
 
 
 def place(db: Any, object_id: str, base: tuple) -> dict:
@@ -108,6 +113,17 @@ def place(db: Any, object_id: str, base: tuple) -> dict:
         return {}
     folder = {} if held.get("hung") else {"parent_ref": held["parent"] or None}
     return {"is_deleted": bool(held["is_deleted"]), **folder}
+
+
+def number_above_all(db: Any, object_id: str) -> int:
+    """The number a new seal of this folder or item takes: above the one it lies under, the copy
+    it builds on ("keep mine" leaves that one above it) and every one this device ever sent it
+    under. One more than the last, as everything here counts until step 4.1 numbers by the time
+    and asks the core (SPEC G6)."""
+    return 1 + max(row["n"] or 0 for row in db.fetchall(
+        "SELECT MAX(version, COALESCE(base_version, 0)) AS n FROM nodes WHERE id = ? UNION ALL "
+        "SELECT MAX(version, COALESCE(base_version, 0)) FROM entries WHERE id = ? UNION ALL "
+        "SELECT MAX(version) FROM object_sent_version WHERE object_id = ?", (object_id,) * 3))
 
 
 def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,

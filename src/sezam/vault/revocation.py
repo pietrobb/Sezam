@@ -691,6 +691,15 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     if result.get("rollback_warning"):
         # Review 7c10379 Y7: nothing was sent and the push said only that.
         lines += [(True, w) for w in pull_warnings({"rollback_warning": result["rollback_warning"]})]
+    # What the pulls of this push had to ask or to warn about, open questions included
+    # (who has no key that can be used is said once, at the end).
+    lines += [(True, w) for w in pull_warnings({
+        **(result.get("pulled") or {}), "rollback_warning": None, "unusable_keys": []})]
+    if result.get("not_confirmed"):
+        lines.append((True,
+            "Warning: what was sent is not confirmed yet and stays marked as unsent here until the next "
+            f"sync: {result['not_confirmed']}"
+        ))
     if vault.db.get_meta_json(PERSONAL_ROOTS_WAITING_META):
         # Review 4acfdde R11 (low): a server older than this app.
         lines.append((True,

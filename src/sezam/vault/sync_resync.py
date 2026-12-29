@@ -20,6 +20,7 @@ from .team_log_state import _set_queued_changes, queued_changes
 from .sync_common import (
     logger,
     FULL_RESYNC_HINT,
+    NO_SERVER_COPY_HASH,
     REJOINED_META,
     RESEED_ARCHIVES_META,
     SERVER_ROLLBACK_META,
@@ -866,6 +867,14 @@ class ResyncMixin:
                     self, accepted, unauthorized, server_copies).items():
                 kept_sent[table].update(kept)
                 waits_for_its_folder -= set(kept)  # no pull will take the server's copy
+            # The server that went back holds another copy at the very number of
+            # mine: let in later, it would only be named as a second version, and
+            # neither copy would ever reach the other device. As lost_by_server
+            # says it, mine is unsent on no server copy: the pull that lets the
+            # other one in asks (package 3.2).
+            two_copies = {i for table in kept_sent for i, version in kept_sent[table].items()
+                          if i in waits_for_its_folder and server_copies[i].get("version") == version
+                          and not self._own_sent_version(i, version, server_copies[i]["payload_hash"])}
             went_back = resync_went_back.to_send_again(
                 self, confirmed_folders, unauthorized, objects, set(ids_by_type["dek"]))
             for obj in self._order_pulled_objects(objects):
@@ -969,6 +978,10 @@ class ResyncMixin:
                 for obj_id, version in kept.items():
                     self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))
                     server_copy = server_copies.get(obj_id)
+                    if obj_id in two_copies:
+                        outbox.queue_write(self._db, obj_id)
+                        self._set_base(obj_id, 0, NO_SERVER_COPY_HASH, parent="")
+                        continue
                     if obj_id in waits_for_its_folder or (  # web-p7 review 7 B2: kept, not sent
                         server_copy is not None and resync_went_back.resend_refused(self, server_copy, objects)
                     ):

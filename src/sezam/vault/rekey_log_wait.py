@@ -94,8 +94,8 @@ def push_outside_waiting_rekey(client: "SyncClient") -> dict:
     resp: dict = {"accepted": [], "conflicts": []}
     if not batch.get("dek_map"):
         return resp
-    held = held_back_ids(db, batch, client._user_id) | set(getattr(client, "_reseal_waits", None) or ())
-    objects = [obj for obj in client._collect_dirty_objects() if obj["id"] not in held]
+    held = held_back_ids(db, batch, client._user_id)
+    objects = [obj for obj in client._to_send(client._reseal_waits) if obj["id"] not in held]
     too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
     resp["conflicts"] = [
         {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in sorted(too_large)
