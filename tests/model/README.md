@@ -54,6 +54,7 @@ windows, the page and the phone, a lying server, a real MariaDB. Those have test
 | `daily.json` | stories of an ordinary day, without a loss |
 | `program.py`, `telling.py`, `replay.py` | the real program moved through the same steps; one story told to both; all stories, as tests |
 | `not_yet.json` | what the program does not do yet |
+| `owed.json` | what the tests of the old recovery promised and the new start still has to keep, held by `tests/test_owed_after_a_loss.py` |
 | `summary.py`, `coverage.py` | table and shortest stories of many runs; which pairs and triples of failures were searched to the end |
 
 The text of 27 December broke in four places (MODEL.md, section 3); RULES.md has the better sentences. The switches `folder_keys`,
