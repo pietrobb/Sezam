@@ -91,6 +91,7 @@ def test_discarding_conflicted_changes_drops_them_and_pulls_the_full_snapshot():
       const calls = [];
       ensureSodium = async () => ({});
       saveWebDirtyState = async (objects, conflicts) => calls.push(['save', Object.keys(objects), Object.keys(conflicts)]);
+      showWebServerCopy = async row => calls.push(['show', row.id]);
       pullAndBuildTreeLocked = async () => calls.push(['pull', state.syncObjects]);
       renderWebSyncConflicts = () => calls.push(['render']);
       state.outbox = { A: { id: 'A' }, B: { id: 'B' } };
@@ -101,7 +102,7 @@ def test_discarding_conflicted_changes_drops_them_and_pulls_the_full_snapshot():
     })()"""
     result = _run(_function("discardWebConflictedChanges"), script)
     assert result == {
-        "calls": [["save", ["B"], []], ["pull", None], ["render"]],
+        "calls": [["save", ["B"], []], ["show", "A"], ["pull", None], ["render"]],
         "dirty": ["B"],
         "conflicts": [],
     }

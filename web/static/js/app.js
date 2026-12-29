@@ -56,6 +56,8 @@ let state = {
     // The queue record as this tab last read or wrote it ({objects,
     // conflicts, ops, sent}): what differs from it is this tab's change.
     outboxBaseline: null,
+    // id → my change another tab ended, still shown here: the next pull shows the server's copy.
+    outboxEnded: {},
     outboxLoaded: false,
     syncConflicts: {},      // object_id → encrypted local/server conflict shadow
     // Plan WP8 (R4): a queued write the server refused, by id: the named
@@ -2546,6 +2548,7 @@ function resetSession() {
     state.outboxOps = [];
     state.outboxSent = {};
     state.outboxBaseline = null;
+    state.outboxEnded = {};
     state.outboxLoaded = false;
     state.syncConflicts = {};
     state.userKeys = {};
@@ -3038,13 +3041,21 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     }
     if (queued || conflicted) {
         // What the queued texts lie under is kept with them, so they open here.
-        const under = new Set(Object.values(outbox).filter(object => !state.outbox[object.id]).map(payloadDekId));
+        const added = Object.values(outbox).filter(object => !state.outbox[object.id]);
+        const under = new Set(added.map(payloadDekId));
+        const asked = new Set(Object.keys(conflicts));
         const opened = texts.filter(({ id, kek }) => kek && under.has(id)).map(({ id, payload, kek }) =>
             [id, unwrapDEK(base64ToBytes(payload), kek, id, 1, _sodium), 'archive']);
         await saveWebDirtyState(outbox, conflicts, _sodium, state.outboxOps || [], {
             keys: opened, team: state.teamLog?.team && webTeamLogTrusted(_sodium) ? state.teamLog.team : null,
         });
         opened.forEach(([, raw]) => _sodium.memzero(raw));
+        // Another window's text for the item stays: the file's one was not taken.
+        for (const row of added) {
+            if (outbox[row.id].payload_hash === row.payload_hash) continue;
+            skipped++;
+            if (asked.has(row.id)) conflicted--; else queued--;
+        }
         state.outbox = outbox;
         state.syncConflicts = conflicts;
     }
@@ -3224,10 +3235,11 @@ async function saveWebServerTakeover(servedObjects) {
                 ? { base_version: base.version, base_payload_hash: base.hash } : {}),
         });
     }
+    const outbox = {}, asked = {};  // what another window typed joins these: it is in no file
     if (objects.length) await exportWebDirtyObjects(objects);
-    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);
-    state.outbox = {};
-    state.syncConflicts = {};
+    if (queued.length || conflicts.length) await saveWebDirtyState(outbox, asked, _sodium);
+    state.outbox = outbox;
+    state.syncConflicts = asked;
     state.serverTakeover = null;
 }
 
@@ -4322,6 +4334,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     if (responseKeyHash) state.keyMaterialHash = responseKeyHash;
     state.outbox = reconciledDirtyState.outbox;
     state.syncConflicts = reconciledDirtyState.conflicts;
+    for (const row of Object.values(state.outboxEnded)) if (!state.outbox[row.id]) await showWebServerCopy(row, _sodium);
+    state.outboxEnded = {};
     for (const row of joined) await showQueuedWebChange(row, _sodium);
     for (const id of Object.keys(state.webPendingWrites || {})) {
         if (!state.outbox[id]) delete state.webPendingWrites[id];
@@ -6754,10 +6768,13 @@ function openWebDirtyState(stored, _sodium) {
  * typed is never here without the key it lies under. `typed`: what the user
  * just wrote. What another tab typed since this one last read the record is
  * never written over, also not by that: it joins this tab's queue, is shown at
- * once and, over `typed`, said. Returns those rows.
+ * once and, over `typed`, said. Returns those rows. `chosen`: the ids whose text
+ * here the user just kept. What another tab ended (sent and read back, or
+ * dropped) ends here too, and the next pull shows the server's copy: only
+ * `typed` and `chosen` came after that, and stay.
  */
 async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outboxOps || [], also = null) {
-    const { typed = null, keys = [], team = null } = also || {};
+    const { typed = null, chosen = [], keys = [], team = null } = also || {};
     // A queue this session never loaded is not the one in IndexedDB: saving
     // it would put an empty queue over the stored offline changes.
     if (!state.outboxLoaded) {
@@ -6795,6 +6812,7 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
             state.outboxBaseline || openWebDirtyState(null, _sodium),
             written,
             opens ? openWebDirtyState(live, _sodium) : openWebDirtyState(null, _sodium),
+            typed ? [typed.id] : chosen,
         );
         const kept = [];
         if (keys.length) await keepWebKeys(keys, team, _sodium, async record => { kept.push(record); });
@@ -6826,12 +6844,20 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
         const now = mergeWebDirtyState(written, { objects, conflicts, ops, sent: state.outboxSent || {} }, merged);
         const joined = Object.values(now.objects).filter(row => JSON.stringify(row) !== JSON.stringify(objects[row.id]))
             .sort((one, other) => (other.object_type === 'dek') - (one.object_type === 'dek'));  // keys first
+        const ended = Object.values(objects).filter(row => !now.objects[row.id]);
+        state.outboxEnded = { ...state.outboxEnded, ...Object.fromEntries(ended.map(row => [row.id, row])) };
         replaceWebKeyed(objects, now.objects);
         replaceWebKeyed(conflicts, now.conflicts);
         ops.splice(0, ops.length, ...now.ops);
         state.outboxSent = now.sent;
         state.outboxBaseline = JSON.parse(JSON.stringify(merged));
         for (const row of joined) await showQueuedWebChange(row, _sodium);
+        // What another tab ended was sent, as far as known here, unless this one holds a newer
+        // copy: then that is shown at once, or the next edit would go over it unseen.
+        for (const row of ended) {
+            const held = (state.syncObjects || state.fullPullHeld)?.[row.id];
+            if (held && !webChangeBaseCopy(row, [held])) await showWebServerCopy(row, _sodium);
+        }
         if (typed && joined.some(row => row.id === typed.id)) throw new Error(t('entry.changed_meanwhile'));
         return joined;
     });
@@ -6861,19 +6887,29 @@ function mergeWebKeyed(baseline, mine, stored, wins = true) {
     return merged;
 }
 
-function mergeWebDirtyState(baseline, mine, stored) {
+/**
+ * `chosen`: the ids just typed, or kept by the user's answer. They go over a
+ * change which another tab only ended (that is no text), and over nothing else.
+ * A question goes with the change it is about.
+ */
+function mergeWebDirtyState(baseline, mine, stored, chosen = []) {
     const opKey = op => `${op.kind}:${op.revoked_user_id ?? op.objects[0].id}`;
     const byKey = list => Object.fromEntries(list.map(op => [opKey(op), op]));
     const ops = mergeWebKeyed(byKey(baseline.ops), byKey(mine.ops), byKey(stored.ops));
     const order = [...new Set([...stored.ops, ...mine.ops].map(opKey))];
     const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects, false);
+    for (const id of chosen) if (mine.objects[id] && !stored.objects[id]) objects[id] = mine.objects[id];
+    const conflicts = mergeWebKeyed(baseline.conflicts, mine.conflicts, stored.conflicts);
+    for (const id of Object.keys(conflicts)) {
+        if (!objects[id] && [baseline, mine, stored].some(one => one.objects[id])) delete conflicts[id];
+    }
     // What was sent, by either tab, is remembered as long as its write waits.
     const sent = Object.fromEntries(Object.keys(objects).map(id => [id, [...new Map(
         [...(stored.sent[id] || []), ...(mine.sent[id] || [])].map(one => [JSON.stringify(one), one])).values()].slice(-8)])
         .filter(([, list]) => list.length));
     return {
         objects,
-        conflicts: mergeWebKeyed(baseline.conflicts, mine.conflicts, stored.conflicts),
+        conflicts,
         ops: order.filter(key => ops[key]).map(key => ops[key]),
         sent,
     };
@@ -7144,6 +7180,7 @@ async function discardWebConflictedChanges(ids) {
     await withWebSyncLock(async () => {
         const outbox = { ...state.outbox };
         const conflicts = { ...state.syncConflicts };
+        const dropped = ids.map(id => outbox[id]).filter(Boolean);
         for (const id of ids) {
             delete outbox[id];
             delete conflicts[id];
@@ -7155,6 +7192,8 @@ async function discardWebConflictedChanges(ids) {
         // the full pull still meets the copies held here.
         state.fullPullHeld = state.syncObjects;
         state.syncObjects = null;
+        // Shown now: that pull may fail.
+        for (const row of dropped) if (!outbox[row.id]) await showWebServerCopy(row, _sodium);
         await pullAndBuildTreeLocked();
     });
     renderWebSyncConflicts();
@@ -7188,7 +7227,7 @@ async function keepWebConflictedChanges(ids) {
             delete state.syncConflicts[id];
             delete state.webPendingWrites?.[id];
         }
-        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium, state.outboxOps || [], { chosen: ids });
     });
     renderWebSyncConflicts();
     await retryAllWebDirtyObjects();
@@ -7549,10 +7588,14 @@ async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
         const met = reconcileWebDirtyState(
             Object.values(held).filter(obj => restored[obj.id] && outbox[obj.id] === restored[obj.id]),
             outbox, asked, state.outboxSent, held);
-        await saveWebDirtyState(met.outbox, met.conflicts, _sodium, ops);
+        const joined = await saveWebDirtyState(met.outbox, met.conflicts, _sodium, ops);
         state.outbox = met.outbox;
         state.syncConflicts = met.conflicts;
         state.outboxOps = ops;
+        // Another window typed the same item since: its text stays, this one goes into a file too.
+        const beside = joined.map(row => restored[row.id]).filter(row => row && !older.includes(row));
+        if (beside.length) await exportWebDirtyObjects(beside);
+        older = [...older, ...beside];
     });
     await discardSetAsideWebChanges([recordId]);
     if (older.length) alert(t('sync.set_aside_in_file', { count: older.length }));
@@ -9062,7 +9105,7 @@ async function postAtomicSyncBatch(objects, fields, options) {
  */
 function webServerCopyOf(id) {
     const refused = state.refusedCopies?.[id];
-    return (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || null;
+    return (refused?.byTeamLog ? refused.copy : (state.syncObjects || state.fullPullHeld)?.[id]) || null;
 }
 
 // docs/SYNC_SINGLE_SOURCE.md point 1: a folder or entry change names the
@@ -9152,6 +9195,9 @@ async function queueWebDeleteLocked(entry, copy) {
     const queued = state.outbox[id];
     const madeFrom = queued ? webMadeFrom(queued) : copy;
     const version = Number(queued?.version ?? entry.version ?? 1) + 1;
+    // Gone from the record: another tab sent it. (A record of another key: the save below says so.)
+    const waits = !queued || await loadWebDirtyState(_sodium).then(stored => stored.objects[id], () => true);
+    if (!waits) state.outboxSent = rememberWebSent(state.outboxSent || {}, queued);
     if (queued && !copy && queued.base_version == null && !state.outboxSent?.[id]?.length) {
         assertNotStackedOnConflict(queued);
         const { [id]: _left, ...outbox } = state.outbox;
@@ -9195,7 +9241,7 @@ function webCarriedByDelete(copy) {
  * What was just typed, here or in another tab, is shown at once, as a pull shows it
  * (the queued copy over the server's): none may come now. A new folder's key opens.
  */
-async function showQueuedWebChange(row, _sodium) {
+async function showQueuedWebChange(row, _sodium, mine = true) {
     if (row.object_type === 'dek') state.deks[row.id] ??= unwrapDEK(base64ToBytes(row.payload), state.kek, row.id, row.version, _sodium);
     const shown = { node: state.nodes, entry: state.entries }[row.object_type];
     if (!shown) return;
@@ -9203,20 +9249,34 @@ async function showQueuedWebChange(row, _sodium) {
         delete shown[row.id];
     } else {
         const dekId = payloadDekId(row);
-        const kept = await webKeptKeysFor([row], _sodium);
-        const own = openOwnWebText(row, { ...(state.supersededDeks || {}), ...state.deks }, kept, _sodium);
-        const content = openWebCopy(row, own?.keys || {}, _sodium);
+        const kept = mine ? await webKeptKeysFor([row], _sodium) : {};
+        const own = openOwnWebText(row, { ...(mine ? state.supersededDeks : {}), ...state.deks }, kept, _sodium);
+        const content = own || mine ? openWebCopy(row, own?.keys || {}, _sodium)
+            : { name: t('tree.encrypted_entry'), fields: [], tags: [], _undecryptable: true };
         Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
         shown[row.id] = {
-            ...content, id: row.id, parent_ref: row.parent_ref || null, version: row.version, signer: state.userId,
-            owner_id: shown[row.id]?.owner_id, write_policy: row.write_policy || 'owner_only', dekId,
-            ...(row.object_type === 'node' ? { personal: !!content.personal && (state.kekDekIds || []).includes(dekId) } : {}),
+            ...content, id: row.id, parent_ref: row.parent_ref || null, version: row.version,
+            signer: mine ? state.userId : row.signer,
+            owner_id: mine ? shown[row.id]?.owner_id : row.owner_id, write_policy: row.write_policy || 'owner_only', dekId,
+            ...(row.object_type === 'node' ? { personal: !!content.personal && (mine || row.signer === state.userId) &&
+                (state.kekDekIds || []).includes(dekId) } : {}),
         };
     }
     state.allEntries = Object.values(state.entries);
     state.allNodes = Object.values(state.nodes);
     state.tree = buildTree(state.allNodes, state.allEntries);
     renderTree(state.tree);
+}
+
+/**
+ * My change `row` waits here no more (dropped, or ended by another tab): the
+ * item or folder says what the server's copy held here says. Else the text
+ * shown is not the one the next edit is made on, and that is replaced unseen.
+ */
+function showWebServerCopy(row, _sodium) {
+    if (row.object_type === 'dek') return null;  // no text: which key opens, a pull decides
+    const held = (state.syncObjects || state.fullPullHeld)?.[row.id];
+    return showQueuedWebChange(held || { ...row, is_deleted: 1 }, _sodium, false);
 }
 
 /** Why a queued change stays here: named, and no error of the changes sent beside it. `offer`: webOfferWaysOut. */

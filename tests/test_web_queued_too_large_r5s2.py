@@ -59,6 +59,7 @@ def test_deleting_an_oversized_entry_sends_a_tombstone_that_fits():
         state.syncObjects = { E: copy };
         globalThis.webSignedRow = row => ({ ...row, signature: 'signed' });
         globalThis.showQueuedWebChange = async () => {};
+        globalThis.loadWebDirtyState = async () => ({ objects: state.outbox });
         const pushed = [];
         globalThis.queueWebChangeLocked = async (o) => { assertSyncObjectFits(o); pushed.push(o); };
         state.outbox = { E: { ...copy, version: 4, payload: big, payload_hash: 'c'.repeat(64),

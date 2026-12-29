@@ -347,7 +347,7 @@ const tabActions = {
     const text = step.text;
     await page('handleImportUnsentFile')({ target: { value: '', files: [{ size: text.length, text: async () => text }] } });
     const out = document.getElementById('import-unsent-result').textContent;
-    return out.startsWith('sync.import_unsent_done') ? null : out;
+    return out.startsWith('sync.import_unsent_done') && !step.say ? null : out;
   },
   // The key buffers the page holds now; keys_left later names those the page
   // let go of without wiping them (still in memory, unreferenced by it).

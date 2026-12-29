@@ -283,6 +283,7 @@ the text the user saw: a text that came while the form was open is shown first.
 | the server shows a copy no device takes (of somebody who may only read), also with my very bytes and number | it ends no change and no question of mine; mine goes above it, and so does what I made in a new folder of mine shown so |
 | a question is open and an older copy comes, or another one of that number | the question stays as it is (two copies of one number are told) |
 | the other window of this browser typed in the same item | this one keeps nothing of its own over it: it shows that text and says so, its own stays in the form; saved again, it replaces it |
+| the other window ended the change: sent and read back, or dropped by an answer there | it ends here too, with its question, and the server's text is shown with the next pull (at once, if this window holds a newer copy). What was typed here since, or kept by an answer here, stays: it goes over a change that is only gone, never over a text |
 | the server went back to a backup, and I open the file the page saved | what the server lost is sent again, over an older copy that I signed; about another's I am asked, it may have been typed there since |
 | during a pull | the queue and the copies it was decided on go in one transaction |
 | during "Keep my changes" | the question as before, or my text on their copy; nothing is sealed by it |
