@@ -18,6 +18,7 @@ from sezam.vault.reseed import ReseedError, rejoin_server
 from sezam.vault.sync_common import AccountLostOnServer
 from tests.test_integration_client_server import PASSWORD, _client, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+from tests.test_recover_lockout_dos import one_network_seen_today
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob
 from tests.test_team_log_desktop_changes import _ops, _server_head
 
@@ -93,6 +94,7 @@ def test_the_member_comes_back_under_the_id_the_log_names(restored, tmp_path):
     user = next(u for u in db._storage["users"] if u["id"] == bob_id)
     assert user["encrypted_keypair"]  # a new device of bob's signs in with the password again
     assert user["status"] == "active" and not user["is_admin"]
+    one_network_seen_today(user)
     assert bytes(user["signing_pk"]) == bytes(bob.keypair.signing_pk)
     written = bob.create_entry(bob.db.get_meta("root_node_id"), "mine", [{"key": "k", "value": "v"}])
     _client(bob, url).push()

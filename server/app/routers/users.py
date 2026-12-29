@@ -13,7 +13,6 @@ Spec 8.6:
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import secrets
 import time
@@ -34,7 +33,9 @@ from ..models.schemas import (
     RegisterResponse,
     UserInfo,
 )
-from .auth import _request_network_mac, drop_keyless_account, keyless_account_left_no_trace
+from .auth import (
+    _request_network_mac, _touch_trusted_net, drop_keyless_account, keyless_account_left_no_trace,
+)
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -161,7 +162,7 @@ async def register_user(
                     "status, is_admin, created_at, recovery_trusted_nets) "
                     "VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s)",
                     (user_id, req.username, signing_pk, encryption_pk, fingerprint, now_ms,
-                     json.dumps([_request_network_mac(request, config)])),
+                     _touch_trusted_net(None, _request_network_mac(request, config), now_ms)),
                 )
     except HTTPException:
         raise
