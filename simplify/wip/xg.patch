@@ -3915,6 +3915,238 @@ index 3c8f5b3..f886386 100644
 +  nej niečo malo; odobratie člena dobehne aj bez nej.
 +- Ak server odmieta výmenu kľúča pre kópiu, ktorú už nemá, pomôže `sezam
 +  abandon-rekey`, `sezam pull --full-resync` a odobratie člena znova.
+diff --git a/scripts/mutants.py b/scripts/mutants.py
+index ccab3b1..3d226d8 100644
+--- a/scripts/mutants.py
++++ b/scripts/mutants.py
+@@ -1436,7 +1436,7 @@ MUTANTS = (
+         "AO1", "revert", "src/sezam/mcp/control.py",
+         "        return str(exc) or type(exc).__name__\n    return None\n",
+         "        return None\n    return None\n",
+-        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_counterexample[TeamLogMachine@69]",),
++        ("tests/test_review14_ai_off_anchored.py::test_an_unreachable_server_does_not_hold_back_the_brake",),
+         "INV-7 (R11-P0-5): an 'off' the server did not take is reported, never silently dropped",
+     ),
+     # Review 11 R11-P2-4: the review's mutants no test killed at de4a8891.
+diff --git a/tests/test_guard_after_a_backup.py b/tests/test_guard_after_a_backup.py
+new file mode 100644
+index 0000000..ce8b766
+--- /dev/null
++++ b/tests/test_guard_after_a_backup.py
+@@ -0,0 +1,213 @@
++"""After the server was put back to a backup, what was typed still comes back.
++
++``test_guard_server_put_back`` has the plain cases. These are the ones with
++something more in them: a removal that was not finished, new keys, a restored
++copy, a new phone. Guards for the simplification (docs/SIMPLIFICATION.md, step
++4): green before and after the old recovery after a loss (X) is taken out.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import io
++import json
++from contextlib import closing
++
++import pytest
++
++from sezam import cli
++from sezam.vault import pending_states, revocation, snapshots
++from sezam.vault.crud import Vault
++from sezam.vault.rekey_abandon import abandon_pending_rekey
++from sezam.vault.sync_client import SyncClient
++from tests.key_changes import change_keys
++from tests.test_guard_held_back import _id_of, anna  # noqa: F401  (fixture)
++from tests.test_guard_server_put_back import BACKUP, says_that_the_server_went_back, server, team  # noqa: F401  (fixtures)
++from tests.test_integration_client_server import NEW_PASSWORD, PASSWORD, _client, _share_with_logged_member
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.three_programs import Desktop, backup_of, put_back, read, secret
++
++
++def _keys_of(db, folder: str) -> tuple[int, set]:
++    """How many keys the log names for the folder, and who was given the newest."""
++    records = [json.loads(row["body"]) for row in db._storage["team_log"]]
++    keys = [body["data"]["dek_id"] for body in records
++            if body["type"] == "folder.key" and body["data"]["folder"] == folder]
++    return len(keys), {row["target_user_id"] for row in db._storage["vault_objects"]
++                       if row["object_type"] == "envelope" and not row["is_deleted"] and row["parent_ref"] == keys[-1]}
++
++
++def nothing_goes_out(patch, to: str) -> None:
++    """What the desktops send to this address does not leave the computer."""
++    real = SyncClient._request
++
++    def request(client, method, path, *args, **kwargs):
++        if method == "POST" and path == to:
++            raise OSError("no network")
++        return real(client, method, path, *args, **kwargs)
++
++    patch.setattr(SyncClient, "_request", request)
++
++
++@pytest.mark.parametrize("she_first", ["syncs", "drops the re-key"])
++def test_a_removal_that_was_not_finished_is_finished_after_the_loss(team, anna, monkeypatch, she_first):  # noqa: F811
++    """Dana is removed, and the network goes before the folder has its new key.
++    Then the server goes back by a few items; it still knows of the removal.
++    Anna does what Sezam tells her. In the end Dana has no key of the folder."""
++    team.joins("dana")
++    bob_id, dana_id = _id_of(team, "bob"), _id_of(team, "dana")
++    projects = anna.vault.create_node("Projects")
++    assert anna.sync() is None
++    _share_with_logged_member(team.url, anna.vault, bob_id, projects, "write")
++    with monkeypatch.context() as offline, pytest.raises(revocation.RekeyPending):
++        nothing_goes_out(offline, "/api/sync")
++        revocation.revoke_member(anna.vault, _client(anna.vault, team.url), dana_id)
++    assert _keys_of(team.db, team.servers) == (1, {bob_id, dana_id})
++    backup = backup_of(team.db)
++    with closing(team.device("desktop", "bob", name="bobs")) as bobs:
++        bobs.sign_in()
++        bobs.write("sent and lost", "1", projects)
++        assert bobs.sync() is None
++    _client(anna.vault, team.url).pull()
++    assert pending_states.rekey_batch(anna.vault.db)
++    put_back(team.db, backup)
++
++    typed = BACKUP | {("sent and lost", "1"), ("typed after", "2")}
++    anna.write("typed after", "2", projects)
++    if she_first == "syncs":
++        says_that_the_server_went_back("desktop", anna.sync())
++    else:
++        assert abandon_pending_rekey(_client(anna.vault, team.url))["member"] == dana_id
++    assert anna.opened_without_the_server() == typed
++    said = anna.take_the_servers_state()
++    if said is not None:
++        assert "'sezam abandon-rekey'" in said, said
++        abandon_pending_rekey(_client(anna.vault, team.url))
++        assert anna.take_the_servers_state() is None
++    assert anna.shown() | anna.saved_copies() == typed
++    assert anna.sync() is None
++
++    keys, holders = _keys_of(team.db, team.servers)
++    assert keys > 1 and holders == {bob_id}
++    with closing(team.device("desktop", name="new")) as new:
++        new.sign_in()
++        assert new.sync() is None
++        assert BACKUP <= new.shown() == anna.shown()
++
++
++@pytest.mark.parametrize(("changed_to", "types"), [
++    (PASSWORD, PASSWORD), (NEW_PASSWORD, NEW_PASSWORD), (NEW_PASSWORD, PASSWORD),
++], ids=["the same password", "a new password", "a new password, connects with the old one"])
++@pytest.mark.parametrize("username", ["anna", "bob"])
++def test_connect_after_a_lost_change_of_keys_shuts_nobody_out(  # noqa: F811
++        team, monkeypatch, username, changed_to, types):
++    """New keys, then the server goes back to the keys before. The person
++    clicks "connect" once more. Every text still opens, also after a restart."""
++    with closing(team.device("desktop", username)) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        change_keys(hers.vault, PASSWORD, changed_to, rotate_identity=True)
++        hers.write("sent", "1", team.servers)
++        assert hers.sync() is None
++        put_back(team.db, backup)
++        hers.write("typed after", "2", team.servers)
++
++        monkeypatch.setattr("sys.stdin", io.StringIO("\n"))  # no invitation, if it asks for one
++        cli._server_connect_flow(team.url, hers.vault, types)
++        hers.vault.lock()
++        opened = {}
++        for password in {changed_to, types}:
++            with contextlib.suppress(ValueError):
++                again = Vault(hers.where)
++                again.unlock(password)
++                opened[password] = read(again)
++                again.create_entry(team.servers, "typed last", secret("3"))
++                again.lock()
++        assert opened and all(shown >= BACKUP | {("sent", "1"), ("typed after", "2")} for shown in opened.values())
++
++
++@pytest.mark.parametrize("lost", ["items", "items and a change of the team"])
++def test_a_copy_saved_after_the_loss_can_be_restored(team, anna, lost):  # noqa: F811
++    """The full resync saved a copy. Anna takes it back ("sezam restore") and
++    syncs. Nothing she typed is lost, and a new device can still sign in."""
++    typed = BACKUP | {("sent", "1"), ("typed after", "2")}
++    backup = backup_of(team.db)
++    if lost != "items":
++        team.joins("carol")
++    anna.write("sent", "1", team.servers)
++    assert anna.sync() is None
++    put_back(team.db, backup)
++    anna.write("typed after", "2", team.servers)
++    says_that_the_server_went_back("desktop", anna.sync())
++    refused = anna.take_the_servers_state()
++    assert anna.shown() >= (typed if refused else BACKUP)
++    saved = min(anna.where.glob("*-unsent-before-full-resync.db"))
++    anna.vault.lock()
++    anna.vault.db.close()
++    snapshots.install_staged(anna.where, snapshots.stage_file(anna.where, saved, "x"))
++
++    assert anna.opened_without_the_server() == typed
++    for _twice in range(2):
++        anna.sync()
++    assert anna.shown() == typed
++    with closing(team.device("desktop", name="new")) as new, closing(team.device("desktop", "bob", name="bobs")) as bobs:
++        for person in (new, bobs):
++            person.sign_in()
++            assert person.sync() is None
++            assert person.shown() >= BACKUP
++
++
++def test_what_waited_on_the_page_under_the_old_password_is_sent_after_the_loss(team, anna):  # noqa: F811
++    """The page set her unsent texts aside when the password changed on her
++    laptop. Then the server lost a few items. She takes the server's state and
++    gives the old password: her texts go out."""
++    with closing(team.device("page")) as page:
++        page.sign_in()
++        page.edit("db01", "new")
++        page.write("unsent", "2", team.servers)
++        change_keys(anna.vault, PASSWORD, NEW_PASSWORD)
++        backup = backup_of(team.db)
++        assert page.sync() is not None  # it asks for the password
++        page.new_tab()
++        page.sign_in(NEW_PASSWORD)
++        assert page.shown() == BACKUP
++        anna.write("sent and lost", "1", team.servers)
++        assert anna.sync() is None
++        assert page.sync() is None
++        put_back(team.db, backup)
++
++        says_that_the_server_went_back("page", page.sync())
++        page.new_tab()
++        page.sign_in(NEW_PASSWORD, confirm=True)
++        assert page.shown() == BACKUP
++        assert page.do("restore_set_aside", password=PASSWORD, confirm=True) is None, page.last
++        assert page.sync() is None
++        assert page.shown() == {("db01", "new"), ("unsent", "2")}
++    with closing(team.device("desktop", name="new")) as new:
++        new.sign_in(NEW_PASSWORD)
++        assert new.shown() == {("db01", "new"), ("unsent", "2")}
++
++
++def test_the_phones_saved_copy_has_what_an_earlier_key_signed(team, anna):  # noqa: F811
++    """Her phone sent two items, and the server lost them. Then her laptop made
++    new keys for her account. The file the phone saves has both items, although
++    the key before signed them, and the import brings them back."""
++    with closing(team.device("phone")) as phone:
++        phone.sign_in()
++        assert phone.do("create_personal", name="Private") is None, phone.last
++        assert phone.sync() is None
++        private = next(node["id"] for node in phone.last["view"]["nodes"] if node["name"] == "Private")
++        assert anna.sync() is None
++        backup = backup_of(team.db)
++        phone.write("shared", "1", team.servers)
++        phone.write("her own", "2", private)
++        assert phone.sync() is None
++        put_back(team.db, backup)
++        change_keys(anna.vault, PASSWORD, PASSWORD, rotate_identity=True)
++        assert anna.sync() is None
++
++        phone.write("typed after", "3", private)
++        phone.password_changed(PASSWORD)
++        assert phone.take_the_servers_state() is None
++        assert phone.shown() == BACKUP
++        assert phone.saved_copies() == BACKUP | {("shared", "1"), ("her own", "2"), ("typed after", "3")}
 diff --git a/tests/test_guard_an_ordinary_week.py b/tests/test_guard_an_ordinary_week.py
 new file mode 100644
 index 0000000..3242a55
@@ -4151,10 +4383,10 @@ index 0000000..3242a55
 +                assert waiting(person) == []
 diff --git a/tests/test_guard_held_back.py b/tests/test_guard_held_back.py
 new file mode 100644
-index 0000000..c87e08c
+index 0000000..e049854
 --- /dev/null
 +++ b/tests/test_guard_held_back.py
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,201 @@
 +"""The server keeps something back for a moment, and nothing is lost by it.
 +
 +What a device is told may lack something: a key, the end of the team's log, or
@@ -4169,17 +4401,15 @@ index 0000000..c87e08c
 +
 +from __future__ import annotations
 +
-+import contextlib
-+from contextlib import closing
++from contextlib import closing, contextmanager
 +
 +import pytest
 +
 +from sezam.vault import pending_states, revocation
-+from sezam.vault.sync_client import SyncClient
 +from sezam.vault.team_migration import hand_over_admin
 +from tests.test_guard_server_put_back import server, team  # noqa: F401  (fixtures)
 +from tests.test_integration_client_server import _client, _share_with_logged_member
-+from tests.test_r13_x2_push_conflict_no_pull_explains import FROM_ZERO, _leave_out_once, _lists_asked
++from tests.test_r13_x2_push_conflict_no_pull_explains import FROM_ZERO, _leave_out_once
 +from tests.test_review_web import pytestmark  # noqa: F401
 +from tests.three_programs import PROGRAMS, Desktop, backup_of, items_on, leaving_out, put_back
 +
@@ -4190,11 +4420,26 @@ index 0000000..c87e08c
 +        yield laptop
 +
 +
++@pytest.fixture
++def lists_sent(monkeypatch) -> list[set]:
++    """The ids in each list the server sent, one set for each answer."""
++    from server.app.routers import sync
++
++    real, sent = sync.PullResponse, []
++
++    def answer(**fields):
++        sent.append({row.id for row in fields["objects"]})
++        return real(**fields)
++
++    monkeypatch.setattr(sync, "PullResponse", answer)
++    return sent
++
++
 +def _id_of(team, name: str) -> str:  # noqa: F811
 +    return next(user["id"] for user in team.db._storage["users"] if user["username"] == name)
 +
 +
-+@contextlib.contextmanager
++@contextmanager
 +def _the_share_comes_before_its_key(db, before: dict):
 +    """For a while the server answers with what it had ``before`` a folder was
 +    made, and with the share of that folder already in it. Its key is not."""
@@ -4207,8 +4452,10 @@ index 0000000..c87e08c
 +    known, now = {row["id"] for row in before["vault_objects"]}, before["commit_counter"][0]["next_seq"] - 1
 +    shares = [row for row in after["vault_objects"] if row["object_type"] == "envelope" and row["id"] not in known]
 +    db._storage["vault_objects"] += [{**row, "commit_seq": now} for row in shares]
-+    yield {row["parent_ref"] for row in shares}
-+    put_back(db, after)
++    try:
++        yield {row["parent_ref"] for row in shares}
++    finally:
++        put_back(db, after)
 +
 +
 +def _sealed(vault, folder: str) -> list[tuple]:
@@ -4218,17 +4465,16 @@ index 0000000..c87e08c
 +        "SELECT encrypted_meta, encrypted_data FROM entries WHERE node_id = ?", (folder, folder))]
 +
 +
-+def _bodies_sent(monkeypatch) -> list[dict]:
-+    """What each desktop posts from now on."""
-+    real, bodies = SyncClient._request, []
++def _requests_of(client) -> list[tuple]:
++    """(path, body) of each request this client makes from now on."""
++    real, made = client._request, []
 +
-+    def request(client, method, path, body=None, *args, **kwargs):
-+        if method == "POST":
-+            bodies.append(body or {})
-+        return real(client, method, path, body, *args, **kwargs)
++    def request(method, path, body=None, *args, **kwargs):
++        made.append((path, body or {}))
++        return real(method, path, body, *args, **kwargs)
 +
-+    monkeypatch.setattr(SyncClient, "_request", request)
-+    return bodies
++    client._request = request
++    return made
 +
 +
 +def test_a_share_whose_key_is_kept_back_stops_no_pull(team, anna, caplog):  # noqa: F811
@@ -4252,21 +4498,6 @@ index 0000000..c87e08c
 +
 +        assert bob.sync() is None
 +        assert bob.shown() == {("db01", "old"), ("came with it", "1"), ("plan", "p1")}
-+
-+
-+@pytest.fixture
-+def lists_sent(monkeypatch) -> list[set]:
-+    """The ids in each list the server sent, one set for each answer."""
-+    from server.app.routers import sync
-+
-+    real, sent = sync.PullResponse, []
-+
-+    def answer(**fields):
-+        sent.append({row.id for row in fields["objects"]})
-+        return real(**fields)
-+
-+    monkeypatch.setattr(sync, "PullResponse", answer)
-+    return sent
 +
 +
 +@pytest.mark.parametrize("kind", PROGRAMS)
@@ -4301,7 +4532,7 @@ index 0000000..c87e08c
 +        assert lists_sent and not any(oldest in ids for ids in lists_sent)
 +
 +
-+def test_a_folder_left_out_of_the_whole_list_starts_nothing(team, anna, monkeypatch):  # noqa: F811
++def test_a_folder_left_out_of_the_whole_list_starts_nothing(team, anna):  # noqa: F811
 +    """Bob was the admin for a week and gave Racks a new key; now he may only
 +    read it. The server sends his laptop its whole list without Racks. It keeps
 +    the folder and says so; it seals nothing in it again and sends nothing of it."""
@@ -4339,22 +4570,220 @@ index 0000000..c87e08c
 +        hand_over_admin(other.vault, _client(other.vault, url), anna.vault.db.get_meta("user_id"), lambda _fp: True)
 +        assert anna.sync() is None
 +        _share_with_logged_member(url, anna.vault, bob_id, racks, "read")
-+        page.sign_in()
-+        shown_by_the_page = page.shown()
++        assert anna.sync() is None  # she gives the folders the week had in it new keys
 +
-+        sealed = _sealed(bob.vault, racks)
-+        on_the_server = items_on(team.db)
-+        asked, sent = _lists_asked(client), _bodies_sent(monkeypatch)
-+        with leaving_out(team.db, {racks, bob.find("rack 1")}):
++        sealed, on_the_server = _sealed(bob.vault, racks), items_on(team.db)
++        hidden, made = {racks, bob.find("rack 1")}, _requests_of(client)
++        with leaving_out(team.db, hidden):
 +            for _ in range(3):
 +                assert not client.pull().get("rollback_warning")
-+                print("PUSH", client.push())
-+        assert FROM_ZERO in asked, asked
-+        print("SHOWN", bob.shown(), shown_by_the_page)
-+        print("STATUS", [(s.key, s.summary) for s in pending_states.pending_states(bob.vault)])
-+        print("SENT", [[row.get("id") for row in body.get("objects", [])] for body in sent], racks, bob.find("rack 1"))
-+        print("SEALED", sealed == _sealed(bob.vault, racks))
-+        print("SRV", items_on(team.db) == on_the_server)
++                client.push()
++        assert any(FROM_ZERO in path for path, _body in made), "the laptop asked for no whole list"
++
++        in_both = {("db01", "old"), ("rack 1", "r1")}
++        assert bob.shown() == in_both | {("note", "3")}
++        assert pending_states.NOT_SERVED_META in {state.key for state in pending_states.pending_states(bob.vault)}
++        assert _sealed(bob.vault, racks) == sealed, "the laptop sealed the folder it may only read again"
++        assert not hidden & {row["id"] for _path, body in made for row in body.get("objects", [])}
++        assert items_on(team.db) == on_the_server
++        page.sign_in()
++        assert page.shown() == in_both | {("note", "2")}
+diff --git a/tests/test_guard_removals.py b/tests/test_guard_removals.py
+new file mode 100644
+index 0000000..f0f2191
+--- /dev/null
++++ b/tests/test_guard_removals.py
+@@ -0,0 +1,190 @@
++"""Who is out stays out, who is in keeps what is his: removals without any loss.
++
++Guards for the simplification (docs/SIMPLIFICATION.md, step 4): green before
++and after the old recovery after a loss (X) is taken out. Part of the code that
++goes with it also serves days on which nothing was lost: two devices of one
++admin, a removal while somebody writes, somebody let in again.
++"""
++
++from __future__ import annotations
++
++from contextlib import closing
++
++import pytest
++
++from sezam import cli, teamlog
++from sezam.vault import revocation
++from sezam.vault.sync_writers import LOG_REFUSED_ENVELOPES_META
++from sezam.vault.team_migration import add_member, hand_over_admin
++from tests.key_changes import change_keys
++from tests.test_guard_after_a_backup import _keys_of, nothing_goes_out
++from tests.test_guard_held_back import _id_of, anna  # noqa: F401  (fixture)
++from tests.test_guard_server_put_back import server, team  # noqa: F401  (fixtures)
++from tests.test_integration_client_server import (
++    NEW_PASSWORD, PASSWORD, _client, _logged_member, _share_with_logged_member, _vault,
++)
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.three_programs import leaving_out
++
++
++def _log(db):
++    records = sorted(db._storage["team_log"], key=lambda record: record["seq"])
++    return teamlog.replay([{"body": record["body"], "sig": record["sig"]} for record in records])
++
++
++def _in_the_log(db, user_id: str):
++    """Whether the team's log has them as a member, or None if it never named them."""
++    member = _log(db).members.get(user_id)
++    return None if member is None else member.active
++
++
++@pytest.mark.parametrize("kind", ["desktop", "page"])
++def test_an_account_the_log_never_named_stays_out(team, monkeypatch, kind):  # noqa: F811
++    """Eve has an account, and the network goes before Anna's office computer
++    can enter her into the team's log. Anna removes her at home. What the office
++    computer sends later does not bring her back."""
++    monkeypatch.setattr(cli, "_poll_for_approval", lambda *_a, **_k: None)
++    with closing(team.device("desktop", name="office")) as office, closing(team.device(kind, name="home")) as home:
++        office.sign_in()
++        admin = _client(office.vault, team.url)
++        invitation, eve = admin.create_invitation(), _vault(team.tmp_path / "eve", "eve")
++        cli._server_register_and_upload(
++            team.url, eve, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
++            genesis_hash=invitation.get("genesis_hash"))
++        eve_id = eve.db.get_meta("user_id")
++        admin.approve_user(eve_id)
++        with monkeypatch.context() as offline, pytest.raises(OSError, match="no network"):
++            nothing_goes_out(offline, "/api/team-log")
++            add_member(office.vault, admin, eve_id, lambda _fp: True)
++        assert _in_the_log(team.db, eve_id) is None and admin.pending_team_changes()
++
++        home.sign_in()
++        if kind == "page":
++            assert home.do("revoke", user_id=eve_id, confirm=True) is None, home.last
++        else:
++            revocation.revoke_member(home.vault, _client(home.vault, team.url), eve_id)
++        assert _in_the_log(team.db, eve_id) is False, "the log does not say that she was removed"
++        for device in (office, home, office):
++            assert device.sync() is None
++        assert _in_the_log(team.db, eve_id) is False and not admin.pending_team_changes()
++        with pytest.raises(RuntimeError):
++            _client(eve, team.url)
++        eve.lock()
++
++
++def _shares_with(db, user_id: str) -> dict[str, str]:
++    """The live envelopes to them on the server: id -> the key inside."""
++    return {row["id"]: row["parent_ref"] for row in db._storage["vault_objects"]
++            if row["object_type"] == "envelope" and not row["is_deleted"] and row["target_user_id"] == user_id}
++
++
++@pytest.fixture
++def two_devices(team, anna):  # noqa: F811
++    """Dana is in the team; Anna's laptop makes the folder Projects and shares
++    it with Bob. Her office computer has seen that and is then switched off."""
++    dana, vault = _logged_member(team.url, team.tmp_path, anna.vault, "dana", keep=True)
++    vault.lock()
++    projects = anna.vault.create_node("Projects")
++    anna.write("plan", "p1", projects)
++    assert anna.sync() is None
++    _share_with_logged_member(team.url, anna.vault, _id_of(team, "bob"), projects)
++    with closing(team.device("desktop", name="office")) as office:
++        office.sign_in()
++        yield office, dana, projects
++
++
++def _gets_the_share_before_the_log_names_it(team, office, share) -> None:  # noqa: F811
++    """The server hides the end of the log from the office computer for one
++    pull: it is sent the share and does not take it."""
++    from server.app import team_log
++
++    before = list(team.db._storage["team_log"])
++    share()
++    whole = team.db._storage["team_log"]
++    team.db._storage["team_log"] = before
++    team_log.forget_cache()
++    assert not _client(office.vault, team.url).pull().get("rollback_warning")
++    assert office.vault.db.get_meta_json(LOG_REFUSED_ENVELOPES_META), "the share was not refused"
++    team.db._storage["team_log"] = whole
++    team_log.forget_cache()
++
++
++@pytest.mark.parametrize("office_saw", ["nothing", "the share"])
++def test_her_other_computer_finishes_the_removal(team, anna, two_devices, monkeypatch, office_saw):  # noqa: F811
++    """Her laptop shares Projects with Dana and removes her; its battery dies
++    before the folder has a new key. The office computer never held the share,
++    and still takes it back and gives the folder a new key."""
++    office, dana, projects = two_devices
++
++    def share():
++        _share_with_logged_member(team.url, anna.vault, dana, projects, "write")
++
++    share() if office_saw == "nothing" else _gets_the_share_before_the_log_names_it(team, office, share)
++    with monkeypatch.context() as offline, pytest.raises(revocation.RekeyPending):
++        nothing_goes_out(offline, "/api/sync")
++        revocation.revoke_member(anna.vault, _client(anna.vault, team.url), dana)
++    print("BEFORE", _shares_with(team.db, dana), _keys_of(team.db, projects))
++    for _twice in range(2):
++        assert office.sync() is None
++    print("AFTER", _shares_with(team.db, dana), _keys_of(team.db, projects))
++    assert not _shares_with(team.db, dana)
++    assert _keys_of(team.db, projects) == (2, {_id_of(team, "bob")})
++    assert anna.sync() is None
++    assert _keys_of(team.db, projects) == (2, {_id_of(team, "bob")})
++
++
++def test_a_share_a_stand_in_never_saw_is_taken_back(team, anna, two_devices):  # noqa: F811
++    """Bob is the admin for a day and removes Dana. The server never showed him
++    her share, so it is still there. Anna's office computer takes it back."""
++    office, dana, projects = two_devices
++    _gets_the_share_before_the_log_names_it(
++        team, office, lambda: _share_with_logged_member(team.url, anna.vault, dana, projects, "write"))
++    hand_over_admin(anna.vault, _client(anna.vault, team.url), _id_of(team, "bob"), lambda _fp: True)
++    with leaving_out(team.db, set(_shares_with(team.db, dana))), \
++            closing(team.device("desktop", "bob", name="bobs")) as bobs:
++        bobs.sign_in()
++        assert bobs.sync() is None
++        revocation.revoke_member(bobs.vault, _client(bobs.vault, team.url), dana)
++        assert bobs.sync() is None
++        hand_over_admin(bobs.vault, _client(bobs.vault, team.url), anna.vault.db.get_meta("user_id"), lambda _fp: True)
++    assert _shares_with(team.db, dana)
++    for _twice in range(2):
++        assert office.sync() is None
++    assert not _shares_with(team.db, dana)
++    keys, holders = _keys_of(team.db, projects)
++    assert keys > 1 and holders == {_id_of(team, "bob")}
++
++
++def test_a_key_from_his_day_as_admin_is_not_offered_for_ever(team, anna):  # noqa: F811
++    """Bob is the admin for a day and makes the folder Machines."""
++    dana, vault = _logged_member(team.url, team.tmp_path, anna.vault, "dana", keep=True)
++    vault.lock()
++    with closing(team.device("desktop", "bob", name="bobs")) as bobs:
++        bobs.sign_in()
++        hand_over_admin(anna.vault, _client(anna.vault, team.url), _id_of(team, "bob"), lambda _fp: True)
++        assert bobs.sync() is None
++        machines = bobs.vault.create_node("Machines")
++        bobs.write("press", "m1", machines)
++        assert bobs.sync() is None
++        _share_with_logged_member(team.url, bobs.vault, dana, machines)
++        print("SHARED", _keys_of(team.db, machines), [n["name"] for n in bobs.vault.list_nodes()])
++        hand_over_admin(bobs.vault, _client(bobs.vault, team.url), anna.vault.db.get_meta("user_id"), lambda _fp: True)
++        print("BOBS", bobs.sync())
++        print("ANNA", anna.sync(), _keys_of(team.db, machines), [n["name"] for n in anna.vault.list_nodes()])
++        _share_with_logged_member(team.url, anna.vault, _id_of(team, "bob"), machines, "write")
++        print("BOBS", bobs.sync())
++        def go(who, n):
++            for _ in range(n):
++                c = _client(who.vault, team.url)
++                print("PULL", c.pull().get("rollback_warning"))
++                print("PUSH", [(x["id"] == _log(team.db).folders[machines][0][0], x["error"]) for x in c.push()["conflicts"]], who.vault.db.get_meta_json("refused_folder_deks"))
++        bobs.vault.rename_node(machines, "Machines 2")
++        go(bobs, 2)
++        print("ANNA", anna.sync(), _keys_of(team.db, machines), [n["name"] for n in anna.vault.list_nodes()])
++        revocation.revoke_member(anna.vault, _client(anna.vault, team.url), dana)
++        print("ANNA", anna.sync(), _keys_of(team.db, machines), [n["name"] for n in anna.vault.list_nodes()])
++        go(bobs, 1)
++        bobs.vault.rename_node(machines, "Machines 3")
++        go(bobs, 2)
++        print("ANNA", anna.sync(), [n["name"] for n in anna.vault.list_nodes()], anna.shown())
++        print("NAMES", [n["name"] for n in bobs.vault.list_nodes()], [n["name"] for n in anna.vault.list_nodes()])
 diff --git a/tests/test_guard_server_put_back.py b/tests/test_guard_server_put_back.py
 new file mode 100644
 index 0000000..c5e3fec

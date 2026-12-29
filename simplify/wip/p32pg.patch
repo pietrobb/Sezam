@@ -216,7 +216,7 @@ index 1d1d412..1701188 100644
    serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
    vo fronte nad ním ostáva konfliktom.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..6e18451 100644
+index de6b2e4..f61eb6f 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -126,7 +126,7 @@ APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
@@ -1168,7 +1168,7 @@ index de6b2e4..6e18451 100644
      ),
      Mutant(
          'WB128', 'open', 'web/static/js/app.js',
-@@ -4264,12 +4057,416 @@ MUTANTS = (
+@@ -4264,12 +4057,426 @@ MUTANTS = (
          'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
      ),
      Mutant(
@@ -1492,10 +1492,13 @@ index de6b2e4..6e18451 100644
 +    ),
 +    Mutant(
 +        "PS12", "revert", "web/static/js/app.js",
-+        "        if (outbox[id]) throw new Error(t('entry.changed_meanwhile'));\n",
-+        "",
-+        ("tests/test_web_two_windows_same_item.py::test_an_item_the_other_window_typed_on_is_not_deleted_unseen",),
-+        "package 3.2: an item another window typed on is said to be deleted while it waits",
++        "            Object.values(held).filter(obj => restored[obj.id] && outbox[obj.id] === "
++        "restored[obj.id]),\n",
++        "            [],\n",
++        ("tests/test_r13_web_set_aside_held_not_lost.py::"
++         "test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it",),
++        "package 3.2: what came back from the set-aside record never meets the copies the pulls brought "
++        "meanwhile",
 +    ),
 +    Mutant(
 +        "PS13", "open", "web/static/js/app.js",
@@ -1572,6 +1575,13 @@ index de6b2e4..6e18451 100644
 +        "package 3.2: what waits here in a folder that was deleted is nowhere in the tree",
 +    ),
 +    Mutant(
++        "PS23", "revert", "web/static/js/app.js",
++        "        if (outbox[id]) throw new Error(t('entry.changed_meanwhile'));\n",
++        "",
++        ("tests/test_web_two_windows_same_item.py::test_an_item_the_other_window_typed_on_is_not_deleted_unseen",),
++        "package 3.2: an item another window typed on is said to be deleted while it waits",
++    ),
++    Mutant(
 +        "BW1", "revert", "web/static/css/app.css",
 +        ".screen {\n    display: none;\n    height: 100%;\n",
 +        ".screen {\n    display: none;\n    height: 100vh;\n",
@@ -1588,7 +1598,7 @@ index de6b2e4..6e18451 100644
      Mutant(
          'WB132', 'open', 'web/static/js/app.js',
          '            if (!err?.teamLogRefused && !err?.folderKeyFromFuture) throw err;\n',
-@@ -9156,13 +9353,6 @@ MUTANTS += (
+@@ -9156,13 +9363,6 @@ MUTANTS += (
          ('tests/test_r13_r2_launder.py::test_an_open_page_seals_its_item_for_other_readers_only_on_a_move',),
          "leak: an edit on the page seals an item of Fin for Ops's readers",
      ),
@@ -1602,7 +1612,7 @@ index de6b2e4..6e18451 100644
      Mutant(
          "RL26", "open", "src/sezam/vault/misplaced.py",
          '    return name is None or fields is None or name == fields\n',
-@@ -11020,8 +11210,8 @@ MUTANTS += (
+@@ -11020,8 +11220,8 @@ MUTANTS += (
      ),
      Mutant(
          "RN96", "revert", "web/static/js/app.js",
@@ -1613,7 +1623,7 @@ index de6b2e4..6e18451 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the old password does not bring back the items that wait',
      ),
-@@ -11055,15 +11245,15 @@ MUTANTS += (
+@@ -11055,15 +11255,15 @@ MUTANTS += (
      ),
      Mutant(
          "RN101", "revert", "web/static/js/app.js",
@@ -1633,19 +1643,19 @@ index de6b2e4..6e18451 100644
          ("tests/test_r13_rekey_net_page.py::test_items_in_a_journal_survive_a_password_changed_elsewhere[the removal's request-another device holds them]",),
          'what another device brought meanwhile comes back as a conflict on every item of the folder',
      ),
-@@ -11076,8 +11266,9 @@ MUTANTS += (
+@@ -11076,8 +11276,9 @@ MUTANTS += (
      ),
      Mutant(
          "RN104", "revert", "web/static/js/app.js",
 -        '        state.outbox = outbox;\n        state.outboxOps = ops;\n    });\n    await discard',
 -        '        state.outbox = outbox;\n    });\n    await discard',
-+        "        state.syncConflicts = asked;\n"
++        "        state.syncConflicts = met.conflicts;\n"
 +        "        state.outboxOps = ops;\n",
-+        "        state.syncConflicts = asked;\n",
++        "        state.syncConflicts = met.conflicts;\n",
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the next save of the queue drops the items just brought back',
      ),
-@@ -12542,8 +12733,8 @@ MUTANTS += (
+@@ -12542,8 +12743,8 @@ MUTANTS += (
      ),
      Mutant(
          "TK8", "branch", 'web/static/js/app.js',
@@ -1656,7 +1666,7 @@ index de6b2e4..6e18451 100644
          (I12 + "test_what_was_typed_under_a_re_key_the_log_lost_arrives",),
          "lost work: what the page wrote under its re-key is refused for good once the log lost that and has another",
      ),
-@@ -14151,10 +14342,12 @@ MUTANTS += (
+@@ -14151,10 +14352,12 @@ MUTANTS += (
      ),
      Mutant(
          "UK8", "revert", KCJ,
@@ -6806,7 +6816,7 @@ index 4dcf3d1..29d9e6f 100644
      z-index: 1;
  }
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index e672d0a..35f7910 100644
+index e672d0a..3c92a0d 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -23,6 +23,7 @@ let state = {
@@ -7912,7 +7922,7 @@ index e672d0a..35f7910 100644
                  continue;
              }
              if (object.object_type !== 'dek') {
-@@ -7600,14 +7535,28 @@ async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
+@@ -7600,14 +7535,33 @@ async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
      } finally {
          _sodium.memzero(oldKek);
      }
@@ -7923,6 +7933,7 @@ index e672d0a..35f7910 100644
 +        if (older.length) await exportWebDirtyObjects(older);
          const ops = [...after, ...(state.outboxOps || [])];
 -        await saveWebDirtyState(outbox, state.syncConflicts, _sodium, ops);
+-        state.outbox = outbox;
 +        const asked = { ...state.syncConflicts };
 +        for (const [id, one] of Object.entries(conflicts)) {
 +            if (outbox[id] && outbox[id] === restored[id]) asked[id] = { ...one, local_object: outbox[id] };
@@ -7931,10 +7942,15 @@ index e672d0a..35f7910 100644
 +        for (const [id, list] of Object.entries(sent)) {
 +            state.outboxSent[id] = [...list, ...(state.outboxSent[id] || [])].slice(-8);
 +        }
-+        // The next pull meets it with what the pulls since then brought.
-+        await saveWebDirtyState(outbox, asked, _sodium, ops);
-         state.outbox = outbox;
-+        state.syncConflicts = asked;
++        // What the pulls since then brought is met now, as a pull meets it: no
++        // later one brings it again, and part of it may be what was sent.
++        const held = state.syncObjects || state.fullPullHeld || {};
++        const met = reconcileWebDirtyState(
++            Object.values(held).filter(obj => restored[obj.id] && outbox[obj.id] === restored[obj.id]),
++            outbox, asked, state.outboxSent, held);
++        await saveWebDirtyState(met.outbox, met.conflicts, _sodium, ops);
++        state.outbox = met.outbox;
++        state.syncConflicts = met.conflicts;
          state.outboxOps = ops;
      });
      await discardSetAsideWebChanges([recordId]);
@@ -7942,7 +7958,7 @@ index e672d0a..35f7910 100644
      return Object.keys(objects).length;
  }
  
-@@ -7822,7 +7771,8 @@ function webKeyRecord(team, dekId) {
+@@ -7822,7 +7776,8 @@ function webKeyRecord(team, dekId) {
   * other bytes under a kept id are kept beside it quarantined, never used
   * (review C7: what was kept first does not change).
   */
@@ -7952,7 +7968,7 @@ index e672d0a..35f7910 100644
      if (!state.kek || !state.userId) return;
      const kekId = webKeyStoreKekId(state.kek, _sodium);
      state.webKeyStoreKept ??= {};
-@@ -7857,7 +7807,7 @@ async function keepWebKeys(keys, team, _sodium) {
+@@ -7857,7 +7812,7 @@ async function keepWebKeys(keys, team, _sodium) {
              }
          }
          if (held) _sodium.memzero(held);
@@ -7961,7 +7977,7 @@ index e672d0a..35f7910 100644
          const bound = (record && record.state === 'held' ? record : stored)?.genesis != null;
          state.webKeyStoreKept[dekId] = `${kekId}:${bound ? 'bound' : 'unbound'}`;
      }
-@@ -9012,12 +8962,23 @@ function buildServerAuditCanonical(id, userId, action, timestamp, requestHash) {
+@@ -9012,12 +8967,23 @@ function buildServerAuditCanonical(id, userId, action, timestamp, requestHash) {
  
  // ── Sync a vault object to server ──
  
@@ -7990,7 +8006,7 @@ index e672d0a..35f7910 100644
          const err = new Error(t('sync.edit_blocked'));
          err.isSyncConflict = true;
          throw err;
-@@ -9092,8 +9053,14 @@ async function postAtomicSyncBatch(objects, fields, options) {
+@@ -9092,8 +9058,14 @@ async function postAtomicSyncBatch(objects, fields, options) {
      return apiFetch('/api/sync', { ...options, method: 'POST', body });
  }
  
@@ -8007,7 +8023,7 @@ index e672d0a..35f7910 100644
  }
  
  // docs/SYNC_SINGLE_SOURCE.md point 1: a folder or entry change names the
-@@ -9106,14 +9073,7 @@ function webBase(id) {
+@@ -9106,14 +9078,7 @@ function webBase(id) {
              ? { version: Number(queued.base_version), payload_hash: queued.base_payload_hash }
              : null;
      }
@@ -8023,7 +8039,7 @@ index e672d0a..35f7910 100644
      return copy && copy.payload_hash
          ? { version: Number(copy.version), payload_hash: copy.payload_hash }
          : null;
-@@ -9128,31 +9088,6 @@ function withWebBase(vaultObj) {
+@@ -9128,31 +9093,6 @@ function withWebBase(vaultObj) {
      return { ...vaultObj, base_version: base.version, base_payload_hash: base.payload_hash };
  }
  
@@ -8055,7 +8071,7 @@ index e672d0a..35f7910 100644
  /**
   * R11-P0-2 (review 11 of de4a8891): what goes out with `vaultObj` in one
   * atomic request - the queued key it is sealed under, the queued folder a
-@@ -9181,149 +9116,400 @@ function webSendsWith(vaultObj) {
+@@ -9181,149 +9121,400 @@ function webSendsWith(vaultObj) {
      return webPushOrder([...bundle.values()]);
  }
  
@@ -8583,7 +8599,7 @@ index e672d0a..35f7910 100644
  }
  
  /**
-@@ -9352,41 +9538,8 @@ function webPendingMessage(name, id, reason) {
+@@ -9352,41 +9543,8 @@ function webPendingMessage(name, id, reason) {
      return name === 'waits_for_team_log' ? t('sync.pending.waits_for_team_log') : t(`sync.pending.${name}`, { id, reason });
  }
  
@@ -8626,7 +8642,7 @@ index e672d0a..35f7910 100644
  function isSameSyncVersion(queued, sent) {
      return Boolean(queued) &&
          Number(queued.version) === Number(sent.version) &&
-@@ -9407,33 +9560,21 @@ function webBaseNow(id) {
+@@ -9407,33 +9565,21 @@ function webBaseNow(id) {
  }
  
  async function pushVaultObject(obj, openedOn = null) {
@@ -8672,7 +8688,7 @@ index e672d0a..35f7910 100644
  }
  
  /** The DEK named in a node's or entry's ciphertext header, or null. */
-@@ -9487,11 +9628,8 @@ function webLostKeysReplaced(_sodium) {
+@@ -9487,11 +9633,8 @@ function webLostKeysReplaced(_sodium) {
   */
  function resealContext(_sodium) {
      const trusted = Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium);
@@ -8686,7 +8702,7 @@ index e672d0a..35f7910 100644
  }
  
  /**
-@@ -9532,25 +9670,8 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version,
+@@ -9532,25 +9675,8 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version,
          return null;
      }
      const successor = to.send === 'as_is' ? dekId : to.key;
@@ -8714,7 +8730,7 @@ index e672d0a..35f7910 100644
  }
  
  /**
-@@ -9606,21 +9727,17 @@ async function resealOwnWritesUnderSuccessors() {
+@@ -9606,21 +9732,17 @@ async function resealOwnWritesUnderSuccessors() {
              continue;
          }
          if (!own.has(held.id) && !ownKeys.has(payloadDekId(resealed))) continue;  // a member's
@@ -8743,7 +8759,7 @@ index e672d0a..35f7910 100644
      }
      return sent;
  }
-@@ -9948,33 +10065,6 @@ async function sendItemsAfterTheirKeys(_sodium, kept = []) {
+@@ -9948,33 +10070,6 @@ async function sendItemsAfterTheirKeys(_sodium, kept = []) {
      return gone.size;
  }
  
@@ -8777,7 +8793,7 @@ index e672d0a..35f7910 100644
  /**
   * The decrypted content of a folder or item copy, sealed at its own version
   * (throws when `keys` do not open it). An item as the page edits it
-@@ -10029,32 +10119,50 @@ function webCanonicalContent(value) {
+@@ -10029,32 +10124,50 @@ function webCanonicalContent(value) {
  }
  
  /**
@@ -8852,7 +8868,7 @@ index e672d0a..35f7910 100644
  }
  
  /** The key a write sealed under `dekId` goes out under now: the shared core's reseal target (one not held here yet while it waits). */
-@@ -10066,49 +10174,6 @@ function webSealingKeyNow(dekId, pass) {
+@@ -10066,49 +10179,6 @@ function webSealingKeyNow(dekId, pass) {
      return to.send === 'as_is' ? dekId : to.key;
  }
  
@@ -8902,7 +8918,7 @@ index e672d0a..35f7910 100644
  /**
   * N4 review 7 B1: whether the core's write rule (the one Retry's push runs,
   * assertTeamLogAllowsWrite: authority_write_refusal) takes `next`. A conflict
-@@ -10126,62 +10191,6 @@ function webWriteRuleTakes(next) {
+@@ -10126,62 +10196,6 @@ function webWriteRuleTakes(next) {
      }
  }
  
@@ -8965,7 +8981,7 @@ index e672d0a..35f7910 100644
  /**
   * N4 review 4 B1: whether `held`, the record this page applied of an id (with
   * the signer its pull verified), is the server copy `server` itself.
-@@ -10192,56 +10201,75 @@ function webIsAppliedCopy(held, server) {
+@@ -10192,56 +10206,75 @@ function webIsAppliedCopy(held, server) {
  }
  
  /**
@@ -9088,7 +9104,7 @@ index e672d0a..35f7910 100644
  }
  
  /**
-@@ -10403,9 +10431,10 @@ async function sealVaultObject(obj) {
+@@ -10403,9 +10436,10 @@ async function sealVaultObject(obj) {
      } else {
          // Encrypt payload with the appropriate DEK
          // Use custom DEK if provided (e.g., for entries in personal folders),
@@ -9101,7 +9117,7 @@ index e672d0a..35f7910 100644
          if (!dek) throw new Error('No DEK for id: ' + dekId);
  
          if (obj.object_type === 'entry') {
-@@ -10421,6 +10450,7 @@ async function sealVaultObject(obj) {
+@@ -10421,6 +10455,7 @@ async function sealVaultObject(obj) {
              );
              payloadB64 = bytesToBase64(envelope);
          }
@@ -9109,7 +9125,7 @@ index e672d0a..35f7910 100644
      }
  
      const payloadHash = await sha256hexBytes(base64ToBytes(payloadB64));
-@@ -10845,7 +10875,7 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
+@@ -10845,7 +10880,7 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
      const count = objects.length + (state.outboxOps || []).length;
      if (count) {
          if (!window.confirm(t('team.forget_discard_unsent', { count }))) throw new Error(t('team.forget_unsent'));
@@ -9118,7 +9134,7 @@ index e672d0a..35f7910 100644
          await saveWebDirtyState(outbox, conflicts, _sodium, ops);
          state.outbox = outbox;
          state.syncConflicts = conflicts;
-@@ -12122,38 +12152,50 @@ function webPersonalWrite(vaultObj) {
+@@ -12122,38 +12157,50 @@ function webPersonalWrite(vaultObj) {
  }
  
  function assertTeamLogAllowsWrite(vaultObj) {
@@ -9185,7 +9201,7 @@ index e672d0a..35f7910 100644
  }
  
  // What the core's push rule reads: the folders, the keys and who signed
-@@ -12487,12 +12529,12 @@ async function createRootFolderLocked() {
+@@ -12487,12 +12534,12 @@ async function createRootFolderLocked() {
      // 2. Wrap DEK with KEK (blob_kind=6)
      const wrappedDek = wrapDEK(dekBytes, dekId, 1, state.kek, _sodium);
  
@@ -9200,7 +9216,7 @@ index e672d0a..35f7910 100644
          id: dekId,
          object_type: 'dek',
          payload: bytesToBase64(wrappedDek),
-@@ -12521,7 +12563,7 @@ async function createRootFolderLocked() {
+@@ -12521,7 +12568,7 @@ async function createRootFolderLocked() {
          _sodium, rootId, 'node', null, null, 0, 1, hexToBytes(rootPayloadHash)
      );
  
@@ -9209,7 +9225,7 @@ index e672d0a..35f7910 100644
          id: rootId,
          object_type: 'node',
          payload: rootPayloadB64,
-@@ -12531,6 +12573,7 @@ async function createRootFolderLocked() {
+@@ -12531,6 +12578,7 @@ async function createRootFolderLocked() {
          payload_hash: rootPayloadHash,
          signature: bytesToHex(rootSig),
      });
@@ -9217,7 +9233,7 @@ index e672d0a..35f7910 100644
  
      state.rootNodeId = rootId;
      state.selectedFolderId = rootId;
-@@ -12615,12 +12658,12 @@ async function createPersonalFolder(name) {
+@@ -12615,12 +12663,12 @@ async function createPersonalFolder(name) {
      // 2. Wrap DEK with user's KEK — NO envelopes for other users
      const wrappedDek = wrapDEK(personalDekBytes, personalDekId, 1, state.kek, _sodium);
  
@@ -9232,7 +9248,7 @@ index e672d0a..35f7910 100644
          id: personalDekId,
          object_type: 'dek',
          payload: bytesToBase64(wrappedDek),
-@@ -12630,10 +12673,11 @@ async function createPersonalFolder(name) {
+@@ -12630,10 +12678,11 @@ async function createPersonalFolder(name) {
          payload_hash: dekPayloadHash,
          signature: bytesToHex(dekSig),
          scope: 'personal',
@@ -9245,7 +9261,7 @@ index e672d0a..35f7910 100644
  
      // 5. Create node encrypted with personal DEK, with scope marker
      const nodeId = generateULID();
-@@ -12648,7 +12692,7 @@ async function createPersonalFolder(name) {
+@@ -12648,7 +12697,7 @@ async function createPersonalFolder(name) {
          _sodium, nodeId, 'node', null, null, 0, 1, hexToBytes(nodePayloadHash)
      );
  
@@ -9254,7 +9270,7 @@ index e672d0a..35f7910 100644
          id: nodeId,
          object_type: 'node',
          payload: nodePayloadB64,
-@@ -12657,18 +12701,8 @@ async function createPersonalFolder(name) {
+@@ -12657,18 +12706,8 @@ async function createPersonalFolder(name) {
          is_deleted: 0,
          payload_hash: nodePayloadHash,
          signature: bytesToHex(nodeSig),
@@ -9275,7 +9291,7 @@ index e672d0a..35f7910 100644
      return nodeId;
  }
  
-@@ -12698,6 +12732,7 @@ function openEntryModal(existingEntry) {
+@@ -12698,6 +12737,7 @@ function openEntryModal(existingEntry) {
      fieldsList.innerHTML = '';
  
      const sharedInput = document.getElementById('modal-shared');
@@ -9283,7 +9299,7 @@ index e672d0a..35f7910 100644
      if (existingEntry) {
          title.textContent = t('entry.modal.edit');
          idInput.value = existingEntry.id;
-@@ -12730,6 +12765,7 @@ function closeEntryModal() {
+@@ -12730,6 +12770,7 @@ function closeEntryModal() {
      document.getElementById('entry-modal').classList.add('hidden');
      document.getElementById('entry-form').reset();
      document.getElementById('modal-fields-list').innerHTML = '';
@@ -9291,7 +9307,7 @@ index e672d0a..35f7910 100644
  }
  
  // ── Populate parent folder dropdown ──
-@@ -12864,14 +12900,13 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12864,14 +12905,13 @@ function resolveInheritedPersonalDekId(parentRef) {
      let nodeId = parentRef;
  
      while (nodeId) {
@@ -9308,7 +9324,7 @@ index e672d0a..35f7910 100644
          if (node._undecryptable) {
              // Review 2052248 #8: a team member cannot read the admin's folders
              // above a shared one. Another user's folder is never OUR personal
-@@ -12879,14 +12914,14 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12879,14 +12919,14 @@ function resolveInheritedPersonalDekId(parentRef) {
              // INV-3: "another user's" is who signed it (a personal folder is
              // signed by its author only, TL7), never the server's owner_id.
              if (!node.signer || node.signer === state.userId) {
@@ -9325,7 +9341,7 @@ index e672d0a..35f7910 100644
              }
              return node.dekId;
          }
-@@ -13142,9 +13177,10 @@ function resolveWriteDekId(parentRef, existing = null) {
+@@ -13142,9 +13182,10 @@ function resolveWriteDekId(parentRef, existing = null) {
      const team = state.teamLog?.team || null;
      const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
      if (teamFolder) {
@@ -9338,7 +9354,7 @@ index e672d0a..35f7910 100644
          }
          return nearestFolderDekId(parentRef);
      }
-@@ -13167,6 +13203,34 @@ function resolveWriteDekId(parentRef, existing = null) {
+@@ -13167,6 +13208,34 @@ function resolveWriteDekId(parentRef, existing = null) {
      return nearestFolderDekId(parentRef) || state.rootDekId;
  }
  
@@ -9373,7 +9389,7 @@ index e672d0a..35f7910 100644
  /**
   * R13 r2-launder: whether sealing what key `dekId` seals with the key of team
   * folder `target` lets a member read it who may not read it now. A folder an
-@@ -13186,14 +13250,6 @@ function webKeyWidens(team, dekId, target) {
+@@ -13186,14 +13255,6 @@ function webKeyWidens(team, dekId, target) {
      return TL.keyRecipients(team, target).some(([user]) => !mayRead.has(user));
  }
  
@@ -9388,7 +9404,7 @@ index e672d0a..35f7910 100644
  // ── Modal save handler ──
  
  async function handleModalSave(e) {
-@@ -13286,8 +13342,6 @@ async function handleModalSave(e) {
+@@ -13286,8 +13347,6 @@ async function handleModalSave(e) {
              logFieldAccess(entryId ? 'entry_edit' : 'entry_create', name);
          }
  
@@ -9397,7 +9413,7 @@ index e672d0a..35f7910 100644
          // If we edited the currently displayed entry, refresh it
          if (entryId && state.entries[entryId]) {
              renderEntry(state.entries[entryId]);
-@@ -13411,13 +13465,12 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13411,13 +13470,12 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
          const existingNode = entryId ? state.nodes[entryId] : null;
          const version = openedOn ? openedOn.version + 1 : existingNode ? (existingNode.version || 1) + 1 : 1;
          const isPersonalRoot = !!(existingNode && existingNode.personal);
@@ -9417,7 +9433,7 @@ index e672d0a..35f7910 100644
          }
          if (!existingNode) webRequireWithinDepth(parentRef);
          else if (existingNode.parent_ref !== parentRef) webRequireWithinDepth(parentRef, webLevelsBelow(id));
-@@ -13432,7 +13485,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13432,7 +13490,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
              payloadData: { ...(existingNode ? storedPayload(existingNode) : {}), name },
              parent_ref: parentRef,
              version: version,
@@ -9426,7 +9442,7 @@ index e672d0a..35f7910 100644
          }, openedOn?.base);
      } else {
          // Save entry
-@@ -13465,8 +13518,8 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13465,8 +13523,8 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
  
          // Every descendant of a personal root inherits its private DEK;
          // otherwise the key comes from the ciphertext header / folder DEK.
@@ -9437,7 +9453,7 @@ index e672d0a..35f7910 100644
  
          const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
              ? 'shared'
-@@ -13483,7 +13536,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13483,7 +13541,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
              },
              parent_ref: parentRef,
              version: version,
@@ -9446,7 +9462,7 @@ index e672d0a..35f7910 100644
              write_policy: writePolicy,
          }, openedOn?.base);
      }
-@@ -13516,52 +13569,13 @@ async function handleDeleteConfirm() {
+@@ -13516,52 +13574,13 @@ async function handleDeleteConfirm() {
      confirmBtn.textContent = t('common.deleting');
  
      try {
@@ -9502,7 +9518,7 @@ index e672d0a..35f7910 100644
  
          closeDeleteModal();
          logFieldAccess('entry_delete', entry.name || '');
-@@ -13570,8 +13584,6 @@ async function handleDeleteConfirm() {
+@@ -13570,8 +13589,6 @@ async function handleDeleteConfirm() {
          // Reset detail panel
          document.getElementById('entry-detail').classList.add('hidden');
          document.getElementById('no-selection').classList.remove('hidden');
