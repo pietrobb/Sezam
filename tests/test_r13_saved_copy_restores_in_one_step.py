@@ -28,11 +28,11 @@ from click.testing import CliRunner
 from sezam import cli
 from sezam.mcp import control
 from sezam.vault.crud import Vault
+from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
-    _gc_tombstones,
     server,
 )
 from tests.test_rollback_commit_token_sm7 import _add, _folder, _names, _restore, _two_devices
@@ -102,7 +102,7 @@ def test_a_copy_saved_against_a_server_that_did_not_go_back_undeletes_nothing(
     gone = next(e["id"] for e in phone.list_entries(_folder(phone)) if e["name"] == "gone")
     phone.delete_entry(gone)
     assert phone_client.push()["conflicts"] == []
-    _gc_tombstones(db)
+    clear_marks(db)
     assert not any(o["id"] == gone for o in db._storage["vault_objects"])
 
     # Honest server: nothing went back. The laptop still holds 'gone' as sent.

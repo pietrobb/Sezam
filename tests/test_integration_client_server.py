@@ -519,21 +519,9 @@ def test_gui_bootstrap_with_failed_keypair_upload_finishes_on_reconnect(
     laptop.lock()
 
 
-def _gc_tombstones(db) -> None:
-    """What an older server did 90 days after a deletion (tests/legacy_gc.py)."""
-    objects = db._storage["vault_objects"]
-    tombstones = [o for o in objects if o.get("is_deleted")]
-    assert tombstones, "nothing to collect"
-    counter = db._storage["commit_counter"][0]
-    counter["gc_floor_seq"] = max(
-        counter.get("gc_floor_seq") or 0, max(o["commit_seq"] for o in tombstones)
-    )
-    db._storage["vault_objects"] = [o for o in objects if not o.get("is_deleted")]
-
-
-def test_new_device_and_full_resync_survive_tombstone_gc(server, tmp_path):
-    """Review 2052248 item 3: a GC'd folder's DEK still names the folder."""
-    url, db = server
+def test_new_device_and_full_resync_after_a_folder_was_deleted(server, tmp_path):
+    """Review 2052248 item 3: a deleted folder's DEK still names the folder."""
+    url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     keep = laptop.create_node("Keep")
     laptop.create_entry(keep, "web", [{"key": "password", "value": "kept", "sensitive": True}])
@@ -543,7 +531,6 @@ def test_new_device_and_full_resync_survive_tombstone_gc(server, tmp_path):
 
     laptop.delete_node(gone)
     assert _client(laptop, url).push()["accepted"]
-    _gc_tombstones(db)
 
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)

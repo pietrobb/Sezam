@@ -1,15 +1,15 @@
 """Stateful test finding SM51: a copy shown below the root went out as another write.
 
-The phone deleted subfolder S of F while the laptop deleted F; tombstone GC
-then collected both. The phone sent its S tombstone again, below F the server
-no longer had, and the laptop pulled it with F gone and showed it below the
-root - a local move at the same version. After a restore from a backup both
-full resyncs kept S (newer than the server's) and the laptop sent its copy
-first, with the root as parent. The server then refused the phone's own write
-at that version on every push, and the phone took it for its own (the blob
-hash is the same) and sent it again: the sync never settled. Once F is back,
-S moves back below it while its version is unchanged. Since S1 the phone's
-tombstone over the collected identical one is done at the collected version.
+The phone deleted subfolder S of F while the laptop deleted F, and the laptop
+showed the phone's S below the root - a local move at the same version. After
+a restore from a backup both full resyncs kept S (newer than the server's) and
+the laptop sent its copy first, with the root as parent. The server then
+refused the phone's own write at that version on every push, and the phone took
+it for its own (the blob hash is the same) and sent it again: the sync never
+settled. S stays below F, deleted with it and brought back with it.
+
+No step here shows S below the root any more. That an item shown there goes
+home once its folder comes is in test_tombstone_gc_orphans_r5k1.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ import copy
 from sezam import cli
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _restore, sees_rollback
-from tests.legacy_gc import _gc
 
 
 def _dirty(vault) -> list[str]:
@@ -41,15 +40,15 @@ def test_folder_shown_below_the_root_goes_out_below_its_own_folder(server, tmp_p
     phone.delete_node(sub)
     laptop.delete_node(folder)
     laptop_client.push()
-    _gc(db)
     laptop_client.full_resync(confirmed=True)
     phone_client.push()
     laptop_client.pull()
-    # Since S1 the server takes no write at a collected version: the phone's
-    # tombstone is the collected one (same blob), so it is done, not resent,
-    # and the laptop never sees S below the root.
+    phone_client.pull()
+    # Two deletes of S: done, not resent, and no device shows S below the root.
     assert not _dirty(phone)
-    assert laptop.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (sub,)) is None
+    for vault in (laptop, phone):
+        assert tuple(vault.db.fetchone(
+            "SELECT parent_id, is_deleted FROM nodes WHERE id = ?", (sub,))) == (folder, 1)
 
     _restore(db, backup)
     for client in (laptop_client, phone_client):

@@ -11,13 +11,13 @@ The checkpoint after a complete snapshot is now at least the GC floor.
 from __future__ import annotations
 
 from sezam import cli
+from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
     _vault,
     server,  # noqa: F401  (fixture)
 )
-from tests.legacy_gc import _gc
 
 
 def _newest_commits_collected(url, tmp_path, db):
@@ -28,7 +28,7 @@ def _newest_commits_collected(url, tmp_path, db):
     cli._server_connect_flow(url, laptop, PASSWORD)
     laptop.delete_node(gone)
     assert _client(laptop, url).push()["accepted"]
-    _gc(db)
+    clear_marks(db)
     # The newest commits were tombstones as well (another device's deletes,
     # their audit records sent before them), collected with the floor past them.
     counter = db._storage["commit_counter"][0]

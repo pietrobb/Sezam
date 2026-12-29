@@ -16,10 +16,10 @@ from __future__ import annotations
 import copy
 
 from sezam import cli
+from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
-    _gc_tombstones,
     _vault,
     server,
 )
@@ -122,7 +122,7 @@ def test_a_410_from_tombstone_gc_keeps_the_queue_and_sends_it(server, tmp_path):
         assert _save(tab, folder, "offline", fail=OFFLINE)["view"]["dirty"]
         laptop.delete_entry(gone)
         assert _client(laptop, url).push()["conflicts"] == []
-        _gc_tombstones(db)
+        clear_marks(db)
 
         pulled = tab.do("refresh", confirm=True)
         assert pulled["error"] is None, pulled

@@ -10,11 +10,11 @@ queue and sends it; what was deleted meanwhile goes
 from __future__ import annotations
 
 from sezam import cli
+from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
-    _gc_tombstones,
     _vault,
     server,
 )
@@ -39,7 +39,7 @@ def test_the_phone_sends_its_unsent_work_after_a_410_from_gc(server, tmp_path): 
         laptop.delete_entry(gone)
         laptop.create_entry(folder, "later", [{"key": "k", "value": "v"}])
         assert client.push()["accepted"]
-        _gc_tombstones(db)
+        clear_marks(db)
 
     out = _phone(url, tmp_path, {"username": "admin", "password": PASSWORD}, {
         "collected": collected,

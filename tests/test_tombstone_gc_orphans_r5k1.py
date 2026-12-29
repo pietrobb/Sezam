@@ -1,11 +1,10 @@
-"""Review d150605 #1: tombstone GC must not leave an item without its folder.
+"""Review d150605 #1: an item without its folder.
 
 Device A deleted folder F; device B of the same admin, not yet pulled, added
 an entry to F and pushed. The server took the live entry below the deleted
-folder (no parent check for an admin), and 90 days later GC collected F's
-tombstone while the entry lived on. Every new device and every full resync
-then died on 'FOREIGN KEY constraint failed', and nobody could see the
-orphan to delete it.
+folder (no parent check for an admin). A server that no longer sends F at all
+left every new device and every full resync dead on 'FOREIGN KEY constraint
+failed', and nobody could see the orphan to delete it.
 """
 
 from __future__ import annotations
@@ -60,14 +59,10 @@ def test_new_device_and_full_resync_reattach_an_orphan(server, tmp_path):  # noq
     laptop.create_entry(keep, "web", [{"key": "password", "value": "w", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
 
-    # What an older server's GC left: the folder's tombstone collected (the
-    # floor raised past it), its entry still live.
+    # The server has the entry and nothing of its folder, not even a mark.
     db._storage["vault_objects"] = [
         o for o in db._storage["vault_objects"] if o["id"] != folder
     ]
-    counter = db._storage["commit_counter"][0]
-    counter["gc_floor_seq"] = counter["next_seq"]
-    counter["next_seq"] += 1
 
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)
@@ -78,5 +73,31 @@ def test_new_device_and_full_resync_reattach_an_orphan(server, tmp_path):  # noq
     orphan = _root_entries(laptop)["orphan"]
     assert laptop.get_field_value(orphan, "password") == "kept"
     assert [n["name"] for n in laptop.list_nodes()] == ["Keep"]
+    laptop.lock()
+    phone.lock()
+
+
+def test_an_item_shown_below_the_root_goes_home_when_its_folder_comes(server, tmp_path):  # noqa: F811
+    """The server keeps the folder back once and sends it later. The item was
+    moved on the phone alone: left below the root, the two devices would show
+    it in different places for good."""
+    url, db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    folder = laptop.create_node("F")
+    laptop.create_entry(folder, "orphan", [{"key": "password", "value": "kept", "sensitive": True}])
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    objects = db._storage["vault_objects"]
+    kept_back = next(o for o in objects if o["id"] == folder)
+    objects.remove(kept_back)
+    phone = _vault(tmp_path / "phone", "admin")
+    cli._server_connect_flow(url, phone, PASSWORD)
+    assert "orphan" in _root_entries(phone)
+
+    objects.append(kept_back)
+    laptop.rename_node(folder, "F2")
+    assert not _client(laptop, url).push()["conflicts"]
+    _client(phone, url).pull()
+    assert "orphan" not in _root_entries(phone)
+    assert [e["name"] for e in phone.list_entries(folder)] == ["orphan"]
     laptop.lock()
     phone.lock()

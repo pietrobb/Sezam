@@ -1,7 +1,7 @@
-"""Stateful test finding SM54: new own keys on a device the server compacted past.
+"""Stateful test finding SM54: new own keys made on a device that is behind.
 
 Like SM40, but the phone's change also replaced its identity keys: it has to
-carry the laptop's new folder DEK, and the pull for that one was a 410.
+carry the key of a folder the laptop made meanwhile.
 """
 
 from __future__ import annotations
@@ -10,15 +10,14 @@ from sezam.vault.sync_client import KeyEpochStale
 from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.legacy_gc import _gc
 
 import pytest
 
 
-def test_identity_rotation_goes_out_after_the_server_compacted_past_the_device(
+def test_new_keys_made_on_a_phone_that_is_behind_go_out(
     server, tmp_path  # noqa: F811
 ):
-    url, db = server
+    url, _db = server
     laptop, phone = _two_devices(url, tmp_path)
     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
     folder = _folder(laptop)
@@ -30,10 +29,7 @@ def test_identity_rotation_goes_out_after_the_server_compacted_past_the_device(
     entry = laptop.create_entry(new_folder, "vpn", [{"key": "password", "value": "g-pw", "sensitive": True}])
     laptop.delete_entry(doomed)
     laptop_client.push()
-    _gc(db)
 
-    # R11-P0-4: the 410 is no rollback; the pull takes the server's state
-    # from 0 and the change goes out without a full resync.
     change_keys(phone, PASSWORD, "phone-pw-sm54!", rotate_identity=True)
     new_signing_pk = phone._keypair.signing_pk.hex()
     phone_client = _client(phone, url)

@@ -1,4 +1,4 @@
-"""A full resync after a 410 and the offline work the device never sent.
+"""A full resync and the offline work the device never sent.
 
 Review d150605 #6: --export-dirty wrote ciphertext objects without their keys
 that nothing could read or load back. RC1 #528 rule (b) (operator
@@ -18,13 +18,12 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
     _entry_value,
-    _gc_tombstones,
     _vault,
     server,
 )
 
 
-def _offline_work_then_gc(url, db, tmp_path):
+def _offline_work_while_the_phone_deletes(url, db, tmp_path):
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Servers")
     db01 = laptop.create_entry(
@@ -33,13 +32,12 @@ def _offline_work_then_gc(url, db, tmp_path):
     gone = laptop.create_entry(folder, "gone", [{"key": "k", "value": "v"}])
     cli._server_connect_flow(url, laptop, PASSWORD)
 
-    # Another device deletes something; 90 days later GC collects it.
+    # Another device deletes something.
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)
     phone.delete_entry(gone)
     assert _client(phone, url).push()["conflicts"] == []
     phone.lock()
-    _gc_tombstones(db)
 
     # Meanwhile the laptop worked offline.
     laptop.create_entry(folder, "db02", [{"key": "password", "value": "new", "sensitive": True}])
@@ -55,9 +53,9 @@ def _assert_all_there(vault) -> None:
     assert _entry_value(vault, "Servers", "db01", "password") == "edited"
 
 
-def test_full_resync_after_410_takes_the_servers_state(server, tmp_path):  # noqa: F811
+def test_full_resync_takes_the_servers_state(server, tmp_path):  # noqa: F811
     url, db = server
-    laptop = _offline_work_then_gc(url, db, tmp_path)
+    laptop = _offline_work_while_the_phone_deletes(url, db, tmp_path)
     client = _client(laptop, url)
 
     result = client.full_resync(confirmed=True)
@@ -71,7 +69,7 @@ def test_full_resync_after_410_takes_the_servers_state(server, tmp_path):  # noq
 
 
 def test_an_ordinary_pull_of_the_folder_tombstone_keeps_the_offline_entry(server, tmp_path):  # noqa: F811
-    """The same without a 410: the pulled tombstone buried the unsent entry."""
+    """An ordinary pull: the pulled tombstone buried the unsent entry."""
     url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Shared")
@@ -103,7 +101,7 @@ def test_an_ordinary_pull_of_the_folder_tombstone_keeps_the_offline_entry(server
 
 def test_export_dirty_is_an_encrypted_vault_copy_that_opens(server, tmp_path):  # noqa: F811
     url, db = server
-    laptop = _offline_work_then_gc(url, db, tmp_path)
+    laptop = _offline_work_while_the_phone_deletes(url, db, tmp_path)
     export = tmp_path / "before-resync" / "sezam.db"
     export.parent.mkdir()
 
@@ -122,7 +120,7 @@ def test_export_dirty_is_an_encrypted_vault_copy_that_opens(server, tmp_path):  
 
 def test_cli_full_resync_names_the_saved_copy_and_sends_nothing(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
-    laptop = _offline_work_then_gc(url, db, tmp_path)
+    laptop = _offline_work_while_the_phone_deletes(url, db, tmp_path)
     monkeypatch.setattr(cli, "_open_vault", lambda: laptop)
     monkeypatch.setattr(cli, "_unlock_vault", lambda vault: None)
     monkeypatch.setattr(laptop, "lock", lambda: None)

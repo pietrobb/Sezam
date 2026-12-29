@@ -936,6 +936,43 @@ MUTANTS = (
         ("tests/test_r12_n1_phone_from_zero_omits.py", "tests/test_r11_phone_gc_410.py"),
         "R12-N1: the phone does not name what a list from 0 left out",
     ),
+    # SM64, SM59: a key whose folder this device does not have.
+    Mutant(
+        "OF1", "revert", "src/sezam/vault/sync_orphans.py",
+        "            self._db.set_meta_json(DETACHED_DEKS_META, detached)\n",
+        "",
+        ("tests/test_landed_change_of_detached_dek_sm64.py",),
+        "SM64: a key without its folder does not remember which folder it is for",
+    ),
+    Mutant(
+        "OF2", "revert", KC,
+        "    detached = db.get_meta_json(DETACHED_DEKS_META) or {}\n",
+        "    detached = {}\n",
+        ("tests/test_landed_change_of_detached_dek_sm64.py",),
+        "SM64: a password change sends a key without its folder under no folder",
+    ),
+    Mutant(
+        "OF3", "revert", "src/sezam/vault/sync_apply.py",
+        "                if folder == obj_id and self._db.fetchone(\n",
+        "                if False and self._db.fetchone(\n",
+        ("tests/test_landed_change_of_detached_dek_sm64.py",),
+        "SM59: a folder that comes back does not get its key back",
+    ),
+    Mutant(
+        "OF5", "revert", "src/sezam/vault/sync_send.py",
+        "                dek = self._dek_mgr.unlock_dek(lies)\n            except NOT_OPENED:\n                pass\n",
+        "                dek = self._dek_mgr.unlock_dek(lies)\n            except NOT_OPENED:\n                raise\n",
+        ("tests/test_handover_rekey_deleted_folder_in_the_trash_sm18.py::"
+         "test_a_new_admin_without_the_parents_key_keeps_a_delete",),
+        "a new admin who lacks the key of the folder above cannot keep his delete: the push ends in an error",
+    ),
+    Mutant(
+        "OF4", "revert", "src/sezam/vault/sync_orphans.py",
+        "            elif folder is not None and (row[\"is_deleted\"] or not folder[\"is_deleted\"]):\n",
+        "            elif False:\n",
+        ("tests/test_tombstone_gc_orphans_r5k1.py",),
+        "SM51: an item shown below the root stays there on this device after its folder came",
+    ),
     Mutant(
         "N1c", "revert", "core/src/pull.rs",
         "        .filter(|h| h.confirmed && !h.queued && !h.is_deleted && !served.contains(h.id.as_str()))\n",

@@ -1,11 +1,9 @@
-"""Stateful test finding SM40: a key change on a device the server compacted past.
+"""Stateful test finding SM40: a key change on a device that is behind.
 
 The phone was away while the laptop made a folder (a new DEK) and deleted an
-entry, and the server collected that tombstone past the phone's checkpoint.
-The phone's change must carry every active DEK, but the pull for the new one
-was a 410 (full resync required). Changed first and sent later, the change
-could never go out and the phone never synced again. The change now pulls
-first; that pull takes the server's state from 0.
+entry. The phone's change must carry every active DEK, also the one it does
+not know yet. Changed first and sent later, the change could never go out and
+the phone never synced again. The change now pulls first.
 """
 
 from __future__ import annotations
@@ -15,15 +13,14 @@ from sezam.vault.sync_client import KeyEpochStale
 from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.legacy_gc import _gc
 
 import pytest
 
 
-def test_password_change_goes_out_after_the_server_compacted_past_the_device(
+def test_a_password_changed_on_a_phone_that_is_behind_goes_out(
     server, tmp_path  # noqa: F811
 ):
-    url, db = server
+    url, _db = server
     laptop, phone = _two_devices(url, tmp_path)
     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
     folder = _folder(laptop)
@@ -35,10 +32,7 @@ def test_password_change_goes_out_after_the_server_compacted_past_the_device(
     entry = laptop.create_entry(new_folder, "vpn", [{"key": "password", "value": "g-pw", "sensitive": True}])
     laptop.delete_entry(doomed)
     laptop_client.push()
-    _gc(db)
 
-    # R11-P0-4: the 410 is no rollback; the pull takes the server's state
-    # from 0 and the change goes out without a full resync.
     change_keys(phone, PASSWORD, "phone-pw-sm40!")
     assert "g-pw" in str(phone.read_entry(entry))
 
@@ -65,6 +59,9 @@ def test_org_recovery_takes_in_a_folder_key_made_elsewhere(server, tmp_path):  #
 
     phone.lock()
     phone.org_recovery(shares[:2], "phone-rec-sm40!")
+    assert "g-pw" in str(phone.read_entry(entry))
+    phone.lock()
+    phone.unlock("phone-rec-sm40!")
     phone_client = _client(phone, url)
     phone_client.push()
     assert "g-pw" in str(phone.read_entry(entry))
@@ -73,33 +70,5 @@ def test_org_recovery_takes_in_a_folder_key_made_elsewhere(server, tmp_path):  #
     laptop_client.adopt_rotated_key_material(laptop, "phone-rec-sm40!")
     _client(laptop, url).pull()
     assert "g-pw" in str(laptop.read_entry(entry))
-    laptop.lock()
-    phone.lock()
-
-
-def test_org_recovery_goes_out_after_the_server_compacted_past_the_device(
-    server, tmp_path  # noqa: F811
-):
-    url, db = server
-    laptop, phone = _two_devices(url, tmp_path)
-    laptop_client, phone_client = _client(laptop, url), _client(phone, url)
-    folder = _folder(laptop)
-    doomed = laptop.create_entry(folder, "old", [{"key": "k", "value": "v"}])
-    laptop_client.push()
-    phone_client.pull()
-    shares = org_recovery_server.setup_and_register(phone, PASSWORD, 2, 3).shares
-
-    new_folder = laptop.create_node("G", parent_id=folder)
-    entry = laptop.create_entry(new_folder, "vpn", [{"key": "password", "value": "g-pw", "sensitive": True}])
-    laptop.delete_entry(doomed)
-    laptop_client.push()
-    _gc(db)
-
-    phone.lock()
-    phone.org_recovery(shares[:2], "phone-rec-sm40!")
-    assert "g-pw" in str(phone.read_entry(entry))
-    phone.lock()
-    phone.unlock("phone-rec-sm40!")
-    assert "g-pw" in str(phone.read_entry(entry))
     laptop.lock()
     phone.lock()

@@ -21,14 +21,12 @@ A client write stays on the client until its next sync (the web page sends
 on save; that send fails as if offline, then the page's periodic pull shows
 what it queued). The ref device also renames,
 moves and deletes folders; "ref2" is a third desktop of the account, made on
-its first step. A pull below the GC floor (410) is reported as a restore is,
-until accept_restore. Server steps: gc (tombstone GC), backup, restore
-(with the rows of every account, as a restore of the server's database).
+its first step. Server steps: backup, restore (with the rows of
+every account, as a restore of the server's database).
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 from pathlib import Path
@@ -399,14 +397,7 @@ class Server:
 
     def step(self, step: dict) -> None:
         do = step["do"]
-        if do == "gc":
-            from tests.legacy_gc import _cleanup_tombstones
-
-            for obj in self.db._storage["vault_objects"]:
-                if obj.get("is_deleted"):
-                    obj["modified_at"] = 0
-            asyncio.run(_cleanup_tombstones(self.db, 0))
-        elif do == "backup":
+        if do == "backup":
             self.backup = copy.deepcopy(self.db._storage)
         elif do == "restore":
             self.db._storage.clear()

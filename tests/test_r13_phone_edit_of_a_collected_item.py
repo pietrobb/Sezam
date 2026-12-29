@@ -11,13 +11,12 @@ conflict as before, and the choice stays the user's.
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
 from server.app.routers import sync
 from sezam import cli
 from sezam.vault.revocation import grant_member, revoke_member
+from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.phone_device import PhoneDevice, flutter
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD, _client, _logged_member, _vault, server,
@@ -31,13 +30,7 @@ def _pw(value):
 
 
 def _collect(db, *items):
-    """The GC window passed for every tombstone: the server's own collector."""
-    from tests.legacy_gc import _cleanup_tombstones
-
-    for obj in db._storage["vault_objects"]:
-        if obj.get("is_deleted"):
-            obj["modified_at"] = 0
-    asyncio.run(_cleanup_tombstones(db, 0))
+    clear_marks(db, remembered=True)
     assert not {obj["id"] for obj in db._storage["vault_objects"]} & set(items)
 
 
