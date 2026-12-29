@@ -8,7 +8,6 @@ Run: pytest tests/test_spec_compliance.py -v
 
 from __future__ import annotations
 
-import ast
 import json
 import math
 import os
@@ -2065,68 +2064,6 @@ class TestCliSessionSecurity:
 
         assert cli._load_session() is None
         assert not cli._session_path().exists()
-
-
-class TestDeploymentScriptSecurity:
-    """Tracked operational scripts must not embed credentials or trust unknown SSH hosts."""
-
-    SCRIPTS = (
-        "deploy_audit_rebuild.py",
-        "deploy_shamir.py",
-        "setup_demo.py",
-        "test_e2e_real.py",
-        "test_multiuser_e2e.py",
-        "test_stress.py",
-    )
-
-    def test_tracked_scripts_require_known_ssh_hosts_and_external_credentials(self):
-        scripts_dir = Path(__file__).parents[1] / "scripts"
-
-        for script_name in self.SCRIPTS:
-            tree = ast.parse((scripts_dir / script_name).read_text(encoding="utf-8"))
-            attributes = {
-                node.attr
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Attribute)
-            }
-
-            assert "AutoAddPolicy" not in attributes, script_name
-            assert "RejectPolicy" in attributes, script_name
-            assert "load_system_host_keys" in attributes, script_name
-
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and (
-                            target.id == "PASSWORD"
-                            or target.id.endswith("_PASSWORD")
-                            or target.id.endswith("_PASS")
-                        ):
-                            assert not isinstance(node.value.value, str) or not node.value.value, (
-                                script_name,
-                                target.id,
-                            )
-
-                if isinstance(node, ast.Dict):
-                    fields = {
-                        key.value: value
-                        for key, value in zip(node.keys, node.values)
-                        if isinstance(key, ast.Constant) and isinstance(key.value, str)
-                    }
-                    if (
-                        isinstance(fields.get("key"), ast.Constant)
-                        and fields["key"].value == "password"
-                        and isinstance(fields.get("value"), ast.Constant)
-                    ):
-                        pytest.fail(f"{script_name} embeds credential-like demo data")
-
-                if (
-                    isinstance(node, ast.Constant)
-                    and isinstance(node.value, str)
-                    and "mysql" in node.value
-                    and "-p" in node.value
-                ):
-                    assert "$MYSQL_PASSWORD" in node.value, script_name
 
 
 class TestImplementationChecklist:

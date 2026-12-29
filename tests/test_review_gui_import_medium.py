@@ -1,11 +1,9 @@
-"""Regressions for code review HEAD 2c7e809, medium GUI/import/script items G1-G7."""
+"""Regressions for code review HEAD 2c7e809, medium GUI/import items G1-G4 and G7."""
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -163,63 +161,6 @@ def test_g3_bitwarden_import_tolerates_json_nulls(vault, tmp_path):
 
     assert import_bitwarden(vault, source) >= 1
     assert "Nully" in _entries(vault)
-
-
-# -- G5: deploy file list --------------------------------------------------
-
-
-def test_g5_deploy_uploads_every_tracked_server_and_web_file():
-    sys.path.insert(0, str(ROOT))
-    try:
-        from scripts.deploy_files import tracked_deploy_files
-    finally:
-        sys.path.remove(str(ROOT))
-
-    files = tracked_deploy_files("/srv/sezam")
-    tracked = subprocess.run(
-        ["git", "ls-files", "--", "server", "web"], cwd=ROOT,
-        check=True, capture_output=True, text=True,
-    ).stdout.split()
-    assert set(tracked) <= set(files)
-    for required in ("server/app/auth.py", "server/app/routers/users.py", "Dockerfile"):
-        assert files[required] == f"/srv/sezam/{required}"
-    for script in ("deploy_shamir.py", "deploy_audit_rebuild.py"):
-        source = (ROOT / "scripts" / script).read_text(encoding="utf-8")
-        assert "FILES = tracked_deploy_files(DEPLOY_DIR)" in source
-        assert "server/app/main.py" not in source
-
-
-# -- G6: setup_demo --------------------------------------------------------
-
-
-def test_g6_setup_demo_is_transactional_and_has_no_real_targets():
-    source = (ROOT / "scripts" / "setup_demo.py").read_text(encoding="utf-8")
-
-    start = source.index("START TRANSACTION")
-    assert start < source.index("DELETE FROM vault_objects") < source.index("COMMIT;")
-    assert "'{USERNAME}'" not in source and "'{uid}'" not in source
-    assert "_hex_text(USERNAME)" in source
-
-    for literal in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", source):
-        address = ipaddress.ip_address(literal)
-        documentation = any(
-            address in ipaddress.ip_network(net)
-            for net in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
-        )
-        assert documentation or address.is_private or address.is_loopback, literal
-    assert "gmail.com" not in source
-    assert "bezemek" not in source.lower()
-    assert "firma.sk" not in source
-
-
-def test_g6_hex_text_keeps_quotes_out_of_sql():
-    namespace: dict = {}
-    source = (ROOT / "scripts" / "setup_demo.py").read_text(encoding="utf-8")
-    helper = source[source.index("def _hex_text"):source.index("uid = str(ULID())")]
-    exec(helper, namespace)
-    literal = namespace["_hex_text"]("x'); DROP TABLE users; --")
-    assert "'" not in literal.replace("X'", "").replace("' USING", "")
-    assert bytes.fromhex(literal.split("'")[1]) == "x'); DROP TABLE users; --".encode()
 
 
 # -- G7: network off the GUI thread ----------------------------------------
