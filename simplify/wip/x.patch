@@ -1777,7 +1777,7 @@ index 14d11c3..03e129f 100644
 +            assert bob.take_the_servers_state() is None
 +            assert bob.shown() == {("db01", "old")}
 diff --git a/tests/test_guard_server_put_back.py b/tests/test_guard_server_put_back.py
-index c5e3fec..8c20548 100644
+index c5e3fec..4a27660 100644
 --- a/tests/test_guard_server_put_back.py
 +++ b/tests/test_guard_server_put_back.py
 @@ -4,15 +4,15 @@ after the old recovery is taken out (docs/SIMPLIFICATION.md, step 4; package X).
@@ -1805,15 +1805,17 @@ index c5e3fec..8c20548 100644
  """
  
  from __future__ import annotations
-@@ -105,6 +105,7 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
+@@ -105,6 +105,9 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
      says_that_the_server_went_back(kind, hers.sync())
      hers.write("after", "3", team.servers)
      says_that_the_server_went_back(kind, hers.sync())
++    if kind == "page":  # that was only a download; this button sends
++        says_that_the_server_went_back(kind, hers.do("retry"))
 +    assert items_on(team.db) == on_the_server, "something typed went out"
      if kind == "page":
          hers.new_tab()
          hers.sign_in(password or hers.password, confirm=True)
-@@ -112,7 +113,6 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
+@@ -112,7 +115,6 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
          return
      assert hers.opened_without_the_server() >= typed
      assert hers.sync() is not None
@@ -2282,10 +2284,10 @@ index 3e6dd46..0479cae 100644
  
 diff --git a/tests/test_page_sends_nothing_after_no.py b/tests/test_page_sends_nothing_after_no.py
 new file mode 100644
-index 0000000..7fbbdca
+index 0000000..34f0577
 --- /dev/null
 +++ b/tests/test_page_sends_nothing_after_no.py
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,325 @@
 +"""The server was put back to an older backup and the person answers "No" to the
 +page's question "take the server's older data?".
 +
@@ -2306,7 +2308,6 @@ index 0000000..7fbbdca
 +
 +import pytest
 +
-+from sezam import cli
 +from tests.test_guard_server_put_back import (  # noqa: F401  (fixtures)
 +    BACKUP,
 +    PASSWORD,
@@ -2316,8 +2317,8 @@ index 0000000..7fbbdca
 +    server,
 +    team,
 +)
-+from tests.test_integration_client_server import _logged_member, _vault
-+from tests.three_programs import OFFLINE, Desktop, backup_of, put_back, secret
++from tests.test_integration_client_server import _logged_member
++from tests.three_programs import OFFLINE, Desktop, backup_of, put_back
 +
 +SENDS = ("/api/sync", "/api/sync/stage", "/api/team-log")
 +

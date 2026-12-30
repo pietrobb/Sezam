@@ -117,3 +117,10 @@ Callers of the phone functions to be deleted; screens; the content of most tests
 - **4.5 / 4.6a, a decision:** an admin who never printed shares can lose his account to a thief of his signing key: the thief writes a recovery key of his own into the log without its blob, then signs a new password with it (old, the same on b896ea5; probe `test_p31r2_planted.py`). "No recovery key without its blob" breaks an honest rescue (`test_a_reset_after_the_server_went_back[alone-before the setup]`). A start puts the recovery record in anew: close it there.
 - **4.3 / 4.6a, a test:** a server that pretends to have gone back must not get a thief's writes taken as Bob's (`test_p31r2_launder.py`).
 - **4.1b, a note:** the page does not compare what the shares open with the log; an old wrap with its old bundle signs in to the old state. Numbers (G6) end it.
+
+## Stories that 4.2a must play (added 30 December)
+Found by the review of p32m (note 1 and 2) and by the builder of L1-6 (l16.build.md, section 7.1). All are older than those packages.
+1. Laptop moves folder X into Y, a second desktop of the same person moves Y into X, Y is shared, and the second desktop removes the member. Both folders stay each other's parent on that desktop, what is typed in them waits for good, and the push names only an id.
+2. The admin's desktop shows neither folder nor anything in them after four more rounds of push and pull.
+3. The same circle in the other order: the owner's own folders lose their names ("(folder ...)"), though his keys are here, also after a full resync.
+Each needs a test on all three programs: both folders stand at the top with all their content and their names, what was typed goes out, the removal is complete, dragging one away ends the circle.
