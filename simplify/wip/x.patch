@@ -12,9 +12,35 @@ index b0a930e..60f6287 100644
  **Web: uloženie v živom priečinku pod zmazaným (stavový test SM72).** Web vytvoril priečinok v priečinku, ktorý desktop medzitým (bez pullu) zmazal; zmazanie prešlo, takže server drží živý priečinok pod zmazaným a stránka ho ukazuje navrchu. Uloženie priečinka či záznamu v ňom hľadalo osobný priečinok nad ním, narazilo na zmazaného rodiča a hodilo „Parent folder is unavailable.“. `resolveInheritedPersonalDekId` teraz pokračuje cez tombstone zmazaného priečinka (`trashedNode`: zapečatené meno povie, či bol osobný); nečitateľný tombstone naďalej zlyhá zatvorene. R16-N29: blob tombstonu môže byť zapečatený aj o viac verzií nižšie (zmazanie ponechané cez konflikt „keep mine“ ide o verziu nad serverovou), takže `trashedNode` ho skúša na každej verzii pod ním ako desktop `sealed.py`.
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 362c86c..8d7d110 100644
+index 362c86c..16793ee 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
+@@ -1261,7 +1261,7 @@ MUTANTS = (
+         "TL2", "open", "src/sezam/vault/sync_client.py",
+         "                raise KeyEpochStale() from exc\n            if server_error(exc, 401):\n",
+         "                raise\n            if server_error(exc, 401):\n",
+-        ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
++        ("tests/test_identity_rotation.py::test_another_desktop_of_the_account_takes_the_new_identity_over",),
+         "a device whose key a sibling's rotation retired is not told to take the keys over",
+     ),
+     # R12 seed 120504 TL-f: the oracle excuses a refused rejoin only for a
+@@ -1532,14 +1532,14 @@ MUTANTS = (
+         "        return {}\n"
+         "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
+         "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
+-        ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
++        ("tests/test_full_resync_ends_a_hold.py::test_a_saved_copy_brought_back_asks_the_server_too",),
+         "R13 sa3: a pull from checkpoint 0 judges again the unverified copies another server state had served",
+     ),
+     Mutant(
+         "LS1r", "revert", "src/sezam/vault/sync_resync.py",
+         "            self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, {})\n",
+         "",
+-        ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
++        ("tests/test_full_resync_ends_a_hold.py::test_after_the_servers_state_nothing_comes_out_of_the_corner",),
+         "R13 sa3: a full resync keeps what waited for a key change though the server no longer serves it",
+     ),
+     Mutant(
 @@ -1645,14 +1645,14 @@ MUTANTS = (
          "EH2", "revert", "src/sezam/vault/sync_writers.py",
          "            and (to_removed(obj) or (target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
