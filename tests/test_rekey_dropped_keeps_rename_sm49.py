@@ -9,8 +9,9 @@ rename was gone without a conflict. The rename is now held like any other
 local edit and comes back as a conflict with the server's copy.
 Since S6 the phone removes Bob by a member.remove in the team log; the laptop,
 same account, holds no re-key of its own for him, so its push is a plain push
-that the server refuses for the edited object. The edit stays local and the
-next pull brings it back as the conflict.
+that the server refuses for the edited object. The phone's re-key says the same
+as the folder the rename was made on, so since package 3.2 the rename goes on
+top of it in the same push and nobody is asked.
 """
 
 from __future__ import annotations
@@ -38,13 +39,10 @@ def test_rename_made_before_a_superseded_rekey_survives(server, tmp_path, monkey
     laptop.rename_node(sub, "Renamed")
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
 
-    revocation.push_with_queued_revocations(laptop, laptop_client)
-    laptop_client.pull()
+    assert revocation.push_with_queued_revocations(laptop, laptop_client)["conflicts"] == []
     assert not (pending_states.rekey_batch(laptop.db) or None)
     assert "Renamed" in _names(laptop, parent), "the rename was dropped without the user"
-    assert sub in {c["id"] for c in laptop_client.get_pull_conflicts()}
-    laptop_client.resolve_conflict(sub, "local")
-    laptop_client.push()
+    assert laptop_client.get_pull_conflicts() == []
     phone_client.pull()
     assert "Renamed" in _names(phone, parent)
     laptop.lock()

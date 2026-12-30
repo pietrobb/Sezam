@@ -162,9 +162,9 @@ async def _abandoned_bootstrap_id(
     Review 688edcb #10: but only for a bootstrap from the network the first
     one came from (stored in recovery_trusted_nets at bootstrap). Before, an
     hour after an unfinished setup anyone on the internet could make himself
-    the admin of a server its operator believed set up. From elsewhere (or
-    for a setup made before this fix) the operator allows it explicitly with
-    SEZAM_BOOTSTRAP_RESET_ANY_NETWORK=1; the refusal is logged with that hint.
+    the admin of a server its operator believed set up. From elsewhere the
+    operator allows it explicitly with SEZAM_BOOTSTRAP_RESET_ANY_NETWORK=1; the
+    refusal is logged with that hint.
 
     Returns (replaceable admin id, True when such a setup exists but this
     network may not replace it). Review e4cd15a (low): the second value lets
@@ -338,16 +338,14 @@ async def bootstrap(
                 "key_fingerprint, status, is_admin, created_at, recovery_trusted_nets) "
                 "VALUES (%s, %s, %s, %s, %s, 'active', 1, %s, %s)",
                 (user_id, req.username.strip(), signing_pk, encryption_pk,
-                 fingerprint, now_ms, json.dumps([network_mac])),
+                 fingerprint, now_ms, _touch_trusted_net(None, network_mac, now_ms)),
             )
             if reseed:
                 # The local key material is at this epoch; the next push
                 # continues from it instead of having to "advance" from 0.
                 await cur.execute(
-                    "INSERT INTO sync_state "
-                    "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                    "VALUES (%s, 0, 0, %s, %s)",
-                    (user_id, now_ms, req.key_epoch),
+                    "INSERT INTO sync_state (user_id, key_epoch) VALUES (%s, %s)",
+                    (user_id, req.key_epoch),
                 )
                 await identity_archives.restore(cur, user_id, archives, now_ms)
 
@@ -466,14 +464,12 @@ async def rejoin(
                     (req.user_id, username, signing_pk, encryption_pk,
                      hashlib.sha256(signing_pk + encryption_pk).hexdigest(),
                      1 if team_log.core.is_admin(state, req.user_id) else 0, now_ms,
-                     json.dumps([_request_network_mac(request, config)])),
+                     _touch_trusted_net(None, _request_network_mac(request, config), now_ms)),
                 )
                 # The device's key material is at this epoch (as for a reseed).
                 await cur.execute(
-                    "INSERT INTO sync_state "
-                    "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                    "VALUES (%s, 0, 0, %s, %s)",
-                    (req.user_id, now_ms, req.key_epoch),
+                    "INSERT INTO sync_state (user_id, key_epoch) VALUES (%s, %s)",
+                    (req.user_id, req.key_epoch),
                 )
                 await identity_archives.restore(cur, req.user_id, archives, now_ms)
     except HTTPException:
@@ -549,16 +545,14 @@ async def _signed_by_rotated_key(
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT signing_pk, successor_signing_pk, rotation_signature "
-                "FROM user_key_archives WHERE user_id = %s "
+                "SELECT signing_pk FROM user_key_archives WHERE user_id = %s "
                 "ORDER BY archived_at DESC LIMIT 64",
                 (user_id,),
             )
             rows = list(await cur.fetchall())
     return any(
-        successor and certificate
-        and verify_challenge_signature(challenge_bytes, signature_bytes, bytes(archived_pk))
-        for archived_pk, successor, certificate in rows
+        verify_challenge_signature(challenge_bytes, signature_bytes, bytes(archived_pk))
+        for (archived_pk,) in rows
     )
 
 
@@ -714,8 +708,6 @@ async def auth_verify(
 
 async def _issue_login(db, jwt_mgr, config, user_id, username, is_admin,
                        token_epoch, encrypted_keypair, current_key=None) -> VerifyResponse:
-    now_ms = int(time.time() * 1000)
-
     # Create JWT
     token = create_jwt(
         jwt_mgr.signing_key,
@@ -727,13 +719,12 @@ async def _issue_login(db, jwt_mgr, config, user_id, username, is_admin,
         current_key=current_key,
     )
 
-    # Update sync_state activity
+    # Who signs in once is missed when users loses his row (whole.py).
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "INSERT INTO sync_state (user_id, last_activity) VALUES (%s, %s) "
-                "ON DUPLICATE KEY UPDATE last_activity = VALUES(last_activity)",
-                (user_id, now_ms),
+                "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
+                (user_id,),
             )
         await conn.commit()
 
@@ -936,8 +927,7 @@ _UNLOCK_HINT = (
 
 def _trusted_entries(raw) -> list[dict]:
     """Owner networks as {"n": net HMAC, "d": days seen, "t": last seen ms,
-    "s": wrong proofs on the locked name since its last correct one (if any)}.
-    The older format (a list of HMACs, most recent first) reads as one day each."""
+    "s": wrong proofs on the locked name since its last correct one (if any)}."""
     try:
         items = json.loads(raw) if raw else []
     except (TypeError, ValueError):
@@ -946,9 +936,7 @@ def _trusted_entries(raw) -> list[dict]:
         return []
     entries = []
     for item in items:
-        if isinstance(item, str):
-            entries.append({"n": item, "d": 1, "t": 0})
-        elif isinstance(item, dict) and isinstance(item.get("n"), str):
+        if isinstance(item, dict) and isinstance(item.get("n"), str):
             entry = {"n": item["n"], "d": int(item.get("d") or 1), "t": int(item.get("t") or 0)}
             if item.get("s"):
                 entry["s"] = int(item["s"])

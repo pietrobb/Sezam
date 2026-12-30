@@ -10,6 +10,9 @@ from this file and from ``sezam.authority`` (``python scripts/authority_map.py``
 ``checks`` name functions as ``module:function`` under ``server.app``; an auth
 dependency (``dependencies:...``) listed here must be one the route uses, and
 every auth dependency the route uses must be listed.
+
+Every /api route also has ``dependencies:whole_database``, which lets nobody
+in: it refuses everybody while the server's database is not whole (whole.py).
 """
 
 from __future__ import annotations
@@ -157,18 +160,10 @@ ROUTES: dict[str, Route] = {
         "activates a pending account (status)", ADMIN, ("dependencies:require_admin",),
         ("tests/test_server_spec.py",),
     ),
-    "PATCH /api/users/{user_id}/rotate-keys": Route(
-        "", SESSION, ("dependencies:require_full_jwt",), ("tests/test_identity_rotation.py",),
-        "disabled: always refuses",
-    ),
     "DELETE /api/users/{user_id}": Route(
         "revokes an account: status, write_acl, re-key", ADMIN + ", never the last admin",
         ("dependencies:require_admin",),
         ("tests/test_revoke_admins_review12.py", "tests/test_team_log_server.py"),
-    ),
-    "PATCH /api/users/{user_id}/reactivate": Route(
-        "undoes a revocation (status only)", ADMIN, ("dependencies:require_admin",),
-        ("tests/test_revoke_admins_review12.py", "tests/test_review9_server_reactivate.py"),
     ),
     # ── Sync ────────────────────────────────────────────────────────────────
     "POST /api/sync/stage": Route(
@@ -177,15 +172,19 @@ ROUTES: dict[str, Route] = {
         ("tests/test_review7_staged_push_memory_h7.py",),
     ),
     "POST /api/sync": Route(
-        "objects, key material (rotation, password change), team log records",
+        "objects, key material (rotation, password change), team log records, the wrapped KEK of the "
+        "organisation's recovery",
         ROTATION + "; each object by its signer's write access (team folders: the log), "
-        "team records by the log, key material by the account's current key or a reset grant",
+        "team records by the log, key material by the account's current key or a reset grant; "
+        "the recovery's KEK by the team admin with the current password (or, for the same recovery key, its "
+        "signature), over another admin's only when asked to",
         (
             "dependencies:get_rotation_user", "routers.sync:_verify_sync_signature",
             "routers.sync:_has_write_authority", "routers.sync:_team_log_refusal",
             "routers.sync:_authorize_key_material_change", "team_log:append",
+            "routers.recovery:check_recovery_blob",
         ),
-        ("tests/test_server_spec.py", "tests/test_sync_state_machine.py"),
+        ("tests/test_server_spec.py", "tests/test_sync_state_machine.py", "tests/test_lone_admin_org_recovery.py"),
     ),
     "GET /api/sync": Route("", ROTATION, ("dependencies:get_rotation_user",), ("tests/test_server_spec.py",)),
     "GET /api/meta": Route("", PUBLIC, (), ("tests/test_legacy_account_kdf_review_n2.py",),
@@ -220,10 +219,6 @@ ROUTES: dict[str, Route] = {
         "claims the caller's pending view notifications", SESSION + " (own links only)",
         ("dependencies:get_current_user",), ("tests/test_server_spec.py",),
     ),
-    "PATCH /api/share/{share_id}": Route(
-        "unlocks or deactivates a share link", ADMIN, ("dependencies:require_admin",),
-        ("tests/test_server_spec.py",),
-    ),
     "DELETE /api/share/{share_id}": Route(
         "deletes a share link", SESSION + ": its creator, or " + ADMIN,
         ("dependencies:get_current_user",), ("tests/test_server_spec.py",),
@@ -237,15 +232,6 @@ ROUTES: dict[str, Route] = {
     "GET /api/audit": Route("", ADMIN, ("dependencies:require_admin",), ("tests/test_server_spec.py",)),
     "GET /api/audit/csv": Route("", ADMIN, ("dependencies:require_admin",), ("tests/test_review_server_medium.py",)),
     # ── Org recovery ────────────────────────────────────────────────────────
-    "POST /api/org-recovery/store": Route(
-        "stores the wrapped KEK of the organisation's recovery",
-        ADMIN + ", with the current password (or, re-storing the same recovery key, its signature); "
-        "replacing another admin's setup only when asked to",
-        ("dependencies:get_current_user", "routers.recovery:store_recovery_blob",
-         "routers.recovery:_require_current_password", "routers.recovery:_rewrap_signature_ok"),
-        ("tests/test_org_recovery_epoch.py", "tests/test_lone_admin_org_recovery.py"),
-        "the admin check is inline in the handler (user['is_admin']), not a dependency",
-    ),
     "GET /api/org-recovery/status": Route(
         "", PUBLIC + "; who set it up, when and its key: " + READER, ("dependencies:get_optional_reader",),
         ("tests/test_review13_server_perf.py", "tests/test_r17_r9s_server.py"),

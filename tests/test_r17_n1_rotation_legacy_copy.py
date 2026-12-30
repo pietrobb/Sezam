@@ -12,6 +12,7 @@ import pytest
 from nacl.signing import SigningKey
 
 from sezam import cli, key_vouchers
+from sezam.crypto.keys import generate_keypair
 from sezam.vault.sync_client import SyncClient
 from tests.test_integration_client_server import _client, _vault, PASSWORD, server  # noqa: F401
 from tests.test_review_web import pytestmark  # noqa: F401
@@ -63,9 +64,8 @@ def test_a_rotation_of_an_upgraded_vault_vouches_only_the_copy_it_holds(
 
         signed = []
         client._signed_objects = lambda: iter([forged if o["id"] == target["id"] else o for o in served])
-        client._signed_lists = lambda entries: signed.extend(entries) or []
-        client._rotation_authorizer = old_pk
-        client._rotation_vouchers()
+        client._signed_lists = lambda entries, _key: signed.extend(entries) or []
+        client.rotation_vouchers(generate_keypair())
         assert bad not in signed, f"the new key vouched a {change} the device never held"
         # The rest it holds is still carried forward.
         others = [key_vouchers.object_entry(o, client._user_id, old_pk) for o in served if o is not target]
@@ -90,9 +90,8 @@ def test_a_rotation_of_an_upgraded_vault_carries_every_copy_it_holds(server, tmp
         client = _client(vault, url)
         served = list(client._signed_objects())
         signed = []
-        client._signed_lists = lambda entries: signed.extend(entries) or []
-        client._rotation_authorizer = vault.keypair.signing_pk
-        client._rotation_vouchers()
+        client._signed_lists = lambda entries, _key: signed.extend(entries) or []
+        client.rotation_vouchers(generate_keypair())
         expected = {key_vouchers.object_entry(o, client._user_id, vault.keypair.signing_pk) for o in served}
         assert {o["object_type"] for o in served} >= {"node", "entry", "dek", "audit"}
         assert set(signed) == expected

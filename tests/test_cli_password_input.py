@@ -15,6 +15,7 @@ from click.testing import CliRunner
 
 from sezam import cli
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import FAST, MASTER, _cli_env, _make_vault
 
 
@@ -83,6 +84,6 @@ def test_vault_api_refuses_an_empty_master_password(tmp_path):
         Vault.create(tmp_path / "empty", "", FAST)
     vault = _make_vault(tmp_path / "v")
     with pytest.raises(ValueError, match="cannot be empty"):
-        vault.change_password(MASTER, "")
+        change_keys(vault, MASTER, "")
     vault.lock()
     assert _opens_with(tmp_path / "v", MASTER)

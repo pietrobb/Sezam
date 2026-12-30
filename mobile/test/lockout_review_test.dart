@@ -25,7 +25,7 @@ void main() {
       import = _body(_auth, 'importSezamKey({', '// ── Create Local Vault');
       move = _body(
         _auth,
-        'Future<bool> _moveVaultToBackupKek(',
+        'Future<void> _moveVaultToBackupKek(',
         '/// Biometric unlock stores the KEK itself',
       );
     });
@@ -61,13 +61,30 @@ void main() {
       expect(move.indexOf('_sync.rekeyLocalVault('), greaterThan(identity));
     });
 
-    test('own DEKs the backup KEK cannot open move from the current KEK', () {
-      final probe = move.indexOf('_sync.unreadableOwnDeks(backupKek');
+    test('the keys move from the KEK the vault runs on, from a copy of it', () {
+      final copy = move.indexOf('Uint8List.fromList(unlocked)');
       final rekey = move.indexOf('_sync.rekeyLocalVault(');
-      expect(probe, greaterThan(0));
-      expect(rekey, greaterThan(probe));
+      expect(copy, greaterThan(0));
+      expect(move.indexOf('await '), greaterThan(copy)); // a lock wipes it
+      expect(rekey, greaterThan(copy));
+      expect(move, contains('oldKek: currentKek'));
       expect(move, contains('newKek: backupKek'));
-      expect(move, contains('on LocalDekRekeyException'));
+    });
+
+    // Locked between the pull and the plan of the change, a phone without the
+    // copy would find no own key it can open, and name them all as left.
+    test('a password change runs on copies of the KEK and the keys', () {
+      final change = _body(
+        _auth,
+        'Future<AuthResult> changePassword({',
+        '/// What the bundle under a new password says',
+      );
+      final copy = change.indexOf('Uint8List.fromList(unlockedKek)');
+      expect(copy, greaterThan(0));
+      expect(change.indexOf('await '), greaterThan(copy)); // a lock wipes it
+      expect(change, contains('oldKek: kek,'));
+      expect(change, contains('signingSecretKey: signingKey,'));
+      expect('unlockedKek'.allMatches(change), hasLength(3));
     });
 
     test('biometrics and the unlocked vault follow the backup KEK', () {

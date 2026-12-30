@@ -7,9 +7,7 @@ from __future__ import annotations
 
 from tests.test_review_web import APP, _run, pytestmark  # noqa: F401
 
-FUNCTIONS = [
-    "liveSyncObjects", "checkPulledStateAgainstCheckpoint", "computeWebStateHash",
-]
+FUNCTIONS = ["checkPulledStateAgainstCheckpoint", "computeWebStateHash"]
 
 SCRIPT = """
 (async () => {
@@ -20,9 +18,7 @@ SCRIPT = """
     });
     const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
     async function pulledOf(objects) {
-        return { responseSeq: 5, headSeq: 5, gcFloor: 0,
-                 stateHash: await computeWebStateHash(objects, _sodium),
-                 liveStateHash: await computeWebStateHash(liveSyncObjects(objects), _sodium) };
+        return { responseSeq: 5, stateHash: await computeWebStateHash(objects, _sodium) };
     }
     async function attempt(checkpoint, objects) {
         try {
@@ -36,8 +32,7 @@ SCRIPT = """
     const E = obj('E', F.id, false);
     const held = map(F, E);
     const v2 = { last_sync_seq: 5, state_v: 3,
-                 state_hash: await computeWebStateHash(held, _sodium),
-                 live_state_hash: await computeWebStateHash(liveSyncObjects(held), _sodium) };
+                 state_hash: await computeWebStateHash(held, _sodium) };
     const { state_v, ...old } = v2;
     return {
         same: await attempt(v2, held),
@@ -53,7 +48,7 @@ def test_a_held_object_moved_or_deleted_at_the_same_seq_is_a_mismatch():
     result = _run(FUNCTIONS, SCRIPT)
     assert result == {
         "same": "ok", "moved": "STATE MISMATCH at seq 5", "deleted": "STATE MISMATCH at seq 5",
-        "older": "This browser's sync checkpoint is from an older Sezam. Clear the site data and sign in again.",
+        "older": "OLDER CHECKPOINT",
     }
 
 

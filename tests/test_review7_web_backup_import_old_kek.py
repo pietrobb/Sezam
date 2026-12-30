@@ -18,6 +18,7 @@ import tests.web_tab as wt
 from sezam import cli
 from sezam.crypto.kdf import Argon2Params
 from sezam.crypto.keys import export_sezam_key
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
     PASSWORD,
@@ -80,8 +81,7 @@ def test_a_backup_login_after_a_password_change_sets_the_old_queue_aside(
         tab.kill()
 
     # The desktop changes the password and exports a backup under the new one.
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     backup = tmp_path / "admin.sezam-key"

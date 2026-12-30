@@ -13,6 +13,7 @@ import pytest
 from nacl.exceptions import CryptoError
 
 from sezam.crypto import aead
+from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
 from tests.node_support import node_cmd, requires_node
 from tests.test_integration_client_server import server  # noqa: F401
 from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
@@ -319,11 +320,9 @@ def test_web_recovery_preserves_account_anchor_and_retry(team, server, tmp_path,
     try:
         kwargs = {"fail": {"method": "POST", "path": "/api/sync", "mode": failure}} if failure else {}
         result = tab.do("org_recovery", shares=shares[:2], total_shares=3, password=new_password, **kwargs)
-        if failure:
-            assert result["failure"]["fired"] and result["error"], result
-        else:
-            assert result["error"] is None, result
-            assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
+        # One lost request or reply is made good in the same step (step 3.1).
+        assert result["error"] is None and bool(failure) == bool((result.get("failure") or {}).get("fired")), result
+        assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
         profile = tab.close()
     finally:
         tab.kill()
@@ -534,44 +533,69 @@ def test_web_recovery_publishes_browser_pin_into_legacy_bundle(team, server, tmp
         fresh.lock()
 
 
-@pytest.mark.parametrize("mode", ["password", "identity", "recovery"])
-def test_desktop_anchor_survives_key_changes_and_restart(tmp_path, mode):
-    from sezam.crypto.keys import KeyPair
-    from sezam.vault import pending_states
-    from sezam.vault.key_rotation import open_old_keypair
+KEPT = ("encrypted_keypair", "argon2_salt", "argon2_params", "key_epoch", "kek_dek_id",
+        "pre_anchor_history", "team_log_confirmed_genesis_hash")
+
+
+def _connected(url, path):
+    """The owner's first device on the server, before the team log."""
+    from sezam import cli
     from tests.test_integration_client_server import PASSWORD, _vault
 
-    vault = _vault(tmp_path / "changes", "owner")
+    vault = _vault(path, "owner")
+    item = vault.create_entry(vault.db.get_meta("root_node_id"), "private", [{"key": "password", "value": "keep-me"}])
+    cli._server_connect_flow(url, vault, PASSWORD)
+    return vault, item
+
+
+def _found_the_log(vault, url) -> str:
+    """The log's genesis, trusted by its founder; no bundle names it yet."""
+    from tests.test_integration_client_server import _client
+
+    client = _client(vault, url)
+    client.create_invitation()
+    assert vault.keypair.confirmed_genesis is None
+    return client.team_state().genesis_hash
+
+
+def _kept(vault) -> dict:
+    return {key: vault.db.get_meta(key) for key in KEPT}
+
+
+@pytest.mark.parametrize("mode", ["password", "identity", "recovery"])
+def test_desktop_anchor_survives_key_changes_and_restart(server, tmp_path, mode):  # noqa: F811
+    from sezam.vault.org_recovery_server import reset_with_shares
+    from tests.test_integration_client_server import PASSWORD
+
+    url, db = server
+    vault, item = _connected(url, tmp_path / "changes")
     try:
-        keys = KeyPair.from_private_only(aead.encode_account_keypair(vault.keypair.serialize_private(), GENESIS))
-        item = vault.create_entry(vault.db.get_meta("root_node_id"), "private", [{"key": "password", "value": "keep-me"}])
-        vault.rebind_server_identity(vault.db.get_meta("user_id"), keys)
-        new_password = PASSWORD + "-new"
+        genesis = _found_the_log(vault, url)
+        first, second = PASSWORD + "-anchored", PASSWORD + "-new"
+        change_keys(vault, PASSWORD, first)  # the publication
+        assert vault.keypair.confirmed_genesis == genesis
+        held = vault.keypair.signing_pk
         if mode == "recovery":
-            shares = vault.setup_org_recovery(threshold=2, shares=3)
+            shares = print_shares(vault, first)
             vault.lock()
-            vault.org_recovery(shares[:2], new_password)
+            reset_with_shares(vault, shares[:2], second)
         else:
-            proof = vault.change_password(PASSWORD, new_password, rotate_identity=mode == "identity")
-            proof[:] = bytes(len(proof))
-        assert vault.keypair.confirmed_genesis == GENESIS
-        if mode == "identity":
-            old = open_old_keypair(pending_states.key_change_journal(vault.db), vault.current_kek, vault.db.get_meta("user_id"))
-            previous = KeyPair.from_private_only(old)
-            assert previous.confirmed_genesis == GENESIS
-            assert previous.signing_pk != vault.keypair.signing_pk
-            previous.zeroize()
-            old[:] = bytes(len(old))
+            change_keys(vault, first, second, rotate_identity=mode == "identity")
+        assert vault.keypair.confirmed_genesis == genesis
+        assert (vault.keypair.signing_pk != held) == (mode == "identity")
+        user = db._storage["users"][0]
+        assert aead.decrypt_account_keypair(
+            bytes(user["encrypted_keypair"]), vault.current_kek, user["id"].encode())[1] == genesis
         vault.lock()
-        vault.unlock(new_password)
-        assert vault.keypair.confirmed_genesis == GENESIS
+        vault.unlock(second)
+        assert vault.keypair.confirmed_genesis == genesis
         assert vault.get_field_value(item, "password") == "keep-me"
     finally:
         vault.lock()
 
 
 @pytest.mark.parametrize("path", ["password", "identity", "recovery", "later-change"])
-def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+def test_desktop_never_returns_to_a_pre_anchor_password(server, tmp_path, path):  # noqa: F811
     """Capability run 269: the anchored bundle records the password state it left.
 
     Publishing moved P0 -> P1; the server may keep the P0 bundle without the
@@ -579,22 +603,22 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
     """
     from sezam.crypto.kdf import Argon2Params, derive_kek
     from sezam.vault.crud import PRE_ANCHOR_PASSWORD_REFUSED
-    from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
-    from tests.test_integration_client_server import PASSWORD, _vault
+    from sezam.vault.org_recovery_server import reset_with_shares
+    from tests.test_integration_client_server import PASSWORD
 
-    vault = _vault(tmp_path / "pre-anchor", "owner")
+    url, _db = server
+    vault, _item = _connected(url, tmp_path / "pre-anchor")
     try:
         s0 = bytes.fromhex(vault.db.get_meta("argon2_salt"))
         p0_params = Argon2Params.from_dict(vault.db.get_meta_json("argon2_params"))
-        vault.db.set_meta(CONFIRMED_GENESIS_META, GENESIS)
+        expected = _found_the_log(vault, url)
         p1 = PASSWORD + "-anchored"
-        proof = vault.change_password(PASSWORD, p1)  # the publication
-        proof[:] = bytes(len(proof))
+        change_keys(vault, PASSWORD, p1)  # the publication
         keys, genesis, states = aead.decrypt_account_bundle(
             bytes.fromhex(vault.db.get_meta("encrypted_keypair")), vault.current_kek,
             vault.db.get_meta("user_id").encode())
         keys[:] = bytes(len(keys))
-        assert genesis == GENESIS
+        assert genesis == expected
         kek0 = derive_kek(PASSWORD, s0, p0_params)
         assert aead.parse_pre_anchor(states) == [
             (s0, p0_params.time_cost, p0_params.memory_cost, p0_params.parallelism, aead.pre_anchor_check(kek0))]
@@ -605,77 +629,74 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
         current = p1
         if path == "later-change":
             current = PASSWORD + "-third"
-            proof = vault.change_password(p1, current)
-            proof[:] = bytes(len(proof))
-            proof = vault.change_password(current, current, Argon2Params(time_cost=1, memory_cost=8192, parallelism=1))
-            proof[:] = bytes(len(proof))  # keeping the password (a KDF upgrade) is no return
+            change_keys(vault, p1, current)
+            change_keys(vault, current, current, new_params=Argon2Params(time_cost=4, memory_cost=65536, parallelism=4))
             vault.lock()
             vault.unlock(current)
             assert vault.keypair.pre_anchor == states
-        before = [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")]
+        shares = print_shares(vault, current) if path == "recovery" else []
+        before = _kept(vault)
         with pytest.raises(ValueError, match="before the team anchor"):
             if path == "recovery":
-                shares = vault.setup_org_recovery(threshold=2, shares=3)
-                before = [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")]
                 vault.lock()
-                vault.org_recovery(shares[:2], PASSWORD)
+                reset_with_shares(vault, shares[:2], PASSWORD)
             else:
-                vault.change_password(current, PASSWORD, rotate_identity=path == "identity")
+                change_keys(vault, current, PASSWORD, rotate_identity=path == "identity")
         assert str(PRE_ANCHOR_PASSWORD_REFUSED).startswith("This password opened")
         if not vault.is_unlocked:
             vault.unlock(current)
-        assert [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")] == before
-        assert vault.keypair.pre_anchor == states and vault.keypair.confirmed_genesis == GENESIS
+        assert _kept(vault) == before
+        assert vault.keypair.pre_anchor == states and vault.keypair.confirmed_genesis == genesis
     finally:
         vault.lock()
 
 
 @pytest.mark.parametrize("path", ["password", "recovery"])
-def test_desktop_never_returns_to_an_older_pre_anchor_password(tmp_path, path):
+def test_desktop_never_returns_to_an_older_pre_anchor_password(server, tmp_path, path):  # noqa: F811
     """Capability run 273: A -> B before the anchor, publish B -> C, then C -> A.
 
     The server may keep the A bundle as well as the B one; both lack the anchor.
     """
     from sezam.crypto.kdf import Argon2Params, derive_kek
-    from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
-    from tests.test_integration_client_server import PASSWORD, _vault
+    from sezam.vault.org_recovery_server import reset_with_shares
+    from tests.test_integration_client_server import PASSWORD
 
-    vault = _vault(tmp_path / "older", "owner")
+    url, _db = server
+    vault, _item = _connected(url, tmp_path / "older")
     try:
         s_a = bytes.fromhex(vault.db.get_meta("argon2_salt"))
         params = Argon2Params.from_dict(vault.db.get_meta_json("argon2_params"))
         b, c = PASSWORD + "-b", PASSWORD + "-c"
         if path == "recovery":
-            shares = vault.setup_org_recovery(threshold=2, shares=3)
+            shares = print_shares(vault, PASSWORD)
             vault.lock()
-            vault.org_recovery(shares[:2], b)  # A -> B, still without the anchor
+            reset_with_shares(vault, shares[:2], b)  # A -> B, still without the anchor
         else:
-            proof = vault.change_password(PASSWORD, b)
-            proof[:] = bytes(len(proof))
+            change_keys(vault, PASSWORD, b)
         assert vault.keypair.confirmed_genesis is None
         vault.lock()
         vault.unlock(b)  # the recorded A state survives a restart
-        vault.db.set_meta(CONFIRMED_GENESIS_META, GENESIS)
-        proof = vault.change_password(b, c)  # the publication
-        proof[:] = bytes(len(proof))
+        genesis = _found_the_log(vault, url)
+        change_keys(vault, b, c)  # the publication
         kek_a = derive_kek(PASSWORD, s_a, params)
         assert aead.pre_anchor_check(kek_a) in [e[4] for e in aead.parse_pre_anchor(vault.keypair.pre_anchor)]
         kek_a[:] = bytes(len(kek_a))
         assert len(aead.parse_pre_anchor(vault.keypair.pre_anchor)) == 2  # A and B travel in the bundle
+        shares = print_shares(vault, c, replace=True) if path == "recovery" else []
         vault.lock()
         vault.unlock(c)
-        before = [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")]
+        before = _kept(vault)
         for target in (PASSWORD, b):
             with pytest.raises(ValueError, match="before the team anchor"):
                 if path == "recovery":
                     vault.lock()
-                    vault.org_recovery(shares[:2], target)
+                    reset_with_shares(vault, shares[:2], target)
                 else:
-                    vault.change_password(c, target)
+                    change_keys(vault, c, target)
             if not vault.is_unlocked:
                 vault.unlock(c)
-            assert [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")] == before
-        assert vault.keypair.confirmed_genesis == GENESIS
+            assert _kept(vault) == before
+        assert vault.keypair.confirmed_genesis == genesis
     finally:
         vault.lock()
 
@@ -722,11 +743,28 @@ def test_desktop_conflicting_anchor_rebind_is_atomic(tmp_path, pin):
         vault.lock()
 
 
+def _answers_lost(monkeypatch, *, once: bool) -> None:
+    """The server takes a change of the keys, its answer does not arrive; not
+    ``once``: nor does any answer after it."""
+    from sezam.vault.sync_client import SyncClient
+
+    real, lost = SyncClient._request, []
+
+    def request(self, method, path, data=None, *args, **kwargs):
+        if lost and not once:
+            raise OSError("network down")
+        result = real(self, method, path, data, *args, **kwargs)
+        if path == "/api/sync" and (data or {}).get("key_rotation") and not lost:
+            lost.append(True)
+            raise OSError("response lost")
+        return result
+    monkeypatch.setattr(SyncClient, "_request", request)
+
+
 @pytest.mark.parametrize("mode", ["password", "identity", "response-lost"])
 def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path, monkeypatch, mode):  # noqa: F811
     from sezam import cli
     from sezam.crypto.keys import KeyPair
-    from sezam.vault import pending_states
     from tests.test_integration_client_server import PASSWORD, _client, _vault
     from tests.test_team_log_desktop_changes import _ops
 
@@ -739,27 +777,11 @@ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path, 
     item = admin.create_entry(_ops(admin), "after-anchor", [{"key": "password", "value": "still-readable"}])
     client = _client(admin, url)
     client.push()
-    client.prepare_key_change()
-    proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=mode != "password")
-    proof[:] = bytes(len(proof))
-    client = _client(admin, url)
     if mode == "response-lost":
-        real = client._request
-        def lose(method, path, data=None, *args, **kwargs):
-            result = real(method, path, data, *args, **kwargs)
-            if method == "POST" and path == "/api/sync":
-                raise RuntimeError("Network error: response lost")
-            return result
-        with monkeypatch.context() as m:
-            m.setattr(client, "_request", lose)
-            with pytest.raises(RuntimeError, match="response lost"):
-                client.push()
-        assert pending_states.key_change_journal(admin.db)
-        admin.lock()
-        admin.unlock(PASSWORD)
-        client = _client(admin, url)
+        _answers_lost(monkeypatch, once=True)
+    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=mode != "password")
+    client = _client(admin, url)
     client.push()
-    assert not pending_states.key_change_journal(admin.db)
     user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
     _, actual = aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek, user["id"].encode())
     assert actual == genesis
@@ -817,8 +839,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
         # An ordinary password change of a trusting device publishes it too.
         owner_client = _client(owner, url)
         owner_client.prepare_key_change()
-        proof = owner.change_password(PASSWORD, new_password)
-        proof[:] = bytes(len(proof))
+        change_keys(owner, PASSWORD, new_password)
         _client(owner, url).push()
     else:
         monkeypatch.setattr(cli, "_open_vault", lambda: owner)
@@ -830,20 +851,18 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
         monkeypatch.setattr(cli, "_clear_failed_attempts", lambda: None)
         monkeypatch.setattr(cli, "_clear_session", lambda: None)
         if case == "response-lost":
-            from sezam.vault.sync_client import SyncClient
-            real = SyncClient._request
-            def lose(self, method, path, data=None, *args, **kwargs):
-                result = real(self, method, path, data, *args, **kwargs)
-                if method == "POST" and path == "/api/sync":
-                    raise RuntimeError("Network error: response lost")
-                return result
+            from sezam.vault.sync_client import KeyEpochStale, SyncClient
             with monkeypatch.context() as m:
-                m.setattr(SyncClient, "_request", lose)
+                _answers_lost(m, once=False)
                 out = CliRunner().invoke(cli.main, ["team-log", "publish-anchor"])
-            assert out.exit_code == 0, out.output
-            assert "response lost" in out.output
-            owner.unlock(new_password)
-            _client(owner, url).push()  # the retry of the kept journal
+            assert out.exit_code == 1 and "Not confirmed" in out.output, out.output
+            owner.unlock(PASSWORD)  # until the next sync shows that the server took it
+            late = SyncClient(owner.db, url, owner.keypair, owner.db.get_meta("user_id"))
+            late.set_dek_manager(owner.dek_mgr)
+            with pytest.raises(KeyEpochStale):
+                late.pull()
+            late.adopt_rotated_key_material(owner, new_password)
+            _client(owner, url).pull()
         else:
             out = CliRunner().invoke(cli.main, ["team-log", "publish-anchor"])
             if case in ("untrusted", "same-password"):
@@ -897,7 +916,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
             assert fresh.keypair.pre_anchor == owner.keypair.pre_anchor != b""
             for device in (owner, fresh):
                 with pytest.raises(ValueError, match="before the team anchor"):
-                    device.change_password(password, PASSWORD)
+                    change_keys(device, password, PASSWORD)
         if unpublished:
             assert not _client(fresh, url).team_log_trusted()
             assert fresh.db.fetchone("SELECT id FROM entries WHERE id = ?", (item,)) is None
@@ -912,7 +931,9 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
 
 
 @pytest.mark.parametrize("case", ["publish", "lost", "adopted"])
-def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, server, tmp_path, case):  # noqa: F811
+def test_phone_founder_confirmation_publishes_anchor_with_new_password(  # noqa: F811
+    team, server, tmp_path, monkeypatch, case,
+):
     """Review 1141a20 H2: the founder a phone confirmed reaches the account's next devices.
 
     Capability run 264: only with a NEW password (the same one, a wrong
@@ -927,6 +948,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
     from sezam.crypto.envelope_crypto import compute_fingerprint
     from sezam.vault.crud import Vault
     from sezam.vault.revocation import grant_member
+    from sezam.vault.sync_client import SyncClient
     from tests.test_cross_client_password_change import _phone
     from tests.test_integration_client_server import PARAMS, PASSWORD, _client
     from tests.test_team_log_desktop_changes import _ops
@@ -956,11 +978,13 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
         assert {k: row()[k] for k in key_fields} == {k: baseline[0][k] for k in key_fields}
 
     def changed_elsewhere():
-        # Capability run 273: 'adopted' - bob's desktop leaves A before any anchor.
-        proof = bob.change_password(PASSWORD, between_password)
-        proof[:] = bytes(len(proof))
+        # Capability run 273: 'adopted' - bob leaves A before any anchor, with a
+        # program that asks for no founder first (this one does, as the page does not).
+        with monkeypatch.context() as m:
+            m.setattr(SyncClient, "require_trusted_team_log", lambda self: None)
+            change_keys(bob, PASSWORD, between_password)
         assert bob.keypair.confirmed_genesis is None
-        assert _client(bob, url).push()["conflicts"] == []
+        assert server_has_the_keys_of(db, bob)
         baseline[0] = copy.deepcopy(row())
 
     out = _phone(url, tmp_path, {
@@ -982,7 +1006,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
         assert fresh.get_field_value(item, "password") == "actual-shared-secret"
         # Capability run 269: the phone recorded the password state it left.
         with pytest.raises(ValueError, match="before the team anchor"):
-            fresh.change_password(new_password, PASSWORD)
+            change_keys(fresh, new_password, PASSWORD)
     finally:
         fresh.lock()
 
@@ -1045,8 +1069,8 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
     user = next(u for u in db._storage["users"] if u["id"] == user_id)
     before = bytes(user["encrypted_keypair"])
     pre_anchor_row = copy.deepcopy(user)
-    refused = {"wrong-password": "team.publish_wrong_password", "same-password": "team.publish_same_password",
-               "recovery-admin": "team.publish_recovery"}.get(case)
+    refused = {"wrong-password": "team.publish_wrong_password",
+               "same-password": "team.publish_same_password"}.get(case)
     new_password = PASSWORD if case == "same-password" else "Web-Published-Anchor-2026!"
     password = "Wrong-Password-2026!" if case == "wrong-password" else PASSWORD
     tab = WebTab(url, tmp_path / f"{case}.log")
@@ -1061,10 +1085,9 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
         if refused:
             assert refused in (result["error"] or ""), result
             assert not any(c["method"] == "POST" and c["path"] == "/api/sync" for c in result["calls"]), result
-        elif case == "response-lost":
-            assert "reply lost" in (result["error"] or ""), result
-        else:
+        else:  # 'response-lost' too: the server's salt says that it took it
             assert result["error"] is None, result
+            assert ("key_change.print_shares" in result["alerts"]) == (case == "recovery-admin"), result
         # The confirmation itself holds in this browser either way.
         assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
         profile = tab.close()
@@ -1091,11 +1114,11 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
         proof[:] = bytes(len(proof))
     if refused:
         assert bytes(user["encrypted_keypair"]) == before and anchor is None
-        if case == "recovery-admin":
-            with urllib.request.urlopen(url + "/api/org-recovery/status") as resp:
-                assert json.loads(resp.read())["stale"] is False
         return
     assert anchor == genesis
+    if case == "recovery-admin":  # the printed shares open the KEK the account left
+        with urllib.request.urlopen(url + "/api/org-recovery/status") as resp:
+            assert json.loads(resp.read())["stale"] is True
 
     if case == "rollback":
         user.clear()
@@ -1136,7 +1159,7 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
         assert fresh.get_field_value(item, "password") == "actual-shared-secret"
         if login_password != PASSWORD:  # capability run 269: the browser recorded the state it left
             with pytest.raises(ValueError, match="before the team anchor"):
-                fresh.change_password(login_password, PASSWORD)
+                change_keys(fresh, login_password, PASSWORD)
     finally:
         fresh.lock()
     tab = WebTab(url, tmp_path / "fresh-web.log")
@@ -1148,8 +1171,11 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
         tab.kill()
 
 
-def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeypatch):  # noqa: F811
-    from sezam.vault import pending_states
+def test_desktop_failed_anchor_publication_changes_nothing_here(team, server, monkeypatch):  # noqa: F811
+    """The disk is full when the change the server took is stored here: this
+    device stays as it was, and the next sync takes the change over."""
+    from sezam.vault.key_change import NotConfirmed
+    from sezam.vault.sync_client import KeyEpochStale, SyncClient
     from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
     from tests.test_integration_client_server import PASSWORD, _client
 
@@ -1158,23 +1184,29 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
     _found_with_bob(client, bob)
     genesis = client.team_state().genesis_hash
     encrypted = admin.db.get_meta("encrypted_keypair")
-    _client(admin, url).prepare_key_change()
+    write = admin.db.set_meta
 
-    def fail(*_a, **_k):
-        raise OSError("disk full")
+    def fail(key, value):
+        if key == "encrypted_keypair":
+            raise OSError("disk full")
+        return write(key, value)
     with monkeypatch.context() as m:
-        m.setattr(pending_states, "set_key_change_journal", fail)
-        with pytest.raises(OSError, match="disk full"):
-            admin.change_password(PASSWORD, PASSWORD)
+        m.setattr(admin.db, "set_meta", fail)
+        with pytest.raises(NotConfirmed, match="The server has the change.*disk full"):
+            change_keys(admin, PASSWORD, PASSWORD)
     assert admin.keypair.confirmed_genesis is None
     assert admin.db.get_meta(CONFIRMED_GENESIS_META) is None
     assert admin.db.get_meta("encrypted_keypair") == encrypted
-    proof = admin.change_password(PASSWORD, PASSWORD)  # honest retry
-    proof[:] = bytes(len(proof))
+    late = SyncClient(admin.db, url, admin.keypair, admin.db.get_meta("user_id"))
+    late.set_dek_manager(admin.dek_mgr)
+    with pytest.raises(KeyEpochStale):
+        late.pull()
+    late.adopt_rotated_key_material(admin, PASSWORD)
     _client(admin, url).push()
     user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
     assert aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek,
                                         user["id"].encode())[1] == genesis
+    assert admin.keypair.confirmed_genesis == genesis
 
 
 def test_desktop_existing_bundle_cannot_downgrade_to_legacy(tmp_path):

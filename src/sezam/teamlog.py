@@ -17,14 +17,16 @@ from __future__ import annotations
 import json
 import weakref
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Optional
 
 import sezam_sync_core
-from nacl.exceptions import BadSignatureError
+from nacl.exceptions import BadSignatureError, CryptoError
+from nacl.public import Box, PrivateKey, PublicKey
 from nacl.signing import SigningKey, VerifyKey
 
 # The core's rules this file was written for (core/Cargo.toml).
-CORE_VERSION = "0.3.0"
+CORE_VERSION = "0.4.0"
 
 # Wire constants of the format (the core holds the same).
 RULES_VERSIONS = (1, 2)
@@ -93,6 +95,8 @@ class TeamState:
     seen_keys: dict[str, str] = field(default_factory=dict)  # pk hex -> user_id
     dek_index: dict[str, tuple[str, int]] = field(default_factory=dict)  # dek_id -> (folder, gen)
     former_admins: dict[str, set[str]] = field(default_factory=dict)
+    # folder -> members lowered from write while its current key was current
+    former_writers: dict[str, set[str]] = field(default_factory=dict)
     rules: int = 0
     org_recovery: dict[str, str] = field(default_factory=dict)
     org_recovery_wrap: dict[str, dict] = field(default_factory=dict)
@@ -112,6 +116,7 @@ class TeamState:
             seen_keys=dict(core["seen_keys"]),
             dek_index={d: (f, gen) for d, (f, gen) in core["dek_index"].items()},
             former_admins={f: set(s) for f, s in core["former_admins"].items()},
+            former_writers={f: set(s) for f, s in core["former_writers"].items()},
             rules=core["rules"],
             org_recovery=dict(core["org_recovery"]),
             org_recovery_wrap={a: dict(w) for a, w in core["org_recovery_wrap"].items()},
@@ -137,6 +142,7 @@ class TeamState:
             "seen_keys": dict(self.seen_keys),
             "dek_index": {d: [f, gen] for d, (f, gen) in self.dek_index.items()},
             "former_admins": {f: sorted(s) for f, s in self.former_admins.items()},
+            "former_writers": {f: sorted(s) for f, s in self.former_writers.items()},
             "rules": self.rules,
             "org_recovery": dict(self.org_recovery),
             "org_recovery_wrap": {a: dict(w) for a, w in self.org_recovery_wrap.items()},
@@ -289,7 +295,30 @@ def resolve_change(state: TeamState, kind: str, data: dict) -> Optional[dict]:
     """The record data a queued ``kind`` change goes out with on ``state``, or
     None when the log has it already; TeamLogError (founded_elsewhere,
     removed_meanwhile, folder_key_moved, not_remade) when it can never land."""
+    if kind == "member.add" and data.get("signing_pk") == removal_keys(data["user_id"])["signing_pk"] \
+            and (member := state.members.get(data["user_id"])) is not None and member.active:
+        return None  # the log names them now: only the removal is left
     return _answer(_ask(state, "resolve_change", kind, data), "data")
+
+
+def removal_keys(user_id: str) -> dict:
+    """The keys a removal gives an account the log never named (R13 lost
+    grant A): the member.add before its member.remove needs a pair, and the
+    server's word for the account's keys is worth nothing there. Taken from
+    the log, those keys were as good as confirmed: a server keeping only the
+    member.add had its own keys in the team, and wrong ones decided whose
+    signature is right. These are hashes of the account's id, so nobody holds
+    their private keys, no two accounts share them and every client knows
+    them again: they name nobody's keys."""
+    return {name: record_hash({"body": f"sezam-unnamed-removal {name} {user_id}", "sig": ""})
+            for name in ("signing_pk", "encryption_pk")}
+
+
+def member_with_keys(state: Optional[TeamState], user_id: str) -> Optional[Member]:
+    """The member ``user_id`` as the log names them, None when it names no
+    keys of theirs (``removal_keys``)."""
+    member = state.members.get(user_id) if state is not None else None
+    return None if member is None or member.signing_pk == removal_keys(user_id)["signing_pk"] else member
 
 
 def current_key(state: TeamState, folder: str) -> Optional[str]:
@@ -328,9 +357,40 @@ def may_write(state: TeamState, folder: str, user_id: str) -> bool:
     return _ask(state, "may_write", folder, user_id)
 
 
+@lru_cache(maxsize=4096)
+def takes_a_key(encryption_pk: str) -> bool:
+    """Whether anything can be sealed to this public key (hex).
+
+    libsodium refuses to seal to a few 32-byte values that are no usable key.
+    No client of ours makes one. The server takes none (registration,
+    member.add, member.keys); the replay does not ask, since a log that holds
+    one already would shut out the whole team."""
+    try:
+        Box(PrivateKey(b"\1" * PrivateKey.SIZE), PublicKey(bytes.fromhex(encryption_pk)))
+    except (CryptoError, ValueError):
+        return False
+    return True
+
+
 def key_recipients(state: TeamState, folder: str) -> list[tuple[str, str, str]]:
-    """Exactly the members a new key of ``folder`` is sealed to: (user_id, encryption_pk, level)."""
-    return [tuple(r) for r in _ask(state, "key_recipients", folder)]
+    """Exactly the members a new key of ``folder`` is sealed to: (user_id, encryption_pk, level).
+
+    Without a member whose public key takes none (``without_a_usable_key``
+    names them): one of them ended the sync for everybody."""
+    return [tuple(r) for r in _ask(state, "key_recipients", folder) if takes_a_key(r[1])]
+
+
+def readers(state: TeamState, folder: str) -> set[str]:
+    """Everyone the log lets read ``folder``: also a member no new key can be
+    sealed to. He holds the keys he got before, and the next one comes to him
+    with new keys of his own."""
+    return {r[0] for r in _ask(state, "key_recipients", folder)}
+
+
+def without_a_usable_key(state: Optional[TeamState]) -> list[str]:
+    """The active members no folder key can be sealed to."""
+    return sorted(uid for uid, member in (state.members if state else {}).items()
+                  if member.active and not takes_a_key(member.encryption_pk))
 
 
 def may_hold_key(state: TeamState, user_id: str, dek_id: str) -> bool:
@@ -363,17 +423,25 @@ def signing_key_retired(state: Optional[TeamState], user_id: str, pk_hex: str) -
     return state is not None and _ask(state, "signing_key_retired", user_id, pk_hex)
 
 
-def tombstone_refusal(state: TeamState, user_id: str, stored_dek_id: Optional[str]) -> Optional[str]:
-    """A deletion of an object sealed with a team key needs write access there."""
-    return _ask(state, "tombstone_refusal", user_id, stored_dek_id)
+def tombstone_refusal(
+    state: TeamState, user_id: str, stored_dek_id: Optional[str], sealing: bool = True,
+) -> Optional[str]:
+    """A deletion of an object sealed with a team key needs write access there
+    (``sealing`` false: a pulled one, judged as a live copy is)."""
+    return _ask(state, "tombstone_refusal", user_id, stored_dek_id, bool(sealing))
 
 
 def move_refusal(
     state: TeamState, user_id: str, old_folder: Optional[str], new_folder: Optional[str],
-    own_personal: bool = False,
+    own_personal: bool = False, sealing: bool = True,
+    held_signer: Optional[str] = None, held_dek_id: Optional[str] = None,
 ) -> Optional[str]:
-    """A folder/item leaving the team folder ``old_folder`` is a removal from it."""
-    return _ask(state, "move_refusal", user_id, old_folder, new_folder, bool(own_personal))
+    """A folder/item leaving the team folder ``old_folder`` is a removal from it
+    (``sealing`` false: a pulled move; ``held_signer``/``held_dek_id``: the
+    copy it left, which a pulled move does not remove when it is no part of
+    that folder any more)."""
+    held = () if held_signer is None else (held_signer, held_dek_id)
+    return _ask(state, "move_refusal", user_id, old_folder, new_folder, bool(own_personal), bool(sealing), *held)
 
 
 def write_refusal(
@@ -434,14 +502,16 @@ def change_key(body: dict) -> str:
 
 def fork_refusal(
     lost: list[dict], theirs: list[dict], user_id: Optional[str],
-    held_keys: Optional[tuple[str, str]], withdrawn,
+    held_keys: Optional[tuple[str, str]], withdrawn, given_up=(),
 ) -> tuple[Optional[str], list[int]]:
     """Whether a device follows a server log that forks from its copy (review
     18c300f R16-H1, tests/vectors/team_log_fork.json): (reason, []) refuses;
-    (None, missing seqs) follows."""
+    (None, missing seqs) follows. ``given_up``: hashes of lost records of
+    other accounts the user confirmed were given up (follow-server)."""
     out = _answer(_call(
         "team_log_fork", lost=lost, theirs=theirs, user_id=user_id,
         held_keys=list(held_keys) if held_keys is not None else None, withdrawn=sorted(withdrawn),
+        given_up=sorted(given_up),
     ), "fork")
     return out["refusal"], out["missing"]
 

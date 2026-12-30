@@ -52,30 +52,17 @@ class _UpgradeWorker(QThread):
 
 
 def upgrade_vault_kdf(vault: Vault, password: str, new_params: Argon2Params) -> None:
-    """Upgrade Argon2 params through the verified password-rotation path.
+    """The same password under stronger Argon2 params (a typo is refused): on
+    the server first, or nothing is changed (vault/key_change.py)."""
+    server_url = vault.db.get_meta("server_url")
+    if not server_url:
+        vault.change_password(password, password, new_params=new_params)
+        return
+    from ..vault.sync_client import SyncClient
 
-    ``Vault.change_password`` verifies the typed password against the active
-    KEK (a typo is rejected instead of becoming the new password), re-wraps
-    org recovery and bumps key_epoch. When connected, one push carries the
-    DEK rewrap, the epoch and the new key material (applied together by the
-    server); if it fails, the next sync resends it from the local journal.
-    """
-    db = vault.db
-    client = None
-    server_url = db.get_meta("server_url")
-    if server_url:
-        from ..vault.sync_client import SyncClient
-
-        client = SyncClient(db, server_url, vault.keypair, db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        client.prepare_key_change()  # fail before any local change
-
-    auth_proof = vault.change_password(password, password, new_params=new_params)
-    try:
-        if client is not None:
-            client.push()
-    finally:
-        auth_proof[:] = b"\x00" * len(auth_proof)
+    client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
+    client.set_dek_manager(vault.dek_mgr)
+    client.change_password(vault, password, password, new_params=new_params)
 
 
 class Argon2UpgradeDialog(QDialog):

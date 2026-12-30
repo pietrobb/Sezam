@@ -17,8 +17,11 @@ Modes:
   msg FILE                      check one message (the commit-msg hook)
   range BASE HEAD [--verify-red]  check every commit in BASE..HEAD (CI);
                                 --verify-red also runs each red command on
-                                its <sha>, with the commit's own test files
-                                (without product code: less the oracle's),
+                                its <sha> and that tree's own sync core,
+                                with the commit's own test files
+                                (without product code: less the oracle's;
+                                a "No fix:" that leaves the oracle alone may
+                                show the parent's own tests failing),
                                 and requires it to fail there (pytest exit 1;
                                 a run past --timeout, or one failing only on
                                 a name the code there lacks, is no failure)
@@ -29,6 +32,7 @@ Enable the hook once per clone: git config core.hooksPath .githooks
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import re
 import shlex
@@ -301,6 +305,35 @@ def probes_only_names(stdout: str, before: str) -> bool:
     return bool(errors) and all(MISSING_NAME.search(e) or NAME_PROBE.search(e) for e in errors)
 
 
+# core/'s git tree -> the directory its binding was built into, once per run.
+_CORES: dict[str, str] = {}
+
+
+def _core_tree(rev: str, repo: Path) -> str:
+    """The git tree of core/ at ``rev``, '' without one."""
+    done = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{rev}:core"], cwd=repo,
+                          capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _core_of(rev: str, work: Path, repo: Path) -> str:
+    """The sync core as of ``rev`` (checked out in ``work``), for the front of
+    PYTHONPATH: the installed one is HEAD's (CI builds it so).
+
+    R15 #428: a red of a change to core/ ran on the fixed core and passed.
+    CI run of 49e1fe4: the red of a commit that leaves core/ alone ran with
+    a core changed only later, which refused what that commit's own code
+    sends it. So the code before a commit always brings the core of its tree."""
+    tree = _core_tree(rev, repo)
+    if tree not in _CORES:
+        target = tempfile.mkdtemp(prefix="sezam-core-")
+        atexit.register(shutil.rmtree, target, ignore_errors=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target", target,
+                        str(work / "core" / "py")], check=True, capture_output=True)
+        _CORES[tree] = target
+    return _CORES[tree]
+
+
 def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) -> str:
     """'' when ``command`` fails on ``sha`` with the test files as of ``commit``."""
     try:
@@ -314,12 +347,17 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
     argv = shlex.split(command, posix=True)
     # The commit's tests (added or changed under tests/, and the phone's
     # mobile/test/ a red line runs through _phone, 3c239f3) on the code before it.
-    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
-                   *TEST_DIRS, cwd=repo).split()
-    if not product_paths(_git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()):
+    changed, repairs = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
+                            *TEST_DIRS, cwd=repo).split(), False
+    touched = _git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()
+    if not product_paths(touched):
         # Capability run 871: without product code the code before is the
         # same; the red runs on the parent's oracle, what it let through.
         oracle = set(oracle_files(commit, _rule_before(commit, repo), repo))
+        # eda22a1: a commit that only repairs a broken test is red with the
+        # parent's test, never with its own. It claims no fix, so it needs no
+        # red line; one it gives is still run and has to fail.
+        repairs = not oracle & set(touched) and bool(NO_FIX.search(_git("log", "-1", "--format=%B", commit, cwd=repo)))
         changed = [path for path in changed if path not in oracle]
     work = Path(tempfile.mkdtemp(prefix="sezam-red-"))
     try:
@@ -330,19 +368,19 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
             (work / path).parent.mkdir(parents=True, exist_ok=True)
             (work / path).write_bytes(content)
         paths = [str(work / "src"), str(work)]
-        if _git("diff", "--name-only", f"{commit}^", commit, "--", "core", cwd=repo).split():
-            # The code before a commit to the shared core includes that core:
-            # the installed one is the commit's own (CI installs HEAD's).
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target",
-                            str(work / ".sync-core"), str(work / "core" / "py")], check=True,
-                           capture_output=True)
-            paths.insert(0, str(work / ".sync-core"))
+        if _core_tree(full, repo) and _core_tree(full, repo) != _core_tree("HEAD", repo):
+            paths.insert(0, _core_of(full, work, repo))
         # COLUMNS: the summary lines whole, with the error they name.
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), COLUMNS="100000")
         try:
-            # --tb=short last: the E lines of each failure, whatever the command asks.
-            done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
-                                  capture_output=True, text=True, timeout=timeout)
+            for own_tests in (True, False):
+                # --tb=short last: the E lines of each failure, whatever the command asks.
+                done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
+                                      capture_output=True, text=True, timeout=timeout)
+                if not (own_tests and repairs and done.returncode == 0):
+                    break
+                _git("checkout", "-q", "--force", full, cwd=work)
+                _git("clean", "-q", "-f", "-d", "--", *TEST_DIRS, cwd=work)
         except subprocess.TimeoutExpired:
             # Slow is not red (capability run 448): a test for a hang bounds it itself.
             return f"'{command}' on {sha}: timed out after {timeout} s, no test failed"

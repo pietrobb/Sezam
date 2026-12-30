@@ -22,7 +22,8 @@ SCRIPT = r"""
     state.syncObjects.E = { id: 'E', object_type: 'entry', version: 2, payload_hash: 'h2' };
     return { id: obj.id, object_type: obj.object_type, version: obj.version, payload: 'p' };
   };
-  globalThis.pushEncryptedVaultObject = async (obj) => { pushed = withWebBase(obj); };
+  globalThis.queueWebChangeLocked = async (obj) => { pushed = withWebBase(obj); };
+  globalThis.sendWebUnsent = async () => {};
   await pushVaultObject({ id: 'E', object_type: 'entry', version: 2, payloadData: {} });
   return { version: pushed.version, base_version: pushed.base_version, base: pushed.base_payload_hash };
 })()
@@ -30,7 +31,7 @@ SCRIPT = r"""
 
 
 def test_an_edit_names_the_copy_it_was_made_on():
-    functions = ["pushVaultObject", "webBase", "withWebBase"]
+    functions = ["pushVaultObject", "webServerCopyOf", "webBase", "withWebBase"]
     if "function webBaseNow(" in APP:
         functions.append("webBaseNow")
     state = {"outbox": {}, "syncObjects": {"E": {"id": "E", "object_type": "entry", "version": 1,
@@ -41,6 +42,8 @@ def test_an_edit_names_the_copy_it_was_made_on():
 
 
 def test_a_delete_names_the_copy_it_was_made_on():
+    """The copy is taken at the click, before anything is awaited (package 3.2: it also gives the delete its bytes)."""
     source = _function("handleDeleteConfirm")
-    assert "webBaseNow(entryId)" in source
-    assert source.index("webBaseNow(entryId)") < source.index("await sha256hexBytes")
+    taken = source.index("const copy = webServerCopyOf(entryId);")
+    assert taken < source.index("await ")
+    assert "queueWebDeleteLocked(entry, copy)" in source

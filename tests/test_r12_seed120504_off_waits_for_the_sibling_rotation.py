@@ -19,7 +19,11 @@ from hypothesis import HealthCheck, Phase, given, settings, strategies as st
 from sezam.mcp import control, remote_policy
 from sezam.vault import ai_access
 from tests import property_seeds
-from tests.test_sync_state_machine import TeamLogMachine, loopback_server  # noqa: F401  (fixture)
+from tests.test_sync_state_machine import (  # noqa: F401  (fixture)
+    TeamLogMachine,
+    loopback_server,
+    resync_cut_before_the_keys,
+)
 
 PROGRAM = "TeamLogMachine-r12-seed120504-tl2"
 
@@ -31,6 +35,12 @@ def _until_the_off(machine_type, then) -> None:
     prefix = dict(program, steps=program["steps"][:-1])
 
     class Run(machine_type):
+        def _full_resync(self, device, lie=None):
+            # A made the change and B took it over: either would put it back.
+            if device in ("A", "B") and getattr(self, "reseeding", False):
+                return resync_cut_before_the_keys(super()._full_resync, device)
+            return super()._full_resync(device, lie)
+
         def teardown(self):
             try:
                 then(self)
@@ -57,8 +67,7 @@ def test_the_off_waits_for_the_sibling_and_is_anchored_once_its_rotation_is_sent
         assert result.unanchored and "identity_key_retired" in result.unanchored, result
         assert not ai_access.read_state(vault).enabled
         assert machine._rotation_the_log_waits_for(skip="C") == "A"
-        machine._pull("A")
-        machine._push("A")
+        machine._full_resync("A")
         machine._pull("C")
         assert "C: took the account keys over" in " ".join(machine.log), machine._trace()
         assert control._anchor_off(vault, result.state.epoch) is None

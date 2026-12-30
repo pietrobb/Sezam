@@ -1,5 +1,6 @@
 """U7e (docs/CORE_UNIFICATION.md): tests/vectors/rotated_seals.json and
-tests/vectors/revive_folders.json through the core as the desktop asks it,
+tests/vectors/revive_folders.json through the core as the desktop asks it (the
+second one; it seals nothing to a member who changed his keys any more),
 and through the page's WASM core. The phone runs revive_folders.json
 (mobile/test/revive_folders_vectors_test.dart); it seals no team keys."""
 
@@ -46,11 +47,9 @@ def test_each_revive_case(case):
 
 
 def test_the_desktop_has_no_rules_of_its_own():
-    from sezam.vault import sync_rekey, sync_state
+    # It seals nothing to members who changed their keys: their own device does (SPEC Q8).
+    from sezam.vault import sync_state
 
-    seal = inspect.getsource(sync_rekey.RekeyMixin._seal_to_rotated_members)
-    for copy in ('"member.keys"', "key_recipients", "may_seal", "is_admin", "current_key"):
-        assert copy not in seal, copy
     revive = inspect.getsource(sync_state.SyncStateMixin._revive_folders_of_unsent)
     assert "+ 1" not in revive and "max(" not in revive
 

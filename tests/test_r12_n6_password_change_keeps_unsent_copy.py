@@ -19,6 +19,7 @@ from sezam import cli
 from sezam.mcp import control
 from sezam.vault.crud import Vault
 from sezam.vault.snapshots import snapshots_of_other_passwords
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import MASTER, _cli_env, _make_vault, _opens_with
 from tests.test_r11_p1_7_unsent_copies import _unsent_copy
 
@@ -45,7 +46,7 @@ def test_a_password_change_keeps_the_lost_work_and_restore_brings_it_back(
 ):
     path = tmp_path / "v"
     vault, copy = _lose_work(path)
-    vault.change_password(MASTER, NEW)
+    change_keys(vault, MASTER, NEW)
     vault.lock()
     reopened = Vault(path)
     reopened.unlock(NEW)  # drops the change's own snapshot
@@ -94,9 +95,9 @@ def test_a_copy_the_old_password_does_not_open_is_kept_and_named(tmp_path, monke
     vault, copy = _lose_work(path)
     kept = tmp_path / copy.name
     shutil.copy2(copy, kept)
-    vault.change_password(MASTER, NEW)
+    change_keys(vault, MASTER, NEW)
     shutil.copy2(kept, copy)  # under MASTER: NEW's key opens nothing in it
-    vault.change_password(NEW, NEW2)
+    change_keys(vault, NEW, NEW2)
     vault.lock()
 
     assert copy.exists(), "a password change deleted a copy it could not seal again"

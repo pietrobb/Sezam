@@ -22,7 +22,7 @@ import pytest
 
 from sezam.vault.reseed import reseed_server
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_key_bound_after_restore_sm18 import _rotate
 from tests.test_rollback_commit_token_sm7 import _add, _names, _two_devices

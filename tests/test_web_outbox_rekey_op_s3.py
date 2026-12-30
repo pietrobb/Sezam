@@ -18,14 +18,13 @@ FUNCTIONS = JOURNAL + [
     "loadLegacyWebRekeyJournal", "webRekeyJournalRecordId", "webRekeyJournalAAD",
 ]
 
-# Each single write leaves the queue when the server takes it.
+# The sender after the re-keys (docs/SYNC_SINGLE_SOURCE.md point 2): each single
+# write goes, and leaves the queue with the pull that brings it back.
 SINGLE_PUSH = """
-  globalThis.oversizedQueuedObjects = () => [];
-  resealUnderFolderSuccessor = async object => object;
-  pushEncryptedVaultObject = async object => {
-    calls.push(`push ${object.id}`);
-    const outbox = { ...state.outbox };
-    delete outbox[object.id];
+  sendWebUnsent = async () => {
+    const outbox = {};
+    for (const id of Object.keys(state.outbox)) calls.push(`push ${id}`);
+    await pullAndBuildTree();
     await saveWebDirtyState(outbox, state.syncConflicts, sodium);
     state.outbox = outbox;
   };
@@ -97,6 +96,6 @@ def test_a_re_key_record_of_the_version_before_moves_into_the_queue():
 
 
 def test_no_password_change_while_a_re_key_waits():
-    publish = _function("publishWebTeamAnchorLocked")
+    publish = _function("changeWebPasswordLocked")
     assert "(state.outboxOps || []).length" in publish
     assert publish.index("(state.outboxOps || []).length") < publish.index("throw new Error(t('team.publish_unsent'))")

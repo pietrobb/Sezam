@@ -45,7 +45,7 @@ Each row: where, what is duplicated, which point removes it.
 | # | Where | Two copies / gap | Point |
 |---|---|---|---|
 | 1.1 | `server/app/routers/sync.py:1052-1054` (push) | `base_version` and `base_payload_hash` are optional. With `base_version=None` the server takes **any** higher version — a blind overwrite. Web and phone never send a base. | 1 |
-| 1.2 | `server/app/main.py:163` `_cleanup_tombstones` | Tombstone GC deletes the row: the server forgets the object's last version and hash, so the same `(id, version)` can later name different content (SM8, SM20, SM21). | 1 |
+| 1.2 | `server/app/main.py:163` `_cleanup_tombstones` (gone since step 4.1: a deleted item's row stays) | Tombstone GC deletes the row: the server forgets the object's last version and hash, so the same `(id, version)` can later name different content (SM8, SM20, SM21). | 1 |
 | 1.3 | `src/sezam/vault/schema.py:42-121` | `object_base_version` and `object_base_hash` are separate tables kept in step with `nodes`/`entries` by triggers; a new base deletes the hash (`base_hash_reset`), so the hash is often unknown and not sent. | 1 |
 | 1.4 | `src/sezam/vault/sync_state.py:221-410` | `_set_base_version`, `_sent_from`, `_written_without_my_write`, `_lost_same_version`, `_own_sent_version`, `_stamp_base_versions`, `_revives_collected_tombstone`, `_record_base_hash`, `_holds_server_copy`: number-based identity repaired case by case. | 1 |
 | 1.5 | `src/sezam/vault/sync_resync.py` (full resync) | Matched local and server copies by number; patched in `ab815d0` to compare the hash. | 1 |
@@ -71,11 +71,11 @@ Each row: where, what is duplicated, which point removes it.
 | 3.1 | `nodes.is_dirty`, `entries.is_dirty` (`schema.py:134,147`); ≈140 uses in `crud.py`, `sync_*.py`, `personal_root.py`, `rekey_abandon.py`, `reseed.py`, `trash.py` | "Must be sent" is a flag on the data row; the row's content and "what was queued" are one copy. | 3 |
 | 3.2 | `audit_sync_state`, `envelope_sync_state`, `withdrawn_envelopes`, `pulled_envelopes` (`schema.py:21-37`) | Sent/unsent of audit records and envelopes, each its own table. | 3 |
 | 3.3 | `object_sent_version`, `object_sent_base` (`schema.py:51-67`) | "What was sent" kept apart from "what is queued". | 3 (with 1) |
-| 3.4 | `src/sezam/vault/pending_states.py` (`pending_key_rotation` + `last_pushed_key_epoch`, `pending_rekey_batch` with `held_edits`, `queued_revocations`, `org_recovery_*`, `pending_server_reseed`, `pending_bootstrap_keypair_upload`), `sync_common.py` (`STALE_OWN_WRAPS_META`, `LOST_WITHDRAWALS_META`, `DETACHED_DEKS_META`, `REFUSED_DEKS_META`, `REATTACHED_META`, `REVIVED_FOLDERS_META`), `sync_rekey.py:28` (`ROTATION_SEALED_META`), `team_log_local.py:29` (`PENDING_META`) | Pending operations as JSON in `vault_meta`, each with its own ordering rules. | 3 |
+| 3.4 | `src/sezam/vault/pending_states.py` (`pending_key_rotation` + `last_pushed_key_epoch`, `pending_rekey_batch` with `held_edits`, `queued_revocations`, `org_recovery_*`, `pending_server_reseed`, `pending_bootstrap_keypair_upload`), `sync_common.py` (`LOST_WITHDRAWALS_META`, `DETACHED_DEKS_META`, `REFUSED_DEKS_META`, `REATTACHED_META`, `REVIVED_FOLDERS_META`), `sync_rekey.py:28` (`ROTATION_SEALED_META`), `team_log_local.py:29` (`PENDING_META`) | Pending operations as JSON in `vault_meta`, each with its own ordering rules. | 3 |
 | 3.5 | `src/sezam/vault/crud.py` re-seal on identity rotation (patched in `ab815d0`) | Re-seals from the current `deks`/`access_envelopes`, not from the state after the queued revocation. | 3 |
 | 3.6 | `mobile/lib/services/database_service.dart:216` `vault_objects.is_dirty`; `sync_service.dart:248,274,2136,2146`; `vault_service.dart` (14 uses); `key_rotation.dart`; `unsent_changes.dart` | Same flag model; key rotations are dirty rows too. | 3 |
 | 3.7 | `web/static/js/app.js` `state.dirtyObjects` + `state.syncConflicts` (`saveWebDirtyState` 4909), `state.sentWrites` (`loadWebSentWrites` 5010) | Dirty map in IndexedDB, sent writes in another. | 3 |
-| 3.8 | Web and phone equivalents of 3.4 (added after capability run 359): `web/static/js/app.js` `pending_rekey:<uid>:<revoked>` re-key journals (`listPendingWebRekeyIds`, `retryAllWebDirtyObjects` sent them before `state.outbox` and removed re-key objects queued in both), `pending_kek_rotation:<username>` (`saveKekRotationJournal`); phone `settings.pending_server_rejoin` (`auth_service.dart` `rejoinServer`), secure-storage `sezam_pending_keypair_migration` | Operations waiting for the server outside the outbox, their order against it written into code. | 3 |
+| 3.8 | Web and phone equivalents of 3.4 (added after capability run 359): `web/static/js/app.js` `pending_rekey:<uid>:<revoked>` re-key journals (`listPendingWebRekeyIds`, `retryAllWebDirtyObjects` sent them before `state.outbox` and removed re-key objects queued in both), `pending_kek_rotation:<username>` (gone since step 3.1); phone `settings.pending_server_rejoin` (`auth_service.dart` `rejoinServer`), secure-storage `sezam_pending_keypair_migration` | Operations waiting for the server outside the outbox, their order against it written into code. | 3 |
 
 ### Point 4 — three implementations
 
@@ -95,11 +95,10 @@ Each row: where, what is duplicated, which point removes it.
 - Every update of an existing object **must** carry `base_version` and
   `base_payload_hash`; a missing base on an existing object is a conflict,
   not an overwrite. A create carries no base and is a conflict when the id
-  exists or was collected.
-- Tombstone GC keeps a ledger `collected_objects(id, version, payload_hash,
-  commit_seq)` instead of forgetting. A write to a collected id is an update
-  of that ledger row (base must match it). Version numbers of an id are never
-  reused, so `(id, version)` names exactly one content forever.
+  exists.
+- What the server keeps of a deleted object stays for good
+  (`tests/test_marks_stay.py`). Version numbers of an id are never reused, so
+  `(id, version)` names exactly one content forever.
 - Conflict replies carry `server_version` + `server_payload_hash` (already
   so).
 
@@ -113,7 +112,9 @@ Each row: where, what is duplicated, which point removes it.
   `state.syncObjects` copy it was made on.
 - An accepted push sets base = (pushed version, pushed hash); a pull of a
   copy the device took sets base = (server version, server hash). Nothing
-  else writes the base.
+  else writes the base. (Since package 3.2, for a change that carries something
+  typed: only the pull does, and "Keep my changes"; the server's answer moves
+  nothing.)
 - Identity checks ("is this my write?", "is this the copy I built on?") always
   compare the pair.
 
@@ -134,14 +135,9 @@ Each row: where, what is duplicated, which point removes it.
 Done in S2: the server sets no `ETag` and ignores `If-None-Match`; desktop
 `_pull_etag`, web `lastETag` / `lastResponseETag` / `lastCommitSeq` and the
 phone's 304 path are gone (a 304 is now an error, not "nothing new"). The
-desktop `commit_anchor` / `last_known_commit_seq` and phone
-`commit_token_seq` fold is left to S4's shared core, where the checkpoint
-gets one definition for all three clients.
-
-A push whose base is older than a delete that tombstone GC collected is
-refused with code `collected_object` (server keeps only that copy's
-version and hash). There is no copy left to choose, so the desktop rebuilds
-the change on the collected (version, hash) and sends it again above it.
+desktop `commit_anchor` / `last_known_commit_seq` fold is left to S4's shared
+core, where the checkpoint gets one definition for all three clients. The
+phone's `commit_token_seq` is gone too: the token belongs to `last_sync_seq`.
 
 A folder move whose new parent is, on the server, the folder itself or below
 it (two devices each moved a folder below the other before pulling) is
@@ -153,6 +149,17 @@ version and hash; INV-3), puts the folder back there, its name and subtree
 keys as for that parent, and sends that; otherwise the write stays queued
 like any refused one. The page shows a conflict that says
 why ('Use the server's version'); the phone moves no folders.
+
+A folder or item with 64 folders or more above it, or a folder move that
+puts the deepest folder or item it holds there, is refused with code
+`too_deep` (review 13 of 06c2adf, recommendation 7). Every client refuses
+such a write before it sends it; the server's refusal stops an older or
+forged one. Pulled, each folder and item is judged by what is above it,
+whatever the client holds (capability run 1100): the move lands and the
+part with 64 folders or more above it is refused. A desktop whose delta
+batch moves a folder it holds a subtree below, ending there, then audits
+the server's whole state as a pull from 0 does (`sync_writers.py`), so it
+shows the tree the page, the phone and a fresh device show.
 
 ### 3. Outbox
 
@@ -189,19 +196,14 @@ outbox(
 **S3 part 1 (done):** folder and entry writes. Desktop (`vault/outbox.py`,
 `outbox` table in `schema.py`) and phone (`outbox` table, DB v9 moves rows
 with `is_dirty = 1` into it) queue a `write` row; the `is_dirty` column is no
-longer read or written. Web's pending map is `state.outbox`. A tombstone
-identical to the one tombstone GC collected (two devices deleted the same
-object) is confirmed at the collected version, not resent (SM51).
+longer read or written. Web's pending map is `state.outbox`.
 **S3 part 2a (done):** desktop `audit_sync_state` and `envelope_sync_state`
 are gone: an audit record or access envelope waiting for the server is an
 `audit`/`envelope` row in the outbox (state `queued`, or `refused` for one the
 server never takes); a vault from before is moved over on open. The phone
 and web already queue these as ordinary writes. `withdrawn_envelopes` and
 `pulled_envelopes` stay: they record what the server did (withdrew, brought
-by a pull), not something waiting to be sent. A re-key batch item whose
-tombstone GC collected (`collected_object`) builds on the collected
-(version, hash) as outside a batch, instead of sinking the batch on every
-push (seed 171717).
+by a pull), not something waiting to be sent.
 **S3 part 2b (done):** the pending operations of 3.4 are outbox rows with
 their request in `body`: `key_change`, `rekey`, `reseed`, `bootstrap`,
 `org_recovery` (`registration`/`rewrap`), a `revoke` per member, a
@@ -214,7 +216,7 @@ writes are the server copies it signed. Left in `vault_meta`, because none is
 an operation waiting for the server: `last_pushed_key_epoch` (the key epoch
 the server acknowledged), `team_rotation_sealed_seq` (how far this device
 sealed envelopes for rotated members), and what pulls and refusals showed —
-`stale_own_dek_wraps`, `detached_dek_folders`, `refused_folder_deks`,
+`detached_dek_folders`, `refused_folder_deks`,
 `reattached_parents`.
 **S3 projected state (done):** the desktop decides on
 `team_log_local.projected_team_state` — the local log with the queued re-key
@@ -241,17 +243,72 @@ even older version queued as single writes). A queue set aside by a password
 change elsewhere names its waiting removals in public (`revocations`, the ids
 the old record ids held) so they are finished from the server's state without
 the old password; `has_changes` says whether there is more for it. A password
-change is refused while a re-key waits, as while writes wait. The phone's
+change is refused while a re-key waits; waiting writes go along (step 3.1). The phone's
 rejoin stage is an outbox row (`kind = 'rejoin'`, body = stage; DB v10 moves
-`settings.pending_server_rejoin` over). Two records stay outside on purpose,
-neither a second copy of anything: the web's `pending_kek_rotation:` is the
-account's key change itself — the outbox is sealed under the KEK that change
-replaces, so the journal (ciphertext under the new KEK) is resumed at login
-before the outbox can be opened (a password change in a session starts only
-with an empty outbox; an outbox org recovery leaves under the old KEK is set
-aside as above); the phone's `sezam_pending_keypair_migration` sends nothing (it
-finishes a local secure-storage move). Measure: pending operations outside the
-outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
+`settings.pending_server_rejoin` over). The web's `pending_kek_rotation:` is
+gone: a key change is one request, stored only after the server took it
+(docs/ROOT_CAUSE_PLAN.md step 3.1). One record stays outside on purpose, no
+second copy of anything: the phone's `sezam_pending_keypair_migration` sends
+nothing (it finishes a local secure-storage move). Measure: pending operations
+outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
+
+**What ends an unsent change (package 3.2; here the page):** only a pull. The
+server's "accepted" is noted and nothing more: the change stays in the queue,
+marked unsent, until a pull brings it back. A pull ends it (that very copy, or
+one that opens to the same texts), moves it onto a newer copy that changed
+nothing (a re-key; an earlier text of mine), or asks (another text).
+`webPendingWrites`, the answers of one run, is never stored. A change is made on
+the text the user saw: a text that came while the form was open is shown first.
+
+| Cut | After it |
+|---|---|
+| while the change is saved | the change before it, or the new one: one transaction |
+| request lost, answer lost, page closed in between | the change is there, unsent, readable; Retry sends the same bytes again, the server names them taken, the pull ends it |
+| server took it, the pull failed | the same, and the page says that it could not read it back |
+| the same, and I typed on | the pull finds my earlier text (`sent`, signed by me): the new one is built on it, no question |
+| the same, and an admin changed the folder's key | the opened texts are the same: it has arrived |
+| the same, and a colleague wrote after me | a question; both texts are there |
+| both of us deleted it | no question |
+| the server shows a copy no device takes (of somebody who may only read), also with my very bytes and number | it ends no change and no question of mine; mine goes above it, and so does what I made in a new folder of mine shown so |
+| a question is open and an older copy comes, or another one of that number | the question stays as it is (two copies of one number are told) |
+| the other window of this browser typed in the same item | this one keeps nothing of its own over it: it shows that text and says so, its own stays in the form; saved again, it replaces it |
+| the other window ended the change: sent and read back, or dropped by an answer there | it ends here too, with its question, and the server's text is shown with the next pull (at once, if this window holds a newer copy). What was typed here since, or kept by an answer here, stays: it goes over a change that is only gone, never over a text |
+| the server went back to a backup, and I open the file the page saved | what the server lost is sent again, over an older copy that I signed; about another's I am asked, it may have been typed there since |
+| during a pull | the queue and the copies it was decided on go in one transaction |
+| during "Keep my changes" | the question as before, or my text on their copy; nothing is sealed by it |
+
+**What it goes out as:** the sender alone decides it, right before the request
+(`webOutgoing`): the key of now, a number above its base and above every number
+sent with other bytes, the signature. No other place seals an unsent text again.
+
+- The key in its header says for whom it was typed: a key the confirmed team
+  log names is that shared folder's, any other is private. Where other people
+  read the folder it lies in now, it has no place: it stays, named, until the
+  user moves or deletes it (`sync.pending.no_place`).
+- A private text goes under the key of the folder it lies in now, not of the one
+  it was moved out of on another device. A tier-2 item keeps its own key, and a
+  folder named under its own key keeps that.
+- The folder's new key is not here yet: it stays and the page names who can
+  give it (`sync.pending.waits_for_key`). It never goes out under the old one;
+  typing on in it stays possible, under the key it lies under.
+- A delete carries the bytes of the server copy it was made on (over a copy the
+  log refuses: of the one taken before it), never what was typed here. An item
+  that never left the browser leaves the queue, nothing is sent. Without that
+  copy the delete goes out like an edit.
+- After a password change elsewhere the set-aside work comes back as it lay,
+  with what was sent of it and its questions, and meets the copies pulled since.
+  Typed in since, the newer text stays and the older one goes into the safety file.
+- What waits here in a folder that is gone is shown at the top of the tree.
+- The safety file carries the kept keys of the texts in it (`keys`, sealed
+  under the account's KEK, the phone's field), so it opens in another browser.
+
+| Cut | After it |
+|---|---|
+| a new folder key came between typing and sending | sent once, under the new key |
+| between two requests of one Retry | the first is taken, the second waits; the next pull and Retry finish it |
+| my own folder was moved into another of mine in between | sent under the key of the folder it is in now |
+| the folder was shared, or moved to other readers, in between | nothing goes out; the text is there and named |
+| during a password change, or the restore after it | the text is there under the password the server knows, or given back with the old one |
 
 ### 4. One core
 
@@ -365,9 +422,9 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
 
   **S4(b) part 1 (crate):** `core/` holds `sezam-sync-core` with one entry
   point for the bindings, `json::call(op, input)` (JSON in, `{"ok"}` or
-  `{"error"}` out). Operations: `gate` (410, head behind the checkpoint,
+  `{"error"}` out). Operations: `gate` (head behind the checkpoint,
   another commit under the anchor seq, an unaccepted rollback), `next_cursor`
-  (GC floor on a first pull), `check_state` (same seq, other state),
+  (the newest number seen, never back), `check_state` (same seq, other state),
   `decide_pulled` / `decide_pulled_batch` (a pulled copy against a row with
   an unsent change), `missing_successor` (an archive without its new key),
   `order_pulled`, `parents_first`, `plan_reapply`. `decide_pulled` is the one
@@ -376,8 +433,13 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
   whose reply was lost; the web dropped a change the server held exactly;
   the phone kept only one on its exact base. The core takes the union
   (`Sent`, `KeepUnsent`, `AdoptAsBase`, else `Conflict`); the switch of each
-  client is checked by the conformance scenarios and the suites. CI job
-  `core`: fmt, clippy, `cargo test`.
+  client is checked by the conformance scenarios and the suites. Since package
+  3.2 the base may also name its folder and its delete mark (the desktop does;
+  then two deletes are no question), and the client may say that a copy says the
+  same as its change or as its base: `tests/vectors/decide_pulled.json` is the
+  table, run by the core, the desktop, the page and the phone. A client that
+  names nothing new gets the answers of before. CI job `core`: fmt, clippy,
+  `cargo test`.
 
   **S4(b) part 2a (desktop binding):** `core/py` is the PyO3 wheel
   `sezam-sync-core` (module `sezam_sync_core`, one function `call`), a
@@ -415,8 +477,7 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
   and compares. Switched in `app.js`: the pull gate
   (`gate`; a head behind the checkpoint now takes the same early path as a
   reissued commit, before the audit check), the state check
-  (`checkPulledStateAgainstCheckpoint` → `check_state`, with the web's
-  live-state rule for collected tombstones now in the core), the cursor
+  (`checkPulledStateAgainstCheckpoint` → `check_state`), the cursor
   (`syncPositionAfter` → `next_cursor`, never back) and a pulled copy against
   a queued write (`reconcileWebDirtyState` → `decide_pulled_batch`;
   `sameSignedSyncObject` is gone).
@@ -456,9 +517,9 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
     team key's current one (log allows it, held), otherwise the end of the
     archive chain if held, otherwise as it is. Replaces the decision in
     desktop `_successor_dek` (also used for kept conflict copies), web
-    `resealUnderFolderSuccessor` and phone `_resealUnsent`. The phone used
-    to open a replaced key from its own wrap without the log rule; it now
-    opens it only when the core names a target.
+    `resealUnderFolderSuccessor` and phone `_resealUnsent` (since package 3.2
+    the phone's sender takes the folder's current key from the log itself,
+    `VaultService._keyOfItsPlace`; it asks this one for a folder it brings back).
   - `rekey_due`: whether a member revoked on another device still needs a
     re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
     revokes).

@@ -65,6 +65,7 @@ def _store(db, records: list[dict]) -> None:
             "created_at": int(time.time() * 1000),
         })
         prev = tl.record_hash(record)
+    db._storage["team_log"] = rows  # with its recorded end (_Storage)
     team_log.forget_cache()
 
 

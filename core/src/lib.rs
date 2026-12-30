@@ -6,7 +6,7 @@
 //! libsodium, keeps its storage and UI, and asks here for every decision that
 //! the three clients used to make each in their own copy:
 //!
-//! - [`gate`]: may a pull reply be applied (410, a restored server, a commit
+//! - [`gate`]: may a pull reply be applied (a restored server, a commit
 //!   the server handed out again), where the cursor goes, and whether the
 //!   state at an unchanged checkpoint still matches;
 //! - [`pull`]: what a pulled object does to a row with an unsent change
@@ -19,6 +19,8 @@
 //! - [`reseal`]: the send side after a re-key: the key an unsent write goes
 //!   out under, when a replaced folder key may be opened, and whether a
 //!   member revoked elsewhere still needs a re-key;
+//! - [`number`]: the number an edit, a move or a login record is sent under,
+//!   which numbers the server takes, and which of two login records counts;
 //! - [`teamlog`]: the signed team log's replay and every decision from it
 //!   (who may write, hold or seal which key; refusals; forks), with the
 //!   signatures checked by each client's libsodium in a second run.
@@ -35,8 +37,10 @@ pub mod formats;
 pub mod gate;
 pub mod json;
 pub mod kdf;
+pub mod key_store;
 pub mod keyring;
 pub mod messages;
+pub mod number;
 pub mod order;
 pub mod pull;
 pub mod reapply;
@@ -71,7 +75,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A server version as sync redesign S1 names it: its number and the hash
 /// of its content. Two copies under one number are the same version only
-/// when the hashes match too (tombstone GC lets a number be written again).
+/// when the hashes match too (a restored server lets a number be written again).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Version {

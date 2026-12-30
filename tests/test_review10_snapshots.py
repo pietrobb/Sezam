@@ -23,6 +23,7 @@ from sezam.vault.snapshots import (
     stage_snapshot,
     take_snapshot,
 )
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import _opens_with
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -79,7 +80,7 @@ def test_taking_over_a_password_changed_elsewhere_leaves_a_snapshot(server, tmp_
     phone_client.pull()
     take_snapshot(phone.db, "delete-folder")  # of the old password
 
-    laptop.change_password(PASSWORD, NEW)
+    change_keys(laptop, PASSWORD, NEW)
     assert not _client(laptop, url).push()["conflicts"]
     with pytest.raises(KeyEpochStale):
         phone_client.pull()

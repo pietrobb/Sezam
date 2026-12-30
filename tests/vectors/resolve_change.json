@@ -69,6 +69,7 @@
     ]
    },
    "former_admins": {},
+   "former_writers": {},
    "rules": 2,
    "org_recovery": {
     "01HZAAAAAAAAAAAAAAAAAAAAAA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -93,6 +94,7 @@
    "seen_keys": {},
    "dek_index": {},
    "former_admins": {},
+   "former_writers": {},
    "rules": 0,
    "org_recovery": {},
    "org_recovery_wrap": {}

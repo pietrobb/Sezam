@@ -22,7 +22,7 @@ dependencies = [
     # empty 0.0.1 name reservations, so the pin can never resolve there
     # (review c78fd19). uv reads [tool.uv.sources]; tests/test_tooling.py checks the
     # CI installs core/py before the package and that this pin is its version.
-    "sezam-sync-core==0.3.0",
+    "sezam-sync-core==0.4.0",
     "typing-extensions==4.15.0",
 ]
 
@@ -91,7 +91,7 @@ where = ["src"]
 
 [tool.ruff]
 target-version = "py311"
-# Shipped code only; tests and one-off scripts are not linted yet.
+# Shipped code only; tests and scripts are not linted yet.
 include = ["src/**/*.py", "server/**/*.py"]
 
 [tool.ruff.lint]
@@ -102,5 +102,4 @@ select = ["E4", "E7", "E9", "F", "S110"]
 testpaths = ["tests"]
 markers = [
     "integration: integration tests against the real deployed server",
-    "e2e_server: end-to-end tests requiring a live server (destructive - cleans DB)",
 ]

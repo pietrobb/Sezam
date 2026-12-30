@@ -9,9 +9,9 @@ never arrived. Only the keys the server holds are part of the change now.
 
 from __future__ import annotations
 
-from sezam.vault import pending_states
 from sezam.vault import revocation
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys, server_has_the_keys_of
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_member_key_from_own_envelope_sm46 import _invite
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
@@ -36,15 +36,13 @@ def test_member_with_own_folder_finishes_the_epoch_push(server, tmp_path, monkey
     bob.create_entry(mine, "bank", [{"key": "pin", "value": "1234", "sensitive": True}])
     _client(bob, url).push()
     try:
-        bob.change_password(PASSWORD, BOB_NEW)
+        change_keys(bob, PASSWORD, BOB_NEW)
         _client(bob, url).push()
 
         epoch = next(s for s in db._storage["sync_state"] if s["user_id"] == bob_id)["key_epoch"]
-        account = next(u for u in db._storage["users"] if u["id"] == bob_id)
         assert epoch == 1
-        assert bytes(account["encrypted_keypair"]).hex() == bob.db.get_meta("encrypted_keypair")
+        assert server_has_the_keys_of(db, bob)
         assert bob.db.get_meta("last_pushed_key_epoch") == "1"
-        assert (pending_states.key_change_journal(bob.db) or None) is None
     finally:
         bob.lock()
 

@@ -87,7 +87,6 @@ void main() {
           .rekeyLocalVault(
             oldKek: oldKek,
             newKek: newKek,
-            userId: vault.userId,
             checkpointUserId: null,
             signingSecretKey: rotated.sk,
           )

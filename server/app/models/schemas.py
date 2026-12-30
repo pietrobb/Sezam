@@ -11,6 +11,7 @@ import sezam_sync_core
 from argon2 import Type, extract_parameters
 from argon2.exceptions import InvalidHashError
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -20,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..team_log import core as teamlog
 
 MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 MAX_SYNC_OBJECTS = 1_000
@@ -62,6 +64,18 @@ HEX_BYTES = r"^(?:[0-9a-fA-F]{2})+$"
 HEX_KEY = r"^[0-9a-fA-F]{64}$"
 HEX_CHALLENGE = r"^[0-9a-fA-F]{80}$"
 HEX_SIGNATURE = r"^[0-9a-fA-F]{128}$"
+
+
+def usable_key(encryption_pk: str) -> str:
+    """The account's public key as given, refused when nothing can be sealed to it
+    (the team log's rule, server/app/team_log.py asks the same)."""
+    if not teamlog.takes_a_key(encryption_pk):
+        raise ValueError("this public key cannot be used: nothing can be sealed to it")
+    return encryption_pk
+
+
+# A current encryption key of an account. (An archived one is sealed to no more.)
+EncryptionKey = Annotated[str, Field(pattern=HEX_KEY), AfterValidator(usable_key)]
 # Object ids are ULIDs and fit VARCHAR(26) exactly: anything else used to be
 # truncated silently by INSERT IGNORE (review 2052248).
 OBJECT_ID = r"^[0-9A-Za-z]{26}$"
@@ -115,9 +129,6 @@ class VerifyResponse(BaseModel):
 class RefreshRequest(BaseModel):
     challenge: str = Field(pattern=HEX_CHALLENGE)  # from /auth/challenge
     signature: str = Field(pattern=HEX_SIGNATURE)  # Ed25519 over challenge
-
-class LogoutRequest(BaseModel):
-    token: str
 
 class ProvisionRequest(BaseModel):
     token: str  # provisioning token (plain, will be hashed)
@@ -252,7 +263,7 @@ class IdentityRotation(BaseModel):
     """
 
     new_signing_pk: str = Field(pattern=HEX_KEY)
-    new_encryption_pk: str = Field(pattern=HEX_KEY)
+    new_encryption_pk: EncryptionKey
     rotation_signature: str = Field(pattern=HEX_SIGNATURE)
     authorization_signature: str = Field(pattern=HEX_SIGNATURE)
     # Goal #443: signed by the NEW key; the old key's objects verify under
@@ -271,6 +282,9 @@ class KeyRotationRequest(KeypairUploadRequest):
     current_auth_proof: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
     recovery_challenge: Optional[str] = Field(default=None, pattern=HEX_CHALLENGE)
     recovery_signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
+    # SPEC G4: own keys the sending device cannot open. They stay sealed as
+    # they are and do not stop the change; the person is told their names.
+    unopened_deks: list[Annotated[str, Field(pattern=OBJECT_ID)]] = Field(default_factory=list, max_length=MAX_SYNC_OBJECTS)
 
 
 class KdfParamsBackfillRequest(BaseModel):
@@ -312,7 +326,7 @@ class ArchivedIdentityKey(BaseModel):
 class BootstrapRequest(BaseModel):
     username: Username
     signing_pk: str = Field(pattern=HEX_KEY)
-    encryption_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: EncryptionKey
     # Reseed (`sezam server reseed`): keep an existing identity on an empty
     # server. All four ride together and the signature (over a fresh
     # /auth/challenge, see auth.reseed_message) proves the identity key.
@@ -332,7 +346,7 @@ class RejoinRequest(BaseModel):
     username: Username
     user_id: str = Field(pattern=OBJECT_ID)
     signing_pk: str = Field(pattern=HEX_KEY)
-    encryption_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: EncryptionKey
     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     challenge: str = Field(pattern=HEX_CHALLENGE)
     signature: str = Field(pattern=HEX_SIGNATURE)
@@ -349,7 +363,7 @@ class RegisterRequest(BaseModel):
     invitation_token: str = Field(min_length=1, max_length=256)
     username: Username
     signing_pk: str = Field(pattern=HEX_KEY)
-    encryption_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: EncryptionKey
 
 class RegisterResponse(BaseModel):
     user_id: str
@@ -420,9 +434,9 @@ class SyncObject(BaseModel):
     # the meantime. With base_version the server takes the change only over
     # the copy it was made on. None = an older client: newer version wins.
     base_version: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
-    # payload_hash of that copy. After tombstone GC another device can send a
-    # different write under the same version (stateful test SM20): the change
-    # is taken only over the very copy it was made on. None = version only.
+    # payload_hash of that copy. Another device can send a different write
+    # under the same version (stateful test SM20): the change is taken only
+    # over the very copy it was made on. None = version only.
     base_payload_hash: Optional[str] = Field(default=None, pattern=HEX_KEY)
     is_deleted: int = Field(default=0, ge=0, le=1)
     payload_hash: str = Field(pattern=HEX_KEY)  # SHA-256 hex
@@ -455,6 +469,10 @@ class TeamLogRecord(BaseModel):
 class TeamLogAppend(BaseModel):
     records: list[TeamLogRecord] = Field(min_length=1, max_length=1000)
 
+class TeamLogRestore(BaseModel):
+    # The whole log onto none; onto a stored one as an append (team_log._prepare).
+    records: list[TeamLogRecord] = Field(min_length=1, max_length=20_000)
+
 class TeamLogHead(BaseModel):
     seq: int
     hash: str
@@ -464,16 +482,43 @@ class TeamLogResponse(BaseModel):
     records: list[TeamLogRecord]
     head: Optional[TeamLogHead] = None
 
+class OrgRecoveryStoreRequest(BaseModel):
+    wrapped_kek: str = Field(max_length=8192, pattern=HEX_BYTES)
+    recovery_signing_pk: str = Field(pattern=HEX_KEY)  # from the recovery key
+    threshold: int = Field(ge=2, le=255, default=3)
+    total_shares: int = Field(ge=2, le=255, default=5)
+    # Replacing another admin's setup voids every share they handed out.
+    replace_other_admin: bool = False
+    # Key epoch of the KEK the client wrapped (review 688edcb #3b).
+    key_epoch: int = Field(ge=0)
+    # Review e4cd15a #1: a recovery key authorizes replacing the key material,
+    # so registering a NEW one proves the current account password; the
+    # identity key alone (a stolen one) must not plant its own.
+    current_auth_proof: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    # Review d615826: re-storing the account's own recovery key without the
+    # password needs the recovery key's signature over
+    # routers.recovery.org_recovery_rewrap_message.
+    recovery_signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
+    # Review c78fd19 R13-10: a registration sent later (desktop offline or
+    # before unlock) names the recovery key it replaces (null: none). Sent at
+    # all, the server stores it only while that is still the current one.
+    expected_signing_pk: Optional[str] = Field(default=None, pattern=HEX_KEY)
+
+
 class PushRequest(BaseModel):
     objects: list[SyncObject] = Field(max_length=MAX_SYNC_OBJECTS)
     # Team log records that land with this push in one transaction, onto the head.
     team_log: Optional[list[TeamLogRecord]] = Field(default=None, max_length=1000)
     atomic_batch: bool = False
-    key_epoch: int = Field(default=0, ge=0)
+    key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     # Password/KEK rotation: the new key material travels with the DEK rewrap
     # batch and the epoch advance, so the server applies all three in one
     # transaction (never a new password with DEKs still under the old KEK).
     key_rotation: Optional[KeyRotationRequest] = None
+    # The admin's printed recovery shares: the blob, in this transaction with
+    # its org.recovery and org.recovery.wrap records (and, after a reset with
+    # the shares, with the new password it wraps).
+    org_recovery: Optional[OrgRecoveryStoreRequest] = None
     # Review d150605 #3: the first staged_count objects of this atomic batch
     # were sent earlier to /api/sync/stage under staged_batch_id.
     staged_batch_id: Optional[str] = Field(default=None, pattern=OBJECT_ID)
@@ -515,8 +560,8 @@ class PullObject(BaseModel):
     object_type: str
     payload: str  # base64
     owner_id: str
-    signature_user_id: Optional[str] = None
-    write_policy: str = "owner_only"
+    signature_user_id: str
+    write_policy: str
     access_level: Optional[str] = None
     scope: Optional[str] = None  # DEK type label, dek objects only
     parent_ref: Optional[str] = None
@@ -525,7 +570,7 @@ class PullObject(BaseModel):
     commit_seq: int
     is_deleted: int
     payload_hash: str
-    client_signature: Optional[str] = None
+    client_signature: str
     modified_at: int
 
 PushObjectResult.model_rebuild()
@@ -544,10 +589,6 @@ class PullResponse(BaseModel):
     # Current server head, so a client can tell when the server went back
     # behind its own checkpoint (rollback); max_commit_seq never decreases.
     head_commit_seq: int = 0
-    # Highest commit_seq of a tombstone GC removed (review d150605 #4): a
-    # client checking a full pull against its checkpoint knows tombstones up
-    # to here may be gone.
-    gc_floor_seq: int = 0
     # Tokens of the push transactions that committed the request's check_seq
     # and max_commit_seq (stateful test SM7). A device keeps the token of the
     # highest commit it knows: a different check_token means that commit_seq
@@ -627,9 +668,6 @@ class ShareViewRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-class ShareUpdateRequest(BaseModel):
-    action: Literal["unlock", "deactivate"]
-
 class ShareResponse(BaseModel):
     encrypted_blob: str  # base64
     view_count: int
@@ -670,8 +708,7 @@ class AuditEntry(BaseModel):
     username: str
     action: str
     timestamp: int
-    request_hash: Optional[str] = None
-    commit_seq_range: Optional[str] = None
+    request_hash: str
     client_signature: str
     client_ip: Optional[str] = None
 
@@ -683,29 +720,6 @@ class AuditResponse(BaseModel):
 
 
 # ── Org Recovery (Shamir) ──
-
-class OrgRecoveryStoreRequest(BaseModel):
-    wrapped_kek: str = Field(max_length=8192, pattern=HEX_BYTES)
-    recovery_signing_pk: str = Field(pattern=HEX_KEY)  # from the recovery key
-    threshold: int = Field(ge=2, le=255, default=3)
-    total_shares: int = Field(ge=2, le=255, default=5)
-    # Replacing another admin's setup voids every share they handed out.
-    replace_other_admin: bool = False
-    # Key epoch of the KEK the client wrapped (review 688edcb #3b); None
-    # from a client that does not report it.
-    key_epoch: Optional[int] = Field(default=None, ge=0)
-    # Review e4cd15a #1: a recovery key authorizes replacing the key material,
-    # so registering a NEW one proves the current account password; the
-    # identity key alone (a stolen one) must not plant its own.
-    current_auth_proof: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
-    # Review d615826: re-storing the account's own recovery key without the
-    # password needs the recovery key's signature over
-    # routers.recovery.org_recovery_rewrap_message.
-    recovery_signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
-    # Review c78fd19 R13-10: a registration sent later (desktop offline or
-    # before unlock) names the recovery key it replaces (null: none). Sent at
-    # all, the server stores it only while that is still the current one.
-    expected_signing_pk: Optional[str] = Field(default=None, pattern=HEX_KEY)
 
 class OrgRecoveryStatusResponse(BaseModel):
     configured: bool

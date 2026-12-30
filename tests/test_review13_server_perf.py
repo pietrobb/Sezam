@@ -17,6 +17,7 @@ import asyncio
 import os
 
 import pytest
+from fastapi import HTTPException
 from nacl.signing import SigningKey
 
 from server.app import team_log
@@ -147,8 +148,11 @@ async def test_the_team_log_is_indexed_by_author(mariadb):  # noqa: F811
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE team_log DROP INDEX idx_team_log_author")
     assert not await indexed()
-    with pytest.raises(RuntimeError, match=r"index team_log\.idx_team_log_author"):
+    with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
+    assert "index team_log.idx_team_log_author" in refused.value.reason
+    mariadb.refusal = None  # to look at it
+    mariadb._seen_whole.add(mariadb._pool._free[0])
     assert not await indexed()
 
 

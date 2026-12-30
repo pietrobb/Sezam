@@ -16,6 +16,7 @@ import pytest
 from sezam.vault.crud import Vault
 from sezam.vault.db import GENERATION_META, VaultChangedElsewhere
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _vault
 
 URL = "http://127.0.0.1:9"
@@ -112,8 +113,11 @@ def test_a_rolled_back_change_is_no_change(two):
 
 def test_a_password_change_elsewhere_is_one_too(two):
     _path, gui, cli = two
-    proof = cli.change_password(PASSWORD, "another long password 2")
-    proof[:] = b"\x00" * len(proof)
+    for vault in (cli, gui):  # without a server the change is this vault's alone
+        vault.lock()
+        vault.unlock(PASSWORD)
+        vault.db.set_meta("server_url", "")
+    change_keys(cli, PASSWORD, "another long password 2")
     with pytest.raises(RuntimeError, match="(?i)another sezam program|password was changed"):
         gui.create_node("Under the dead KEK")
     with pytest.raises(RuntimeError, match="(?i)another sezam program|password was changed"):

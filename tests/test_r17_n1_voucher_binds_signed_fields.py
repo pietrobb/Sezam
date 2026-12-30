@@ -17,7 +17,6 @@ from nacl.signing import SigningKey
 from sezam import cli
 from sezam.vault import pending_states
 from sezam.vault.revocation import grant_member
-from sezam.vault.team_migration import found_team_log
 from sezam.vault.sync_client import SyncClient
 from tests.test_archived_key_bound_v4 import _bob_desktop, _held_back, _rotated_team
 from tests.test_grant_folder_access import _yes, team  # noqa: F401
@@ -90,7 +89,7 @@ def test_the_signer_s_own_key_on_other_fields_of_a_held_version_is_an_equivocati
         with phone.db.transaction():
             phone.db.execute("DELETE FROM held_signed WHERE object_id = ?", (entry,))
     try:
-        _serve_again(phone_client, forged, floor_lie=False)
+        _serve_again(phone_client, forged)
         result = phone_client.pull()
         assert [e["id"] for e in result.get("equivocations", [])] == [entry], result
         assert entry in _live_entries(phone)

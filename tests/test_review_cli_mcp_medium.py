@@ -11,7 +11,7 @@ import pytest
 
 from sezam import autotype
 from sezam.cli import _export_bitwarden, _export_csv
-from sezam.importers.csv_import import import_csv
+from sezam.importers import import_items, read_items
 from sezam.mcp.approval import ApprovalManager
 from sezam.mcp.broker import MCPBroker
 from sezam.securefile import csv_escape, csv_unescape
@@ -94,7 +94,7 @@ def test_csv_export_has_no_live_formulas_and_round_trips(export_vault, tmp_path)
 
     target = Vault.create(tmp_path / "re", "pw", FAST_PARAMS)
     try:
-        assert import_csv(target, dest) >= 1
+        assert import_items(target, read_items("csv", dest)).imported >= 1
         entry = target.find_entry_by_path('Sheet/=HYPERLINK("evil")')
         values = {f["key"]: f["value"] for f in entry["fields"]}
         assert values == {"password": "-2+3", "note": "'quoted", "plain": "hello"}
@@ -119,7 +119,7 @@ def test_csv_import_rejects_invalid_tier(ssh_vault, tmp_path, tier):
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="tier"):
-        import_csv(ssh_vault, src)
+        import_items(ssh_vault, read_items("csv", src))
     assert ssh_vault.search("Entry") == []
 
 

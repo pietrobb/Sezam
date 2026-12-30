@@ -8,6 +8,7 @@ mobile/test/phone_takeover_autolock_test.dart against a real server.
 
 from __future__ import annotations
 
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
@@ -29,8 +30,7 @@ def test_an_auto_lock_during_a_take_over_keeps_the_phone_locked(server, tmp_path
     cli._server_connect_flow(url, laptop, PASSWORD)
 
     def changed():
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD)
         laptop.unlock(NEW_PASSWORD)
         _client(laptop, url).push()
 

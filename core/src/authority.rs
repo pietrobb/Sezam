@@ -172,19 +172,19 @@ impl<'a> Snapshot<'a> {
         }
     }
 
-    /// R11-P1-1: the folders above `rec` end within MAX_DEPTH (no cycle).
-    /// Then every walk up from it reaches the top, and judging a folder's
-    /// parent first decides the tree from the top down, whatever the order
-    /// the server or the database gave.
-    fn ends_within_limit(&self, rec: &Obj) -> bool {
+    /// How many folders are above `rec`; None: MAX_DEPTH or more, or a cycle.
+    /// R11-P1-1: only within MAX_DEPTH does every walk up from it reach the
+    /// top, and judging a folder's parent first decides the tree from the top
+    /// down, whatever the order the server or the database gave.
+    fn folders_above(&self, rec: &Obj) -> Option<usize> {
         let mut current = rec.parent();
-        for _ in 0..MAX_DEPTH {
+        for above in 0..MAX_DEPTH {
             let Some(parent) = current.and_then(|id| self.node(id)) else {
-                return true;
+                return Some(above);
             };
             current = parent.parent();
         }
-        false
+        None
     }
 
     /// The team folder at or above node `node_id`, or None.
@@ -275,11 +275,20 @@ impl<'a> Ctx<'a> {
         // U9 (SM18): a tombstone over one held here is judged by the key that
         // copy is sealed with, as a live one's is: who removed a team folder's
         // object again needs the log's write access there too.
+        let held = if rec.is_deleted { copy } else { held };
+        // phone-demote review 2 B1: the desktop's held row names no signer; a
+        // copy under an account's own key was taken only signed by that key's
+        // owner (own_dek), so that owner signed it.
+        let held_signer = held.and_then(|h| {
+            h.signer
+                .as_deref()
+                .or_else(|| self.sealed_by(h)?.as_deref())
+        });
         team_write_verdict(
             team,
             rec,
             self.snap.team_folder_above(team, rec.parent()).as_deref(),
-            if rec.is_deleted { copy } else { held },
+            held.map(|h| (h, held_signer)),
             left.as_deref(),
             own_dek,
             None,
@@ -294,21 +303,24 @@ fn known(team: &State, dek_id: Option<&str>) -> bool {
 /// The log's verdict on one folder/item write `rec`, by its signer: None
 /// when the log has no say (outside every team folder, sealed with a key it
 /// does not know); Some(None) valid; Some(Some(why)). `folder`: the team
-/// folder at or above its parent; `held`: the live copy before it and `left`
-/// the team folder that copy was in; `own_dek`: its key names no folder and
+/// folder at or above its parent; `held`: the live copy before it with its
+/// signer (None: not known) and `left` the team folder that copy was in;
+/// `own_dek`: its key names no folder and
 /// its author signed it. `push`: None for a pulled copy; for a write about to
 /// be sent or taken (sealing), the signer of the held copy's key.
 fn team_write_verdict(
     team: &State,
     rec: &Obj,
     folder: Option<&str>,
-    held: Option<&Obj>,
+    held: Option<(&Obj, Option<&str>)>,
     left: Option<&str>,
     own_dek: bool,
     push: Option<Option<&str>>,
 ) -> Option<Option<&'static str>> {
+    let (held, held_signer) = (held.map(|(h, _)| h), held.and_then(|(_, s)| s));
     let author = rec.signer.as_deref().unwrap_or_default();
     let stored = held.and_then(|h| h.dek_id.as_deref());
+    let left_copy = held.map(|_| (held_signer, stored));
     let authors_key = push.is_none_or(|signer| signer == Some(author));
     if rec.is_deleted {
         if folder.is_none() && !known(team, stored) && (push.is_none() || left.is_none()) {
@@ -328,6 +340,8 @@ fn team_write_verdict(
             left,
             folder,
             own_personal,
+            true,
+            left_copy,
         ));
     }
     let dek_id = rec.dek_id.as_deref();
@@ -335,7 +349,15 @@ fn team_write_verdict(
     // its author holds that key to seal the next version). A push also
     // needs the author's own key (the server's rule, review c78fd19).
     let own_personal = stored.is_some() && stored == dek_id && !known(team, stored) && authors_key;
-    if let Some(why) = rules::move_refusal(team, author, left, folder, own_personal) {
+    if let Some(why) = rules::move_refusal(
+        team,
+        author,
+        left,
+        folder,
+        own_personal,
+        push.is_some(),
+        left_copy,
+    ) {
         return Some(Some(why));
     }
     if folder.is_none() && !known(team, dek_id) {
@@ -394,11 +416,20 @@ pub fn write_refusals(
             });
             let stored_signer =
                 key(held.and_then(|h| h.dek_id.as_deref())).and_then(|k| k.signer.as_deref());
+            // As unauthorized_writes: a held copy naming no signer was signed
+            // by the owner of the account's own key it is sealed with.
+            let held_signer = held.and_then(|h| {
+                h.signer.as_deref().or_else(|| {
+                    key(h.dek_id.as_deref())
+                        .filter(|k| k.parent().is_none())
+                        .and_then(|k| k.signer.as_deref())
+                })
+            });
             team_write_verdict(
                 team,
                 rec,
                 after.team_folder_above(team, rec.parent()).as_deref(),
-                held,
+                held.map(|h| (h, held_signer)),
                 left.as_deref(),
                 own_dek,
                 sealing.then_some(stored_signer),
@@ -439,7 +470,11 @@ impl<'a> Ctx<'a> {
         // R11-P1-1: the walks up stop at MAX_DEPTH; past it a folder went
         // unjudged and the write passed. A deeper tree or a cycle is refused
         // (by the log first, when the log refuses it).
-        let too_deep = !self.snap.ends_within_limit(rec);
+        // Review 13 recommendation 7 (capability run 1100): each folder and
+        // item by what is above it, whatever the context, so a device that
+        // pulls from 0 and one that held the tree decide alike; a desktop
+        // whose batch moves a held subtree past the limit audits from 0.
+        let too_deep = self.snap.folders_above(rec).is_none();
         let parent = rec.parent().and_then(|p| self.snap.node(p));
         let decided = self.team.and_then(|t| self.team_refusal(t, rec));
         let author = &rec.signer;

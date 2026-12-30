@@ -13,7 +13,6 @@ import struct
 import pytest
 from nacl.exceptions import CryptoError
 
-from sezam.vault import pending_states
 from sezam.crypto.aead import (
     ALG_XCHACHA20POLY1305,
     SCHEMA_VERSION,
@@ -37,7 +36,9 @@ from sezam.crypto.keys import (
 )
 from sezam.crypto.padding import pad, unpad
 from sezam.models import bytes_to_ulid, new_ulid, ulid_to_bytes
+from tests.key_changes import change_keys
 from tests.node_support import node_cmd
+from tests.test_integration_client_server import server  # noqa: F401
 from sezam.vault import outbox
 
 
@@ -1407,6 +1408,9 @@ class TestRollbackCheckpointFailClosed:
         def _wrapping_kek_id(self):
             return self.dek_id  # the fake KEK is always the vault's current one
 
+        def unopened(self):
+            return set()
+
     def _client(self):
         from sezam.vault.sync_client import SyncClient
 
@@ -1570,11 +1574,20 @@ class TestDesktopPullConflicts:
             self.dek_id = dek_id
             self.dek = bytearray(b"\x61" * 32)
 
+        def unlock_dek(self, dek_id):
+            raise KeyError(dek_id)  # the fake holds no key the vault's key store could keep
+
+        def opened_by(self, dek_id):
+            return None
+
         def get_audit_dek(self):
             return self.dek_id, self.dek
 
         def _wrapping_kek_id(self):
             return self.dek_id  # the fake KEK is always the vault's current one
+
+        def unopened(self):
+            return set()
 
     def test_pull_preserves_dirty_objects_and_stores_server_shadows(self, tmp_path):
         import base64
@@ -1633,6 +1646,7 @@ class TestDesktopPullConflicts:
         ]
         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
         client.set_dek_manager(self._FakeDEKManager(dek_id))
+        client._dek_mgr._db = db  # as the real one: what is typed in an unsent row is looked at
         client.token = "token"
         client._request = lambda *args, **kwargs: {
             "objects": objects,
@@ -1790,7 +1804,7 @@ class TestDesktopPullConflicts:
 
 
 class TestExplicitFullResync:
-    """H1 regression: tombstone-GC recovery is explicit, fail-closed and
+    """H1 regression: a full resync is explicit, fail-closed and
     replaces the local snapshot only after the complete response verifies."""
 
     class _FakeDEKManager:
@@ -1798,14 +1812,26 @@ class TestExplicitFullResync:
             self.dek_id = dek_id
             self.dek = bytearray(b"\x52" * 32)
 
+        def unlock_dek(self, dek_id):
+            raise KeyError(dek_id)  # the fake holds no key the vault's key store could keep
+
+        def opened_by(self, dek_id):
+            return None
+
         def get_audit_dek(self):
             return self.dek_id, self.dek
 
         def _wrapping_kek_id(self):
             return self.dek_id  # the fake KEK is always the vault's current one
 
+        def unopened(self):
+            return set()
+
         def can_unwrap(self, dek_id, wrapped, version):
             return False  # the fake wraps open with no KEK
+
+        def mend_rows(self):
+            pass  # and nothing seals one again
 
     def _client_with_dirty_root(self, tmp_path):
         from sezam.vault.db import VaultDB
@@ -1831,6 +1857,7 @@ class TestExplicitFullResync:
         db.set_meta("root_node_id", node_id)
         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
         client.set_dek_manager(self._FakeDEKManager(dek_id))
+        client._dek_mgr._db = db  # as the real one: what is typed in an unsent row is looked at
         client._token = "token"
         return client, db, node_id
 
@@ -1869,7 +1896,7 @@ class TestExplicitFullResync:
 
         def request(method, path, **kwargs):
             requested_paths.append(path)
-            return {"objects": [], "max_commit_seq": 100}
+            return {"objects": [], "max_commit_seq": 100, "head_commit_seq": 0}
 
         client._request = request
         export_path = tmp_path / "before-resync.db"
@@ -1929,9 +1956,9 @@ class TestExplicitFullResync:
         assert [obj["id"] for obj in result["objects"]] == ["first", "second"]
         assert result["max_commit_seq"] == 500
 
-    def test_delta_pull_410_never_auto_resyncs(self):
-        """R11-P0-4: a 410 (tombstones collected past the checkpoint) pulls
-        from 0, never a full resync; a 410 to that pull too is an error."""
+    def test_a_refused_delta_pull_never_auto_resyncs(self):
+        """A pull the server refuses, whatever it answers, is an error: this
+        device asks nothing else by itself, and starts no full resync."""
         from sezam.vault.sync_client import ServerError, SyncClient
 
         class MetaDB:
@@ -1940,6 +1967,12 @@ class TestExplicitFullResync:
 
             def get_meta(self, key):
                 return "5" if key == "last_known_commit_seq" else None
+
+            def get_meta_json(self, key):
+                return None
+
+            def fetchone(self, query, params=()):
+                return None
 
         paths = []
 
@@ -1952,7 +1985,7 @@ class TestExplicitFullResync:
         client._request = request
         with pytest.raises(ServerError):
             client.pull()
-        assert [p.split("&")[0] for p in paths] == ["/api/sync?since_commit_seq=5", "/api/sync?since_commit_seq=0"]
+        assert [p.split("&")[0] for p in paths] == ["/api/sync?since_commit_seq=5"]
         assert not any("full_resync" in p for p in paths)
 
 
@@ -1965,20 +1998,18 @@ class TestCrossClientExplicitFullResync:
 
         return Path(__file__).resolve().parents[1]
 
-    def test_web_410_requires_confirmation_export_and_explicit_flag(self):
+    def test_web_takeover_requires_confirmation_and_export(self):
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
             encoding="utf-8"
         )
         pull = src.split("async function pullAndBuildTreeLocked(", 1)[1].split(
             "async function performTOFUChecks", 1
         )[0]
-        # R11-P0-4: a 410 (tombstones collected) pulls in full without asking,
-        # gated like any reply; only a server that went back is confirmed.
+        # R11-P0-4: a server that went back is confirmed.
         assert "await confirmWebServerTakeover(" in pull
-        assert "since_commit_seq=0&full_resync=true" in pull
         assert "exportWebDirtyObjects(outbox)" in src
-        assert "state.outbox[vaultObj.id] = vaultObj" in src
-        assert "delete state.outbox[sent.id]" in src
+        assert "state.outbox[id] = vaultObj" in src
+        assert "delete state.outbox[sent.id]" not in src  # package 3.2: only a pull ends it
         assert src.count("apiFetch('/api/sync'") >= 2
         assert "const candidateEntries = isFullPull ? {}" in pull
         assert "await saveSyncCheckpoint(withheld" in pull
@@ -2001,7 +2032,7 @@ class TestCrossClientExplicitFullResync:
 
         assert "Future<FullResyncResult> fullResync({required bool confirmed})" in sync_src
         assert "since_commit_seq=0&full_resync=true" in sync_src
-        assert "await _exportDirtyObjects()" in sync_src
+        assert "final written = await _exportDirtyObjects(" in sync_src
         assert "replaceAll: fullResync" in sync_src
         assert "await _db.replaceSnapshotAndCommitCheckpoint" in sync_src
         assert "while (data['has_more'] == true)" in sync_src
@@ -2035,11 +2066,14 @@ class TestWebPushConflictHandling:
         )
         # The response body is now captured (was a bare `await apiFetch(...)`);
         # R11-P0-2: a folder key goes with its folder in one atomic batch.
-        push = src.split("async function pushEncryptedVaultObjectLocked(", 1)[1].split("\nasync function ", 1)[0]
-        assert "const resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
-        # Conflicts are inspected and surfaced as a distinguishable error.
-        assert "resp.conflicts" in src
-        assert "isSyncConflict" in src
+        post = src.split("async function postWebObjects(", 1)[1].split("\nasync function ", 1)[0]
+        assert "return objects.length > 1" in post and ": await apiFetch('/api/sync'" in post
+        # R13 tl5: a refused atomic batch stays queued, refused object by object.
+        assert "err.code === 'atomic_batch_conflict'" in post
+        # Conflicts are inspected and thrown; the change stays queued (package 3.2: only a pull ends it).
+        send = src.split("async function sendWebChangeLocked(", 1)[1].split("\n}\n", 1)[0]
+        assert "conflicts = []" in send and "if (first) throw first;" in send
+        assert "delete state.outbox" not in send and "isSyncConflict" in src
 
     def test_dirty_ciphertext_survives_reload_and_overlays_server_conflict(self):
         import json
@@ -2050,7 +2084,7 @@ class TestWebPushConflictHandling:
         )
         helpers = "function syncCoreVersion" + src.split(
             "function syncCoreVersion", 1
-        )[1].split("function exportWebDirtyObjects", 1)[0]
+        )[1].split("/**\n * The keys the folders and items `rows` lie under", 1)[0]
         core_js = self._repo_root() / "web" / "static" / "js" / "vendor" / "sezam-sync-core.js"
         local = {
             "id": "OBJ", "version": 2, "payload_hash": "local",
@@ -2062,17 +2096,24 @@ class TestWebPushConflictHandling:
         }
         script = f"""
 globalThis.SezamSyncCore = eval(require('fs').readFileSync({json.dumps(str(core_js))}, 'utf8') + ';SezamSyncCore');
+globalThis.state = {{}};
 {helpers}
 SezamSyncCore.ready.then(() => {{
 const local = {json.dumps(local)};
 const server = {json.dumps(server)};
 const conflict = reconcileWebDirtyState([server], {{ OBJ: local }}, {{}});
-const acceptedServer = {{ ...local, client_signature: local.signature }};
-delete acceptedServer.signature;
-const accepted = reconcileWebDirtyState([acceptedServer], {{ OBJ: local }}, conflict.conflicts);
+const arrived = mine => {{
+  const acceptedServer = {{ ...mine, client_signature: mine.signature }};
+  delete acceptedServer.signature;
+  return reconcileWebDirtyState([acceptedServer], {{ OBJ: mine }}, conflict.conflicts);
+}};
+// Below the copy the question is about, my own changes nothing in it (package 3.2); above it, it arrived.
+const older = arrived(local);
+const accepted = arrived({{ ...local, version: 4 }});
 console.log(JSON.stringify({{
   visible: conflict.visibleObjects[0].payload,
   shadow: conflict.conflicts.OBJ.server_object.payload,
+  afterAnOlderOne: [Object.keys(older.outbox).length, older.conflicts.OBJ?.server_object.payload],
   dirtyAfterAccepted: Object.keys(accepted.outbox).length,
   conflictsAfterAccepted: Object.keys(accepted.conflicts).length
 }}));
@@ -2082,17 +2123,15 @@ console.log(JSON.stringify({{
             [node_cmd(), "-e", script], check=True, capture_output=True, text=True
         ).stdout)
         assert observed == {
-            "visible": "LOCAL", "shadow": "SERVER",
+            "visible": "LOCAL", "shadow": "SERVER", "afterAnOlderOne": [1, "SERVER"],
             "dirtyAfterAccepted": 0, "conflictsAfterAccepted": 0,
         }
         assert "encrypted_dirty_state" in src
         assert "await loadWebDirtyState(_sodium)" in src
         assert "await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium)" in src
         assert "if (isFullPull) state.outbox = {}" not in src
-        push = src.split("async function pushEncryptedVaultObject", 1)[1].split(
-            "async function pushVaultObject", 1
-        )[0]
-        assert push.index("await saveWebDirtyState") < push.index("await apiFetch('/api/sync'")
+        send = src.split("async function sendWebChangeLocked(", 1)[1].split("\n}\n", 1)[0]
+        assert send.index("await saveWebDirtyState") < send.index("await postWebObjects(")
 
 
 class TestWebTofuFailClosed:
@@ -2249,6 +2288,7 @@ function closeRevokeModal() {{}}
 async function renderAdminUserList() {{}}
 function alert(message) {{ alerts.push(message); }}
 function assertSyncUnitFits() {{}}
+async function noteWebStrays() {{}}
 {confirm}
 (async () => {{
   await confirmRevokeUser('USER');
@@ -2484,9 +2524,13 @@ class TestMobileSignedTombstones:
             "/// Soft-delete an entry", 1
         )[0]
 
-        assert "version = (row['version'] as int) + 1" in delete_body
-        assert "isDeleted: 1" in delete_body
-        assert "clientSignature: signature" in delete_body
+        assert "final gone = _signed({" in delete_body
+        assert "'is_deleted': 1,\n      'version': (row['version'] as int) + 1," in delete_body
+        assert "clientSignature: gone['client_signature']" in delete_body
+        signed = delete_body.split("Map<String, dynamic> _signed(", 1)[1]
+        assert "_crypto.signSyncObject(" in signed
+        assert "isDeleted: row['is_deleted'] as int? ?? 0" in signed
+        assert "version: row['version'] as int" in signed
         assert "await _softDeleteObject(entryId)" in vault_src
         assert "await _softDeleteObject(nodeId)" in vault_src
 
@@ -2696,13 +2740,14 @@ class TestMobileConflictPreservation:
 
     def test_atomic_pull_preserves_dirty_rows_and_stores_server_shadow(self):
         src = self._source("services", "database_service.dart")
-        assert "version: 10" in src
+        assert "version: 11" in src
         assert "CREATE TABLE IF NOT EXISTS sync_conflicts" in src
         apply_pull = src.split("applyPullAndCommitCheckpoint", 1)[1].split(
             "// ── Settings", 1
         )[0]
         # The shared sync core decides what a pulled copy does to a queued row.
-        dirty_guard = apply_pull.index("syncCore('decide_pulled'")
+        assert "syncCore('decide_pulled'" in src.split("String pulledDecision(", 1)[1].split("\n///", 1)[0]
+        dirty_guard = apply_pull.index("decision = pulledDecision(")
         shadow_write = apply_pull.index("await txn.insert('sync_conflicts'")
         replace_local = apply_pull.index("'vault_objects'", shadow_write)
         assert dirty_guard < shadow_write < replace_local
@@ -2846,96 +2891,41 @@ class TestPasswordChangeRecovery:
 
         return Path(__file__).resolve().parents[1]
 
-    def test_cli_wires_server_upload_around_local_rotation(self):
-        src = (self._repo_root() / "src" / "sezam" / "cli.py").read_text(
-            encoding="utf-8"
-        )
-        body = src.split('@main.command("change-password")', 1)[1].split(
-            "# ── Key export/import", 1
-        )[0]
-        # Logs in and pulls first (stateful test SM15).
-        authenticate = body.index("client.prepare_key_change()")
-        rotate = body.index("auth_proof = vault.change_password")
-        sync = body.index("client.push()")
-        assert authenticate < rotate < sync
-        # Review 2052248 #1: no separate keypair upload; the push carries the
-        # key material so the server applies it with the epoch atomically.
-        assert "upload_keypair" not in body
-
-    def test_password_change_pushes_every_dek_as_one_key_epoch(self, tmp_path):
-        from sezam.vault.crud import Vault
+    def test_password_change_sends_every_dek_as_one_key_epoch(self, server, tmp_path, monkeypatch):  # noqa: F811
+        """One request carries the new key material (review 2052248 #1) and every
+        own key the server holds. Review d615826 (E8): a folder key it never held
+        rides with its folder in the next push."""
+        from sezam import cli
         from sezam.vault.sync_client import SyncClient
+        from tests.test_integration_client_server import PASSWORD, _client, _vault
 
-        vault = Vault.create(
-            str(tmp_path / "epoch_sync"),
-            "old-password",
-            Argon2Params(time_cost=1, memory_cost=8192, parallelism=1),
-        )
+        url, _db = server
+        vault = _vault(tmp_path / "epoch_sync", "owner")
+        cli._server_connect_flow(url, vault, PASSWORD)
+        held = {row["id"] for row in vault.db.fetchall("SELECT id FROM deks")}
         vault.create_node("extra-folder")
-        proof = vault.change_password("old-password", "new-password")
+        requests, real = [], SyncClient._request
+
+        def request(self, method, path, body=None, *args, **kwargs):
+            answer = real(self, method, path, body, *args, **kwargs)
+            if method == "POST" and path == "/api/sync":
+                requests.append((body, answer))
+            return answer
+
+        monkeypatch.setattr(SyncClient, "_request", request)
+        change_keys(vault, PASSWORD, "a-new-password-epoch-1!")
         try:
-            requests = []
-            client = SyncClient(
-                vault.db,
-                "https://sync.invalid",
-                vault.keypair,
-                vault.db.get_meta("user_id"),
-            )
-            client.token = "test-token"
-            client.set_dek_manager(vault.dek_mgr)
-            sent_rotation = {}
-
-            def fake_request(method, path, body=None, auth=False, extra_headers=None):
-                requests.append((method, path, body, auth))
-                if method == "GET":
-                    # Own key ring lookup while validating local audit records.
-                    raise RuntimeError("offline")
-                if path == "/api/auth/challenge":
-                    return {"challenge": "00" * 40}
-                sent_rotation.update(body.get("key_rotation") or {})
-                return {
-                    "accepted": [
-                        {"id": obj["id"], "commit_seq": index + 1}
-                        for index, obj in enumerate(body["objects"])
-                    ],
-                    "conflicts": [],
-                    "token": "rotated-token",
-                }
-
-            client._request = fake_request
-            client.push()
-
-            method, path, body, auth = next(r for r in requests if r[1] == "/api/sync")
-            assert (method, path, auth) == ("POST", "/api/sync", True)
-            assert body["atomic_batch"] is True
-            assert body["key_epoch"] == 1
-            # Review 2052248 #1: the epoch push carries the new key material.
-            assert sent_rotation["auth_proof"] == bytes(proof).hex()
-            assert sent_rotation["encrypted_keypair"] == vault.db.get_meta("encrypted_keypair")
-            assert sent_rotation["argon2_salt"] == vault.db.get_meta("argon2_salt")
-            assert client.token == "rotated-token"
-            assert (pending_states.key_change_journal(vault.db) or None) is None
-            pushed_deks = {
-                obj["id"] for obj in body["objects"] if obj["object_type"] == "dek"
-            }
-            local_deks = {
-                row["id"] for row in vault.db.fetchall("SELECT id FROM deks")
-            }
-            # Review d615826 (E8): a folder key the server never held rides
-            # with its folder in the push after the atomic change.
-            unsynced_folder_deks = {
-                row["id"] for row in vault.db.fetchall("SELECT id FROM deks WHERE node_id IS NOT NULL")
-            }
-            assert unsynced_folder_deks
-            assert pushed_deks == local_deks - unsynced_folder_deks
-            all_pushed = {
-                obj["id"] for _m, p, b, _a in requests if p == "/api/sync"
-                for obj in b["objects"] if obj["object_type"] == "dek"
-            }
-            assert all_pushed == local_deks
-            assert vault.db.get_meta("last_pushed_key_epoch") == "1"
+            [(body, _answer)] = [(b, a) for b, a in requests if b.get("key_rotation")]
+            assert body["atomic_batch"] is True and body["key_epoch"] == 1
+            assert body["key_rotation"]["argon2_salt"] == vault.db.get_meta("argon2_salt")
+            assert {"encrypted_keypair", "auth_proof", "current_auth_proof"} <= set(body["key_rotation"])
+            assert {o["id"] for o in body["objects"]} == held
+            assert {o["object_type"] for o in body["objects"]} == {"dek"}
+            assert _client(vault, url).push()["conflicts"] == []
+            assert {o["id"] for b, _a in requests for o in b["objects"] if o["object_type"] == "dek"} == {
+                row["id"] for row in vault.db.fetchall("SELECT id FROM deks")}
+            assert vault.db.get_meta("last_pushed_key_epoch") == vault.db.get_meta("key_epoch") == "1"
         finally:
-            proof[:] = b"\x00" * len(proof)
             vault.lock()
 
     def test_pull_rejects_newer_server_key_epoch_before_local_mutation(self):
@@ -2948,11 +2938,15 @@ class TestPasswordChangeRecovery:
             def get_meta(self, key):
                 return {"key_epoch": "0", "last_known_commit_seq": "0"}.get(key)
 
+            def get_meta_json(self, key):
+                return None
+
         client = SyncClient(MetaDB(), "https://sync.invalid", generate_keypair(), new_ulid())
         client.token = "test-token"
         client._request = lambda *args, **kwargs: {
             "objects": [],
             "max_commit_seq": 0,
+            "head_commit_seq": 0,
             "key_epoch": 1,
         }
 
@@ -2972,9 +2966,9 @@ class TestPasswordChangeRecovery:
         assert "responseKeyEpoch < state.keyEpoch" in web
         assert "'key_epoch': keyEpoch" in mobile
         # A lower epoch (server restored from a backup) is taken over too, but
-        # only with the server's exact keypair (review d615826).
-        assert "serverKeyEpoch != localKeyEpoch" in mobile
-        assert "serverKeyEpoch < localKeyEpoch &&" in mobile
+        # either only with the server's exact keypair (review d615826).
+        assert "final adoptKeyEpoch = serverKeyEpoch != localKeyEpoch;" in mobile
+        assert "if (adoptKeyEpoch &&\n        !await _holdsServerKeyMaterial(data['key_material_hash'])) {" in mobile
         assert "throw KeyEpochStaleException(serverKeyEpoch);" in mobile
 
     def test_web_org_recovery_uses_single_option_b_derivation(self):
@@ -2984,20 +2978,17 @@ class TestPasswordChangeRecovery:
         body = src.split("async function handleOrgRecovery", 1)[1].split(
             "// ── Shamir Secret Sharing", 1
         )[0]
-        assert body.count("deriveKEK(newPassword") == 1
-        assert "const newSalt = _sodium.randombytes_buf(16)" in body
-        assert "const authProof = newDerivedKey.subarray(32, 64)" in body
-        assert "argon2_salt: bytesToHex(newSalt)" in body
-        # Server writes happen only from the persisted journal (crash-safe).
-        assert "await saveKekRotationJournal(" in body
-        assert body.index("await saveKekRotationJournal(") < body.index(
-            "applyKekRotationJournal("
-        )
+        assert "deriveKEK(newPassword" not in body and "replaceWebPasswordLocked(\n" in body
         assert "authDerivedKey" not in body
-        apply_fn = src.split("async function applyKekRotationJournal", 1)[1].split(
-            "async function resumeKekRotation", 1
-        )[0]
-        assert "auth_salt: journal.argon2_salt" in apply_fn
+        # The settings' change and the recovery's share one builder.
+        build = src.split("async function replaceWebPasswordLocked", 1)[1].split("\n}\n", 1)[0]
+        assert build.count("deriveKEK(newPassword") == 1
+        assert "const salt = _sodium.randombytes_buf(16);" in build
+        assert "auth_proof: bytesToHex(derived.subarray(32, 64))" in build
+        assert "const kdf = { argon2_salt: bytesToHex(salt), argon2_params: params };" in build
+        assert "...kdf, auth_salt: kdf.argon2_salt" in build
+        # This browser stores the new password only once the server has it.
+        assert build.index("await sendWebKeyRequest(") < build.index("await takeOverWebPassword(")
 
     def test_web_uses_current_and_historical_signing_key_rings(self):
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
@@ -3082,22 +3073,17 @@ console.log(JSON.stringify(shares.map(([index, bytes]) =>
         assert "'/api/org-recovery/challenge'" in body
         assert "signature: bytesToHex(proofSignature)" in body
         assert "blob_hash" not in body
-        # Every own active DEK must be re-wrapped (tests/test_web_org_recovery_multiuser.py).
-        assert "const rewrappedDeks = await rewrapOwnDeks(newKek, _sodium);" in body
-        rewrap = src.split("async function rewrapOwnDeks", 1)[1].split("\n}\n", 1)[0]
-        assert "ownKekDekIdsToRewrap(state.syncObjects, state.kekDekIds, state.userId)" in rewrap
-        assert "for (const dekId of ownDekIds)" in rewrap
-        assert "wrapDEK(dekBytes, dekId, version, kek" in rewrap
-        assert "deks: rewrappedDeks," in body
-        assert "wrapped_kek: bytesToHex(newWrappedRecovery)" in body
-        assert "key_epoch: state.keyEpoch + 1," in body
-        # One push: DEKs + epoch + key material (tests/test_review2_web_rotation.py).
-        apply_fn = src.split("async function applyKekRotationJournal", 1)[1].split(
-            "async function resumeKekRotation", 1
-        )[0]
-        assert "key_rotation: keyRotation" in apply_fn and "/api/me/keypair" not in apply_fn
+        # Every own active DEK is re-wrapped, or named as one that does not open
+        # (tests/test_web_org_recovery_multiuser.py), in one push with the epoch,
+        # the key material and the shares' new blob (tests/test_page_printed_shares.py).
+        build = src.split("async function replaceWebPasswordLocked", 1)[1].split("\n}\n", 1)[0]
+        assert "await ownDeksUnder(kek, _sodium)" in build
+        assert "for (const obj of Object.values(state.syncObjects || {}))" in src.split(
+            "async function ownDeksUnder", 1)[1].split("\n}\n", 1)[0]
+        assert "key_epoch: epoch" in build and "/api/me/keypair" not in body + build
+        assert "wrapped_kek: " in body
         # Review 688edcb K1: the recovery key proves the reset to the server.
-        assert "keyRotation.recovery_signature" in apply_fn
+        assert "recovery_signature: " in body
         assert "recoverySigningKeypair.privateKey" in body
 
     def test_web_dek_wrap_matches_canonical_cross_client_contract(self):
@@ -3180,18 +3166,14 @@ console.log(JSON.stringify({{
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
             encoding="utf-8"
         )
-        recovery = src.split("async function handleOrgRecovery", 1)[1].split(
-            "// ── Start ──", 1
-        )[0]
+        change = src.split("async function replaceWebPasswordLocked", 1)[1].split("\n}\n", 1)[0]
 
         assert "function encryptKeypairWrap(" in src
         assert "buildAAD(BLOB_KIND.KEYPAIR_WRAP, kekDekId, userId, 1)" in src
-        assert "encryptKeypairWrap(kpData, newKek, generateULID(), state.userId, _sodium)" in recovery
-        assert ("encryptAccountKeypair(kpData, publishedGenesis, newKek, generateULID(), state.userId, _sodium,\n"
-                "                publishedPreAnchor)") in recovery
+        assert "encryptKeypairWrap(keys, kek, generateULID(), state.userId, _sodium)" in change
+        assert "encryptAccountKeypair(keys, genesis, kek, generateULID(), state.userId, _sodium, preAnchor)" in change
         bundle_writer = src.split("function encryptAccountKeypair(", 1)[1].split("function decryptAccountKeypair(", 1)[0]
         assert "encryptKeypairWrap(payload, kek, kekDekId, userId, _sodium)" in bundle_writer
-        assert "kpData, null, null, kpNonce, newKek" not in recovery
         assert "freshData.slice(nn), null, freshData.slice(0, nn), kek" not in src
 
     def test_web_indexeddb_and_tofu_errors_fail_closed(self):
@@ -3325,7 +3307,7 @@ if (!canEditObject(entry)) throw new Error('admin denied edit');
 
         assert "existingEntry && !canEditObject(existingEntry)" in web
         assert "if (!canEditObject(entry))" in web
-        assert "version: 10" in mobile_db
+        assert "version: 11" in mobile_db
         assert "access_level TEXT," in mobile_db
         assert "'access_level': accessLevel" in mobile_db
         assert "'access_level': pullObj.accessLevel" in mobile_sync
@@ -3487,11 +3469,11 @@ class TestWebPersonalDekInheritance:
             "async function handleModalSave", 1
         )[1].split("// ── Delete modal", 1)[0]
 
-        assert "const folderDekId = isPersonalRoot" in save
-        assert "resolveInheritedPersonalDekId(parentRef)" in save
-        assert "dekId: folderDekId" in save
-        assert "const isPersonal = !!resolveInheritedPersonalDekId(parentRef);" in save
-        assert "const entryDekId = resolveWriteDekId(parentRef, existingEntry);" in save
+        assert "const typing = isPersonalRoot ? { dekId: existingNode.dekId } : await webTypingKey(parentRef, existingNode);" in save
+        assert "resolveInheritedPersonalDekId(parentRef, existingEntry)" in save
+        assert "const isPersonal = !typing.dek && !!resolveInheritedPersonalDekId(parentRef, existingEntry);" in save
+        assert "const typing = await webTypingKey(parentRef, existingEntry);" in save
+        assert save.count("            ...typing,\n") == 2
         assert "const writePolicy = !isPersonal" in save
         assert "state.deks[dekId] || state.deks[state.rootDekId]" not in src
 
@@ -3507,8 +3489,10 @@ class TestWebPersonalDekInheritance:
         )[1].split("// ── Auto-lock", 1)[0]
         bases = "\n".join(
             name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-            for name in ("function webBase(", "function webBaseNow(")
-        )
+            for name in ("function webBase(", "function webBaseNow(", "function webClosedFolders(",
+                         "function storedPayload(", "function webServerCopyOf(",
+                         "async function queueWebDeleteLocked(")
+        ) + "const CLIENT_OBJECT_KEYS = " + src.split("const CLIENT_OBJECT_KEYS = ", 1)[1].split(");", 1)[0] + ");"
         script = f"""
 const assert = require('assert');
 let state = {{
@@ -3532,7 +3516,6 @@ state.allEntries = [
   {{ id: 'opaque', _undecryptable: true, parent_ref: 'missing' }},
 ];
 state.outbox = {{}};
-state.acceptedBases = {{}};
 {resolver}
 {deleter}
 {bases}
@@ -3552,15 +3535,10 @@ globalThis.alert = (message) => {{ throw new Error(message); }};
 const t = (key) => key;
 const ensureSodium = async () => ({{}});
 const canEditObject = () => true;
-const MAX_OBJECT_PAYLOAD_BYTES = 1024 * 1024;
-const encryptEntryPayload = (_data, dekId) => {{ usedDekId = dekId; return new Uint8Array([1]); }};
-const bytesToBase64 = (bytes) => Buffer.from(bytes).toString('base64');
-const base64ToBytes = (value) => new Uint8Array(Buffer.from(value, 'base64'));
-const sha256hexBytes = async () => '00'.repeat(32);
-const hexToBytes = () => new Uint8Array(32);
-const signSyncObject = () => new Uint8Array(64);
-const bytesToHex = () => '00'.repeat(64);
-const pushEncryptedVaultObject = async (obj) => {{ pushedObject = obj; }};
+const sealVaultObject = async (obj) => {{ usedDekId = obj.dekId; return obj; }};
+const withWebSyncShared = (run) => run();
+const queueWebChangeLocked = async (obj) => {{ pushedObject = obj; }};
+const sendWebUnsent = async () => {{}};
 const closeDeleteModal = () => {{}};
 const logFieldAccess = () => {{}};
 const pullAndBuildTree = async () => {{}};
@@ -3658,7 +3636,12 @@ class TestDesktopForeignPersonalDeks:
                 "VALUES (?, NULL, 'folder', ?, 1)",
                 (broken_owned_id, b"corrupt owned wrap"),
             )
-            with pytest.raises((CryptoError, ValueError)):
-                manager.unlock_all_deks()
+            # SPEC G4 (step 3.1b): it is named, keeps nothing shut and goes nowhere.
+            manager.unlock_all_deks()
+            assert manager.unopened() == {broken_owned_id}
+            with pytest.raises(CryptoError, match="does not open"):
+                manager.unlock_dek(broken_owned_id)
+            client.set_dek_manager(manager)
+            assert broken_owned_id not in {obj["id"] for obj in client._collect_dirty_objects()}
         finally:
             db.close()

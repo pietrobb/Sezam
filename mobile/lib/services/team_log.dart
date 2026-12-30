@@ -72,6 +72,9 @@ class TeamState {
     (core['former_admins'] as Map).forEach(
       (f, s) => formerAdmins[f as String] = Set<String>.from(s as List),
     );
+    (core['former_writers'] as Map).forEach(
+      (f, s) => formerWriters[f as String] = Set<String>.from(s as List),
+    );
     orgRecovery.addAll(Map<String, String>.from(core['org_recovery'] as Map));
     (core['org_recovery_wrap'] as Map).forEach(
       (a, w) =>
@@ -95,6 +98,9 @@ class TeamState {
   final Map<String, List<Object>> dekIndex = {}; // dekId -> [folder, gen]
   // folder -> admins handed over while its current key was current (review 1141a20).
   final Map<String, Set<String>> formerAdmins = {};
+  // folder -> members lowered from write while its current key was current
+  // (phone-demote).
+  final Map<String, Set<String>> formerWriters = {};
   int rules = 0; // the rules version of the last record (0: no log yet)
   // admin -> org recovery signing key (hex), review 8595ec1 (R10-D).
   final Map<String, String> orgRecovery = {};
@@ -139,6 +145,9 @@ class TeamState {
       'dek_index': dekIndex,
       'former_admins': {
         for (final e in formerAdmins.entries) e.key: sorted(e.value),
+      },
+      'former_writers': {
+        for (final e in formerWriters.entries) e.key: sorted(e.value),
       },
       'rules': rules,
       'org_recovery': orgRecovery,
@@ -395,23 +404,37 @@ class TeamLog {
       s.ask('admin_policy_refusal', []) as String?;
 
   /// A deletion of an object sealed with a team key needs write access there.
+  /// [sealing] false: a pulled one, judged as a live copy is.
   static String? tombstoneRefusal(
     TeamState s,
     String userId,
-    String? storedDekId,
-  ) => s.ask('tombstone_refusal', [userId, storedDekId]) as String?;
+    String? storedDekId, [
+    bool sealing = true,
+  ]) => s.ask('tombstone_refusal', [userId, storedDekId, sealing]) as String?;
 
   /// Leaving the team folder [oldFolder] is a removal from it (needs write access there).
   /// [ownPersonal] (TL7): the stored object is [userId]'s own, sealed with a key of
   /// theirs the log does not know; it may leave for outside every team folder.
+  /// [sealing] false: a pulled move; [heldSigner] and [heldDekId]: the copy it
+  /// left, no removal when it is no part of that folder any more.
   static String? moveRefusal(
     TeamState s,
     String userId,
     String? oldFolder,
     String? newFolder, [
     bool ownPersonal = false,
+    bool sealing = true,
+    String? heldSigner,
+    String? heldDekId,
   ]) =>
-      s.ask('move_refusal', [userId, oldFolder, newFolder, ownPersonal])
+      s.ask('move_refusal', [
+            userId,
+            oldFolder,
+            newFolder,
+            ownPersonal,
+            sealing,
+            if (heldSigner != null) ...[heldSigner, heldDekId],
+          ])
           as String?;
 
   // ── Forks and restores ──────────────────────────────────────────────
@@ -445,14 +468,17 @@ class TeamLog {
   /// Review 18c300f R16-H1 (tests/vectors/team_log_fork.json): whether a
   /// device follows a server log that forks from its copy. (refusal,
   /// missing): a refusal null follows, missing are the seqs of this
-  /// account's lost changes not on the server's side.
+  /// account's lost changes not on the server's side. [givenUp]: hashes of
+  /// other accounts' lost records the user confirmed were given up (review 1
+  /// of d14-tl, the desktop's 'sezam team-log follow-server').
   static (String?, List<int>) forkRefusal(
     List<Map<String, dynamic>> lost,
     List<Map<String, dynamic>> theirs,
     String? userId,
     List<String>? heldKeys,
-    Set<String> withdrawn,
-  ) {
+    Set<String> withdrawn, {
+    Set<String> givenUp = const {},
+  }) {
     final out = _answer<Map>(
       syncCore('team_log_fork', {
         'lost': lost,
@@ -460,6 +486,7 @@ class TeamLog {
         'user_id': userId,
         'held_keys': heldKeys,
         'withdrawn': withdrawn.toList()..sort(),
+        'given_up': givenUp.toList()..sort(),
       }),
       'fork',
     );
@@ -486,14 +513,17 @@ class TeamLog {
   /// U7d (tests/vectors/team_log_fork_follow.json): where a server log forks
   /// from [local] and whether it is followed: {stand}, {refusal} or
   /// {fork, missing, relink}.
+  /// [givenUp] (review 2 of d14-tl): as [forkRefusal]'s, what the user gave
+  /// up with "Nasledovať denník servera" (Settings).
   static Map forkSplit(
     List<Map<String, dynamic>> local,
     List<Map<String, dynamic>> served,
     List<Map<String, Object?>> pins,
     String? userId,
     List<String>? heldKeys,
-    Set<String> withdrawn,
-  ) =>
+    Set<String> withdrawn, {
+    Set<String> givenUp = const {},
+  }) =>
       syncCore('team_log_fork_split', {
             'local': local,
             'served': served,
@@ -501,6 +531,7 @@ class TeamLog {
             'user_id': userId,
             'held_keys': heldKeys,
             'withdrawn': withdrawn.toList()..sort(),
+            'given_up': givenUp.toList()..sort(),
           })
           as Map;
 
@@ -527,6 +558,15 @@ class TeamLog {
           })
           as Map;
 
+  /// The signing key a removal gives an account the log never named (R13 lost
+  /// grant A; sezam.teamlog.removal_keys): a hash of its id, no key anybody
+  /// holds. The admin's desktop or page signs such a removal, never a phone;
+  /// this one may have to make it again.
+  static String removalSigningKey(String userId) => recordHash({
+    'body': 'sezam-unnamed-removal signing_pk $userId',
+    'sig': '',
+  });
+
   /// The data a lost change is made again with on [s], or null when the log
   /// has it already; [TeamLogError] when it can never land (the core's,
   /// docs/CORE_UNIFICATION.md U7a).
@@ -535,6 +575,12 @@ class TeamLog {
     String kind,
     Map<String, dynamic> data,
   ) {
+    final userId = data['user_id'];
+    if (kind == 'member.add' &&
+        s.members[userId]?.active == true &&
+        data['signing_pk'] == removalSigningKey(userId as String)) {
+      return null; // the log names them now: only the removal is left
+    }
     final out = _answer<Object?>(s.ask('resolve_change', [kind, data]), 'data');
     return out == null ? null : Map<String, dynamic>.from(out as Map);
   }

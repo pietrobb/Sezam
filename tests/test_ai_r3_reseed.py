@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from server.app.auth import auth_challenge_message
 
-import asyncio
 import urllib.error
 
 import pytest
@@ -22,6 +21,8 @@ from sezam.vault.pending_states import reseed_state, set_reseed_state
 from sezam.vault.reseed import ReseedError, reseed_message, reseed_server
 from sezam.vault.snapshots import list_snapshots
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys
+from tests.restored_team import _wipe
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -34,12 +35,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 NEW_PASSWORD = "reseed-new-pw!"
 
 
-def _wipe(db) -> None:
-    """The server lost its database: same URL, empty tables."""
-    db._storage.clear()
-    asyncio.run(db.create_schema())
-
-
 def _objects(db) -> dict[str, dict]:
     return {o["id"]: o for o in db._storage.get("vault_objects", [])}
 
@@ -50,8 +45,7 @@ def _seeded_laptop(url, db, tmp_path):
     folder = laptop.create_node("Servers")
     laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     laptop.create_entry(folder, "web", [{"key": "password", "value": "after", "sensitive": True}])

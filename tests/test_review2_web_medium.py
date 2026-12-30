@@ -91,6 +91,7 @@ def test_discarding_conflicted_changes_drops_them_and_pulls_the_full_snapshot():
       const calls = [];
       ensureSodium = async () => ({});
       saveWebDirtyState = async (objects, conflicts) => calls.push(['save', Object.keys(objects), Object.keys(conflicts)]);
+      showWebServerCopy = async row => calls.push(['show', row.id]);
       pullAndBuildTreeLocked = async () => calls.push(['pull', state.syncObjects]);
       renderWebSyncConflicts = () => calls.push(['render']);
       state.outbox = { A: { id: 'A' }, B: { id: 'B' } };
@@ -101,7 +102,7 @@ def test_discarding_conflicted_changes_drops_them_and_pulls_the_full_snapshot():
     })()"""
     result = _run(_function("discardWebConflictedChanges"), script)
     assert result == {
-        "calls": [["save", ["B"], []], ["pull", None], ["render"]],
+        "calls": [["save", ["B"], []], ["show", "A"], ["pull", None], ["render"]],
         "dirty": ["B"],
         "conflicts": [],
     }
@@ -156,79 +157,3 @@ def test_retry_after_focus_never_clears_content_another_app_copied():
     })()"""
     source = _function("clearClipboardIfUnchanged") + "\n" + _function("retryPendingClipboardClear")
     assert _run(source, script) == {"clip": "from another app", "pending": None}
-
-
-# ── an unfinishable recovery journal does not block the login ──
-
-def _login_script(journal_salt: str) -> str:
-    return """(async () => {
-      const events = [];
-      const el = () => ({ value: 'x', textContent: '', classList: { add() {}, remove() {} } });
-      const elements = { 'login-error': el() };
-      document.getElementById = id => elements[id] || el();
-      resetSession = () => {};
-      showScreen = screen => events.push('screen:' + screen);
-      t = key => key;
-      console.warn = () => {};
-      ensureSodium = async () => ({
-        memzero() {}, crypto_sign_detached: () => new Uint8Array(64),
-        crypto_hash_sha256: () => new Uint8Array(32),
-      });
-      resumeKekRotation = async () => { throw new Error('rewrap rejected'); };
-      loadKekRotationJournal = async () => ({ username: 'u', argon2_salt: '%s', recovery_store: { blob: 1 } });
-      clearKekRotationJournal = async () => events.push('journal-cleared');
-      apiFetch = async (url, options = {}) => {
-        if (url.startsWith('/api/meta')) return { argon2_salt: 'ab' };
-        if (url === '/api/auth/challenge') return { challenge: '00'.repeat(40) };
-        if (url === '/api/auth/verify') {
-          // The cached keypair is the account's current one (N5).
-          return { token: 'T', user_id: 'U', is_admin: false, key_material_hash: '00'.repeat(32) };
-        }
-        // A journal from before review 688edcb #3b: the blob's epoch is the server's.
-        if (url === '/api/sync?since_commit_seq=0') return { key_epoch: 2 };
-        if (url === '/api/org-recovery/store') {
-          events.push('recovery-stored:' + options.body.key_epoch); return {};
-        }
-        throw new Error('unexpected ' + url);
-      };
-      hexToBytes = value => hex(value);
-      deriveKEK = async () => new Uint8Array(64);
-      accountKdfParams = () => ({});
-      loadFromIndexedDB = async () => ({ encrypted_keypair: '00', user_id: 'U' });
-      decryptLoginKeypair = () => ({ keypairBytes: new Uint8Array(96), confirmedGenesis: null });
-      startJwtRefreshTimer = () => {};
-      pullAndBuildTree = async () => {};
-      finishSetAsideWebRevocations = async () => [];
-      setAsideRecordsOfOldKek = async () => false;  // review 8595ec1 #5: every login
-      renderSetAsideWebChanges = async () => {};
-      renderUserInfoWithFingerprint = async () => {};
-      await handleLogin({ preventDefault() {} });
-      return { events, error: elements['login-error'].textContent };
-    })()""" % journal_salt
-
-
-def _login_source() -> str:
-    return "\n".join([
-        _class("KeyEpochChangedError"), _class("KekRotationRefusedError"),
-        _class("TofuKeyChangeError"),
-        _function("handleLogin"), _function("openLoginKeypair"), _function("recoverError"),
-        _function("deriveLoginKey"), _function("openLoginKeypairAnyForm"),
-        _function("signInWithKeypair"), _function("signInWithLoginKeypair"), _function("signedInUserId"),
-        _function("signAuthChallenge"), _function("normalizeUsername"),
-        _function("canonicalPassword"), _function("passwordForms"),
-        _function("settleUnfinishedKekRotation"), _function("journalRecoveryStore"),
-    ])
-
-
-def test_login_goes_through_when_the_journal_cannot_be_resumed():
-    # The server already serves the journal's salt: its push went through.
-    assert _run(_login_source(), _login_script("AB")) == {
-        "events": ["recovery-stored:2", "journal-cleared", "screen:vault-screen"],
-        "error": "",
-    }
-
-
-def test_journal_of_a_rotation_the_server_never_got_is_kept():
-    assert _run(_login_source(), _login_script("cd")) == {
-        "events": ["screen:vault-screen"], "error": "",
-    }

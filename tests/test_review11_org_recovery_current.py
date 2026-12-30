@@ -16,9 +16,11 @@ from server.app.auth import auth_challenge_message
 import os
 
 import pytest
+from fastapi import HTTPException
 
 from sezam.vault.key_rotation import org_recovery_server_wrap, org_recovery_signing_key
 from sezam.vault.sync_common import server_error
+from tests.key_changes import page_stores_recovery
 from tests.server_admin_lie import users_row_deciding
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -27,7 +29,7 @@ from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401  (fi
 
 
 def _store(vault, client, *, anchor: bool, replace: bool = False) -> bytes:
-    """A web setup (app.js handleShamirGenerate): store, then anchorWebOrgRecovery."""
+    """A web setup (app.js handleShamirGenerate): the blob, then its log records."""
     secret = os.urandom(32)
     pk = bytes(org_recovery_signing_key(secret).verify_key).hex()
     body = {
@@ -37,7 +39,7 @@ def _store(vault, client, *, anchor: bool, replace: bool = False) -> bytes:
     }
     if replace:
         body["replace_other_admin"] = True
-    client.store_org_recovery(body, vault.current_auth_proof(PASSWORD))
+    page_stores_recovery(client, body, vault.current_auth_proof(PASSWORD))
     if anchor:
         client.append_team_log([("org.recovery", {"recovery_pk": pk})])
     return secret
@@ -118,9 +120,10 @@ async def test_a_database_from_before_log_seq_is_refused_unaltered(mariadb):  # 
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE org_recovery_blobs DROP COLUMN log_seq")
-    with pytest.raises(RuntimeError, match=r"org_recovery_blobs\.log_seq"):
+    with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
-    async with mariadb.acquire() as conn:
+    assert "org_recovery_blobs.log_seq" in refused.value.reason
+    async with mariadb._connection() as conn:  # acquire() refuses from now on
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "

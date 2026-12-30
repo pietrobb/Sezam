@@ -24,6 +24,7 @@ RECORDS = FAKE_IDB + """
   bytesToBase64 = bytes => Buffer.from(bytes).toString('base64');
   deriveKEK = async (password, salt) => sodium.crypto_generichash(64, `${password}:${bytesToHex(salt)}`);
   buildSignedSyncObject = async (_s, fields, bytes) => ({ ...fields, payload: bytesToBase64(bytes) });
+  resealUnderFolderSuccessor = async object => object;  // plan WP8 (R3): no folder was re-keyed here
   t = key => key;
   const params = { time_cost: 3, memory_cost: 65536, parallelism: 1 };
   // A queue sealed under `password`, set aside at `stamp` by a password change elsewhere.

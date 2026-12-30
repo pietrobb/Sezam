@@ -20,19 +20,15 @@ import urllib.error
 from nacl.signing import VerifyKey
 from nacl.exceptions import BadSignatureError
 
+from ..crypto.aead import merge_pre_anchor
 from ..crypto.envelope_crypto import create_envelope
-from ..crypto.kdf import Argon2Params
+from ..crypto.kdf import Argon2Params, derive_kek_and_proof, password_forms
 from ..crypto.keys import KeyPair
 from ..models import new_ulid
 from ..usernames import normalize_username
-from . import oplock, pending_states
+from . import key_change, oplock, pending_states
 from .db import VaultDB
 from .rekey_abandon import OWN_LOCAL_ENVELOPES_META
-from .key_rotation import (
-    open_auth_proof,
-    open_current_auth_proof,
-    open_old_keypair,
-)
 
 if TYPE_CHECKING:
     from .crud import Vault
@@ -45,10 +41,10 @@ from .sync_common import (
     compute_state_hash,
     CONFIRMED_MEMBER_KEYS_META,
     confirm_member_keys,
-    FULL_RESYNC_HINT,
     IDENTITY_KEY_ROTATED,
     KDF_REPORTED_META_KEY,
-    KEY_ROTATION_REQUIRED,
+    KEY_CHANGE_MISSES_DEKS,
+    KEY_VOUCHERS_INCOMPLETE,
     key_ring,
     key_rotation_message,
     KeyEpochStale,
@@ -80,12 +76,13 @@ from .sync_pull import PullMixin
 from .sync_push import PushMixin
 from .sync_rekey import RekeyMixin
 from .sync_resync import ResyncMixin
+from .sync_send import SendMixin
 from .sync_state import SyncStateMixin
 from .. import key_vouchers, teamlog
 from .sync_vouchers import VoucherMixin
 from .sync_writers import WritersMixin
-from .team_log_local import TeamLogMixin, settle_lost_rotation_keys
-from .team_log_state import TeamLogMismatch
+from .team_log_local import TeamLogMixin
+from .team_log_state import TeamLogMismatch, anchor_pin, keep_identity_continuation, record_account_anchor
 
 # Re-exported: callers import these from sync_client.
 __all__ = [
@@ -107,7 +104,7 @@ __all__ = [
 
 
 class SyncClient(
-    PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, OrphansMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
+    SendMixin, PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, OrphansMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
     TeamLogMixin, VoucherMixin, OrgRecoveryMixin, HeldEditsMixin,
 ):
     """Handles sync operations with the Sezam server."""
@@ -120,10 +117,11 @@ class SyncClient(
         self._token: Optional[str] = None
         self._push_cache: dict[str, dict] = {}  # id -> serialized sync object
         self._dek_mgr: Optional[DEKManager] = None
+        # sync_send: the unsent items the last push left here, and why; what it tried to send.
+        self._waits: dict[str, str] = {}
+        self._tried: set[tuple] = set()
         self._equivocations: list[dict] = []
         self._served_older: list[dict] = []  # copies older than held, no write queued
-        # The server's tombstone GC floor as of the pull being applied.
-        self._gc_floor = 0
         self._tofu_checked_user_ids: set[str] = set()
         self._tofu_warnings: list[dict] = []
         self._signing_key_rings: dict[str, tuple[bytes, ...]] = {}
@@ -132,12 +130,14 @@ class SyncClient(
         self._voucher_keys: dict[str, bytes] = {}
         self._held_index: dict[tuple[str, int], frozenset] = {}
         self._reset_vouchers()  # the per-pull voucher state (sync_vouchers)
-        # The server's key for this account that signed the pending identity rotation.
-        self._rotation_authorizer: Optional[bytes] = None
-        self._signs_in_rotated = False
         self._pulled_dek_ids: list[str] = []
+        self._pulled_moves: list[str] = []  # folders a pull moved (sync_apply)
+        self._judged_team = None  # the log the pull judged by (sync_writers)
         self._pulled_archive_successors: set[str] = set()
         self._new_unbound_dek_ids: set[str] = set()
+        self._own_wraps_asked = False  # the pull asked for the own keys that do not open
+        # The full resync a takeover did already (_send_lost_rotation_again): the next one is this one.
+        self._resynced: Optional[dict] = None
 
     @property
     def token(self) -> Optional[str]:
@@ -161,73 +161,42 @@ class SyncClient(
         if self._dek_mgr is not None:
             self._dek_mgr._wrapping_kek_id()
         self._db.require_generation()
+        pending_states.refuse_old_change(self._db)
 
     # ── Authentication ──
 
     def authenticate(self) -> str:
-        """Perform challenge-response auth, get JWT.
-
-        While an identity rotation of this device waits for the server, the
-        server still knows the old key: log in with it, then with the new one
-        (the rotation landed but its response was lost).
-        """
-        old_keypair = self._pending_old_keypair()
-        keypairs = [old_keypair, self._keypair] if old_keypair else [self._keypair]
-        old_key_retired = False
+        """Perform challenge-response auth, get JWT."""
+        self._resynced = None
+        username = self._get_username()
+        challenge_hex = self._request("POST", "/api/auth/challenge", {"username": username})["challenge"]
+        body = auth_verify_body(
+            username, challenge_hex, self._keypair.to_nacl_signing_key(),
+            None if self._linked_to is None else self._linked_to.to_nacl_signing_key())
         try:
-            for index, keypair in enumerate(keypairs):
-                # Step 1: Get challenge
-                resp = self._request("POST", "/api/auth/challenge", {
-                    "username": self._get_username(),
-                })
-                challenge_hex = resp["challenge"]
-
-                # Step 2: Sign challenge (the old key also proves the log's: ours)
-                body = auth_verify_body(
-                    self._get_username(), challenge_hex, keypair.to_nacl_signing_key(),
-                    self._current_key_prover() if keypair is old_keypair else None,
-                )
-                # Step 3: Verify (send challenge and signature as separate fields)
-                try:
-                    resp = self._request("POST", "/api/auth/verify", body)
-                except RuntimeError as exc:
-                    # 409 'Identity key rotated' for the journal's old key: the
-                    # rotation landed and only its response was lost (review
-                    # 688edcb), so the new key logs in; it is not a rival device.
-                    retired = server_error(exc, 409, IDENTITY_KEY_ROTATED)
-                    refused = server_error(exc, 401)
-                    if index + 1 < len(keypairs) and (refused or retired):
-                        old_key_retired = old_key_retired or retired
-                        continue
-                    if retired or (old_key_retired and refused):
-                        # Another device rotated the identity: the new keypair
-                        # is taken over like a password change made elsewhere.
-                        # A renamed account is taken over under its current
-                        # name, not the old one another account holds now
-                        # (review 526419e N8). The name is unsigned (review
-                        # c02cc47 R17-L): only a candidate the takeover tries.
-                        current_name = _rotated_account_name(exc)
-                        if current_name:
-                            self._db.set_meta(ROTATED_USERNAME_META, current_name)
-                        raise KeyEpochStale() from exc
-                    if refused and pending_states.last_pushed_key_epoch(self._db) > 0:
-                        # Stateful test SM14: the server lost an identity
-                        # rotation it had taken (restored from a backup) and
-                        # knows only the key from before. The way out is the
-                        # key material it holds now, opened with the password
-                        # (/auth/recover needs no login).
-                        raise KeyEpochStale() from exc
-                    if refused and self._named_by_team_log(keypair):
-                        raise AccountLostOnServer() from exc
-                    raise
-                break
-        finally:
-            if old_keypair is not None:
-                old_keypair.zeroize()
+            resp = self._request("POST", "/api/auth/verify", body)
+        except RuntimeError as exc:
+            if server_error(exc, 409, IDENTITY_KEY_ROTATED):
+                # The account's keys were changed (elsewhere, or here with the
+                # answer lost): taken over like a password changed elsewhere,
+                # under the current name of a renamed account, not the old one
+                # another account holds now (review 526419e N8). The name is
+                # unsigned (R17-L): only a candidate the takeover tries.
+                current_name = _rotated_account_name(exc)
+                if current_name:
+                    self._db.set_meta(ROTATED_USERNAME_META, current_name)
+                raise KeyEpochStale() from exc
+            if server_error(exc, 401):
+                if pending_states.last_pushed_key_epoch(self._db) > 0:
+                    # Stateful test SM14: the server lost a change of the keys
+                    # it had taken (restored from a backup) and knows only the
+                    # key from before. The way out is the key material it holds
+                    # now, opened with the password (/auth/recover needs no login).
+                    raise KeyEpochStale() from exc
+                if self._named_by_team_log(self._keypair):
+                    raise AccountLostOnServer() from exc
+            raise
         self._token = resp["token"]
-        # R16-Z SM19b: the server signs this account in on the keys of the
-        # pending rotation, so it took it (a restore of its lost log needs it).
-        self._signs_in_rotated = old_keypair is not None and keypair is self._keypair
         # Review e4cd15a (low): the server's name migration may have moved
         # this account off the stored name; the answer carries the current one.
         # The name is unsigned (INV-3, review e443cbc #428): it is kept only
@@ -252,43 +221,12 @@ class SyncClient(
         self._token = resp["token"]
         return True
 
-    def _pending_identity(self) -> Optional[dict]:
-        """Journal of this device's identity rotation the server has not taken."""
-        journal = pending_states.key_change_journal(self._db)
-        if "identity" not in journal:
-            return None
-        if int(journal.get("epoch", -1)) <= pending_states.last_pushed_key_epoch(self._db):
-            return None
-        return journal
-
-    def _pending_old_keypair(self) -> Optional[KeyPair]:
-        journal = self._pending_identity()
-        if journal is None or self._dek_mgr is None:
-            return None
-        private = open_old_keypair(journal, self._dek_mgr._kek, self._db.get_meta("user_id"))
-        try:
-            return KeyPair.from_private_only(bytes(private))
-        finally:
-            private[:] = b"\x00" * len(private)
-
-    def _log_named_former_private(self, held: KeyPair, taken: KeyPair) -> Optional[bytearray]:
-        """The private keys the local log names for this account, to link to
-        ``taken``: the ones held, or (R16-Z SM23d) the old ones of this
-        device's rotation the server never took. Taken over without them, a
-        log the server lost went back naming keys the account no longer signs
-        in with: refused, and every sync stopped with 'differs from the
-        confirmed genesis'. None when ``taken`` is that key (nothing to link)."""
-        if self._named_by_team_log(held):
-            return bytearray(held.serialize_private())
-        old = self._pending_old_keypair()
-        if old is None:
-            return None
-        try:
-            if bytes(old.signing_pk) == bytes(taken.signing_pk) or not self._named_by_team_log(old):
-                return None
-            return bytearray(old.serialize_private())
-        finally:
-            old.zeroize()
+    def _log_named_former_private(self, held: KeyPair) -> Optional[bytearray]:
+        """The private keys held, when the local log names them for this account,
+        to link to the ones taken over (IDENTITY_CONTINUATION_META): a log the server
+        lost goes back with that link, or it named keys the account no longer
+        signs in with and every sync stopped."""
+        return bytearray(held.serialize_private()) if self._named_by_team_log(held) else None
 
     def _report_legacy_kdf_params(self) -> None:
         """Hand the server the KDF params of an account kept without them.
@@ -359,14 +297,10 @@ class SyncClient(
         try:
             response = self._request("POST", "/api/users/invite", auth=True)
         except ServerError as exc:
-            # R12 TL-g: the session may only send the waiting rotation. R18-L9 / R11-P1-9: a log the
-            # server lost (409 team_log_required): this device puts back what it holds (INV-7).
-            if server_error(exc, 403, KEY_ROTATION_REQUIRED) and pending_states.key_change_pending(self._db):
-                self.push()
-            elif server_error(exc, 409, TEAM_LOG_REQUIRED):
-                self._refresh_team_log()
-            else:
+            # R18-L9 / R11-P1-9: a log the server lost: this device puts back what it holds (INV-7).
+            if not server_error(exc, 409, TEAM_LOG_REQUIRED):
                 raise
+            self._refresh_team_log()
             response = self._request("POST", "/api/users/invite", auth=True)
         return {**response, "genesis_hash": state.genesis_hash}
 
@@ -595,7 +529,9 @@ class SyncClient(
         server_keypair.confirmed_genesis = anchor
 
     @oplock.held
-    def adopt_rotated_key_material(self, vault: "Vault", account_password: str) -> int:
+    def adopt_rotated_key_material(
+        self, vault: "Vault", account_password: str, *, resync: Optional[dict] = None,
+    ) -> int:
         """Take over a password change made on another device (review 2052248 #1).
 
         The server's DEKs are wrapped under the KEK of the current account
@@ -643,9 +579,7 @@ class SyncClient(
             if username == candidate and candidate != stored:
                 self._db.set_meta("username", candidate)
             self._db.set_meta(ROTATED_USERNAME_META, "")
-        server_keypair = former_sk = None
-        adopted = False
-        carried: dict = {}
+        server_keypair = None
         try:
             if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
                 raise RuntimeError("Server changed the account salt during recovery")
@@ -654,80 +588,159 @@ class SyncClient(
                 raise RuntimeError("Server holds no account keypair")
             self._carry_own_anchor(vault, server_keypair, kek)
             key_epoch = int(resp.get("key_epoch") or 0)
-            log_keys = self._server_lost_rotation_before_pending(server_keypair)  # before the KEK below
-            if (log_keys is not None or self._server_lost_own_rotation(server_keypair, vault.keypair)
-                    or self._server_lost_anchored_rotation(server_keypair, vault.keypair)):
-                # Capability run 277: the server went back to a backup from before this
-                # device's identity rotation, which its team log holds (member.keys); taking
-                # its retired keypair over left the device out of the team. The rotation goes
-                # out again from the server's keys (R16-N12: the log's keys sign member.keys).
-                held_kdf, proof = vault.held_kdf(), None  # SM23b: the lost rotation's own KEK
-                try:
-                    vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch)
-                    proof = vault.change_password(
-                        account_password, account_password,
-                        rotate_identity=True, rotation_from=server_keypair, rotation_kdf=held_kdf,
-                    )
-                finally:
-                    held_kdf[2][:] = b"\x00" * len(held_kdf[2])
-                    settle_lost_rotation_keys(self._db, self._dek_mgr._kek, self._user_id, log_keys, proof is not None)
-                proof[:] = b"\x00" * len(proof)
-                server_keypair = None
-                self._forget_session_after_lost_rotation()
-                logger.warning("The server lost this device's identity rotation; it is sent again")
-                return key_epoch
-            log_named = self._log_named_former_private(vault.keypair, server_keypair)
-            # SM61: the server's keypair is this device's own unconfirmed
-            # identity rotation: it landed, its reply was lost.
-            own_rotation_landed = bool(
-                pending_states.rekey_batch(self._db).get("identity_rotation")
-            ) and (server_keypair.signing_pk, server_keypair.encryption_pk) == (
-                vault.keypair.signing_pk, vault.keypair.encryption_pk
+            if self._server_lost_own_rotation(server_keypair, vault.keypair):
+                self._send_lost_rotation_again(
+                    vault, account_password, server_keypair, kek, salt, params, key_epoch, resync)
+                return int(self._db.get_meta("key_epoch") or "0")
+            self.take_over(vault, kek, salt, params, key_epoch, server_keypair,
+                           bytes.fromhex(resp["encrypted_keypair"]))
+            return key_epoch
+        finally:
+            kek[:] = b"\x00" * len(kek)
+            if server_keypair is not None and server_keypair is not vault.keypair:
+                server_keypair.zeroize()
+
+    def _send_lost_rotation_again(
+        self, vault: "Vault", password: str, server_keypair: KeyPair,
+        kek: bytearray, salt: bytes, params: Argon2Params, key_epoch: int, resync: Optional[dict],
+    ) -> None:
+        """Capability run 277: the server went back to a backup from before a
+        change of this account's keys that this device's team log holds
+        (member.keys). Taking its retired keys over would put the device out of
+        the team; the change to the keys held here goes out once more, from the
+        server's. Not taken, nothing changed here: the next sync asks again.
+
+        Another device of the account may have written there since, with the
+        keys of the backup: this device then needs its writes first, by the
+        full resync the user confirmed ('sezam pull --full-resync', ``resync``
+        its options). The copy it saves is the one with the unsent changes: the
+        full resync that asked for the password returns it, not a second one."""
+        kdf = None
+        try:
+            vault.current_auth_proof(password)[:] = bytes(32)
+            # Stateful test SM23b: other devices took the lost change over, so
+            # it comes back as the same KEK, not as another one at their epoch.
+            kdf = (bytes.fromhex(self._db.get_meta("argon2_salt")),
+                   Argon2Params.from_dict(self._db.get_meta_json("argon2_params")))
+        except ValueError:
+            pass  # the server's password is another one than this device's
+        sender = type(self)(self._db, self._server_url, server_keypair, self._user_id)
+        sender.set_dek_manager(self._dek_mgr)
+        sender._linked_to = vault.keypair
+
+        def remember() -> None:
+            # The server's log is followed below and may name the server's keys
+            # again: cut from there on, this says they are the older ones.
+            keep_identity_continuation(
+                self._db, vault.dek_mgr._kek, self._user_id, bytes(server_keypair.serialize_private()))
+
+        remember()
+        with key_change.online():
+            # The backup's log is older too; it names these keys once this device's is back.
+            sender._refresh_team_log()
+        proof = next(proof for form in password_forms(password)
+                     for made, proof in [derive_kek_and_proof(form, salt, params, exact=True)] if made == kek)
+
+        def send() -> None:
+            key_change.send(
+                sender, vault, password, {"current_auth_proof": proof.hex()},
+                keypair=vault.keypair, kdf=kdf, epoch=key_epoch + 1, keeps_password=True, tries=1,
+                absent=key_change.folder_keys_not_sealed(vault, sender.team_state()),
             )
-            # Org recovery replaced the account keypair; it opened under the
-            # account KEK, so it is the account's own.
-            rebind = (server_keypair.signing_pk, server_keypair.encryption_pk) != (
-                vault.keypair.signing_pk, vault.keypair.encryption_pk)
-            former_sk = bytearray(vault.keypair.to_nacl_private_key().encode()) if rebind else None
-            carried = self.rotation_carried_keys() if rebind else {}
 
-            def bind() -> None:  # Review c02cc47 R17-N5: one transaction with the takeover
-                self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(
-                    bytes.fromhex(resp["encrypted_keypair"])).hexdigest())
-                if rebind:
-                    vault.bind_taken_over_identity(resp["user_id"], server_keypair, log_named)
-                    self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, [
-                        item for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
-                        if item["dek_id"] not in carried
-                    ] + [
-                        {"id": new_ulid(), "dek_id": dek_id, "user_id": resp["user_id"],
-                         "created_by": resp["user_id"], "access_level": level,
-                         "encrypted_dek": create_envelope(
-                             raw, server_keypair.to_nacl_private_key().encode(),
-                             bytes(server_keypair.encryption_pk)).hex()}
-                        for dek_id, (raw, level) in sorted(carried.items())
-                    ])
+        resynced = None
+        try:
+            send()
+        except key_change.NotChanged as exc:
+            if getattr(exc.__cause__, "code", None) not in (KEY_VOUCHERS_INCOMPLETE, KEY_CHANGE_MISSES_DEKS):
+                raise
+            if resync is None:
+                raise key_change.ServerWentBack() from exc
 
-            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch,
-                                    own_rotation_landed=own_rotation_landed, before_commit=bind)
+            def still_ahead() -> None:
+                # Cut from here on, the next sign-in with the keys held here is
+                # refused; it comes back to this function (KeyEpochStale).
+                pending_states.set_last_pushed_key_epoch(self._db, key_epoch + 1)
+                self._db.set_meta(SERVER_KEY_MATERIAL_META, "")
+                remember()  # under the KEK the vault has now
+
+            # What it wrote opens with the server's password, which this vault takes now.
+            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch, before_commit=still_ahead)
+            resynced = sender.full_resync(**resync)
+            send()
+        self._keypair = vault.keypair
+        self._forget_session()
+        self._resynced = resynced
+        logger.warning("The server had lost this account's change of keys; it has it again")
+
+    @oplock.held
+    def take_over(
+        self, vault: "Vault", kek, salt: bytes, params: Argon2Params, key_epoch: int,
+        account_keypair: KeyPair, bundle: bytes, *, way_back=None,
+    ) -> None:
+        """This device takes the login record the server has: the KEK, the
+        epoch, the account's keys (``bundle`` as the server holds it), in one
+        local transaction. Every own key here is sealed again under the KEK.
+
+        ``way_back``: the snapshot from before a change this device made
+        itself (key_change.py); it stays until the new password opened the
+        vault.
+        """
+        held = vault.keypair
+        same_keys = (account_keypair.signing_pk, account_keypair.encryption_pk) == (held.signing_pk, held.encryption_pk)
+        log_named = None if same_keys else self._log_named_former_private(held)
+        former_sk = None if same_keys else bytearray(held.to_nacl_private_key().encode())
+        carried = {} if same_keys else self.rotation_carried_keys()
+        waiting = [] if same_keys else key_change.waiting_sealed_again(self, vault, account_keypair)
+        anchors = held.confirmed_genesis, held.pre_anchor
+        # The bundle opened with the password, so its anchor is the account's own.
+        published = (same_keys and account_keypair.confirmed_genesis is not None
+                     and not anchor_pin(self._db, account_keypair.confirmed_genesis)["conflict"])
+        if published:
+            held.confirmed_genesis = account_keypair.confirmed_genesis
+            held.pre_anchor = merge_pre_anchor(account_keypair.pre_anchor, vault._known_pre_anchor())
+
+        def bind() -> None:  # Review c02cc47 R17-N5: one transaction with the takeover
+            self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(bundle).hexdigest())
+            if same_keys:
+                if published:
+                    record_account_anchor(self._db, held)
+                return
+            vault.bind_taken_over_identity(self._db.get_meta("user_id"), account_keypair, log_named)
+            for payload, envelope_id in waiting:
+                self._db.execute("UPDATE access_envelopes SET encrypted_dek = ? WHERE id = ?", (payload, envelope_id))
+            self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, [
+                item for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
+                if item["dek_id"] not in carried
+            ] + [
+                {"id": new_ulid(), "dek_id": dek_id, "user_id": self._user_id,
+                 "created_by": self._user_id, "access_level": level,
+                 "encrypted_dek": create_envelope(
+                     raw, account_keypair.to_nacl_private_key().encode(),
+                     bytes(account_keypair.encryption_pk)).hex()}
+                for dek_id, (raw, level) in sorted(carried.items())
+            ])
+
+        adopted = False
+        try:
+            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch, before_commit=bind, way_back=way_back)
             adopted = True
         finally:
-            if not adopted and former_sk is not None:
-                former_sk[:] = b"\x00" * len(former_sk)
-            kek[:] = b"\x00" * len(kek)
             for raw, _level in carried.values():
                 raw[:] = b"\x00" * len(raw)
-        if rebind:
-            self._keypair = vault.keypair
+            if log_named is not None:
+                log_named[:] = b"\x00" * len(log_named)
+            if not adopted:
+                held.confirmed_genesis, held.pre_anchor = anchors
+                if former_sk is not None:
+                    former_sk[:] = b"\x00" * len(former_sk)
+        self._keypair = vault.keypair
+        if not same_keys:
             # Stateful test SM11: the ring loaded before held only the old
             # key, so the records just re-signed with the new one were
             # refused as forged on every push of this session.
-            self._signing_key_rings.pop(resp["user_id"], None)
-        else:
-            server_keypair.zeroize()
-        if log_named is not None:
-            log_named[:] = b"\x00" * len(log_named)
-        # The rotation bumped token_epoch; a token issued before it is dead.
+            self._signing_key_rings.pop(self._user_id, None)
+        # The change bumped token_epoch; a token issued before it is dead.
         self._token = None
         # Cached push objects hold DEK wraps under the superseded KEK at the
         # same version (the re-wrap keeps versions); resending one would put
@@ -743,7 +756,16 @@ class SyncClient(
                 logger.warning("Member keys not pinned: %s", exc)
             finally:
                 former_sk[:] = b"\x00" * len(former_sk)
-        return key_epoch
+
+    @oplock.held
+    def change_password(
+        self, vault: "Vault", password: str, new_password: str,
+        *, new_params: Optional[Argon2Params] = None, rotate_identity: bool = False,
+    ) -> "key_change.Done":
+        """Change the account's password, KDF or own keys on the server, then
+        here (key_change.py): done, or nothing was changed."""
+        return key_change.change(
+            self, vault, password, new_password, new_params=new_params, rotate_identity=rotate_identity)
 
     def prepare_key_change(self) -> None:
         """Log in and pull before a password, KDF or identity change.
@@ -756,143 +778,39 @@ class SyncClient(
         local change when the device cannot log in or pull.
         """
         self.authenticate()
-        result = self.pull()
-        if result.get("rollback_warning") or self._db.get_meta(SERVER_ROLLBACK_META) is not None:
+        try:
+            went_back = self.pull().get("rollback_warning")
+        except RuntimeError:
+            if self._db.get_meta(SERVER_ROLLBACK_META) is None:
+                raise
+            went_back = True
+        if went_back or self._db.get_meta(SERVER_ROLLBACK_META) is not None:
             # Stateful test SM19: the server was restored from a backup. Its
-            # folder keys are older than this device's, so the change built on
-            # them was refused with 409 on every push, while a full resync is
-            # not allowed with the change pending.
-            raise RuntimeError(
-                "The server went back to an older state (restored from a backup?). "
-                f"{FULL_RESYNC_HINT} Then change the keys again."
-            )
+            # folder keys are older than this device's.
+            raise key_change.ServerWentBack()
         try:
             self.pin_envelope_holder_keys()  # an identity rotation re-seals them (SM46)
         except Exception as exc:  # a password change does not need them
             logger.warning("Member keys not pinned: %s", exc)
 
-    def has_pending_key_change(self) -> bool:
-        return pending_states.key_change_pending(self._db)
-
-    @oplock.held
-    def abandon_pending_change(self, vault: "Vault", account_password: str) -> int:
-        """Drop this device's unsent password/key change for the server's (review e4cd15a #2).
-
-        A change the server will never take (its journal predates the proof
-        the server now asks for, proves a password the server no longer has,
-        or lost to a rotation elsewhere) blocked every push and every new
-        change for good. This takes the server's key material over with the
-        password the server has now, as after a change made on another device;
-        the local journal goes with it. Returns the adopted key_epoch.
-        """
-        from .team_log_withdrawn import withdraw_sent
-
-        pending_states.refuse_if_blocked(self._db, pending_states.ABANDON_KEY_CHANGE)
-        epoch = self.adopt_rotated_key_material(vault, account_password)
-        # R16-H1: the dropped rotation's member.keys, if it went out, names
-        # keys nobody holds now; a server that kept it never puts it in this log.
-        with self._db.transaction(immediate=True):
-            withdraw_sent(self._db, "member.keys")
-        return epoch
-
-    @oplock.held
-    def finish_pending_change(self, vault: "Vault", account_password: str) -> None:
-        """Add the proof of the server's password to a change of an older
-        version that kept none (review 4acfdde R11), so the next push sends it."""
-        from .pre_proof_change import finish_pending_change
-
-        finish_pending_change(self, vault, account_password)
-
     def _check_key_epoch(self, resp: dict) -> None:
         """Raise KeyEpochStale when the server holds key material we lack.
 
-        A newer epoch always means another device rotated. At the SAME epoch
-        only a device with an unpushed rotation can differ: its own rotation
-        targeted that epoch, so if the server's key material is not the one
-        this device holds, a rival rotation won the race (capability finding,
-        run 10). Without the check the device pulled DEKs it cannot unwrap.
+        A newer epoch: the keys were changed elsewhere, or here with the
+        answer lost. An older one: the server lost a change (restored from a
+        backup, SM12), its DEKs are under the password it has now and this
+        device would wrap new ones under a KEK no other device could open. The
+        same epoch with other material: it lost ours and took another one to
+        that epoch (SM30).
         """
         server_key_epoch = int(resp.get("key_epoch", 0))
         local_key_epoch = int(self._db.get_meta("key_epoch") or "0")
-        if server_key_epoch > local_key_epoch:
-            raise KeyEpochStale(server_key_epoch)
-        last_pushed = pending_states.last_pushed_key_epoch(self._db)
-        if "key_epoch" in resp and server_key_epoch < last_pushed:
-            # Stateful test SM12: the server lost a key change it had taken
-            # (restored from a backup). Its DEKs are wrapped under the KEK of
-            # the password it has now; this device went on wrapping new ones
-            # under its newer KEK, which no other device could ever open.
+        if server_key_epoch > local_key_epoch or ("key_epoch" in resp and server_key_epoch < local_key_epoch):
             raise KeyEpochStale(server_key_epoch)
         server_hash = resp.get("key_material_hash")
-        local_keypair = self._db.get_meta("encrypted_keypair")
-        # Review e4cd15a #2c: an org recovery on top of an unpushed change puts
-        # this device two epochs ahead, so a rival rotation that moved the
-        # server past what this device last pushed sits BELOW the local epoch.
-        # Stateful test SM30: the server lost this device's change to epoch N
-        # (restored from a backup) and another device's change then took N
-        # again. With nothing pending here the epochs all matched, and the
-        # DEKs that device wrapped since were pulled and could not be opened.
         known_hash = self._db.get_meta(SERVER_KEY_MATERIAL_META)
-        if (
-            server_key_epoch == last_pushed == local_key_epoch
-            and server_hash and known_hash and server_hash != known_hash
-        ):
+        if server_hash and known_hash and server_hash != known_hash:
             raise KeyEpochStale(server_key_epoch)
-        if (
-            last_pushed < server_key_epoch <= local_key_epoch
-            and server_hash and local_keypair
-            and server_hash != hashlib.sha256(bytes.fromhex(local_keypair)).hexdigest()
-        ):
-            raise KeyEpochStale(server_key_epoch)
-
-    def _key_rotation_payload(self, key_epoch: int) -> dict:
-        """New key material for the push that advances the server key_epoch.
-
-        The server applies it in the same transaction as the DEK rewrap batch
-        and the epoch, so no other device ever sees one without the other.
-        """
-        journal = pending_states.key_change_journal(self._db)
-        if int(journal.get("epoch", -1)) != key_epoch:
-            # Review e4cd15a #2b: the old advice (run change-password again)
-            # proved the NEW password to the server and counted towards the lock.
-            raise RuntimeError(
-                "The password change of this device has no pending server journal; "
-                "run 'sezam abandon-pending-change' to drop it and take over the "
-                "account password the server has."
-            )
-        if self._dek_mgr is None:
-            raise RuntimeError("Unlocked vault required to send a password change")
-        argon2_salt = self._db.get_meta("argon2_salt")
-        encrypted_keypair = self._db.get_meta("encrypted_keypair")
-        if not argon2_salt or not encrypted_keypair:
-            raise RuntimeError("Local password key material is incomplete")
-        raw_params = self._db.get_meta("argon2_params")
-        kdf_params = Argon2Params.from_dict(json.loads(raw_params)) if raw_params else Argon2Params()
-        user_id = self._db.get_meta("user_id")
-        auth_proof = open_auth_proof(journal, self._dek_mgr._kek, user_id)
-        current_proof = open_current_auth_proof(journal, self._dek_mgr._kek, user_id)
-        try:
-            # With an identity rotation this is the new key, as the server expects.
-            challenge_hex, signature_hex = self._signed_challenge()
-            payload = {
-                "encrypted_keypair": encrypted_keypair,
-                "argon2_salt": argon2_salt,
-                "auth_salt": argon2_salt,
-                "auth_proof": auth_proof.hex(),
-                "argon2_params": kdf_params.account_dict(),
-                "challenge": challenge_hex,
-                "signature": signature_hex,
-            }
-            if "identity" in journal and not getattr(self, "_identity_landed", False):
-                payload["identity"] = {**journal["identity"], "key_vouchers": self._rotation_vouchers()}
-            if current_proof is not None:
-                payload["current_auth_proof"] = current_proof.hex()
-            payload.update(self._recovery_proof(journal, user_id))
-            return payload
-        finally:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-            if current_proof is not None:
-                current_proof[:] = b"\x00" * len(current_proof)
 
     def _signer_id(self, obj: dict) -> str:
         """The account whose key ``_verify_object_signature`` checks.
@@ -1001,29 +919,6 @@ class SyncClient(
 
     _key_ring_from_response = staticmethod(key_ring)
 
-    def _authorized_our_rotation(self, signing_pk: bytes, encryption_pk: bytes) -> bool:
-        """Whether these keys signed this device's pending identity rotation."""
-        journal = self._pending_identity()
-        if journal is None:
-            return False
-        identity = journal["identity"]
-        if (
-            identity.get("new_signing_pk") != self._keypair.signing_pk.hex()
-            or identity.get("new_encryption_pk") != self._keypair.encryption_pk.hex()
-        ):
-            return False
-        message = key_rotation_message(
-            self._user_id, signing_pk, encryption_pk,
-            self._keypair.signing_pk, self._keypair.encryption_pk,
-        )
-        try:
-            VerifyKey(signing_pk).verify(
-                message, bytes.fromhex(identity["authorization_signature"])
-            )
-        except Exception:
-            return False
-        return True
-
     def _get_signing_pks(self, user_id: str) -> tuple[bytes, ...]:
         cached = self._signing_key_rings.get(user_id)
         if cached is not None:
@@ -1042,20 +937,14 @@ class SyncClient(
                     signing_pk != self._keypair.signing_pk
                     or encryption_pk != self._keypair.encryption_pk
                 ):
-                    # Until a rotation of this device lands, the server's key
-                    # is the old one: the one that authorized the new key.
-                    if not self._authorized_our_rotation(signing_pk, encryption_pk):
-                        if self._pending_identity() is None:
-                            # Stateful test SM14: the account's key is not
-                            # this device's and no rotation of it is pending
-                            # (rotated elsewhere, or a restored server lost
-                            # this device's rotation). Verifying its records
-                            # against the local key alone failed every sync;
-                            # the way out is the key material the server holds.
-                            raise KeyEpochStale()
-                        raise ValueError("Server current key does not match local identity")
-                    self._rotation_authorizer = bytes(signing_pk)
-                    ring = (self._keypair.signing_pk,) + ring
+                    # Stateful test SM14: the account's key is not this
+                    # device's (changed elsewhere, or a restored server lost
+                    # the change). Verifying its records against the local key
+                    # alone failed every sync; the way out is the key material
+                    # the server holds.
+                    raise KeyEpochStale()
+                if self._linked_to is not None:  # what this device wrote since with the keys put back
+                    ring = (*ring, self._linked_to.signing_pk)
                 self._signing_key_rings[user_id] = ring
                 return ring
             except KeyEpochStale:
@@ -1078,7 +967,7 @@ class SyncClient(
             trusted = state is not None and self.team_log_trusted(state)
         except (TeamLogMismatch, teamlog.TeamLogError):  # no log held: the server's word alone
             return None
-        member = state.members.get(user_id) if trusted else None
+        member = teamlog.member_with_keys(state, user_id) if trusted else None
         if member is None:
             return None
         logged = (bytes.fromhex(member.signing_pk), bytes.fromhex(member.encryption_pk))
@@ -1218,35 +1107,6 @@ class SyncClient(
             self._signing_key_rings[user_id] = ring
             return ring[0]
         return None
-
-    def _log_member_key_ring(self, user_id: str) -> tuple[bytes, ...]:
-        """The signing keys the trusted team log named for member ``user_id``,
-        the current one first; empty without a trusted log naming it.
-
-        Manual stateful-deep 46855934415 on 7ec9040 (R19): after a reseed the
-        emptied server has no account for a member until its own 'sezam
-        server rejoin'. Another member's rejoin pulled the audit record of a
-        re-key that member made while it was the admin; with no key pinned and
-        none served the record was 'Invalid audit signature' and the rejoin,
-        and every sync after it, failed. The log is where the server's keys are
-        checked against anyway (_pin_log_member_keys); its key records link
-        each key to the one before it, as the archived keys' certificates do."""
-        try:
-            state = self.team_state()
-            trusted = state is not None and self.team_log_trusted(state)
-        except (TeamLogMismatch, teamlog.TeamLogError):
-            return ()
-        member = state.members.get(user_id) if trusted else None
-        if member is None:
-            return ()
-        named = [member.signing_pk]
-        for row in self._db.fetchall("SELECT body FROM team_log ORDER BY seq DESC"):
-            body = teamlog.parse_body(row["body"])
-            data = body.get("data") or {}
-            if (body.get("type") in ("member.add", "member.keys") and data.get("user_id") == user_id
-                    and isinstance(data.get("signing_pk"), str) and data["signing_pk"] not in named):
-                named.append(data["signing_pk"])
-        return tuple(bytes.fromhex(pk) for pk in named)
 
     # ── HTTP helpers ──
 

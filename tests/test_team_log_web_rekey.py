@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from nacl.public import PrivateKey
 
+from tests.key_changes import change_keys
 from tests.team_log_vectors import A, B, C, D, F1, ITEM, K, Actor, Log
 from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401
 from tests.test_web_old_kek_records import FAKE_IDB
@@ -24,15 +25,15 @@ from tests.web_tab import WebTab
 
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
-    "buildWebRekeyBatch", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
-    "writesNotToSeal", "unauthorizedWrites", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
+    "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
+    "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
     "webFolderTree", "provenDekSuccessors", "generateULID",
     "webLogAdmins", "removalArchiveId", "hexToBytes", "bytesToHex", "pushWebRekeyBatch", "handleInviteUser",
     "handleOnboarding", "normalizeUsername", "syncCheckpointKey", "idbKeysRequest",
     "invitationTeamGenesis", "loadConfirmedTeamGenesis", "saveConfirmedTeamGenesis",
     "forgottenTeamGenesisAad", "loadForgottenTeamGenesis", "saveForgottenTeamGenesis", "importAccountTeamAnchor", "anchorPin",
     "openTeamTrustModal", "closeTeamTrustModal", "handleConfirmTeamFounder",
-    "syncWebTeamLog", "catchUpWebTeamLog", "followWebTeamLogFork", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase",
+    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "queueWebChangeLocked", "webAsks", "sendWebChangeLocked", "postWebObjects", "webSendsWith", "webBase", "webServerCopyOf", "withWebBase",
     "encryptAccountKeypair", "encodeAccountKeypair", "decodeAccountKeypair", "parsePreAnchor",
 ]
 ROOT = "01JR0000000000000000000001"
@@ -110,7 +111,7 @@ def _run(script: str, log: Log, me=A):
     """
     if script.lstrip().startswith("(async"):
         script = "return " + script.lstrip()
-    return _run_source(TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, BLOB_KIND = { NODE_META: 1 };\n" + "\n".join(_function(n) for n in FUNCTIONS),
+    return _run_source(TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, MAX_OBJECT_PAYLOAD_BYTES = 1048576, BLOB_KIND = { NODE_META: 1 };\n" + "\n".join(_function(n) for n in FUNCTIONS),
                        "(async () => {" + prelude + script + "\n})()")
 
 
@@ -372,22 +373,25 @@ def test_web_unconfirmed_log_cannot_authorize_queued_writes(operation, trust):
         ensureSodium = async () => sodium;
         assertNotStackedOnConflict = () => {};
         assertSyncObjectFits = () => {};
+        showQueuedWebChange = () => {};
+        webOutgoing = async row => row;
         saveWebDirtyState = async () => { calls.push('saved'); };
         isSameSyncVersion = () => true;
-        renderWebSyncConflicts = () => {};
         apiFetch = async () => { calls.push('sent'); return { accepted: [{ id: obj.id }] }; };
         let refusal = null;
-        try { await pushEncryptedVaultObjectLocked(obj); }
-        catch (err) { refusal = err.message; }
+        try {
+            await queueWebChangeLocked(obj);
+            await sendWebChangeLocked(obj.id, { answers: new Map(), context: {} });
+        } catch (err) { refusal = err.message; }
         return { refusal, calls, dirty: Object.keys(state.outbox),
                  preserved: before === JSON.stringify(state.syncObjects) };
     """, log, me=A if trust == "founder" else B)
     assert result["preserved"]
-    assert result["dirty"] == []
     if trust in ("confirmed", "founder"):
         assert result["refusal"] is None, result
-        assert "sent" in result["calls"]
+        assert "sent" in result["calls"] and result["dirty"] == [ITEM]  # until a pull brings it back
     else:
+        assert result["dirty"] == []
         assert "not confirmed" in (result["refusal"] or ""), result
         assert result["calls"] == []
 
@@ -581,8 +585,12 @@ def test_complete_web_unconfirmed_member_write_refused_then_anchored_retry(team,
 
 
 @pytest.mark.parametrize("case", ["unconfirmed", "level", "withdrawn", "cached-withdrawn", "honest",
-                                  "kek-unconfirmed", "kek-withdrawn", "kek-honest", "member-signed", "rotated-honest"])
+                                  "kek-unconfirmed", "kek-withdrawn", "kek-honest", "member-signed-honest",
+                                  "member-signed-withdrawn", "rotated-honest"])
 def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_path, case):  # noqa: F811
+    """``member-signed``: the member sealed the folder's key to himself, as his
+    device does with his new keys (docs/ROOT_CAUSE_PLAN.md step 3.1, Q8). It
+    counts while the log gives him the folder."""
     from sezam import teamlog
     from sezam.vault import revocation
     from tests.test_team_log_desktop_changes import _ops
@@ -598,7 +606,7 @@ def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_pat
     key = teamlog.current_key(client.team_state(), ops)
     envelope = next(o for o in db._storage["vault_objects"]
                     if o["object_type"] == "envelope" and o["parent_ref"] == key)
-    if case == "member-signed":
+    if case.startswith("member-signed"):
         from sezam.crypto.envelope_crypto import create_envelope
         from tests.test_integration_client_server import _client
 
@@ -635,13 +643,12 @@ def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_pat
         from tests.test_integration_client_server import _client
         client.prepare_key_change()
         admin.db.execute("DELETE FROM access_envelopes WHERE user_id = ?", (bob_id,))
-        proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-        proof[:] = bytes(len(proof))
+        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
         client = _client(admin, url)
         assert client.push()["conflicts"] == []
     if case == "level":
         envelope["access_level"] = "write"
-    if case in ("withdrawn", "kek-withdrawn"):
+    if case in ("withdrawn", "kek-withdrawn", "member-signed-withdrawn"):
         client.append_team_log([("access.set", {"folder": ops, "user_id": bob_id, "level": None})])
     tab = WebTab(url, tmp_path / f"key-receipt-{case}.log", idb=profile)
     try:
@@ -822,13 +829,28 @@ def test_a_member_without_team_folders_is_only_removed_from_the_log():
     assert result == {"types": ["member.remove"], "objects": 0}
 
 
-def test_a_member_already_removed_in_the_log_is_not_removed_again():
+@pytest.mark.parametrize("says", ["revoked", None, "active"])
+def test_a_member_already_removed_in_the_log_is_not_removed_again(says):
+    """The server revokes the account with the log's member.remove. One it
+    calls active was let in again in a part its log lost (R13 lost grant A):
+    removed again, on the keys the log named."""
     log = _team().remove(C)
     result = _run("""(async () => {
+        const says = %s;
+        const list = apiFetch;
+        apiFetch = async (url) => (await list(url)).filter(u => says || u.id !== ids.C)
+            .map(u => (u.id === ids.C ? { ...u, status: says } : u));
         const batch = await attempt();
-        return batch.team_log.map(r => JSON.parse(r.body).type);
-    })()""", log)
-    assert result == ["folder.key"]
+        const records = batch.team_log.map(r => JSON.parse(r.body));
+        const team = TL.replay(RECORDS, sodium);
+        return {
+            types: records.map(r => r.type),
+            own: records.filter(r => r.type === 'member.add')
+                .every(r => r.data.signing_pk === team.members[ids.C].signingPk),
+        };
+    })()""" % json.dumps(says), log)
+    again = ["member.add", "member.remove"] if says == "active" else []
+    assert result == {"types": [*again, "folder.key"], "own": True}
 
 
 def test_a_member_with_an_envelope_from_before_the_log_loses_the_current_key():

@@ -1,132 +1,57 @@
-"""KeePass .kdbx import.
-
-Spec 10.1: Import via pykeepass library.
-Requires: pip install pykeepass
-"""
+"""KeePass .kdbx, read with pykeepass. Spec 10.1."""
 
 from __future__ import annotations
 
-import getpass
-from pathlib import Path
-
-from . import import_entry
+from .items import NOTES_OF_A_FOLDER, item, old
 
 
-def import_keepass(
-    vault,
-    source: str | Path,
-    password: str | None = None,
-    tier: int | None = None,
-    conflict_mode: str = "duplicate",
-) -> int:
-    """Import entries from a KeePass .kdbx file.
-
-    Returns number of entries imported.
-    """
+def read_keepass(source, password: str = ""):
     try:
         from pykeepass import PyKeePass
-    except ImportError:
-        raise ImportError(
-            "pykeepass is required for KeePass import. "
-            "Install it with: pip install pykeepass"
-        )
+        from pykeepass.exceptions import CredentialsError
+    except ImportError as exc:
+        raise ImportError("A KeePass file needs pykeepass: pip install pykeepass") from exc
 
-    if password is None:
-        password = getpass.getpass("KeePass master password: ")
+    try:
+        database = PyKeePass(str(source), password=password)
+    except CredentialsError as exc:
+        raise ValueError("The KeePass master password is wrong, or the database needs a key file as well: Sezam cannot "
+                         "read those.") from exc
+    # pykeepass asks for each field by its name and fails at a double quote in one, also in an earlier version of an
+    # entry, where nobody can rename the field.
+    for name in database.tree.iterfind(".//String/Key"):
+        name.text = (name.text or "").replace('"', "\N{RIGHT DOUBLE QUOTATION MARK}")
+    return keepass_items(database)
 
-    kp = PyKeePass(str(source), password=password)
-    return _import_database(vault, kp, tier, conflict_mode)
 
-
-def _import_database(vault, kp, tier: int | None, conflict_mode: str) -> int:
-    count = 0
-    claimed: set[str] = set()
-    recycle_bin = getattr(kp, "recyclebin_group", None)
-
-    for entry in kp.entries:
-        if entry.title is None:
-            continue
+def keepass_items(database):
+    recycle_bin = getattr(database, "recyclebin_group", None)
+    for group in database.groups:
+        if group.notes and not _in_group(group, recycle_bin):
+            yield item(_group_path(group), NOTES_OF_A_FOLDER, [("notes", group.notes, False)])
+    for entry in database.entries:
         # Deleted entries live on in the recycle bin; they are not live data.
-        if recycle_bin is not None and _in_group(entry.group, recycle_bin):
+        if _in_group(entry.group, recycle_bin):
             continue
-
-        # Build folder path from KeePass group hierarchy
-        group_path = _group_to_path(entry.group)
-
-        fields = []
-        sort_order = 0
-
-        if entry.username:
-            fields.append({
-                "key": "username",
-                "value": entry.username,
-                "sensitive": False,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
-
-        if entry.password:
-            fields.append({
-                "key": "password",
-                "value": entry.password,
-                "sensitive": True,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
-
-        if entry.url:
-            fields.append({
-                "key": "url",
-                "value": entry.url,
-                "sensitive": False,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
-
-        if entry.notes:
-            fields.append({
-                "key": "notes",
-                "value": entry.notes,
-                "sensitive": False,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
-
         custom = dict(entry.custom_properties or {})
-        totp = _extract_totp(entry, custom)
-        if totp:
-            fields.append({
-                "key": "totp_secret",
-                "value": totp,
-                "sensitive": True,
-                "field_type": "totp",
-                "sort_order": sort_order,
-            })
-            sort_order += 1
+        fields = [("username", entry.username, False), ("password", entry.password, True), ("url", entry.url, False),
+                  ("notes", entry.notes, False), ("totp_secret", _extract_totp(entry, custom), True, "totp")]
+        # KeePass keeps the whole entry as it was before each change. The latest comes first.
+        history = entry.history[::-1]
+        files = dict.fromkeys(file.filename for version in (entry, *history) for file in database.find_attachments(
+            element=version, filename=".*", regex=True, recursive=False, history=True))
+        yield item(
+            _group_path(entry.group), entry.title,
+            [field for field in fields if field[1]] + [(key, value, True) for key, value in custom.items()]
+            + old([text for version in history for text in _texts(version)], _texts(entry)),
+            tags=getattr(entry, "tags", None),
+            not_taken=f"Its files ({', '.join(files)}) stay in KeePass only: Sezam keeps no files." if files else "")
 
-        # Custom fields
-        for key, value in custom.items():
-            if key.startswith("_"):
-                continue
-            fields.append({
-                "key": key,
-                "value": value or "",
-                "sensitive": True,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
 
-        if not fields:
-            continue
-
-        # Ensure folder exists
-        node_id = _ensure_folder_path(vault, group_path)
-        if import_entry(
-            vault, node_id, entry.title, fields, tier, conflict_mode, claimed=claimed
-        ):
-            count += 1
-
-    return count
+def _texts(version) -> list[tuple]:
+    """(key, text) of everything one version of an entry says, as KeePass has it."""
+    return [("name", version.title), ("username", version.username), ("password", version.password), ("url", version.url),
+            ("notes", version.notes), ("totp_secret", version.otp), *(version.custom_properties or {}).items()]
 
 
 def _in_group(group, ancestor) -> bool:
@@ -162,10 +87,15 @@ def _extract_totp(entry, custom: dict) -> str | None:
             if value:
                 return value
 
-    native = {k[len(_TIMEOTP_PREFIX):]: custom.pop(k) for k in list(custom) if k.startswith(_TIMEOTP_PREFIX)}
-    secret = _native_secret_base32(native)
+    native = {k[len(_TIMEOTP_PREFIX):]: v for k, v in custom.items() if k.startswith(_TIMEOTP_PREFIX)}
+    try:
+        secret = _native_secret_base32(native)
+    except ValueError:
+        return None  # no seed: what is there stays among the custom fields
     if not secret:
         return None
+    for key in native:
+        del custom[_TIMEOTP_PREFIX + key]
     from urllib.parse import quote, urlencode
 
     params = {"secret": secret}
@@ -198,35 +128,11 @@ def _native_secret_base32(native: dict) -> str | None:
     return base64.b32encode(raw).decode("ascii").rstrip("=")
 
 
-def _group_to_path(group) -> str:
-    """Convert KeePass group to folder path."""
+def _group_path(group) -> list[str]:
+    """The names of the groups from the top down, less the database's own top group when it has no name of its own."""
     parts = []
-    current = group
-    while current and current.name:
-        if current.name not in ("Root", "root", ""):
-            parts.append(current.name)
-        current = current.parentgroup
-    parts.reverse()
-    return "/".join(parts)
-
-
-def _ensure_folder_path(vault, folder_path: str) -> str:
-    """Create folder hierarchy if needed."""
-    if not folder_path:
-        return vault.db.get_meta("root_node_id")
-
-    parts = [p for p in folder_path.split("/") if p]
-    current_node = vault.db.get_meta("root_node_id")
-
-    for part in parts:
-        children = vault.list_nodes(current_node)
-        found = None
-        for child in children:
-            if child["name"].lower() == part.lower():
-                found = child["id"]
-                break
-        if found is None:
-            found = vault.create_node(part, current_node)
-        current_node = found
-
-    return current_node
+    while group is not None:
+        if group.name and (group.parentgroup is not None or group.name.lower() != "root"):
+            parts.insert(0, group.name)
+        group = group.parentgroup
+    return parts

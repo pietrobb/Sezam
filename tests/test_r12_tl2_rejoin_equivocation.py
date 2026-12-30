@@ -15,7 +15,7 @@ import sqlite3
 
 from sezam.vault import revocation
 from sezam.vault.reseed import rejoin_server, reseed_server
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)

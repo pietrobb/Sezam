@@ -11,6 +11,7 @@ queued change aside; Restore with the previous password sends it.
 from __future__ import annotations
 
 from sezam import cli
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -37,8 +38,7 @@ def test_revoked_session_ends_the_page_and_the_queued_change_survives(server, tm
                         fail={"method": "POST", "path": "/api/sync", "mode": "before"})
         assert queued["view"]["dirty"], queued
 
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD)
         laptop.unlock(NEW_PASSWORD)
         _client(laptop, url).push()
 

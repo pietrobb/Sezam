@@ -8,19 +8,17 @@ reads what the phone wrote there.
 
 from __future__ import annotations
 
-from sezam.vault.team_migration import found_team_log
+from tests.a_team import alone, org  # noqa: F401  (fixtures)
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
+from tests.test_team_log_desktop import _confirm_founder
 
 PHONE_TEST = "test/phone_personal_root_test.dart"
 
 
 def test_the_phones_personal_folder_is_a_personal_root(org, server, tmp_path):  # noqa: F811
     db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     carol_client = _client(carol, server[0])
     carol_client.pull()

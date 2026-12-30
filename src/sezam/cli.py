@@ -19,17 +19,19 @@ import tempfile
 import time
 import urllib.error
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import click
 
 from .crypto.kdf import benchmark_argon2
+from .importers import CONFLICTS, READERS, ImportStopped, import_items, read_items
 from .password import estimate_strength, generate_passphrase, generate_password
 from .securefile import csv_escape, private_output
 from .usernames import normalize_username
 from .vault import ai_access, oplock
-from .vault.crud import Vault, require_usable_password
-from .vault.db import VaultSchemaRefused
+from .vault.crud import DOES_NOT_OPEN, Vault, _sealed_folder_name, require_usable_password
+from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
+from .vault.dek import KeyDoesNotOpen
 
 logger = logging.getLogger(__name__)
 
@@ -252,10 +254,10 @@ def _load_session_record() -> Optional[tuple[bytearray, float]]:
     if not sp.exists():
         return None
     try:
-        content = sp.read_text()
+        content = sp.read_bytes()  # an overwritten marker is not text
     except OSError:
         return None
-    if content != _SESSION_MARKER:
+    if content != _SESSION_MARKER.encode("ascii"):
         _clear_session()
         return None
     try:
@@ -291,7 +293,8 @@ def _clear_session() -> None:
             sp.write_bytes(os.urandom(size))
         except OSError:
             logger.debug("Session marker overwrite failed", exc_info=True)
-        sp.unlink()
+        # A running server that saw the overwritten marker has deleted it already.
+        sp.unlink(missing_ok=True)
     try:
         import keyring
         keyring.delete_password("sezam", "session")
@@ -350,7 +353,7 @@ class _SezamGroup(click.Group):
         except oplock.VaultBusy as exc:
             # R16-M3: a message, not a traceback; nothing was written.
             raise click.ClickException(str(exc)) from exc
-        except VaultSchemaRefused as exc:
+        except (VaultSchemaRefused, KeyDoesNotOpen) as exc:
             raise click.ClickException(str(exc)) from exc
         except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
             # Review 18c300f R16-L7: an unreachable server was a traceback
@@ -371,7 +374,7 @@ def main():
 
 def _server_request(server_url: str, method: str, path: str,
                      body: Optional[dict] = None,
-                     token: Optional[str] = None) -> dict:
+                     token: Optional[str] = None, timeout: float = 30) -> dict:
     """Make an HTTP request to the Sezam server. Returns parsed JSON."""
     import urllib.request
     import urllib.error
@@ -385,7 +388,7 @@ def _server_request(server_url: str, method: str, path: str,
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
 
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         from .vault.sync_common import ServerError
@@ -727,6 +730,14 @@ def _org_recovery_after_connect(vault: Vault, password: str) -> None:
         click.echo(message, err=message.startswith("Warning"))
 
 
+def _set_aside_unfinished(vault_path: Path) -> None:
+    aside = set_aside_unfinished(vault_path / "sezam.db")
+    if aside is not None:
+        click.echo(
+            f"An interrupted vault creation left an unfinished vault; it was set aside as {aside}."
+        )
+
+
 @main.command()
 @click.option("--path", type=click.Path(), help="Vault path (default: ~/.sezam)")
 @click.option("--server", "-s", help="Server URL (e.g. https://sezam.example.com)")
@@ -734,9 +745,10 @@ def init(path: Optional[str], server: Optional[str]):
     """Create a new vault (first run wizard)."""
     vault_path = Path(path) if path else _get_vault_path()
 
-    if (vault_path / "sezam.db").exists():
+    if (vault_path / "sezam.db").exists() and not unfinished_vault(vault_path / "sezam.db"):
         click.echo(f"Vault already exists at {vault_path}")
         sys.exit(1)
+    _set_aside_unfinished(vault_path)
 
     # If server is provided, ask for username first
     username = None
@@ -906,6 +918,7 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
         if not url:
             raise ReseedError("No server URL: pass SERVER_URL.")
         result = rejoin_server(vault, url, password, username)
+        lost_grants = _lost_grant_lines(vault, result.get("lost_grants"))
     except ReseedError as exc:
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:
@@ -928,8 +941,39 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
     if result.get("saved_to"):
         click.echo(f"The server's copies replaced these; this device's copy is saved to {result['saved_to']} "
                    "('sezam restore PATH' opens it).")
+        for line in lost_grants:
+            click.echo(line)
     elif result.get("kept_held"):
         click.echo(f"This device keeps its copies: {result['kept_held']}")
+
+
+def _lost_by_server_lines(names: dict[str, str], result: dict) -> list[str]:
+    """R13 i9: what the server that went back, or was reseeded, never had."""
+    lost = result.get("lost_by_server") or {}
+    folders, items = lost.get("nodes") or [], lost.get("entries") or []
+    named = ", ".join(f"'{names[i]}'" for i in folders if i in names)
+    return [
+        f"The server lost {len(folders)} folder(s){f' ({named})' if named else ''} and {len(items)} item(s) this "
+        f"device held. To put back what no other device does: sezam restore {result['saved_to']}",
+        "A shared folder that only a member still holds comes back once the admin makes that member the admin "
+        "('sezam team-log hand-over USER_ID') and the member restores.",
+    ] if folders or items else []
+
+
+def _lost_grant_lines(vault: Vault, lost: Optional[list[dict]]) -> list[str]:
+    """Review 13 recommendation 6: the grants a full resync found the server
+    lost, each with its command. Run while the vault is unlocked (the names)."""
+    if not lost:
+        return []
+    from .vault.trash import _node_name
+
+    lines = [f"The server no longer holds {len(lost)} grant(s) this account made; share each again:"]
+    for grant in lost:
+        row = vault.db.fetchone("SELECT id, encrypted_meta, version FROM nodes WHERE id = ?", (grant["folder"],))
+        name = _node_name(vault, row) if row is not None else "?"
+        write = " --write" if grant["access_level"] == "write" else ""
+        lines.append(f"  sezam grant-access {grant['user_id']} {grant['folder']}{write}   (folder '{name}')")
+    return lines
 
 
 def generate_keypair_info(vault_path: Path, password: str) -> str:
@@ -1023,7 +1067,8 @@ def get_entry(path: str, field: Optional[str], clip: bool):
 
     entry = vault.find_entry_by_path(path)
     if entry is None:
-        click.echo(f"Entry not found: {path}", err=True)
+        folder, _ = vault.resolve_path(path.strip("/").rpartition("/")[0])
+        click.echo((folder and vault.why_closed(folder)) or f"Entry not found: {path}", err=True)
         vault.lock()
         sys.exit(1)
 
@@ -1169,11 +1214,15 @@ def list_tree(path: str):
         node_id = None
 
     lines = vault.get_tree(node_id)
-    if lines:
-        for line in lines:
-            click.echo(line)
-    else:
+    for line in lines:
+        click.echo(line)
+    closed = vault.why_closed(node_id or vault.db.get_meta("root_node_id"))
+    if closed:
+        click.echo(closed, err=True)
+    elif not lines:
         click.echo("(empty)")
+    elif any(line.endswith(DOES_NOT_OPEN) for line in lines):
+        click.echo("'sezam status' says why something does not open and what brings it back.", err=True)
 
     vault.lock()
 
@@ -1215,9 +1264,47 @@ def generate(length: int, symbols: bool, no_symbols: bool, passphrase: bool, wor
     click.echo(f"Strength: {strength['label']} ({strength['entropy_bits']} bits)", err=True)
 
 
+_CHANGED_ELSEWHERE = (
+    "Not done: the account password or keys were changed on another device. Nothing was changed; "
+    "'sezam pull' takes that change over first (it asks for the password set there)."
+)
+
+
+def _change_account_keys(vault: Vault, password: str, new_password: str, *, rotate_identity: bool = False):
+    """The change on the server, then here (vault/key_change.py); (client, Done),
+    or a ClickException that says nothing was changed. The vault is locked after."""
+    from .vault.key_change import NotChanged, NotConfirmed
+    from .vault.sync_client import KeyEpochStale, SyncClient
+
+    client = SyncClient(
+        vault.db, vault.db.get_meta("server_url"), vault.keypair, vault.db.get_meta("user_id"))
+    client.set_dek_manager(vault.dek_mgr)
+    try:
+        return client, client.change_password(vault, password, new_password, rotate_identity=rotate_identity)
+    except KeyEpochStale as exc:
+        raise click.ClickException(_CHANGED_ELSEWHERE) from exc
+    except (NotChanged, NotConfirmed) as exc:
+        raise click.ClickException(str(exc)) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(NotChanged(str(exc)))) from exc
+    finally:
+        _clear_session()
+        vault.lock()
+
+
+def _echo_unopened(done) -> None:
+    if done.unopened:
+        click.echo(
+            "Left as they were, because no key on this device opens them: " + ", ".join(done.unopened), err=True)
+
+
 @main.command("change-password")
 def change_password():
-    """Change master password (re-derives KEK, re-wraps all DEKs)."""
+    """Change the master password.
+
+    With a server it changes there first, for every device, or not at all:
+    offline, or refused, nothing is changed.
+    """
     vault = _open_vault()
     _check_rate_limit()
     old_password = _get_password("Current master password: ")
@@ -1237,71 +1324,38 @@ def change_password():
     strength = estimate_strength(new_password)
     click.echo(f"New password strength: {strength['label']} ({strength['entropy_bits']} bits)")
 
-    client = None
-    server_url = vault.db.get_meta("server_url")
-    if server_url:
-        from .vault.sync_client import SyncClient
+    client = done = None
+    if vault.db.get_meta("server_url"):
+        client, done = _change_account_keys(vault, old_password, new_password)
+    else:
+        from .vault.snapshots import SnapshotError
 
-        client = SyncClient(
-            vault.db, server_url, vault.keypair, vault.db.get_meta("user_id")
-        )
-        # A pending identity rotation logs in with the old key from the journal.
-        client.set_dek_manager(vault.dek_mgr)
         try:
-            client.prepare_key_change()
-        except RuntimeError as exc:
-            vault.lock()
-            raise click.ClickException(
-                f"Server sync failed; password was not changed: {exc}"
-            ) from exc
-
-    auth_proof = None
-    server_error = None
-    from .vault.snapshots import SnapshotError
-
-    try:
-        try:
-            auth_proof = vault.change_password(old_password, new_password)
+            vault.change_password(old_password, new_password)
         except (SnapshotError, ValueError) as exc:
             raise click.ClickException(f"{exc}; password was not changed") from exc
-        if client is not None:
-            # One push carries the DEK rewrap, the epoch and the new key
-            # material; the server applies them together or not at all.
-            client.set_dek_manager(vault.dek_mgr)
-            try:
-                client.push()
-            except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
-                server_error = exc
-    finally:
-        if auth_proof is not None:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-        _clear_session()
-        vault.lock()
+        finally:
+            _clear_session()
+            vault.lock()
     click.echo("Master password changed. Please unlock again.")
-    if server_error is not None:
-        click.echo(
-            f"Warning: the server was not updated yet ({server_error}). "
-            "The change is kept locally and is sent by the next 'sezam push'; "
-            "until then other devices still use the old password.",
-            err=True,
-        )
-    elif client is not None and client.server_org_recovery_stale():
-        click.echo(
-            "Warning: the organization recovery shares no longer work in the web vault "
-            "after this password change. "
-            "Set org recovery up again ('sezam org-recovery-setup --replace' or in the "
-            "web vault) and hand out the new shares.",
-            err=True,
-        )
+    if done is not None:
+        _echo_unopened(done)
+        if client.server_org_recovery_stale():
+            click.echo(
+                "Warning: the printed recovery shares no longer work on the server after this password "
+                "change; they still open this device. Print the shares again "
+                "('sezam org-recovery-setup --replace' or in the web vault) and hand them out.",
+                err=True,
+            )
 
 
 @main.command("rotate-identity")
 def rotate_identity():
     """Replace your signing/encryption keys (e.g. after they leaked).
 
-    The new keys, the rotation certificate, the DEK rewrap and the new key
-    material reach the server in one push. Other members see a key-change
-    warning and should confirm the new fingerprint with you.
+    The new keys go to the server with everything they lock, or nothing is
+    changed. Other members see a key-change warning and should confirm the
+    new fingerprint with you. Folders shared with you stay open.
     """
     vault = _open_vault()
     _check_rate_limit()
@@ -1315,56 +1369,14 @@ def rotate_identity():
         sys.exit(1)
     _clear_failed_attempts()
     # R16-L7: read before the unlock it was 'Database not open' (traceback).
-    server_url = vault.db.get_meta("server_url")
-    if not server_url:
+    if not vault.db.get_meta("server_url"):
         vault.lock()
         raise click.ClickException("Identity keys are used only with a server; none is set")
 
-    from .vault.snapshots import SnapshotError
-    from .vault.sync_client import SyncClient
-
-    def _client() -> SyncClient:
-        client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        return client
-
-    try:
-        _client().prepare_key_change()
-    except RuntimeError as exc:
-        vault.lock()
-        raise click.ClickException(
-            f"Server sync failed; keys were not rotated: {exc}"
-        ) from exc
-
-    auth_proof = None
-    server_error = None
-    try:
-        try:
-            auth_proof = vault.change_password(password, password, rotate_identity=True)
-        except (SnapshotError, ValueError, RuntimeError) as exc:
-            raise click.ClickException(f"{exc}; keys were not rotated") from exc
-        fingerprint = vault.keypair.fingerprint
-        try:
-            _client().push()
-        except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
-            server_error = exc
-    finally:
-        if auth_proof is not None:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-        _clear_session()
-        vault.lock()
-    click.echo(f"Identity keys rotated. New fingerprint: {fingerprint}")
-    if server_error is not None:
-        click.echo(
-            f"Warning: the server was not updated yet ({server_error}). "
-            "The rotation is kept locally and is sent by the next 'sezam push'.",
-            err=True,
-        )
-    else:
-        click.echo(
-            "Members you shared folders with must confirm the new fingerprint; "
-            "folders shared with you must be shared again by their owner."
-        )
+    client, done = _change_account_keys(vault, password, password, rotate_identity=True)
+    click.echo(f"Identity keys rotated. New fingerprint: {done.fingerprint}")
+    _echo_unopened(done)
+    click.echo("Members you shared folders with must confirm the new fingerprint.")
 
 
 # ── Key export/import (.sezam-key) ──
@@ -1409,9 +1421,10 @@ def import_key(source: str, path: Optional[str]):
     """
     vault_path = Path(path) if path else _get_vault_path()
 
-    if (vault_path / "sezam.db").exists():
+    if (vault_path / "sezam.db").exists() and not unfinished_vault(vault_path / "sezam.db"):
         click.echo(f"Vault already exists at {vault_path}. Cannot import into existing vault.", err=True)
         sys.exit(1)
+    _set_aside_unfinished(vault_path)
 
     click.echo("Import .sezam-key backup file.")
     click.echo("Enter the master password that was used when the key was exported.")
@@ -1502,13 +1515,14 @@ def import_key(source: str, path: Optional[str]):
         "VALUES (?, NULL, ?, ?, 1, 0)",
         (root_node_id, encrypted_meta, root_dek_id),
     )
-    vault._db.set_meta("root_node_id", root_node_id)
     from .vault.sync_writers import WRITES_AUDITED_META
 
     vault._db.set_meta(WRITES_AUDITED_META, "1")
     from .vault.ai_access import seal_new_vault
 
     seal_new_vault(vault._db, new_kek)
+    # Last, as in Vault.create: without it the vault is an unfinished one.
+    vault._db.set_meta("root_node_id", root_node_id)
     vault._db.conn.commit()
 
     vault.lock()
@@ -1561,16 +1575,14 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
             sys.exit(1)
         replace = True
 
-    from .vault.org_recovery_server import (
-        OrgRecoveryNotReplaced,
-        OrgRecoveryOnServer,
-        setup_and_register,
-    )
+    from .vault.key_change import NotChanged, NotConfirmed
+    from .vault.org_recovery_server import OrgRecoveryOnServer, setup_and_register
+    from .vault.sync_common import KeyEpochStale
 
     click.echo(f"Setting up organizational recovery ({threshold}-of-{shares})...")
     try:
-        # Review 526419e V5: registered before the shares are shown; a
-        # replacement the server refuses keeps the old setup and its shares.
+        # Review 526419e V5: on the server before the shares are shown; what it
+        # does not take keeps the old setup and its shares.
         try:
             setup = setup_and_register(
                 vault, password, threshold, shares,
@@ -1592,14 +1604,15 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
                 vault, password, threshold, shares,
                 replace=True, replace_other_admin=bool(exc.other_admin),
             )
-    except OrgRecoveryNotReplaced as exc:
-        click.echo(
-            f"Org recovery NOT replaced: the server did not take the new recovery key "
-            f"({exc}). The existing setup and its shares stay valid.",
-            err=True,
-        )
+    except (NotChanged, NotConfirmed) as exc:
         vault.lock()
-        sys.exit(1)
+        raise click.ClickException(str(exc)) from exc
+    except KeyEpochStale as exc:
+        vault.lock()
+        raise click.ClickException(_CHANGED_ELSEWHERE) from exc
+    except RuntimeError as exc:
+        vault.lock()
+        raise click.ClickException(str(NotChanged(str(exc)))) from exc
     shamir_shares = setup.shares
 
     click.echo()
@@ -1625,31 +1638,10 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
     if setup.registered:
         click.echo("The server knows this recovery: after 'sezam org-recovery' it "
                    "accepts the new password without the old one.")
-    elif setup.registered is None:
+    else:
         click.echo("This vault is not connected yet: 'sezam connect URL' registers "
                    "this recovery on the server.")
-    else:
-        click.echo(
-            f"Warning: the server did not take this org recovery yet ({setup.error}). "
-            "'sezam push' offers the registration again; until the server has it, a "
-            "reset with these shares needs "
-            f"{_setup_reset_way_out(vault)}.",
-            err=True,
-        )
     vault.lock()
-
-
-def _setup_reset_way_out(vault: Vault) -> str:
-    """Review 8595ec1 #4: a team log's admin has no other admin; the log names the key."""
-    from . import teamlog
-    from .vault.team_log_local import local_team_state
-
-    state = local_team_state(vault.db)
-    if state is not None and teamlog.is_admin(state, vault.db.get_meta("user_id")):
-        return "the team log to name it (the next 'sezam push' sends that)"
-    return "another admin's 'sezam allow-key-reset'"
-
-
 
 
 @main.command("org-recovery")
@@ -1704,44 +1696,48 @@ def org_recovery(share_inputs: tuple):
 
     vault = Vault(vault_path)
 
+    from .vault.key_change import NotChanged, NotConfirmed, ServerWentBack
+    from .vault.org_recovery_server import reset_with_shares
+
     try:
-        vault.org_recovery(parsed_shares, new_password)
-    except (ValueError, SnapshotError) as e:
+        try:
+            reset_with_shares(vault, parsed_shares, new_password)
+        except ServerWentBack:
+            # Without the password he could not run 'sezam pull --full-resync'.
+            click.echo(FULL_RESYNC_WARNING)
+            if not click.confirm("Continue with full resync, then set the new password?", default=False):
+                raise
+            reset_with_shares(vault, parsed_shares, new_password, take_server_state=True)
+    except (NotChanged, NotConfirmed) as e:
+        click.echo(f"Recovery failed: {e} The shares keep working.", err=True)
+        _session_by_shares(vault, parsed_shares)
+        sys.exit(1)
+    except (ValueError, SnapshotError, RuntimeError) as e:
         click.echo(f"Recovery failed: {e}", err=True)
         sys.exit(1)
 
     click.echo("Recovery successful. Master password has been reset.")
-    # The server must learn the new key material and key epoch, otherwise the
-    # account password on the server (and every other device) stays the old one.
-    server_url = vault.db.get_meta("server_url")
-    if server_url and vault.db.get_meta("user_id"):
-        from .vault.sync_client import SyncClient
-
-        client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        try:
-            result = client.push()
-            click.echo("The new password was sent to the server.")
-            if result.get("org_recovery_rewrap_pending"):
-                from .vault.revocation import ORG_RECOVERY_REWRAP_WARNING
-
-                click.echo(ORG_RECOVERY_REWRAP_WARNING, err=True)
-        except RuntimeError as e:
-            hint = "The next 'sezam push' sends the new password."
-            from .vault.sync_common import KEY_CHANGE_NEEDS_PROOF, server_error
-
-            if server_error(e, 403, KEY_CHANGE_NEEDS_PROOF):
-                # Without the old password the server needs an admin's grant
-                # (review 8595ec1: a team log's lone admin has none).
-                from .vault.pending_states import key_reset_way_out
-
-                hint = (
-                    "The server needs the old password, the registered recovery key or an "
-                    f"admin's approval: {key_reset_way_out(vault.db, vault.db.get_meta('user_id'))}."
-                )
-            click.echo(f"Server sync failed: {e}\n{hint}", err=True)
+    if vault.db.get_meta("server_url"):
+        click.echo("The server has the new password; your other devices ask for it at their next sync.")
     vault.lock()
     click.echo("You can now unlock the vault with your new password.")
+
+
+def _session_by_shares(vault: Vault, shares: list[tuple[int, bytes]]) -> None:
+    """The shares open this device also while the server takes no new password
+    (offline, restored, gone): nobody is kept out of what he has here."""
+    try:
+        secret = vault.open_with_shares(shares)
+        secret[:] = bytes(len(secret))
+        _save_session(vault.current_kek)
+    except (ValueError, click.ClickException) as exc:
+        logger.warning("No session opened with the shares: %s", exc)
+        return
+    finally:
+        vault.lock()
+    click.echo(
+        f"The shares opened the vault on this device for {DEFAULT_SESSION_TTL_MINUTES} min ('sezam list', "
+        "'sezam get'; 'sezam lock' closes it). Run 'sezam org-recovery' again to set the new password.")
 
 
 # ── Grant a member access to a folder ──
@@ -1852,7 +1848,13 @@ def revoke_user(user_id: str, server: Optional[str]):
             vault.lock()
             raise click.ClickException(f"Server authentication failed: {exc}") from exc
 
-    from .vault.revocation import RekeyPending, revoke_member
+    from .vault.rekey_net import stay_lines
+    from .vault.revocation import (
+        RekeyPending,
+        rekeys_elsewhere_lines,
+        rekeys_this_device_cannot_make,
+        revoke_member,
+    )
 
     try:
         rekey_count = revoke_member(vault, client, user_id)
@@ -1864,12 +1866,15 @@ def revoke_user(user_id: str, server: Optional[str]):
         raise click.ClickException(f"Revocation failed: {exc}") from exc
     if client:
         click.echo(f"Server notified: user {user_id} revoked.")
+    elsewhere = rekeys_elsewhere_lines(rekeys_this_device_cannot_make(vault))
+    for line in [*stay_lines(vault.db), *elsewhere]:
+        click.echo(f"Warning: {line}", err=True)
 
     vault.lock()
 
     if rekey_count > 0:
         click.echo(f"Re-keyed {rekey_count} folder(s) after revoking user {user_id}.")
-    else:
+    elif not elsewhere:
         click.echo(f"User {user_id} had no access envelopes. No re-keying needed.")
 
 
@@ -1943,7 +1948,13 @@ def unlock_recovery(user_id: str):
     is_flag=True,
     help="Explicitly approve writing plaintext secrets (required without a TTY).",
 )
-def export(dest: str, fmt: str, confirm_plaintext: bool):
+@click.option(
+    "--allow-incomplete",
+    is_flag=True,
+    help="Write the csv/bitwarden export even if some folders or entries cannot be "
+    "decrypted on this device (they are left out and listed).",
+)
+def export(dest: str, fmt: str, confirm_plaintext: bool, allow_incomplete: bool = False):
     """Export vault data in various formats."""
     if fmt in {"csv", "bitwarden"}:
         click.echo(f"WARNING: This will export ALL entries as PLAINTEXT {fmt.upper()}.", err=True)
@@ -1965,19 +1976,18 @@ def export(dest: str, fmt: str, confirm_plaintext: bool):
         vault._db.close()
         click.echo(f"Encrypted backup saved to {dest}")
 
-    elif fmt == "csv":
+    else:
+        exporter, done = {
+            "csv": (_export_csv, f"Plaintext CSV exported to {dest}"),
+            "bitwarden": (_export_bitwarden, f"Bitwarden JSON exported to {dest}"),
+        }[fmt]
         vault = _open_vault()
         _unlock_vault_fresh(vault)
-        skipped = _export_csv(vault, dest)
-        vault.lock()
-        _report_export(f"Plaintext CSV exported to {dest}", dest, skipped)
-
-    elif fmt == "bitwarden":
-        vault = _open_vault()
-        _unlock_vault_fresh(vault)
-        skipped = _export_bitwarden(vault, dest)
-        vault.lock()
-        _report_export(f"Bitwarden JSON exported to {dest}", dest, skipped)
+        try:
+            skipped = exporter(vault, dest, allow_incomplete)
+        finally:
+            vault.lock()
+        _report_export(done, dest, skipped)
 
 
 def export_incomplete_message(dest: str, skipped: dict) -> Optional[str]:
@@ -1987,16 +1997,40 @@ def export_incomplete_message(dest: str, skipped: dict) -> Optional[str]:
     return (
         f"{dest} is INCOMPLETE: {skipped['folders']} folder(s) (with everything in them) "
         f"and {skipped['entries']} entr(y/ies) could not be decrypted on this device "
-        "and are not in it. Do not rely on it as a full export; 'sezam pull' may "
-        "bring the missing keys, then export again."
+        "and are not in it (a folder inside a shared one that was not shared with "
+        "this account, a key this device has not pulled, or damaged data). Do not "
+        "rely on it as a full export; 'sezam pull' may bring the missing keys, then "
+        "export again."
     )
+
+
+class ExportIncomplete(click.ClickException):
+    """Review 13 of 06c2adf (5): an export that would leave data out writes
+    nothing unless the user accepts that (``allow_incomplete``)."""
+
+    def __init__(self, dest: str, skipped: dict):
+        self.skipped = skipped
+        super().__init__(
+            "Nothing was written: "
+            + export_incomplete_message(dest, skipped)
+            + " To write what this device can read anyway, add --allow-incomplete."
+        )
+
+
+def _exportable_entries(vault: Vault, dest: str, allow_incomplete: bool) -> tuple[list[dict], dict]:
+    skipped = {"folders": 0, "entries": 0}
+    entries = _collect_all_entries(vault, skipped=skipped)
+    if not allow_incomplete and export_incomplete_message(dest, skipped):
+        raise ExportIncomplete(dest, skipped)
+    return entries, skipped
 
 
 def _report_export(done: str, dest: str, skipped: dict) -> None:
     """An export that left data out must not report success (review 526419e N2)."""
     incomplete = export_incomplete_message(dest, skipped)
     if incomplete:
-        raise click.ClickException(incomplete)
+        click.echo(f"WARNING: {incomplete}", err=True)
+        return
     click.echo(done)
 
 
@@ -2162,13 +2196,15 @@ def _collect_all_entries(
     folder_parts: tuple[str, ...] = (),
     folder_tier: Optional[int] = None,
     skipped: Optional[dict] = None,
+    hidden_from_ai: Optional[Callable[[Optional[str]], bool]] = None,
 ) -> list[dict]:
     """Recursively collect all entries with their folder paths.
 
     ``_folder_parts`` keeps the folder names apart (a name may hold '/'), and
-    ``_effective_tier`` is the tier the entry has in this vault: a folder of
-    tier 2 hides everything under it, else the entry's own tier or the
-    nearest folder's (review 526419e N1: the CSV holds no folder tiers).
+    ``_effective_tier`` is the tier the entry has in this vault: 2 when its
+    folder hides it from an AI agent, for whatever reason (the broker's own
+    rule), else the entry's own tier or the nearest folder's (review 526419e
+    N1: the CSV holds no folder tiers).
     Folders and entries this vault cannot decrypt are counted into
     ``skipped`` ({"folders", "entries"}) (review 526419e N2).
     """
@@ -2176,6 +2212,11 @@ def _collect_all_entries(
         node_id = vault.db.get_meta("root_node_id")
     if skipped is None:
         skipped = {"folders": 0, "entries": 0}
+    if hidden_from_ai is None:
+        from .mcp.approval import ApprovalManager
+        from .mcp.broker import MCPBroker
+
+        hidden_from_ai = MCPBroker(vault, ApprovalManager()).hidden_for_export()
 
     results = []
 
@@ -2187,7 +2228,10 @@ def _collect_all_entries(
     live = vault.db.fetchone(
         "SELECT COUNT(*) FROM entries WHERE node_id = ? AND is_deleted = 0", (node_id,)
     )[0]
-    skipped["entries"] += live - len(entries)
+    # The root also lists what was left in deleted folders (Vault._same_place).
+    at_the_top = vault.list_entries(node_id, closed=True) if node_id == vault.db.get_meta("root_node_id") else []
+    left_there = sum(1 for entry in at_the_top if entry["node_id"] != node_id)
+    skipped["entries"] += live + left_there - len(entries)
     for entry_meta in entries:
         try:
             entry = vault.read_entry(entry_meta["id"])
@@ -2196,10 +2240,10 @@ def _collect_all_entries(
             continue
         entry["_folder_path"] = folder_path
         entry["_folder_parts"] = folder_parts
-        if folder_tier == 2 or entry.get("tier") is None:
-            entry["_effective_tier"] = folder_tier
+        if hidden_from_ai(entry["node_id"]):  # its real one: not always the one it is listed in
+            entry["_effective_tier"] = 2
         else:
-            entry["_effective_tier"] = entry["tier"]
+            entry["_effective_tier"] = folder_tier if entry.get("tier") is None else entry["tier"]
         results.append(entry)
 
     # Recurse into child nodes
@@ -2207,21 +2251,25 @@ def _collect_all_entries(
     live = vault.db.fetchone(
         "SELECT COUNT(*) FROM nodes WHERE parent_id = ? AND is_deleted = 0", (node_id,)
     )[0]
-    skipped["folders"] += live - len(children)
+    # Review 13 of 06c2adf (5): the root also lists the personal roots and
+    # the folders shared with this account, which sit elsewhere in the tree;
+    # counted as children, they no longer hide a folder left out (the count
+    # went negative and a member's export said nothing).
+    borrowed = sum(1 for child in children if child["parent_id"] != node_id)
+    skipped["folders"] += live - (len(children) - borrowed)
     for child in children:
         child_path = f"{folder_path}/{child['name']}" if folder_path else child["name"]
-        child_tier = folder_tier
-        if folder_tier != 2 and child.get("tier") is not None:
-            child_tier = child["tier"]
+        if child["name"] == _sealed_folder_name(child["id"], shared=False):
+            skipped["folders"] += 1  # what opens in it goes along, its name does not
         results.extend(_collect_all_entries(
-            vault, child["id"], child_path, folder_parts + (child["name"],), child_tier,
-            skipped,
+            vault, child["id"], child_path, folder_parts + (child["name"],),
+            folder_tier if child.get("tier") is None else child["tier"], skipped, hidden_from_ai,
         ))
 
     return results
 
 
-def _export_csv(vault: Vault, dest: str) -> dict:
+def _export_csv(vault: Vault, dest: str, allow_incomplete: bool = False) -> dict:
     """Export all decrypted entries to CSV.
 
     Columns: folder,name,field_key,field_value,sensitive,tier,entry,field_type.
@@ -2233,8 +2281,7 @@ def _export_csv(vault: Vault, dest: str) -> dict:
     """
     from .importers.csv_import import join_folder_path
 
-    skipped = {"folders": 0, "entries": 0}
-    all_entries = _collect_all_entries(vault, skipped=skipped)
+    all_entries, skipped = _exportable_entries(vault, dest, allow_incomplete)
 
     with private_output(dest, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -2287,7 +2334,7 @@ def _bitwarden_slots(fields: list[dict]) -> dict[int, str]:
     return taken
 
 
-def _export_bitwarden(vault: Vault, dest: str) -> dict:
+def _export_bitwarden(vault: Vault, dest: str, allow_incomplete: bool = False) -> dict:
     """Export all decrypted entries to Bitwarden JSON format.
 
     Format: {encrypted: false, folders: [...], items: [...]}
@@ -2298,8 +2345,7 @@ def _export_bitwarden(vault: Vault, dest: str) -> dict:
     """
     from .importers.csv_import import join_folder_path
 
-    skipped = {"folders": 0, "entries": 0}
-    all_entries = _collect_all_entries(vault, skipped=skipped)
+    all_entries, skipped = _exportable_entries(vault, dest, allow_incomplete)
     for entry in all_entries:
         entry["_folder_path"] = join_folder_path(entry.get("_folder_parts", ()))
 
@@ -2370,295 +2416,94 @@ def _export_bitwarden(vault: Vault, dest: str) -> dict:
     return skipped
 
 
-# ── Import command (extended with 1password and plaintext) ──
+# ── Import command ──
 
 
 @main.command("import")
 @click.argument("source", type=click.Path(exists=True))
+@click.option("--format", "fmt", type=click.Choice([*READERS, "older-sezam"]), required=True)
 @click.option(
-    "--format", "fmt",
-    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext"]),
-    required=True,
+    "--on-conflict", type=click.Choice(CONFLICTS), default="skip", show_default=True,
+    help="An entry of the same name is there with another text: skip keeps the vault's and names the entry, "
+    "overwrite takes the file's, duplicate keeps both.",
 )
-def import_data(source: str, fmt: str):
-    """Import entries from CSV, KeePass, Bitwarden, 1Password, or plaintext."""
+@click.option(
+    "--everything", is_flag=True,
+    help="older-sezam: import every folder and entry, not only the changes it never sent.",
+)
+def import_data(source: str, fmt: str, on_conflict: str, everything: bool):
+    """Import entries from CSV, KeePass, Bitwarden, 1Password, plaintext, or
+    a vault / backup file an older Sezam made (older-sezam).
+
+    What is in the vault already with the same text is left alone. An entry
+    that does not go in is named, and the command ends with code 1."""
+    older = None
+    if fmt == "older-sezam":
+        from .vault.older_vault import OlderVaultError, read_older_vault
+
+        _check_rate_limit()
+        try:
+            older = read_older_vault(source, _get_password("Master password of the older vault: "))
+        except OlderVaultError as exc:
+            if "Wrong master password" in str(exc):
+                _record_failed_attempt()
+            raise click.ClickException(str(exc)) from exc
+        _clear_failed_attempts()
     vault = _open_vault()
     _unlock_vault(vault)
+    if older is not None:
+        from .vault.older_vault import import_older_vault
+        from .vault.snapshots import SnapshotError, take_snapshot
 
-    from .vault.snapshots import SnapshotError, take_snapshot
+        try:
+            take_snapshot(vault.db, "import")
+        except SnapshotError as exc:
+            vault.lock()
+            raise click.ClickException(str(exc)) from exc
+        report = import_older_vault(vault, older, everything=everything)
+        vault.lock()
+        _report_older_import(source, older.schema_version, report)
+        return
 
     try:
-        take_snapshot(vault.db, "import")
-    except SnapshotError as exc:
-        vault.lock()
+        password = [_get_password("KeePass master password: ")] if fmt == "keepass" else []
+        report = import_items(vault, read_items(fmt, source, *password), conflict_mode=on_conflict)
+    except ImportStopped as exc:
         raise click.ClickException(str(exc)) from exc
-
-    if fmt == "csv":
-        from .importers.csv_import import import_csv
-        count = import_csv(vault, source)
-    elif fmt == "keepass":
-        from .importers.keepass import import_keepass
-        count = import_keepass(vault, source)
-    elif fmt == "bitwarden":
-        from .importers.bitwarden import import_bitwarden
-        count = import_bitwarden(vault, source)
-    elif fmt == "1password":
-        count = _import_1password(vault, source)
-    elif fmt == "plaintext":
-        count = _import_plaintext(vault, source)
-    else:
-        click.echo(f"Unknown format: {fmt}", err=True)
+    finally:
         vault.lock()
+    click.echo(str(report), err=bool(report.left_out))
+    if report.left_out:
         sys.exit(1)
 
-    vault.lock()
-    click.echo(f"Imported {count} entries.")
 
-
-def _import_1password(
-    vault: Vault,
-    source: str,
-    tier: Optional[int] = None,
-    conflict_mode: str = "duplicate",
-) -> int:
-    """Import entries from a 1Password .1pux file.
-
-    .1pux files are ZIP archives containing export.data (JSON).
-    """
-    import zipfile
-
-    try:
-        with zipfile.ZipFile(source, "r") as zf:
-            # 1pux files contain export.data as the main JSON payload
-            if "export.data" not in zf.namelist():
-                click.echo("Invalid .1pux file: missing export.data", err=True)
-                return 0
-            raw = zf.read("export.data")
-            data = json.loads(raw)
-    except zipfile.BadZipFile:
-        click.echo("Not a valid ZIP/.1pux file.", err=True)
-        return 0
-
-    count = 0
-    claimed: set[str] = set()
-    for account in data.get("accounts", []):
-        for op_vault in account.get("vaults", []):
-            vault_name = op_vault.get("attrs", {}).get("name", "")
-            for item in op_vault.get("items", []):
-                item_data = item.get("item", {})
-                if not item_data:
-                    continue
-
-                # Skip trashed items
-                if item.get("trashed", False):
-                    continue
-
-                overview = item_data.get("overview", {})
-                details = item_data.get("details", {})
-
-                name = overview.get("title", "Untitled")
-                tags = overview.get("tags", [])
-
-                fields = []
-                sort_order = 0
-
-                # Process login fields from details.loginFields
-                for lf in details.get("loginFields", []):
-                    designation = lf.get("designation", "")
-                    field_value = lf.get("value", "")
-                    if not field_value:
-                        continue
-
-                    if designation == "username":
-                        fields.append({
-                            "key": "username",
-                            "value": field_value,
-                            "sensitive": False,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-                    elif designation == "password":
-                        fields.append({
-                            "key": "password",
-                            "value": field_value,
-                            "sensitive": True,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-
-                # Process sections and section fields
-                for section in details.get("sections", []):
-                    for sf in section.get("fields", []):
-                        field_key = sf.get("title") or sf.get("id", f"field_{sort_order}")
-                        field_val = sf.get("value", {})
-
-                        # 1Password stores values as typed objects
-                        if isinstance(field_val, dict):
-                            # Common types: string, concealed, url, email, date, etc.
-                            actual_value = (
-                                field_val.get("string")
-                                or field_val.get("concealed")
-                                or field_val.get("url")
-                                or field_val.get("email")
-                                or field_val.get("totp")
-                                or str(field_val.get("date", ""))
-                                or ""
-                            )
-                        else:
-                            actual_value = str(field_val) if field_val else ""
-
-                        if not actual_value:
-                            continue
-
-                        is_sensitive = "concealed" in sf.get("value", {}) if isinstance(sf.get("value"), dict) else False
-
-                        fields.append({
-                            "key": field_key,
-                            "value": actual_value,
-                            "sensitive": is_sensitive,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-
-                # URLs from overview
-                for url_obj in overview.get("urls", []):
-                    url = url_obj.get("url", "")
-                    if url:
-                        fields.append({
-                            "key": "url",
-                            "value": url,
-                            "sensitive": False,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-                        break  # Only first URL
-
-                # Notes from details.notesPlain
-                notes = details.get("notesPlain", "")
-                if notes:
-                    fields.append({
-                        "key": "notes",
-                        "value": notes,
-                        "sensitive": False,
-                        "sort_order": sort_order,
-                    })
-                    sort_order += 1
-
-                if not fields:
-                    continue
-
-                # Use vault name as folder
-                from .importers import import_entry
-
-                folder_path = vault_name
-                node_id = _ensure_folder_path(vault, folder_path)
-                if import_entry(
-                    vault,
-                    node_id,
-                    name,
-                    fields,
-                    tier,
-                    conflict_mode,
-                    tags if tags else None,
-                    claimed=claimed,
-                ):
-                    count += 1
-
-    return count
-
-
-def _import_plaintext(vault: Vault, source: str) -> int:
-    """Import entries from a plaintext file.
-
-    Format: blocks separated by blank lines, each block is an entry.
-    First line = entry name, subsequent lines = key: value pairs.
-
-    Example:
-        My Email
-        username: user@example.com
-        password: secret123
-
-        SSH Server
-        host: 192.168.1.1
-        user: root
-        password: p4ssw0rd
-    """
-    with open(source, encoding="utf-8") as f:
-        content = f.read()
-
-    blocks = content.strip().split("\n\n")
-    root_node_id = vault.db.get_meta("root_node_id")
-    count = 0
-
-    for block in blocks:
-        lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
-        if not lines:
-            continue
-
-        # First line is the entry name
-        name = lines[0].rstrip(":")
-        fields = []
-        sort_order = 0
-
-        for line in lines[1:]:
-            if ":" not in line:
-                continue
-            key, _, value = line.partition(":")
-            key = key.strip()
-            value = value.strip()
-            if not key:
-                continue
-
-            # Heuristic: mark password/secret/key fields as sensitive
-            is_sensitive = any(
-                s in key.lower()
-                for s in ("password", "secret", "key", "token", "pin", "private")
-            )
-
-            fields.append({
-                "key": key,
-                "value": value,
-                "sensitive": is_sensitive,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
-
-        if not fields:
-            continue
-
-        vault.create_entry(root_node_id, name, fields)
-        count += 1
-
-    return count
-
-
-def _ensure_folder_path(vault: Vault, folder_path: str) -> str:
-    """Create folder hierarchy if needed, return leaf node ID."""
-    if not folder_path:
-        return vault.db.get_meta("root_node_id")
-
-    parts = [p for p in folder_path.split("/") if p]
-    current_node = vault.db.get_meta("root_node_id")
-
-    for part in parts:
-        children = vault.list_nodes(current_node)
-        found = None
-        for child in children:
-            if child["name"].lower() == part.lower():
-                found = child["id"]
-                break
-        if found is None:
-            found = vault.create_node(part, current_node)
-        current_node = found
-
-    return current_node
+def _report_older_import(source: str, schema_version: int, report: dict) -> None:
+    labels = {
+        "created_folders": "Folders created", "renamed_folders": "Folders renamed",
+        "created_entries": "Entries created", "updated_entries": "Entries updated",
+    }
+    click.echo(f"Read {source} (schema version {schema_version}).")
+    for key, label in labels.items():
+        if report[key]:
+            click.echo(f"{label}: {', '.join(report[key])}")
+    if not any(report[key] for key in labels):
+        click.echo("Nothing to import: today's vault already holds all of it.")
+    for line in report["not_applied"]:
+        click.echo(f"Not applied: {line}", err=True)
+    if report["unreadable"]:
+        click.echo(
+            f"NOT IMPORTED: {len(report['unreadable'])} item(s) under a team folder's key, which "
+            f"its password alone does not open: {', '.join(report['unreadable'])}.", err=True,
+        )
+    click.echo("The changes are sent on the next 'sezam push'.")
 
 
 # ── Push / Pull ──
 
 
-def _adopt_rotation_prompt(client, vault: Vault) -> None:
-    """Take over a password change made on another device, then sync again."""
+def _adopt_rotation_prompt(client, vault: Vault, resync: Optional[dict] = None) -> None:
+    """Take over a password change made on another device, then sync again.
+    ``resync``: the full resync the user confirmed, which asked for this."""
     click.echo(
         "The account password or identity key was changed on another device; "
         "this vault still uses the old one.",
@@ -2667,7 +2512,7 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
     _check_rate_limit()
     password = _get_password("Current account password: ")
     try:
-        epoch = client.adopt_rotated_key_material(vault, password)
+        epoch = client.adopt_rotated_key_material(vault, password, resync=resync)
     except RuntimeError:
         _record_failed_attempt()
         raise
@@ -2678,104 +2523,6 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
         f"Adopted the new account password (key epoch {epoch}); "
         "this vault now unlocks with it."
     )
-
-
-@main.command("abandon-pending-change")
-@click.option("--yes", is_flag=True, help="Do not ask for confirmation")
-def abandon_pending_change(yes: bool):
-    """Drop a password/key change the server refuses; take over the server's password.
-
-    Use it when 'sezam push' keeps failing on this device's own password
-    change (e.g. 'Wrong current account password'). You need the account
-    password the server has now (the one your other devices still use); this
-    vault then unlocks with it. Entries and changes stay. The new password
-    and an identity key rotation are dropped with the change.
-    """
-    from .vault import pending_states
-    from .vault.sync_client import SyncClient
-
-    vault = _open_vault()
-    _unlock_vault_fresh(vault)
-    server = vault.db.get_meta("server_url")
-    try:
-        if not server or not vault.db.get_meta("user_id"):
-            raise click.ClickException("This vault is not connected to a server")
-        client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        found = pending_states.blocker(vault.db, pending_states.ABANDON_KEY_CHANGE)
-        if found:
-            raise click.ClickException(found.message)
-        if not yes:
-            # Review 526419e N6: it said nothing of what goes with the change.
-            journal = pending_states.key_change_journal(vault.db)
-            batch = pending_states.rekey_batch(vault.db)
-            warning = (
-                "This drops the new password set on this device: the vault will unlock "
-                "only with the password the server has now."
-            )
-            if "identity" in journal or batch.get("identity_rotation"):
-                warning += (
-                    " It also drops the identity key rotation: the old identity key stays "
-                    "valid on the server. If it leaked, run 'sezam rotate-identity' again "
-                    "right after."
-                )
-            click.echo(f"Warning: {warning}", err=True)
-            click.confirm("Drop the unsent change?", abort=True)
-        _check_rate_limit()
-        password = _get_password("Account password the server has now: ")
-        try:
-            epoch = client.abandon_pending_change(vault, password)
-        except RuntimeError as exc:
-            _record_failed_attempt()
-            raise click.ClickException(f"{exc}; nothing was changed") from exc
-        _clear_failed_attempts()
-        _clear_session()
-    finally:
-        vault.lock()
-    click.echo(
-        f"Dropped the unsent change; this vault now uses the server's account "
-        f"password (key epoch {epoch}). Run 'sezam push' to send your other changes."
-    )
-
-
-@main.command("finish-pending-change")
-def finish_pending_change():
-    """Send a password change an older Sezam version left unsent; keep the new password.
-
-    That version kept no proof of the password the server has, and the
-    server now refuses a change without it. You need the account password
-    the server has now (the one your other devices still use).
-    """
-    from .vault import pending_states
-    from .vault.sync_client import SyncClient
-
-    vault = _open_vault()
-    _unlock_vault_fresh(vault)
-    server = vault.db.get_meta("server_url")
-    try:
-        if not server or not vault.db.get_meta("user_id"):
-            raise click.ClickException("This vault is not connected to a server")
-        if not pending_states.change_lacks_server_proof(vault.db):
-            raise click.ClickException("No unsent password change here lacks the server's password")
-        client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        _check_rate_limit()
-        password = _get_password("Account password the server has now: ")
-        try:
-            client.finish_pending_change(vault, password)
-        except RuntimeError as exc:
-            _record_failed_attempt()
-            raise click.ClickException(f"{exc}; nothing was changed") from exc
-        _clear_failed_attempts()
-        try:
-            client.push()
-        except RuntimeError as exc:
-            raise click.ClickException(
-                f"The proof is kept, but the push failed: {exc}. Run 'sezam push' again."
-            ) from exc
-    finally:
-        vault.lock()
-    click.echo("The new password was sent to the server.")
 
 
 @main.command("abandon-rekey")
@@ -2862,6 +2609,24 @@ def abandon_rekey(yes: bool, queued: bool):
         )
 
 
+def _server_backup_line(server: str) -> Optional[str]:
+    """How old the server says its last backup is. None when it does not answer
+    at once, or is an older one: the rest of 'status' needs no server."""
+    from .vault.sync_common import ServerError
+
+    try:
+        answer = _server_request(server, "GET", "/health", timeout=3)
+    except (OSError, ValueError, ServerError):
+        return None
+    if not isinstance(answer, dict) or "backup_age_hours" not in answer:
+        return None
+    hours = answer["backup_age_hours"]
+    if not isinstance(hours, int):
+        return "Server backup: NONE. Its operator finds the reason in the server's log."
+    late = " Its operator finds the reason in the server's log." if hours > 48 else ""
+    return f"Server backup: {hours} hours old.{late}"
+
+
 @main.command("status")
 def status():
     """List everything this vault keeps waiting for the server, with the way out."""
@@ -2873,6 +2638,8 @@ def status():
     try:
         server = vault.db.get_meta("server_url")
         click.echo(f"Server: {server}" if server else "Server: not connected")
+        if server and (backup := _server_backup_line(server)):
+            click.echo(backup)
         states = pending_states(vault)
         old_snapshots = snapshots_of_other_passwords(vault.db.path.parent, vault.db.get_meta("argon2_salt"))
         unsent = unsent_copies(vault.db.path.parent)
@@ -2926,7 +2693,6 @@ def push(server: Optional[str]):
 
     from .vault.revocation import push_report, push_with_queued_revocations
     from .vault.sync_client import KeyEpochStale, SyncClient
-    from .vault.sync_common import TEAM_LOG_REQUIRED
     client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
     client.set_dek_manager(vault.dek_mgr)
     try:
@@ -2954,41 +2720,9 @@ def push(server: Optional[str]):
         if conflicts:
             for c in result["conflicts"]:
                 click.echo(f"  Conflict: {c['id']} — {c.get('error', '')}", err=True)
-            # R18-M3: a refusal for want of a team log has no copies to choose.
-            if any(c.get("code") != TEAM_LOG_REQUIRED for c in result["conflicts"]):
-                click.echo(
-                    "Run 'sezam pull', then 'sezam conflicts' to choose which copies to keep.",
-                    err=True,
-                )
         _check_org_recovery_registration(vault)
     except RuntimeError as e:
         click.echo(f"Push failed: {e}", err=True)
-        from .vault.sync_common import server_error
-
-        if client.has_pending_key_change() and server_error(e, 403):
-            from .vault.pending_states import (
-                PRE_PROOF_CHANGE,
-                change_lacks_server_proof,
-                key_reset_way_out,
-            )
-
-            if change_lacks_server_proof(vault.db):
-                # Review 4acfdde R11: it never said the change was an older
-                # version's, nor how to keep its new password.
-                click.echo(
-                    f"{PRE_PROOF_CHANGE} 'sezam finish-pending-change' adds it and keeps the "
-                    "new password; 'sezam abandon-pending-change' drops the new password.",
-                    err=True,
-                )
-                vault.lock()
-                sys.exit(1)
-            click.echo(
-                "The server refuses this device's password change. Way out: "
-                f"{key_reset_way_out(vault.db, vault.db.get_meta('user_id'))}; "
-                "or drop the change with 'sezam abandon-pending-change' "
-                "(needs the password the server has now).",
-                err=True,
-            )
         vault.lock()
         sys.exit(1)
     vault.lock()
@@ -3003,25 +2737,21 @@ def _check_org_recovery_registration(vault: Vault) -> None:
     while the password can still be asked for."""
     from .vault.org_recovery_server import (
         STALE_NOTE,
-        SUPERSEDED_NOTE,
         UNREGISTERED_HINT,
+        held_wrap,
         register_while_password_known,
         registration_issue,
     )
 
-    if vault.key_change_unpushed():
-        return
     try:
         issue = registration_issue(vault)
-    except RuntimeError:
+    except (RuntimeError, OSError):
         return
-    if issue == "unregistered":
-        click.echo(f"Warning: {UNREGISTERED_HINT}", err=True)
-    elif issue == "superseded":
-        click.echo(f"Warning: {SUPERSEDED_NOTE}", err=True)
-    elif issue == "stale":
+    if issue == "stale":
         click.echo(f"Warning: {STALE_NOTE}", err=True)
-    elif issue == "pending":
+    elif issue == "unregistered" and held_wrap(vault) is None:
+        click.echo(f"Warning: {UNREGISTERED_HINT}", err=True)
+    elif issue == "unregistered":
         if not sys.stdin.isatty():
             click.echo(
                 "Warning: this vault's org recovery is not registered on the server yet; "
@@ -3092,13 +2822,15 @@ def conflicts_resolve(object_id: str, keep: str):
     vault = _open_vault()
     _unlock_vault(vault)
     try:
-        _conflict_client(vault).resolve_conflict(object_id, keep)
+        saved = _conflict_client(vault).resolve_conflict(object_id, keep)
     except (KeyError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
     finally:
         vault.lock()
     if keep == "local":
         click.echo("Kept the local copy; run 'sezam push' to send it.")
+    elif saved:  # web-p7 review 7 B2: a change below a copy the team log refused
+        click.echo(f"Dropped your change; this device keeps the copy it held. The vault was saved to {saved}.")
     else:
         click.echo("Took the server copy.")
 
@@ -3157,7 +2889,7 @@ def trash_restore(object_id: str):
 @click.option("--restore", "restore_id", help="Put the fields of one earlier version back")
 def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
     """List earlier versions of an entry; show or restore one of them."""
-    from .vault.trash import TrashError, list_history, read_history, restore_history
+    from .vault.trash import TrashError, list_history, read_history, read_history_name, restore_history
 
     vault = _open_vault()
     _unlock_vault(vault)
@@ -3172,6 +2904,9 @@ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
                 "run 'sezam push' to sync it."
             )
         elif show_id:
+            named = read_history_name(vault, entry["id"], show_id)
+            if named:
+                click.echo(f"  Name: {named['name']}\n  Tags: {', '.join(named['tags']) or '-'}")
             for field in read_history(vault, entry["id"], show_id):
                 value = "****" if field.get("sensitive") else field["value"]
                 click.echo(f"  {field['key']}: {value}")
@@ -3197,7 +2932,7 @@ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
 @click.option(
     "--full-resync",
     is_flag=True,
-    help="Explicitly replace local sync state after tombstone garbage collection.",
+    help="Take the server's state as it is now, after it went back (restored from a backup).",
 )
 @click.option(
     "--export-dirty",
@@ -3241,10 +2976,16 @@ def pull(
                 raise click.UsageError("--drop-held and --full-resync are separate ways out")
             click.echo(f"Dropped {client.drop_retired_key_holds()} held-back change(s).")
         if full_resync:
-            blocker = client.full_resync_blocker()
+            from .vault.log_put_back import full_resync_refusal
+
+            try:
+                blocker = full_resync_refusal(client)  # puts back the team log the server lost first
+                dirty_count = client.dirty_object_count()
+            except KeyEpochStale:
+                # The full resync itself asks for the account's password, then looks again.
+                blocker, dirty_count = None, 0
             if blocker:
                 raise RuntimeError(blocker)
-            dirty_count = client.dirty_object_count()
             click.echo(FULL_RESYNC_WARNING)
             if dirty_count:
                 click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
@@ -3255,19 +2996,18 @@ def pull(
                 return
             # R11-P0-4 (review 11 of de4a8891): a yes alone (or --yes from a
             # script an agent runs in an unlocked session) is no confirmation.
+            held = {node["id"]: node["name"] for node in vault.list_nodes()}
             if not vault.verify_password(_get_password("Master password to confirm the full resync: ")):
                 click.echo("Wrong password; full resync cancelled.", err=True)
                 vault.lock()
                 sys.exit(1)
 
         adopted = False
+        confirmed_resync = {"confirmed": True, "dirty_export_path": export_dirty}
         while True:
             try:
                 if full_resync:
-                    result = client.full_resync(
-                        confirmed=True,
-                        dirty_export_path=export_dirty,
-                    )
+                    result = client.full_resync(**confirmed_resync)
                 else:
                     result = client.pull()
                     if result.get("key_changes"):
@@ -3278,7 +3018,7 @@ def pull(
             except KeyEpochStale:
                 if adopted:
                     raise
-                _adopt_rotation_prompt(client, vault)
+                _adopt_rotation_prompt(client, vault, confirmed_resync if full_resync else None)
                 adopted = True
             except TofuKeyChangeError as change:
                 click.echo(
@@ -3303,6 +3043,8 @@ def pull(
                 f"This device's copy from before the resync was saved to {result['saved_to']} "
                 "('sezam restore PATH' opens it); the server's state now applies."
             )
+            for line in _lost_by_server_lines(held, result) + _lost_grant_lines(vault, result.get("lost_grants")):
+                click.echo(line)
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)
         vault.lock()

@@ -60,7 +60,6 @@ async def log_server_audit(
     request_hash: str,
     signature: bytes,
     signing_pk: bytes,
-    commit_seq_range: str | None = None,
     client_ip: str | None = None,
 ) -> None:
     """Insert only an audit record carrying its own valid client signature."""
@@ -79,15 +78,14 @@ async def log_server_audit(
         async with conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO server_audit "
-                "(id, user_id, action, timestamp, request_hash, commit_seq_range, client_signature, client_ip) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                "(id, user_id, action, timestamp, request_hash, client_signature, client_ip) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 (
                     audit_id,
                     user_id,
                     action,
                     timestamp,
                     request_hash,
-                    commit_seq_range,
                     signature,
                     client_ip,
                 ),

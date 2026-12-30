@@ -8,7 +8,6 @@ import sys
 
 import pytest
 
-from sezam.vault.pending_states import revocation_queue
 from tests import test_sync_state_machine as sm
 from tests.test_sync_state_machine import (  # noqa: F401
     SecondAdminMachine,
@@ -25,11 +24,11 @@ def _outside_hypothesis(monkeypatch):
 
 
 def test_a_full_resync_tells_another_write_at_the_base_version(loopback_server):  # noqa: F811
-    """C edited an entry at version 2 (A's move). A deleted it and tombstone
-    GC collected it; B's older edit came back as a new version 2. C's push
-    conflicted, its full resync then took B's copy for the very one C's edit
-    was made on (same version), and C's next push overwrote B's change without
-    a conflict."""
+    """C edited an entry at version 2 (A's move). A deleted it; when B's older
+    edit came back as another version 2, C's push conflicted, its full resync
+    took B's copy for the very one C's edit was made on (same version), and
+    C's next push overwrote B's change without a conflict. The delete stays on
+    the server, so B's edit is a conflict too and nothing is overwritten."""
     SyncMachine.server = loopback_server
     machine = SyncMachine()
     try:
@@ -43,7 +42,6 @@ def test_a_full_resync_tells_another_write_at_the_base_version(loopback_server):
         machine.connect_another_device()  # C takes version 2
         machine.delete_entry(_Scripted(device="A", entry=entry))
         machine.push(_Scripted(device="A"), None)
-        machine.gc_tombstones()
         machine.edit_entry(_Scripted(device="C", entry=entry))  # on version 2
         machine._settle(lambda _obj: "server")
     finally:
@@ -65,8 +63,9 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
     sealed, and the full resync dropped the subfolder the revoked admin had
     last written, so the queued re-key never sealed it again.
 
-    Since R19 that removal is refused until the rotation is out (the second
-    admin's envelope is the only one of the key they made); it goes after."""
+    Since ROOT_CAUSE_PLAN step 3.1 no rotation waits: cut before the server had
+    it, nothing changed, and the removal (refused by R19 until a waiting
+    rotation was out) goes at once."""
     SecondAdminMachine.server = loopback_server
     machine = SecondAdminMachine()
     try:
@@ -76,12 +75,9 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
         assert member in machine.revoked, machine._trace()
         machine.rotate_identity(_Scripted(device="A"), "before")
         machine.revoke(_Scripted(device="A", member=admin), "before")
-        # m7's re-key waits for A's unpushed rotation (c7a0e49,
-        # queue_revoked_holders). R19 (2eb4cb0): the second admin made the
-        # key of m7's folder, which A holds only through their envelope; with
-        # the rotation not sent the removal is refused, nothing sent.
-        assert machine._member_status(admin) == "active", machine._trace()
-        assert admin not in set(revocation_queue(machine.devices["A"].vault.db)), machine._trace()
+        # The second admin made the key of m7's folder; A opens it through
+        # their envelope and makes the next one with the removal.
+        assert machine._member_status(admin) == "revoked", machine._trace()
         machine.full_resync(_Scripted(device="A"))
         # No key sealed for m7 since: what A holds for m7 is the server's.
         on_server = {obj["id"] for obj in machine.db._storage["vault_objects"]}
@@ -92,10 +88,7 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
         }
         assert held <= on_server, machine._trace()
         machine._settle(lambda _obj: "server")
-        # Once the rotation is out, the second admin's removal goes.
-        machine.revoke(_Scripted(device="A", member=admin), None)
         assert admin in machine.revoked, machine._trace()
-        machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()
 

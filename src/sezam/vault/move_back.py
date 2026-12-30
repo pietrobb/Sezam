@@ -14,7 +14,7 @@ from typing import Optional
 
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
-from . import outbox
+from . import outbox, queued_base
 from .personal_root import in_personal_tree, moved_subtree_keys, personal_root_ids, reseal_moved_subtree
 from .sealed import open_sealed
 from .sync_common import FOLDER_MOVE_CYCLE
@@ -71,8 +71,7 @@ def move_back_refused(client, node_id: str, parent_id: Optional[str]) -> None:
             db, node_id, new_dek_id, into_personal,
             team.dek_index if team_folder_at_or_above(db, team, parent_id) else None,
         )
-    sent = db.fetchone("SELECT MAX(version) AS v FROM object_sent_version WHERE object_id = ?", (node_id,))
-    new_version = max(row["version"], (sent["v"] or 0) if sent else 0) + 1
+    new_version = queued_base.number_above_all(db, node_id)
     outbox.queue_write(db, node_id)
     db.execute(
         "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",

@@ -547,8 +547,8 @@ X25519 &mdash; ENCRYPTION pair (envelope encryption)
 <div class="code-block"><pre>sezam share &lt;path&gt; [--expires 24h] [--views 3]</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 
 <h3><code>sezam import</code></h3>
-<p>Import entries from external formats.</p>
-<div class="code-block"><pre>sezam import &lt;source&gt; --format csv|keepass|bitwarden</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<p>Import entries from a file of Sezam or of another password manager. What cannot go in is named, and the command ends with code 1 (see <a href="#import-export">Import / Export</a>).</p>
+<div class="code-block"><pre>sezam import &lt;source&gt; --format csv|keepass|bitwarden|1password|plaintext [--on-conflict skip|overwrite|duplicate]</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 
 <h3><code>sezam export</code></h3>
 <p>Export an encrypted backup (copy of <code>sezam.db</code>).</p>
@@ -601,6 +601,7 @@ pip install -r requirements.txt</pre><button class="copy-btn" onclick="copyCode(
     <tr><td><code>SEZAM_DB_PASSWORD</code></td><td>(empty)</td><td>MariaDB password</td></tr>
     <tr><td><code>SEZAM_DB_NAME</code></td><td><code>sezam</code></td><td>Database name</td></tr>
     <tr><td><code>SEZAM_JWT_KEY_PATH</code></td><td><code>jwt_key.bin</code></td><td>Path to Ed25519 JWT signing key file</td></tr>
+    <tr><td><code>SEZAM_BACKUP_DIR</code></td><td><code>backups</code></td><td>Directory for the server's own backups (daily and after every team change) and nothing else; keep it off the database's disk and copy it off the machine</td></tr>
     <tr><td><code>SEZAM_HOST</code></td><td><code>0.0.0.0</code></td><td>Server bind host</td></tr>
     <tr><td><code>SEZAM_PORT</code></td><td><code>8000</code></td><td>Server bind port</td></tr>
     <tr><td><code>SEZAM_BASE_URL</code></td><td><code>http://localhost:8000</code></td><td>Public base URL</td></tr>
@@ -713,14 +714,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 <h4><span class="method patch">PATCH</span> <span class="ep-path">/api/users/:id/approve</span></h4>
 <p>Admin only. Approve a pending user, setting their status to <code>active</code>.</p>
 
-<h4><span class="method patch">PATCH</span> <span class="ep-path">/api/users/:id/rotate-keys</span></h4>
-<p>Upload new public keys (in-place update). Used for key rotation after compromise.</p>
-<table>
-    <tr><th>Field</th><th>Type</th><th>Description</th></tr>
-    <tr><td><code>new_signing_pk</code></td><td>string (hex)</td><td>New Ed25519 public key</td></tr>
-    <tr><td><code>new_encryption_pk</code></td><td>string (hex)</td><td>New X25519 public key</td></tr>
-</table>
-
 <h4><span class="method delete">DELETE</span> <span class="ep-path">/api/users/:id</span></h4>
 <p>Admin only. Revoke a user (sets <code>status='revoked'</code>). Triggers re-key of all branches the user had access to.</p>
 
@@ -737,7 +730,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <h4><span class="method get">GET</span> <span class="ep-path">/api/sync?since_commit_seq=X</span></h4>
 <p>Delta pull. Returns all objects with <code>commit_seq > X</code>. Supports <code>ETag</code> / <code>If-None-Match</code> for efficient polling (returns <code>304 Not Modified</code> when nothing changed).</p>
-<p>If <code>since_commit_seq &lt; gc_floor_seq</code>, the server returns <code>410 Gone</code> (full resync required).</p>
 
 <h3>Metadata</h3>
 
@@ -762,9 +754,6 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <h4><span class="method get">GET</span> <span class="ep-path">/api/share/:id</span></h4>
 <p>Consume a share link. Atomic <code>SELECT FOR UPDATE</code> ensures no race conditions. <strong>No auth required</strong> (public endpoint). Constant response time for all error states.</p>
-
-<h4><span class="method patch">PATCH</span> <span class="ep-path">/api/share/:id</span></h4>
-<p>Admin only. Unlock a locked share link or manually deactivate one.</p>
 
 <h4><span class="method delete">DELETE</span> <span class="ep-path">/api/share/:id</span></h4>
 <p>Revoke and permanently delete a share link and its encrypted blob.</p>
@@ -878,9 +867,8 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <p>Detects: rollback (lower commit_seq), silent payload changes, equivocation (same version, different payload).</p>
 
-<h3>Tombstone GC</h3>
-<p>Deleted objects (<code>is_deleted=1</code>) are physically removed after <strong>90 days</strong>. The audit log retains a signed record of the deletion.</p>
-<p>If a client comes back after 90+ days offline with <code>since_commit_seq &lt; gc_floor_seq</code>, the server returns <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
+<h3>Deleted objects</h3>
+<p>What the server keeps of a deleted object (<code>is_deleted=1</code>) stays for good, so a device that was away for any length of time learns of the deletion with its next pull.</p>
 
 <h3>Idempotent retry</h3>
 <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>
@@ -1062,10 +1050,27 @@ sezam-gui</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></
 <h3>Supported import formats</h3>
 <table>
     <tr><th>Format</th><th>Module</th><th>Notes</th></tr>
-    <tr><td>CSV (Sezam format)</td><td><code>sezam.importers.csv_import</code></td><td>Folder/name/field structure</td></tr>
+    <tr><td>CSV (Sezam format)</td><td><code>sezam.importers.csv_import</code></td><td>Folder/name/field structure. The first line has to name the columns <code>name</code>, <code>field_key</code> and <code>field_value</code></td></tr>
     <tr><td>KeePass <code>.kdbx</code></td><td><code>sezam.importers.keepass</code></td><td>Requires <code>pykeepass>=4.0.0</code> (install with <code>python -m pip install -e ".[import]"</code> in the clone)</td></tr>
-    <tr><td>Bitwarden JSON</td><td><code>sezam.importers.bitwarden</code></td><td>Standard Bitwarden export format</td></tr>
+    <tr><td>Bitwarden JSON</td><td><code>sezam.importers.bitwarden</code></td><td>The format <code>.json</code>, not <code>.json (Encrypted)</code>. Logins, notes, cards, identities and SSH keys. The collections of an organization become folders</td></tr>
+    <tr><td>1Password <code>.1pux</code></td><td><code>sezam.importers.onepassword</code></td><td>Each vault becomes a folder. Archived entries come in, deleted ones do not</td></tr>
+    <tr><td>Plain text</td><td><code>sezam.importers.plaintext</code></td><td><code>name:username:password</code> on one line, or a name with <code>field: value</code> lines below it up to an empty line</td></tr>
 </table>
+
+<h3>What an import promises</h3>
+<p>After an import each entry of the file is in the vault with the text the file has, or it is named with the reason and what you can do. This holds for every format, in the command and in the window.</p>
+<ul>
+    <li><strong>It is there already with the same text:</strong> nothing happens, so a file can be imported again at any time.</li>
+    <li><strong>It is there with another text:</strong> you choose. <code>skip</code> (the default) keeps what the vault has and names the entry, <code>overwrite</code> takes what the file has (the vault's text stays in the entry's history), <code>duplicate</code> keeps both. An entry closed to AI agents stays closed when the file says nothing about it.</li>
+    <li><strong>Who reads it:</strong> a file has the names of folders and not whose they are. When you have a folder of your own and a shared one by the same name, everything goes into your own. When there are two shared ones, it goes into <code>Personal</code>, and you move it to where it belongs. When a shared folder is the only one of the name, it goes there, and the import names each entry that others can read now.</li>
+    <li><strong>The place it had does not take it from you</strong> (a shared folder you only read, an entry a colleague made, a member's entry closed to AI agents outside his own folders): it goes into a folder of your own, <code>Personal</code>, under the same path, and is named. What is still in the shared folder unchanged is not copied.</li>
+    <li><strong>The vault refuses it</strong> (an entry closed to AI agents for a shared folder they see, more than 1 MB with what it said before, more than 62 folders deep, a folder that does not open on this device): it is named as <code>NOT IMPORTED</code>, the rest goes in and the command ends with code 1.</li>
+    <li><strong>The file is damaged</strong> (a line with too few cells, an unknown tier, half a file): nothing is imported, and the message says which line to repair.</li>
+    <li><strong>Something unexpected happens</strong> (the disk is full): the import stops and says what went in. Import the file again to go on. The vault as it was before is a snapshot (<code>sezam snapshot list</code>).</li>
+</ul>
+<p>From another password manager every text comes in, also what an entry said before (KeePass keeps whole earlier versions, Bitwarden and 1Password earlier passwords): it is in hidden fields whose names start with <code>old</code>. What is written on a folder is in an entry <code>Notes of this folder</code>.</p>
+<p>Files attached to an entry and passkeys have no place in Sezam. The entry comes in, and what is missing is named. A Bitwarden file does not say which entries have attached files, so look for them in Bitwarden before you delete it.</p>
+<p>These do not come in and are not named: the name of your account in the other program, dates (of changes, of expiry), icons, colours, favourites, fields without a value, and the other program's settings for an entry (auto-type, asking for the master password again).</p>
 
 <h3>CSV format</h3>
 <div class="code-block"><pre>folder,name,field_key,field_value,sensitive,tier
@@ -1081,16 +1086,19 @@ sezam import data.csv --format csv
 sezam import vault.kdbx --format keepass
 
 # Import from Bitwarden
-sezam import export.json --format bitwarden</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+sezam import export.json --format bitwarden
+
+# Import from 1Password; what the file says replaces what the vault has
+sezam import data.1pux --format 1password --on-conflict overwrite</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 
 <h3>GUI import wizard</h3>
 <p>The desktop GUI provides an import wizard with:</p>
 <ol>
-    <li>Format selection (CSV, KeePass, Bitwarden)</li>
+    <li>Format selection (CSV, KeePass, Bitwarden, 1Password, plain text)</li>
     <li>Preview before import</li>
     <li>Tier assignment for imported entries</li>
     <li>Conflict handling: skip, overwrite, or duplicate</li>
-    <li>Progress bar and summary</li>
+    <li>Progress bar, and at the end the same list as the command: what went in, what did not and why</li>
 </ol>
 
 <h3>Export</h3>

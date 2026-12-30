@@ -10,6 +10,7 @@ version up and sent as a change.
 Since S6 the server itself refuses a write sealed under a folder key the team
 log retired ("sealed with an old key generation"), so nothing is stored under
 the key Bob holds; after the pull the same items are sealed on the new key.
+Since package 3.2 that pull is the push's own (tests/test_one_push_after_a_new_key.py).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ def test_own_writes_the_server_took_under_a_retired_key_are_sealed_again(
     entry = laptop.create_entry(folder, "new", [{"key": "password", "value": "after", "sensitive": True}])
     sub = laptop.create_node("Sub", parent_id=folder)
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
-    refused = laptop_client.push()["conflicts"]
+    refused = laptop_client._push()["conflicts"]  # without the pull that ends a push: with it both go in one push
     assert {c["id"]: c["error"] for c in refused} == {
         entry: "sealed with an old key generation", sub: "sealed with an old key generation"
     }

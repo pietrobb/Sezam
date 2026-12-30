@@ -1,8 +1,8 @@
 """Review c02cc47 R17-R9c (review 9), web: keys a pull lets go of are wiped.
 
 A pull wiped only the team keys a refused log withdrew. Every other key it
-dropped stayed in memory unwiped: a full pull (Use the server's version, a
-410, the team log served again) opened every key again into new buffers and
+dropped stayed in memory unwiped: a full pull (Use the server's version, the
+team log served again) opened every key again into new buffers and
 left the old ones, and so did a pull that no longer held a key at all. The
 page now wipes each buffer it held before the pull and does not hold after,
 as the lock already does for all of them.

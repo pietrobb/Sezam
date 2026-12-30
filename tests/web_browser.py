@@ -27,6 +27,9 @@ for (const [name, rows] of Object.entries(input.idb || {})) {
   for (const row of rows) stores[name].set(row[keyPaths[name]], unpack(row.__json));
 }
 const later = fn => setTimeout(fn, 0);
+// A step's die_at: the browser is killed before its write transaction number die_at.
+let dieAt = null;
+let onDeath = () => {};
 const indexedDB = {
   open() {
     const req = {};
@@ -35,6 +38,11 @@ const indexedDB = {
       createObjectStore() {},
       transaction(names, mode) {
         const tx = { error: null };
+        // A transaction lands whole or not at all: the browser dies between two.
+        if (mode === 'readwrite' && dieAt !== null && dieAt-- === 0) {
+          onDeath();
+          return { objectStore: () => new Proxy({}, { get: () => () => ({}) }) };
+        }
         tx.objectStore = name => {
           const store = stores[name];
           const op = run => {
@@ -83,7 +91,10 @@ function makeElement(id) {
         return on;
       },
     },
-    addEventListener() {}, removeEventListener() {}, appendChild: c => c, append() {},
+    // What the page listens for on the element (a step clicks a button the page made).
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    removeEventListener() {}, appendChild: c => c, append() {},
     prepend() {}, replaceChildren() {}, remove() {}, setAttribute() {}, removeAttribute() {},
     getAttribute: () => null, querySelector: () => makeElement('query'), querySelectorAll: () => [],
     focus() {}, blur() {}, click() {}, insertBefore: c => c, removeChild: c => c,
@@ -111,6 +122,8 @@ const document = {
 
 const alerts = [];
 const calls = [];
+// A step with `bodies` also keeps what each push held (call.sent), to look into it.
+let keepBodies = false;
 let dropKeyRotation = false;
 // The next request matching {method, path or paths} fails: 'before' it is sent,
 // 'after' the server processed it (the reply is lost), or with 'status'.
@@ -121,12 +134,35 @@ const confirms = [];
 // What the user types into the password dialog; null cancels it, and
 // LOCK_IN_DIALOG locks the vault while the dialog is open (review 12).
 let passwordAnswer = null;
+// What the user types when the sign-in asks for the previous password (the
+// keys kept under it, review C10); null answers it as passwordAnswer.
+let oldPasswordAnswer = null;
 const LOCK_IN_DIALOG = Symbol('lock in dialog');
 function answerPasswordDialog() {
-  if (passwordAnswer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
-  if (passwordAnswer === null) { elements['password-confirm-cancel'].onclick(); return; }
-  elements['password-confirm-input'].value = passwordAnswer;
+  const asksOld = elements['password-confirm-message']?.textContent === 'key_store.old_password';
+  const answer = asksOld && oldPasswordAnswer !== null ? oldPasswordAnswer : passwordAnswer;
+  if (answer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
+  if (answer === null) { elements['password-confirm-cancel'].onclick(); return; }
+  elements['password-confirm-input'].value = answer;
   elements['password-confirm-form'].onsubmit({ preventDefault() {} });
+}
+/**
+ * The objects of a push that only re-key a folder: its folder.key record names
+ * a replaced key and the new one is in the push. A folder or an item counts
+ * only when every part of it is sealed with such a new key; one under any
+ * other key is a write like any other.
+ */
+function rekeyedIn({ objects, team_log: records = [] }) {
+  const made = new Set(records.map(({ body }) => JSON.parse(body))
+    .filter(({ type, data }) => type === 'folder.key' && data.prev_dek_id &&
+      objects.some(o => o.object_type === 'dek' && o.id === data.dek_id)).map(({ data }) => data.dek_id));
+  const keysOf = ({ object_type: type, payload }) => {
+    const bytes = Buffer.from(payload || '', 'base64');
+    const starts = type === 'entry' && bytes.length > 4 ? [4, 4 + bytes.readUInt32BE(0)] : [0];
+    return starts.map(at => bytes.subarray(at + 3, at + 29).toString().replace(/\0/g, ''));
+  };
+  return new Set(objects.filter(o => made.size && (!['node', 'entry'].includes(o.object_type) ||
+    keysOf(o).every(key => made.has(key)))).map(o => o.id));
 }
 const context = {
   console, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, BigInt, Promise, AbortSignal,
@@ -150,6 +186,7 @@ const context = {
   confirm: message => { confirms.push(String(message)); return confirmAnswer; },
   addEventListener() {}, removeEventListener() {},
   fetch: async (url, options = {}) => {
+    if (failNext?.dead) throw new Error('network down (injected)');
     // A step with drop_key_rotation loses the connection on the rotation push.
     if (dropKeyRotation && options.method === 'POST' && url.endsWith('/api/sync') &&
         String(options.body).includes('"key_rotation"')) {
@@ -158,29 +195,39 @@ const context = {
     const call = { method: options.method || 'GET', path: url.slice(input.origin.length).split('?')[0] };
     if (call.method === 'POST' && call.path === '/api/sync') {
       try {
-        const objects = JSON.parse(options.body).objects;
-        call.objects = objects.map(o => o.id);
+        const sent = JSON.parse(options.body);
+        const { objects } = sent;
+        // I12: the re-key a page makes by itself at a sync is no write of the step.
+        const rekeyed = rekeyedIn(sent);
+        call.objects = objects.map(o => o.id).filter(id => !rekeyed.has(id));
+        call.rekeyed = [...rekeyed];
         call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
+        if (keepBodies) call.sent = objects;
       } catch (_) { /* not JSON */ }
     }
     // 'always': every matching request of the step fails (a server down for
-    // those paths); 'paths' names several.
+    // those paths); 'paths' names several; 'rekey': only the page's own re-key.
     const failure = failNext && call.method === failNext.method &&
-      (failNext.paths || [failNext.path]).includes(call.path) ? failNext : null;
+      (failNext.paths || [failNext.path]).includes(call.path) &&
+      (!failNext.rekey || call.rekeyed?.length) ? failNext : null;
     if (failure) {
-      if (!failure.always) failNext = null;
+      // 'then': the failure after this one ({dead: true}: nothing answers for
+      // the rest of the step).
+      if (!failure.always) failNext = failure.then || null;
       failure.fired = true;
       call.status = `injected ${failure.mode}`;
       calls.push(call);
       if (failure.mode === 'before') throw new Error('network down (injected)');
       // 'status': the server answers failure.status without handling it.
       if (failure.mode === 'status') {
-        return new Response(JSON.stringify({ detail: failure.detail || 'injected' }),
+        return new Response(JSON.stringify({ detail: failure.detail || 'injected', ...(failure.code ? { code: failure.code } : {}) }),
           { status: failure.status, headers: { 'Content-Type': 'application/json' } });
       }
       // 'patch': the server's reply with failure.patch over it (an unsigned field lies).
       if (failure.mode === 'patch') {
         const real = await (await fetch(url, options)).json();
+        // 'lock': the person locks the vault while the answer is on its way.
+        if (failure.lock) vm.runInContext('handleLock', context)();
         return new Response(JSON.stringify({ ...real, ...failure.patch }),
           { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
@@ -194,6 +241,16 @@ const context = {
       throw new Error(`fetch ${url} failed: ${err.cause ? err.cause.message || err.cause.code : err.message}`);
     }
     call.status = resp.status;
+    if (call.method === 'POST' && call.path === '/api/sync' && !resp.ok) {
+      // What the server refused and why (the codes of server/app/errors.py):
+      // the state machine tells a refusal it knows from one it does not.
+      try {
+        const body = await resp.clone().json();
+        call.code = typeof body.code === 'string' ? body.code : null;
+        const conflicts = body.detail && Array.isArray(body.detail.conflicts) ? body.detail.conflicts : [];
+        call.refused = conflicts.map(c => ({ id: c.id, error: c.error ?? null, code: c.code ?? null }));
+      } catch (_) { /* not JSON */ }
+    }
     calls.push(call);
     return resp;
   },
@@ -245,7 +302,7 @@ const actions = {
     document.getElementById('shamir-total').value = String(step.total_shares);
     document.getElementById('shamir-password').value = step.password;
     await vm.runInContext('handleShamirGenerate', context)();
-    const modal = created.find(el => el.id === 'shamir-shares-modal');
+    const modal = created.filter(el => el.id === 'shamir-shares-modal').pop();
     shares = modal ? [...modal.innerHTML.matchAll(/<code>(\d+:[0-9a-f]+)<\/code>/g)].map(m => m[1]) : [];
     return document.getElementById('shamir-setup-error');
   },

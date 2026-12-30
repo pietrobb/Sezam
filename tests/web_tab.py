@@ -58,6 +58,23 @@ const tabActions = {
     try { return await actions.login(step); }
     finally { document.getElementById = original; }
   },
+  // The invitation page: a new account, then its wait for the admin's
+  // approval (WebTab.register approves meanwhile).
+  async register(step) {
+    page('state').invitation = { token: step.invitation, fragment: step.genesis ? `#g=${step.genesis}` : '' };
+    document.getElementById('onboard-username').value = step.username;
+    for (const id of ['onboard-password', 'onboard-confirm']) document.getElementById(id).value = step.password;
+    document.getElementById('onboard-status').parentNode = document.body;
+    await page('handleOnboarding')({ preventDefault() {} });
+    return document.getElementById('onboard-error');
+  },
+  // The first account of an empty server, made on the page.
+  async first_setup(step) {
+    document.getElementById('bootstrap-username').value = step.username;
+    for (const id of ['bootstrap-password', 'bootstrap-confirm']) document.getElementById(id).value = step.password;
+    await page('handleBootstrap')({ preventDefault() {} });
+    return document.getElementById('bootstrap-error');
+  },
   // A new tab opens on the browser profile of the last one.
   async load_idb(step) {
     for (const [name, rows] of Object.entries(step.idb || {})) {
@@ -74,6 +91,8 @@ const tabActions = {
       ? (step.mode === 'folder' ? state.nodes[step.id] : state.entries[step.id]) : null;
     if (step.id && !existing) return `no ${step.mode} ${step.id} in the page`;
     page(step.mode === 'folder' ? 'openFolderModal' : 'openEntryModal')(existing || undefined);
+    // The pull that was on its way ends while the user types.
+    if (step.pull_while_open) await page('pullAndBuildTree')();
     document.getElementById('modal-name').value = step.name ?? existing.name;
     if (step.parent !== undefined) {
       document.getElementById('modal-parent').value = step.parent === 'ROOT' ? state.rootNodeId : step.parent;
@@ -87,7 +106,8 @@ const tabActions = {
       })[cls],
     }));
     try {
-      await page('handleModalSave')({ preventDefault() {} });
+      // `taps`: Save again in the same form, which stayed open.
+      for (let taps = step.taps || 1; taps; taps--) await page('handleModalSave')({ preventDefault() {} });
     } finally {
       fieldRows = [];
     }
@@ -104,6 +124,11 @@ const tabActions = {
   // What the page does on its own (the periodic pull, a reload of the tree).
   async refresh() {
     try { await page('pullAndBuildTree')(); return null; } catch (err) { return err.message || String(err); }
+  },
+  // What the page keeps to bring home after a re-key (noteWebStrays): the ids.
+  async strays_noted() {
+    const noted = await page('loadWebStrays')(await page('ensureSodium')());
+    return Object.keys(noted).sort().join(',') || null;
   },
   // The periodic pull in pages: before its first continuation page it
   // waits until Python sends {action: 'release'} (WebTab.refresh_between_pages).
@@ -137,6 +162,30 @@ const tabActions = {
     const ids = Object.keys(page('state').syncConflicts || {});
     try { await page('discardWebConflictedChanges')(ids); return null; } catch (err) { return err.message || String(err); }
   },
+  // ... and Keep my changes (N4): the banner's button, clicked (it asks the
+  // user first: step.confirm answers). The click starts the keep without
+  // waiting for it; the step waits for what it started.
+  async keep_mine() {
+    // Review 7 note: only a button of the banner shown now (each render makes
+    // its Retry first), never one an older banner made.
+    const shown = created.slice(created.map(el => el.textContent).lastIndexOf('sync.retry'));
+    // (A banner with no conflict, or none at all, offers no Keep.)
+    const button = Object.keys(page('state').syncConflicts || {}).length
+      ? shown.filter(el => el.textContent === 'sync.keep_mine').pop() : null;
+    if (!button) return 'no Keep my changes button';
+    const keep = page('keepWebConflictedChanges');
+    let started = null;
+    context.keepWebConflictedChanges = (...args) => (started = keep(...args));
+    try {
+      for (const listener of button.listeners.click || []) await listener({ preventDefault() {} });
+      if (started) await started;
+      return null;
+    } catch (err) {
+      return err.message || String(err);
+    } finally {
+      context.keepWebConflictedChanges = keep;
+    }
+  },
   // The set-aside banner after a password change elsewhere: the previous
   // password, then Restore (it also retries the queue).
   async restore_set_aside(step) {
@@ -150,6 +199,48 @@ const tabActions = {
       return err.message || String(err);
     }
     return alerts.length > before ? alerts.slice(before).join('; ') : null;
+  },
+  // What the page's set-aside records hold (read only, for the state
+  // machine): each change record with the ids of the objects in it, opened
+  // with the first of `passwords` that opens it (records[id] = {password,
+  // objects}), or {password: null} when none does. Records are listed only
+  // for a signed-in page (listSetAsideRecords names them by its user):
+  // signed out, `readable` is false.
+  async read_set_aside(step) {
+    const state = page('state');
+    if (!state.userId) { stepData = { readable: false, records: {} }; return null; }
+    const _sodium = await page('ensureSodium')();
+    const records = {};
+    for (const id of (await page('listSetAsideRecords')()).changes) {
+      records[id] = { password: null, objects: [] };
+      for (const password of step.passwords || []) {
+        try {
+          const { oldKek, objects } = await page('openSetAsideWebChanges')(id, password, _sodium);
+          _sodium.memzero(oldKek);
+          records[id] = { password, objects: Object.values(objects).map(o => o.id) };
+          break;
+        } catch {
+          // Not this password.
+        }
+      }
+    }
+    stepData = { readable: true, records };
+    return null;
+  },
+  // Settings → change the account password.
+  async change_password(step) {
+    page('openPasswordChangeModal')();
+    for (const [id, value] of [['current', step.password], ['new', step.new_password],
+        ['confirm', step.confirm_password ?? step.new_password]]) {
+      document.getElementById(`password-change-${id}`).value = value;
+    }
+    const original = page('idbKeysRequest');
+    // store_full: this browser can write nothing any more.
+    if (step.store_full) context.idbKeysRequest = (mode, operation) => mode === 'readonly'
+      ? original(mode, operation) : Promise.reject(new Error('injected: disk full'));
+    try { await page('handlePasswordChange')({ preventDefault() {} }); }
+    finally { context.idbKeysRequest = original; }
+    return document.getElementById('password-change-error');
   },
   async founder(step) {
     if (step.open) await page('openTeamTrustModal')();
@@ -173,6 +264,19 @@ const tabActions = {
     const password = document.getElementById('team-forget-password');
     if (password) password.value = step.password ?? '';
     await page('handleForgetTeamPin')({ preventDefault() {} });
+    return document.getElementById('team-trust-error');
+  },
+  // Team trust's "Follow the server's team log" (review 2 of d14-tl): the
+  // fingerprint of the admin at the server's head, as the user typed it.
+  async follow_server(step) {
+    await page('openTeamTrustModal')();
+    const shown = {
+      offered: !document.getElementById('team-follow-server').classList.contains('hidden'),
+      admins: document.getElementById('team-follow-server-admins').textContent,
+    };
+    document.getElementById('team-follow-server-fingerprint').value = step.fingerprint;
+    await page('handleFollowServerTeamLog')({ preventDefault() {} });
+    stepData = shown;
     return document.getElementById('team-trust-error');
   },
   // The admin list's Revoke, confirmed: the member is revoked and their
@@ -203,13 +307,15 @@ const tabActions = {
       context.buildSignedSyncObject = build;
     }
   },
-  // The key-change dialog of a periodic pull, answered "accept" (the user
-  // checked the member's new fingerprint with them).
-  async accept_key_change() {
+  // The key-change dialog of a periodic pull (with a username: of a sign-in),
+  // answered "accept" (the user checked the member's new fingerprint with them).
+  async accept_key_change(step) {
     const shown = [];
     const dialog = context.showMITMWarning;
     context.showMITMWarning = (...args) => { shown.push(args); };
-    try { await page('pullAndBuildTree')(); } catch (err) { /* the dialog's error */ } finally {
+    try {
+      await (step.username ? actions.login(step) : page('pullAndBuildTree')());
+    } catch (err) { /* the dialog's error */ } finally {
       context.showMITMWarning = dialog;
     }
     for (const [, userId, signingPk, encryptionPk] of shown) {
@@ -218,12 +324,37 @@ const tabActions = {
     return shown.length ? null : 'no key change to accept';
   },
   async view() { return null; },
+  // A second window of the same browser has the same storage: WebTab.share_storage.
+  async dump_idb() { stepData = idbDump(); return null; },
+  async set_idb(step) {
+    for (const rows of Object.values(stores)) rows.clear();
+    return tabActions.load_idb(step);
+  },
+  // The items the user finds in the tree of folders.
+  async tree() {
+    const under = folder => [...folder.entries, ...folder.children.flatMap(under)];
+    stepData = page('state').tree.flatMap(under).map(entry => entry.id);
+    return null;
+  },
+  // The Edit button beside the item shown: the name its form opens with.
+  async edit_button() {
+    page('setupEventListeners')();
+    document.getElementById('edit-entry-btn').listeners.click.pop()();
+    stepData = document.getElementById('modal-name').value;
+    page('closeEntryModal')();
+    return null;
+  },
+  // The banner's Export: the file with the unsent changes (step downloads).
+  async export_unsent() {
+    await page('exportWebDirtyObjects')(Object.values(page('state').outbox));
+    return null;
+  },
   // Settings → import unsent changes, with the file the page downloaded.
   async import_unsent(step) {
     const text = step.text;
     await page('handleImportUnsentFile')({ target: { value: '', files: [{ size: text.length, text: async () => text }] } });
     const out = document.getElementById('import-unsent-result').textContent;
-    return out.startsWith('sync.import_unsent_done') ? null : out;
+    return out.startsWith('sync.import_unsent_done') && !step.say ? null : out;
   },
   // The key buffers the page holds now; keys_left later names those the page
   // let go of without wiping them (still in memory, unreferenced by it).
@@ -299,6 +430,13 @@ function pageView() {
     heldForRetiredKey: Object.keys(state.heldForRetiredKey || {}),
     dirty: Object.keys(state.outbox || {}),
     conflicts: Object.keys(state.syncConflicts || {}),
+    // The server's copy each unsent item was made on, opened: what its delete carries (package 3.2).
+    madeOn: Object.fromEntries(Object.values(state.outbox || {}).filter(o => o.object_type === 'entry').map(o => {
+      const copy = webChangeBaseCopy(o, [state.syncConflicts?.[o.id]?.base_object,
+        (state.syncObjects || state.fullPullHeld)?.[o.id], state.refusedCopies?.[o.id]?.copy]);
+      const text = copy && openWebCopyOrNull(copy, { ...state.supersededDeks, ...state.deks }, state.sodium);
+      return [o.id, text ? { name: text.name, parent_ref: copy.parent_ref || null } : null];
+    })),
     selectedPassword: ((state.selectedEntry?.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     detailFields: document.getElementById('entry-fields').innerHTML,
   })`, context);
@@ -309,7 +447,21 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
   name, [...rows.entries()].map(([key, value]) => ({ [keyPaths[name]]: key, __json: pack(value) })),
 ]));
 
+// step.one_per_request: a request holds one object, so what goes together
+// goes in parts (/api/sync/stage), as a large change does.
+let onePerRequest = false;
+const core = page('SezamSyncCore');
+const inCore = core.call;
+core.call = (op, args) => onePerRequest && op === 'split_for_push' ? args.sizes.map(() => 1) : inCore(op, args);
+
 let sessionPassword = null;
+// What a read-only action hands back besides the view (read_set_aside).
+let stepData = null;
+// The page does not wait for its audit note of an action: the step does, so the
+// note's request always belongs to the step that made it.
+const notes = [];
+const noted = context.logFieldAccess;
+context.logFieldAccess = (...args) => { notes.push(noted(...args)); };
 async function runCommand(step) {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;
@@ -324,7 +476,12 @@ async function runCommand(step) {
   const downloadsAt = downloads.length;
   const createdAt = created.length;
   const failure = step.fail ? { ...step.fail } : null;
+  stepData = null;
   failNext = failure;
+  keepBodies = !!step.bodies;
+  onePerRequest = !!step.one_per_request;
+  dieAt = step.die_at ?? null;
+  onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
   confirmAnswer = !!step.confirm;
   // The password dialog (R11-P0-4): a confirming user types the account's
   // password, the one this step signs in with or the last sign-in's.
@@ -332,12 +489,13 @@ async function runCommand(step) {
   // cancel_password: confirmed, then the password dialog cancelled.
   passwordAnswer = !step.confirm || step.cancel_password ? null
     : step.lock_in_dialog ? LOCK_IN_DIALOG : step.takeover_password ?? sessionPassword;
+  oldPasswordAnswer = step.old_password ?? null;
   let error;
   let timer;
   try {
     const action = actions[step.action] || tabActions[step.action];
     const out = await Promise.race([
-      action(step),
+      (async () => { try { return await action(step); } finally { await Promise.all(notes.splice(0)); } })(),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('step never settled')), 60000); }),
     ]);
     error = out && out.classList ? (out.classList.contains('hidden') ? null : out.textContent) : (out || null);
@@ -347,18 +505,26 @@ async function runCommand(step) {
     clearTimeout(timer);
   }
   failNext = null;
+  dieAt = null;
   confirmAnswer = false;
   passwordAnswer = null;
+  oldPasswordAnswer = null;
   const view = pageView();
   view.set_aside = await setAside();
+  view.loginError = document.getElementById('login-error').textContent;
   reply({
     error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
     confirms: confirms.slice(confirmsAt), shares,
     downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
     // The banner's Retry button was shown during the step.
     retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
+    // ... and what the banner says beside it.
+    banner: created[created.map(el => el.textContent).lastIndexOf('sync.retry') - 1]?.textContent ?? null,
+    // ... and its Keep my changes button (N4).
+    keep_offered: created.slice(createdAt).some(el => el.textContent === 'sync.keep_mine'),
     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
     rejections: rejections.splice(0),
+    data: stepData,
   });
 }
 
@@ -395,6 +561,12 @@ class WebTab:
         self._send({"action": action, **step})
         return self._reply(action)
 
+    def register(self, approve, **step) -> dict:
+        """The invitation page; ``approve()`` runs while it waits for the admin."""
+        self._send({"action": "register", **step})
+        approve()
+        return self._reply("register")
+
     def refresh_between_pages(self, between) -> dict:
         """The periodic pull; ``between()`` runs before its first continuation page."""
         self._send({"action": "refresh_between_pages"})
@@ -421,6 +593,10 @@ class WebTab:
                 return None
             if line.startswith(MARK):
                 return json.loads(line[len(MARK):])
+
+    def share_storage(self, other: "WebTab") -> None:
+        """What this window stored is there for ``other``, a second window of the same browser."""
+        other.do("set_idb", idb=self.do("dump_idb")["data"])
 
     def close(self) -> dict:
         """Close the tab; returns its IndexedDB for the next one."""

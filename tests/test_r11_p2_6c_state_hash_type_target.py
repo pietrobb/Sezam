@@ -78,9 +78,8 @@ SCRIPT = """
     const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
     async function attempt(checkpoint, objects) {
         try {
-            checkPulledStateAgainstCheckpoint(checkpoint, { responseSeq: 5, headSeq: 5, gcFloor: 0,
-                stateHash: await computeWebStateHash(objects, _sodium),
-                liveStateHash: await computeWebStateHash(liveSyncObjects(objects), _sodium) });
+            checkPulledStateAgainstCheckpoint(checkpoint, { responseSeq: 5,
+                stateHash: await computeWebStateHash(objects, _sodium) });
             return 'ok';
         } catch (err) {
             return err.message.split(':')[0];
@@ -88,8 +87,7 @@ SCRIPT = """
     }
     const held = map(obj('E', 'envelope', 'U'.padEnd(26, '0')));
     const checkpoint = { last_sync_seq: 5, state_v: 3,
-                         state_hash: await computeWebStateHash(held, _sodium),
-                         live_state_hash: await computeWebStateHash(liveSyncObjects(held), _sodium) };
+                         state_hash: await computeWebStateHash(held, _sodium) };
     return {
         same: await attempt(checkpoint, held),
         retargeted: await attempt(checkpoint, map(obj('E', 'envelope', 'V'.padEnd(26, '0')))),
@@ -101,9 +99,9 @@ SCRIPT = """
 
 
 def test_the_page_s_state_hash_covers_the_type_and_the_target():
-    result = _run(["liveSyncObjects", "checkPulledStateAgainstCheckpoint", "computeWebStateHash"], SCRIPT)
+    result = _run(["checkPulledStateAgainstCheckpoint", "computeWebStateHash"], SCRIPT)
     assert result == {
         "same": "ok", "retargeted": "STATE MISMATCH at seq 5", "retyped": "STATE MISMATCH at seq 5",
-        "older": "This browser's sync checkpoint is from an older Sezam. Clear the site data and sign in again.",
+        "older": "OLDER CHECKPOINT",
     }
     assert "state_v: 3," in APP

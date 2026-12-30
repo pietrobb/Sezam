@@ -15,7 +15,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import EntryData, EntryMeta, NodeMeta, bytes_to_ulid, ulid_to_bytes
-from . import oplock, outbox
+from . import key_store, oplock, queued_base
 from .sealed import open_sealed
 
 if TYPE_CHECKING:
@@ -123,15 +123,17 @@ def _deleted_subtree(vault: Vault, node_id: str) -> list[str]:
 def _resealed_entry(vault: Vault, row) -> tuple:
     meta = _open_sealed(vault, row["encrypted_meta"], row["id"], row["version"], BlobKind.ENTRY_META)
     data = _open_sealed(vault, row["encrypted_data"], row["id"], row["version"], BlobKind.ENTRY_DATA)
-    if row["dek_id"] is None:
+    noted = vault._key_in_place(row["encrypted_meta"], row["dek_id"], row["node_id"])
+    if noted is None:
         dek_id, dek = vault.dek_mgr.get_dek_for_node(row["node_id"])
     else:
-        dek_id, dek = row["dek_id"], vault.dek_mgr.unlock_dek(row["dek_id"])
+        dek_id, dek = noted, vault.dek_mgr.unlock_dek(noted)
     version = row["version"] + 1
     seal = dict(dek=dek, dek_id=ulid_to_bytes(dek_id), object_id=ulid_to_bytes(row["id"]), version=version)
     return (
         encrypt(plaintext=meta, blob_kind=BlobKind.ENTRY_META, **seal),
         encrypt(plaintext=data, blob_kind=BlobKind.ENTRY_DATA, **seal),
+        noted,
         version,
         row["id"],
     )
@@ -140,10 +142,12 @@ def _resealed_entry(vault: Vault, row) -> tuple:
 def _resealed_node(vault: Vault, row) -> tuple:
     meta = _open_sealed(vault, row["encrypted_meta"], row["id"], row["version"], BlobKind.NODE_META)
     header_dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
-    if row["dek_id"] is not None and header_dek_id == row["dek_id"]:
-        dek_id, dek = row["dek_id"], vault.dek_mgr.unlock_dek(row["dek_id"])
-    else:
+    own = row["dek_id"] if header_dek_id == row["dek_id"] else None
+    dek_id = vault._key_in_place(row["encrypted_meta"], own, row["parent_id"])
+    if dek_id is None:
         dek_id, dek = vault.dek_mgr.get_dek_for_node(row["parent_id"])
+    else:
+        dek = vault.dek_mgr.unlock_dek(dek_id)
     version = row["version"] + 1
     blob = encrypt(
         plaintext=meta, dek=dek, dek_id=ulid_to_bytes(dek_id),
@@ -157,14 +161,16 @@ def _write(vault: Vault, nodes: list[tuple], entries: list[tuple]) -> None:
     db.begin()
     try:
         for row in nodes + entries:
-            outbox.queue_write(db, row[-1])
+            queued_base.queue_from_trash(db, row[-1])
+        for dek_id in {bytes_to_ulid(parse_envelope(row[0]).dek_id) for row in nodes + entries}:
+            key_store.keep_opened(vault.dek_mgr, dek_id)  # the key is stored with the text (own_text.py)
         db.executemany(
             "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = 0 "
             "WHERE id = ?",
             nodes,
         )
         db.executemany(
-            "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, version = ?, "
+            "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, dek_id = ?, version = ?, "
             "is_deleted = 0 WHERE id = ?",
             entries,
         )
@@ -256,6 +262,18 @@ def list_history(vault: Vault, entry_id: str) -> list[dict]:
 
 def read_history(vault: Vault, entry_id: str, snapshot_id: str) -> list[dict]:
     """Fields of one history version of the entry."""
+    fields = _history_version(vault, entry_id, snapshot_id).fields
+    vault._audit_log("read", json.dumps({"target": entry_id, "history": snapshot_id}).encode())
+    return [field.to_dict() for field in fields]
+
+
+def read_history_name(vault: Vault, entry_id: str, snapshot_id: str) -> dict:
+    """The name and the tags kept with a history version, {} for most: only
+    where two people deleted the item and one had typed them before."""
+    return _history_version(vault, entry_id, snapshot_id).others.get("was_named") or {}
+
+
+def _history_version(vault: Vault, entry_id: str, snapshot_id: str) -> EntryData:
     vault._require_unlocked()
     row = vault.db.fetchone(
         "SELECT id, encrypted_snapshot, dek_id FROM entry_history WHERE id = ? AND entry_id = ?",
@@ -271,10 +289,11 @@ def read_history(vault: Vault, entry_id: str, snapshot_id: str) -> list[dict]:
         )
     except (KeyError, ValueError, CryptoError) as exc:
         raise TrashError(f"History version {snapshot_id} cannot be opened on this device") from exc
-    vault._audit_log("read", json.dumps({"target": entry_id, "history": snapshot_id}).encode())
-    return [field.to_dict() for field in EntryData.from_json(plaintext).fields]
+    return EntryData.from_json(plaintext)
 
 
 def restore_history(vault: Vault, entry_id: str, snapshot_id: str) -> None:
-    """Put the fields of a history version back; the current ones go to history."""
-    vault.update_entry(entry_id, fields=read_history(vault, entry_id, snapshot_id))
+    """Put the fields of a history version back, with the name and the tags
+    where it has them; the current fields go to history."""
+    vault.update_entry(entry_id, fields=read_history(vault, entry_id, snapshot_id),
+                       **read_history_name(vault, entry_id, snapshot_id))

@@ -26,7 +26,6 @@ bool _stale({String? parentRef = _parent, bool isDeleted = false}) =>
       objectType: 'entry',
       version: 3,
       hash: _hash,
-      gcFloor: 0,
       parentRef: parentRef,
       isDeleted: isDeleted,
     );

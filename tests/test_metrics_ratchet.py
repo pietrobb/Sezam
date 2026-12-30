@@ -59,6 +59,9 @@ def test_no_metric_allows_more_than_review_10_counted():
     at_c02cc47 = {
         "except_exception": 190, "swallowing_catch_js": 32, "swallowing_catch_dart": 45,
         "personal_tree_functions": 4, "no_log_and_pre_log": 20, "team_log_replays_outside_core": 21,
+        # Counted from b896ea5 on (110, 34, 26), where the simplification of the team, key
+        # and password changes began.
+        "stored_side_notes": 106, "stored_operations": 32, "waiting_states": 24,
     }
     register = _mr().load()
     allowed = {name: entry["baseline"] + len(entry["exceptions"]) for name, entry in register.items()}
@@ -103,3 +106,33 @@ def test_the_patterns_see_what_they_name():
     assert not dart.search("} catch (e) {\n  rethrow;\n}")
     assert by["personal_tree_functions"].search("function webPersonalTree(nodes, syncObjects) {")
     assert by["team_log_replays_outside_core"].search("def replay_team_log(records):")
+
+
+def test_what_the_desktop_stores_beside_its_rows_is_counted_once_each():
+    """The simplification (step 3): a side note, a stored operation and a
+    waiting state live across a request, and every failure combination was
+    made of them. A new one of any form raises its count; naming one again
+    does not."""
+    mr = _mr()
+    metrics = {m.name: m for m in mr.METRICS if m.distinct}
+
+    def names(name: str, text: str) -> set[str]:
+        return mr.named(metrics[name], text)
+
+    assert names("stored_side_notes", (
+        'NEW_META = "new"\nTYPED_META: str = "typed"\n'
+        'db.set_meta("literal", "1")\ndb.set_meta_json(\n    "listed", [])\n'
+        'db.set_meta(notes.OTHER_KEY, "1")\ndb.set_meta("literal", "0")\n'
+        'db.get_meta(NEW_META)\nif NEW_META == key:\n'
+    )) == {"NEW_META", "TYPED_META", "literal", "listed", "OTHER_KEY"}
+    assert names("stored_operations", (
+        'WRITE = "write"\nNEW_KIND = "new_kind"\nQUEUED = "queued"\n\ndef put(db):\n'
+        'CREATE TABLE IF NOT EXISTS journal (\n'
+    )) == {"WRITE", "NEW_KIND", "journal"}
+    assert names("waiting_states", (
+        'PendingState(\n    "new_state", "x")\nPendingState("new_state", "y")\nPendingState(NAMED, "z")\n'
+    )) == {"new_state", "NAMED"}
+
+    register, now = mr.load(), mr.counts()
+    for name in metrics:
+        assert any(f"{name} rose" in p for p in mr.problems(register, dict(now, **{name: now[name] + 1})))

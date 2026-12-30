@@ -100,6 +100,34 @@ def team_log_confirm_founder(fingerprint: str):
         vault.lock()
 
 
+@team_log_group.command("follow-server")
+@click.argument("fingerprint")
+def team_log_follow_server(fingerprint: str):
+    """Follow the server's team log without lost changes of other accounts their author gave up.
+
+    Only once the author confirmed it gave them up (handed the admin role away
+    for good, or discarded them) and FINGERPRINT matches the one the admin at
+    the server's head shows on its own device ('sezam fingerprint' run there;
+    not the author's device once the role stayed with another member).
+    """
+    from .vault.team_log_fork import follow_server
+
+    vault = cli._open_vault()
+    cli._unlock_vault_fresh(vault)
+    try:
+        client = _connected(vault)
+        try:
+            gone = follow_server(client, fingerprint)
+        except (RuntimeError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        if gone:
+            click.echo(f"Following the server's team log; {len(gone)} lost change(s) of other accounts given up.")
+        else:
+            click.echo("This device follows the server's team log; nothing was given up.")
+    finally:
+        vault.lock()
+
+
 @team_log_group.command("confirm-genesis")
 @click.argument("anchor")
 def team_log_confirm_genesis(anchor: str):
@@ -201,7 +229,6 @@ def team_log_publish_anchor():
     import sys
     import time
 
-    from .vault.snapshots import SnapshotError
     from .vault.sync_client import SyncClient
     from .vault.team_log_local import publishable_anchor
 
@@ -230,43 +257,22 @@ def team_log_publish_anchor():
             "still give a new device the older keys without the genesis. Nothing was published."
         )
 
-    def _client() -> SyncClient:
-        client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        return client
-
-    auth_proof = None
-    server_error = None
+    client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
+    client.set_dek_manager(vault.dek_mgr)
     try:
-        try:
-            _client().prepare_key_change()
-        except RuntimeError as exc:
-            raise click.ClickException(f"Server sync failed; nothing was published: {exc}") from exc
-        anchor = publishable_anchor(vault.db, vault.db.get_meta("user_id"), vault.keypair)
-        if anchor is None:
-            raise click.ClickException(
-                "The team log is not trusted on this device ('sezam team-log status'); nothing was published."
-            )
-        try:
-            auth_proof = vault.change_password(password, new_password)
-        except (SnapshotError, ValueError, RuntimeError) as exc:
-            raise click.ClickException(f"{exc}; nothing was published") from exc
-        try:
-            _client().push()
-        except RuntimeError as exc:
-            server_error = exc
-    finally:
-        if auth_proof is not None:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-        cli._clear_session()
+        client.prepare_key_change()
+    except (RuntimeError, OSError) as exc:
         vault.lock()
-    click.echo(f"Genesis {anchor} is stored in your encrypted account keys; unlock with the new password.")
-    if server_error is not None:
-        click.echo(
-            f"Warning: the server was not updated yet ({server_error}). "
-            "It is kept locally and sent by the next 'sezam push'.",
-            err=True,
+        raise click.ClickException(f"Server sync failed; nothing was published: {exc}") from exc
+    anchor = publishable_anchor(vault.db, vault.db.get_meta("user_id"), vault.keypair)
+    if anchor is None:
+        vault.lock()
+        raise click.ClickException(
+            "The team log is not trusted on this device ('sezam team-log status'); nothing was published."
         )
+    _client, done = cli._change_account_keys(vault, password, new_password)
+    click.echo(f"Genesis {anchor} is stored in your encrypted account keys; unlock with the new password.")
+    cli._echo_unopened(done)
 
 
 @team_log_group.command("init")

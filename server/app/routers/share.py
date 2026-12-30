@@ -3,7 +3,6 @@
 Spec 6, 8.6:
   POST   /api/share        (create share link)
   POST   /api/share/:id    (consume share — atomic, PIN in body)
-  PATCH  /api/share/:id    (admin: unlock or deactivate)
   DELETE /api/share/:id    (owner/admin: revoke + delete)
   GET    /api/shares       (admin: list active)
 """
@@ -28,7 +27,6 @@ from ..models.schemas import (
     ShareInfo,
     ShareNotification,
     ShareResponse,
-    ShareUpdateRequest,
     ShareViewRequest,
     validate_share_pin_hash,
 )
@@ -360,38 +358,6 @@ async def poll_share_notifications(
         ShareNotification(id=row[0], share_id=row[1], viewed_at=row[2])
         for row in rows
     ]
-
-
-@router.patch("/share/{share_id}")
-async def update_share(
-    share_id: str,
-    req: ShareUpdateRequest,
-    db: Database = Depends(get_db),
-    admin: dict = Depends(require_admin),
-):
-    """Admin: unlock locked share or deactivate it."""
-    async with db.acquire() as conn:
-        async with conn.cursor() as cur:
-            if req.action == "unlock":
-                await cur.execute(
-                    "UPDATE shared_links SET is_locked = 0, pin_attempts = 0 WHERE id = %s",
-                    (share_id,),
-                )
-            elif req.action == "deactivate":
-                # Set expires_at to now → effectively expired
-                now_ms = int(time.time() * 1000)
-                await cur.execute(
-                    "UPDATE shared_links SET expires_at = %s WHERE id = %s",
-                    (now_ms, share_id),
-                )
-            else:
-                raise HTTPException(status_code=400, detail="Invalid action. Use 'unlock' or 'deactivate'.")
-
-            if cur.rowcount == 0:
-                raise HTTPException(status_code=404, detail="Share not found")
-        await conn.commit()
-
-    return {"status": "ok"}
 
 
 @router.delete("/share/{share_id}")

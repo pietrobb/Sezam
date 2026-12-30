@@ -2,7 +2,7 @@
 records. B holds a record the admin signed and never pushed (an access grant
 for B) and appends it together with its own rotation; each record replays,
 so only the server's own-records rule refuses it."""
-import tests.test_inv2_restore_within_append as T
+import tests.honest_team_log as T
 from sezam import teamlog
 
 IDS = T.IDS

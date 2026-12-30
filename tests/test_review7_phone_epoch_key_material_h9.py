@@ -9,6 +9,7 @@ password the server has first, and A opens the key the phone pushed.
 
 from __future__ import annotations
 
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
@@ -30,8 +31,7 @@ def test_phone_takes_a_newer_epoch_over_only_with_its_key_material(server, tmp_p
     cli._server_connect_flow(url, laptop, PASSWORD)
 
     def changed():
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD)
         laptop.unlock(NEW_PASSWORD)
         _client(laptop, url).push()
 

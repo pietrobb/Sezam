@@ -3,14 +3,15 @@
 To keep a read-only member from holding the global lock, the server stops
 checking an atomic batch at its first conflict. A rotation re-sealing the
 grants of two members removed elsewhere (SM29) learned only of the first
-refused envelope per push and gave up after one retry; it now goes on
-leaving them out until the rotation lands.
+refused envelope per push and gave up after one retry; the change of the own
+keys (key_change.py) leaves each of them out and goes on until it is done.
 """
 
 from __future__ import annotations
 
 from sezam import cli
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
@@ -46,22 +47,13 @@ def test_rotation_leaves_out_the_grants_of_two_members_removed_elsewhere(
         if user["id"] in members:
             user["status"] = "revoked"
 
-    laptop_client.prepare_key_change()
-    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
-    laptop_client = _client(laptop, url)
-    result = laptop_client.push()
-    assert not laptop_client.has_pending_key_change(), result
-    resealed = {
-        row["id"] for row in laptop.db.fetchall(
-            "SELECT id FROM access_envelopes WHERE user_id IN (?, ?)", tuple(members)
-        )
-    }
-    queued = {
-        row["object_id"]
-        for row in laptop.db.fetchall(
-            "SELECT object_id FROM outbox WHERE kind = 'envelope' AND state = 'queued'"
-        )
-    }
-    assert resealed and not resealed & queued
+    held = {o["id"] for o in db._storage["vault_objects"]
+            if o["object_type"] == "envelope" and o["target_user_id"] in members}
+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
+    assert laptop.db.get_meta("key_epoch") == laptop.db.get_meta("last_pushed_key_epoch") == "1"
+    assert {o["id"] for o in db._storage["vault_objects"]
+            if o["object_type"] == "envelope" and o["target_user_id"] in members} <= held  # nothing new for them
+    _client(laptop, url).push()  # names at most once what the server refuses them
+    assert _client(laptop, url).push()["conflicts"] == []
+    assert not laptop.db.fetchall("SELECT object_id FROM outbox WHERE kind = 'envelope' AND state = 'queued'")
     laptop.lock()

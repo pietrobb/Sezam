@@ -18,6 +18,7 @@ current key; the retired copy is not sent.
 from __future__ import annotations
 
 from sezam.vault import outbox, pending_states, revocation
+from tests.key_changes import change_keys
 from tests.test_grant_under_rekeyed_key_sm62 import _invite_carol
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live
@@ -64,10 +65,9 @@ def test_an_unsent_grant_under_a_replaced_key_does_not_wait_forever(
     # The laptop's password change wraps the retired key again, now without
     # its folder: the server takes no live envelope under it any more.
     laptop_client.prepare_key_change()
-    laptop.change_password(PASSWORD, NEW_PASSWORD)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop_client = _client(laptop, url)
     laptop_client.push()
-    assert not laptop_client.has_pending_key_change()
     # The phone takes the new keys over before it pulls the re-key: its queued
     # grant is sealed again, still under the key the re-key replaced.
     phone_client.adopt_rotated_key_material(phone, NEW_PASSWORD)

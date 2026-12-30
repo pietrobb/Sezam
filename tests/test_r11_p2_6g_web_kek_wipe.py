@@ -1,7 +1,7 @@
 """Review 11 part 5.6 (R11-P2-6g, W6): the page wipes a KEK it no longer needs.
 
-* publishWebTeamAnchorLocked put the new KEK into state.kek and left the
-  old one in memory unwiped (app.js ~8429 on de4a889).
+* a new password put the new KEK into state.kek and left the old one in
+  memory unwiped (then publishWebTeamAnchorLocked, now takeOverWebPassword).
 * handleOrgRecovery signs in with the recovered keypair and KEK before it
   re-wraps anything; a failure after that (a pull, a re-wrap, the server)
   ended in its catch with the token, the recovered KEK and the keypair still
@@ -12,47 +12,27 @@ from __future__ import annotations
 
 from tests.test_review_web import _run, pytestmark  # noqa: F401
 
-PUBLISH_STUBS = """
+TAKE_OVER = """
   t = key => key;
   state.userId = 'ME'; state.username = 'me'; state.sessionSerial = 1; state.keyEpoch = 3;
-  state.teamLog = { team: { genesisHash: 'G' } };
-  state.outbox = {}; state.syncConflicts = {}; state.outboxOps = [];
-  state.kdf = { argon2_salt: '00'.repeat(16), argon2_params: { time_cost: 2, memory_cost: 65536, parallelism: 1 } };
-  state.keypair = { signingSk: new Uint8Array(64).fill(1), encryptionSk: new Uint8Array(32).fill(2),
-                    confirmedGenesis: 'G', preAnchor: null };
-  state.syncObjects = {};
+  state.keypair = {}; state.syncObjects = {};
   const oldKek = new Uint8Array(32).fill(7);
   state.kek = oldKek;
-  loadConfirmedTeamGenesis = async () => 'G';
-  currentPasswordProof = async password => (password === 'old' ? 'ab'.repeat(32) : null);
-  meetsNewPasswordPolicy = () => true;
-  mergePreAnchor = a => a;
-  loadPreAnchorHistory = async () => null;
-  passwordReopensPreAnchor = async () => false;
-  apiFetch = async () => ({ configured: false });
-  deriveKEK = async () => new Uint8Array(64).fill(9);
-  rewrapOwnDeks = async () => [];
-  encryptAccountKeypair = () => new Uint8Array(8);
-  generateULID = () => '01J0000000000000000000000';
-  sealJournalSecret = () => 'sealed';
-  journalCurrentProofAad = () => new Uint8Array(1);
-  assertSyncUnitFits = () => {};
-  saveKekRotationJournal = async () => {};
-  applyKekRotationJournal = async () => {};
+  withWebDirtyStateLock = async (_id, run) => run();
+  webDirtyStateRecordId = () => 'dirty_state:ME';
+  webRecordsSealedAgain = async () => ({ put: [], from: [] });
+  idbKeysRequest = async () => null;
+  announceWebKeypair = () => {};
   rememberWebKdfState = async () => {};
-  saveToIndexedDB = async () => {};
-  pullAndBuildTreeLocked = async () => {};
+  await takeOverWebPassword({ kek: new Uint8Array(32).fill(9), kdf: {}, bundle: 'ab', genesis: null,
+                              preAnchor: null, epoch: 4, objects: [] }, 1, sodium);
+  return { old: [...oldKek], now: [...state.kek], epoch: state.keyEpoch };
 """
 
 
-def test_publishing_the_anchor_wipes_the_old_kek():
-    script = PUBLISH_STUBS + """
-      await publishWebTeamAnchorLocked('old', 'new password', 1, sodium);
-      return { old: [...oldKek], now: [...state.kek] };
-    """
-    out = _run(["publishWebTeamAnchorLocked"], f"(async () => {{ {script} }})()")
-    assert out["now"] == [9] * 32
-    assert out["old"] == [0] * 32
+def test_a_new_password_wipes_the_old_kek():
+    out = _run(["takeOverWebPassword"], f"(async () => {{ {TAKE_OVER} }})()")
+    assert out == {"old": [0] * 32, "now": [9] * 32, "epoch": 4}
 
 
 RECOVERY_STUBS = """

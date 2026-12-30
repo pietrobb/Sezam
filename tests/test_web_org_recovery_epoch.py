@@ -22,6 +22,9 @@ STUBS = """
   closeShamirSetupModal = () => {};
   showShamirSharesModal = () => { calls.shown += 1; };
   state.kek = new Uint8Array(32); state.userId = 'ME';
+  withWebSyncLock = run => run();
+  pullAndBuildTree = async () => {};
+  registerWebRecoveryLocked = async blob => { calls.stored.push(blob); };
   currentPasswordProof = async password => (password === 'pw' ? 'ab'.repeat(32) : null);
   els['shamir-password'] = { ...el(), value: 'pw' };
 """
@@ -49,14 +52,13 @@ def _generate(status: dict, answer: bool):
       confirm = message => {{ calls.confirms.push(message); return {str(answer).lower()}; }};
       apiFetch = async (path, options = {{}}) => {{
         if (path === '/api/org-recovery/status') return status;
-        if (path === '/api/org-recovery/store') calls.stored.push(options.body);
-        return {{}};
+        throw new Error('unexpected ' + path);
       }};
       await handleShamirGenerate();
       return calls;
     """
     return _run(
-        ["handleShamirGenerate", "bytesToHex", "anchorWebOrgRecovery", "sendWebTeamRecords", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken"], f"(async () => {{ {script} }})()"
+        ["handleShamirGenerate", "bytesToHex", "sealUnderKey"], f"(async () => {{ {script} }})()"
     )
 
 
@@ -85,80 +87,46 @@ def test_first_setup_asks_nothing():
     assert first["stored"][0]["current_auth_proof"] == "ab" * 32
 
 
-ANCHOR = STUBS + """
-  const posted = [];
+RECORDS = """
   globalThis.SezamTeamLog = {
     isAdmin: (team, userId) => userId === 'ME',
     nextBody: (team, type, author, data) => ({ type, author, data }),
     signRecord: body => ({ body }),
     applyRecord: team => team,
   };
+  state.userId = 'ME';
   state.teamLog = { records: [{}], team: { genesisHash: 'G', orgRecovery: {} } };
   // A stub log without bodies: only its pinned genesis is asked here (the
   // core's trust rule: tests/test_r11_p2_1a_trust_in_core.py).
   webTeamLogTrusted = () => state.teamLog.team.genesisHash === state.confirmedTeamGenesis;
   state.keypair = { signingSk: new Uint8Array(64) };
-  state.keyEpoch = 3;
-  confirm = () => true;
-  apiFetch = async (path, options = {}) => {
-    if (path === '/api/org-recovery/status') return { configured: false };
-    if (path === '/api/org-recovery/store') calls.stored.push(options.body);
-    if (path === '/api/team-log') posted.push(options.body.records);
-    return {};
-  };
+  const blob = { wrapped_kek: 'aa', recovery_signing_pk: 'bb', key_epoch: 3, threshold: 2, total_shares: 3 };
 """
-ANCHOR_FUNCTIONS = ["handleShamirGenerate", "bytesToHex", "anchorWebOrgRecovery",
-                    "sendWebTeamRecords", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken"]
 
 
 def test_web_setup_names_the_recovery_key_in_the_team_log():
     """Review 8595ec1 #4 (capability run 314): a server restored from before
-    the setup takes the recovery's reset proof only for a key the log names."""
-    script = ANCHOR + """
+    the setup takes the recovery's reset proof only for a key the log names.
+    In one request with the blob: tests/test_page_printed_shares.py."""
+    out = _run(["webOrgRecoveryRecords"], "(() => {" + RECORDS + """
       state.confirmedTeamGenesis = 'G';
-      await handleShamirGenerate();
-      return { ...calls, posted };
-    """
-    out = _run(ANCHOR_FUNCTIONS, f"(async () => {{ {script} }})()")
-    assert out["shown"] == 1
-    stored = out["stored"][0]
-    assert out["posted"] == [[{"body": {
-        "type": "org.recovery", "author": "ME",
-        "data": {"recovery_pk": stored["recovery_signing_pk"]},
+      return webOrgRecoveryRecords(blob, sodium);
+    })()""")
+    assert out == [{"body": {
+        "type": "org.recovery", "author": "ME", "data": {"recovery_pk": "bb"},
     }}, {"body": {
         # Capability run 316: and the KEK wrap the shares open.
         "type": "org.recovery.wrap", "author": "ME",
-        "data": {key: stored[key] for key in ("wrapped_kek", "key_epoch", "threshold", "total_shares")},
-    }}]]
-
-
-def test_web_setup_says_when_the_log_refused_the_new_key():
-    """Review 4acfdde R11 #2: only console.warn said so. The server voids the
-    older shares either way (tests/test_review11_org_recovery_current.py), so
-    the new ones are still shown, and the admin is told."""
-    script = ANCHOR + """
-      state.confirmedTeamGenesis = 'G';
-      const plain = apiFetch;
-      apiFetch = async (path, options = {}) => {
-        if (path === '/api/team-log') throw new Error('team log refused');
-        return plain(path, options);
-      };
-      await handleShamirGenerate();
-      return { ...calls, posted };
-    """
-    out = _run(ANCHOR_FUNCTIONS, f"(async () => {{ {script} }})()")
-    assert out["shown"] == 1 and len(out["stored"]) == 1 and out["posted"] == []
-    assert out["alerts"] == ["recovery.anchor_failed"]
+        "data": {"wrapped_kek": "aa", "key_epoch": 3, "threshold": 2, "total_shares": 3},
+    }}]
 
 
 def test_web_setup_signs_nothing_into_an_untrusted_log():
-    script = ANCHOR + """
+    out = _run(["webOrgRecoveryRecords"], "(() => {" + RECORDS + """
       state.confirmedTeamGenesis = 'OTHER';
-      await handleShamirGenerate();
-      return { ...calls, posted };
-    """
-    out = _run(ANCHOR_FUNCTIONS, f"(async () => {{ {script} }})()")
-    assert out["shown"] == 1 and len(out["stored"]) == 1 and out["posted"] == []
+      return webOrgRecoveryRecords(blob, sodium);
+    })()""")
+    assert out == []
 
 
 def test_setup_without_the_current_password_stores_nothing():
@@ -168,7 +136,6 @@ def test_setup_without_the_current_password_stores_nothing():
       els['shamir-password'].value = 'wrong';
       apiFetch = async (path, options = {}) => {
         if (path === '/api/org-recovery/status') return { configured: false };
-        if (path === '/api/org-recovery/store') calls.stored.push(options.body);
         return {};
       };
       await handleShamirGenerate();

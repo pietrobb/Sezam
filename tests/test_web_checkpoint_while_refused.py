@@ -6,6 +6,12 @@ up to its head, but the browser kept the checkpoint of the last clean pull.
 A server restored to a state between the two was then taken as it was at the
 next clean sign-in: no ROLLBACK DETECTED, no question. INV-2 (rollback
 protection) holds whatever the log does; the log's pins stay where they were.
+
+Review 4 of d14-tl: since review 3 the page keeps its verified copy of the
+log across reloads, and a sign-in whose server head is that copy's asks for
+no records, so the log cannot fail to come (kept_copy: not refused, the floor
+moves all the same). The sign-in that must fetch the log is one of a page
+without that copy (a ledger from before review 3, or a cleared one).
 """
 from __future__ import annotations
 
@@ -24,7 +30,7 @@ def _restore(db, backup) -> None:
     db._storage.update(copy.deepcopy(backup))
 
 
-@pytest.mark.parametrize("refused_at", ["team_log", "signer_keys"])
+@pytest.mark.parametrize("refused_at", ["team_log", "signer_keys", "kept_copy"])
 def test_a_refused_sign_in_still_moves_the_rollback_floor(team, server, tmp_path, refused_at):  # noqa: F811
     from sezam.vault.revocation import grant_member, push_with_queued_revocations
     from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
@@ -45,7 +51,7 @@ def test_a_refused_sign_in_still_moves_the_rollback_floor(team, server, tmp_path
         assert bob_client.push()["accepted"]
 
     bob_writes("first")
-    fail = ({"method": "GET", "path": "/api/team-log"} if refused_at == "team_log"
+    fail = ({"method": "GET", "path": "/api/team-log"} if refused_at in ("team_log", "kept_copy")
             else {"method": "GET", "path": f"/api/users/{bob.db.get_meta('user_id')}/keys"})
     fail = {**fail, "mode": "status", "status": 503}
 
@@ -62,11 +68,19 @@ def test_a_refused_sign_in_still_moves_the_rollback_floor(team, server, tmp_path
     backup = copy.deepcopy(db._storage)
     bob_writes("third")
 
+    ledger = f"team_ledger:{admin.db.get_meta('user_id')}"
+    assert any(row["id"] == ledger for row in profile["keys"]), "the page kept no copy of the log"
+    if refused_at == "team_log":  # a page without its kept copy fetches the log
+        profile["keys"] = [row for row in profile["keys"] if row["id"] != ledger]
     tab = WebTab(url, tmp_path / "refused.log", idb=profile)
     try:
         login = tab.do("login", username="admin", password=PASSWORD, fail=fail)
-        assert login["failure"]["fired"] and login["error"] is None, login
-        assert login["view"]["teamLogRefused"] and login["view"]["teamLogCause"] == "unreachable", login["view"]
+        if refused_at == "kept_copy":
+            assert not login["failure"]["fired"] and login["error"] is None, login
+            assert not login["view"]["teamLogRefused"], login["view"]
+        else:
+            assert login["failure"]["fired"] and login["error"] is None, login
+            assert login["view"]["teamLogRefused"] and login["view"]["teamLogCause"] == "unreachable", login["view"]
         assert login["view"]["teamLogPins"] == pins
         profile = tab.close()
     finally:

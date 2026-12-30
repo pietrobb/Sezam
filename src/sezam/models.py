@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields as names_of
 from typing import Any, Optional
 
 from ulid import ULID
@@ -39,6 +39,13 @@ def bytes_to_ulid(data: bytes) -> str:
     return data.rstrip(b"\x00").decode("ascii")
 
 
+def _others(cls, d: dict) -> dict:
+    """What another program wrote into ``d`` and this one has no name for:
+    kept, and sealed again as it is, when the user changes the rest."""
+    known = {f.name for f in names_of(cls)} - {"others"}
+    return {k: v for k, v in d.items() if k not in known}
+
+
 @dataclass
 class NodeMeta:
     """Decrypted content of nodes.encrypted_meta."""
@@ -50,6 +57,7 @@ class NodeMeta:
     modified_at: int = 0  # Unix ms
     ai_read_secret: Optional[bool] = None  # Per-folder AI secret read permission
     personal: bool = False  # Personal root: meta under its own DEK (web marker)
+    others: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         now = int(time.time() * 1000)
@@ -60,6 +68,7 @@ class NodeMeta:
 
     def to_json(self) -> bytes:
         d: dict[str, Any] = {
+            **self.others,
             "name": self.name,
             "created_at": self.created_at,
             "modified_at": self.modified_at,
@@ -85,6 +94,7 @@ class NodeMeta:
             modified_at=d.get("modified_at", 0),
             ai_read_secret=d.get("ai_read_secret"),
             personal=d.get("personal") is True,
+            others=_others(cls, d),
         )
 
 
@@ -98,8 +108,10 @@ class EntryField:
     sensitive: bool = False
     sort_order: int = 0
     field_type: Optional[str] = None  # e.g. "totp" for TOTP seeds
+    others: dict = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict:
+        """What this program knows of the field (shown, given to the AI broker)."""
         d: dict[str, Any] = {
             "key": self.key,
             "value": self.value,
@@ -118,6 +130,7 @@ class EntryField:
             sensitive=d.get("sensitive", False),
             sort_order=d.get("sort_order", 0),
             field_type=d.get("field_type"),
+            others=_others(cls, d),
         )
 
 
@@ -135,6 +148,7 @@ class EntryMeta:
     local_root: Optional[str] = None
     max_session_minutes: Optional[int] = None
     remote_root: Optional[str] = None
+    others: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         now = int(time.time() * 1000)
@@ -145,6 +159,7 @@ class EntryMeta:
 
     def to_json(self) -> bytes:
         d: dict[str, Any] = {
+            **self.others,
             "name": self.name,
             "created_at": self.created_at,
             "modified_at": self.modified_at,
@@ -179,6 +194,7 @@ class EntryMeta:
             local_root=d.get("local_root"),
             max_session_minutes=d.get("max_session_minutes"),
             remote_root=d.get("remote_root"),
+            others=_others(cls, d),
         )
 
 
@@ -187,17 +203,18 @@ class EntryData:
     """Decrypted content of entries.encrypted_data."""
 
     fields: list[EntryField]
+    others: dict = field(default_factory=dict, repr=False)  # the phone's notes
 
     def to_json(self) -> bytes:
         return json.dumps(
-            {"fields": [f.to_dict() for f in self.fields]},
+            {**self.others, "fields": [{**f.others, **f.to_dict()} for f in self.fields]},
             separators=(",", ":"),
         ).encode("utf-8")
 
     @classmethod
     def from_json(cls, data: bytes) -> EntryData:
         d = json.loads(data)
-        return cls(fields=[EntryField.from_dict(f) for f in d["fields"]])
+        return cls(fields=[EntryField.from_dict(f) for f in d["fields"]], others=_others(cls, d))
 
     def get_field(self, key: str) -> Optional[EntryField]:
         for f in self.fields:

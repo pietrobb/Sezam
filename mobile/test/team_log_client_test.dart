@@ -1001,5 +1001,63 @@ void main() {
       );
       expect(() => pick({k1, k9}), throwsA(isA<TeamLogRefused>()));
     });
+
+    test('R13 r2-launder: an edit seals an item for no reader its key has not', () {
+      // F2's key is held by the founder alone, F1's by two more members.
+      final team = log.replay(records('handover_then_new_folder'));
+      const f2 = '01JF0000000000000000000002', k3 = '01JD0000000000000000000003';
+      final nodes = {
+        root: const VaultNode(id: root, name: 'root', dekId: k9),
+        f1: const VaultNode(id: f1, name: 'F1', parentRef: root, dekId: k1),
+        f2: const VaultNode(id: f2, name: 'F2', parentRef: root, dekId: k3),
+      };
+      String pick(String parent, String existing, {String? from}) =>
+          resolveWriteDekId(
+            parentRef: parent,
+            nodes: nodes,
+            heldDekIds: {k1, k3, k9},
+            rootDekId: k9,
+            existingDekId: existing,
+            existingParentRef: from ?? parent,
+            team: team,
+          );
+      final refused = throwsA(
+        isA<TeamLogRefused>().having(
+          (e) => e.toString(),
+          'reason',
+          contains('sealed for another folder'),
+        ),
+      );
+      expect(() => pick(f1, k3), refused); // a folder forged into F1
+      expect(() => pick(f1, k9), refused); // the account's own folder
+      expect(pick(f2, k1), k3); // fewer readers: as before
+      expect(pick(f1, k3, from: f2), k1); // moved there by the user
+      expect(pick(f1, k1), k1);
+    });
+
+    test('R13 r2-launder: an item sealed with two keys names none', () {
+      final team = log.replay(records('basic'));
+      final own = byId(base());
+      Uint8List twoKeys(String name, String fields) {
+        final first = Uint8List(60)..setAll(0, [1, 1, 2, ...ascii.encode(name)]);
+        final second = Uint8List(60)
+          ..setAll(0, [1, 1, 3, ...ascii.encode(fields)]);
+        return Uint8List.fromList([0, 0, 0, 60, ...first, ...second]);
+      }
+
+      final item = row('SPLIT', 'entry', f1, a, k1);
+      final whole = {...item, 'payload': twoKeys(k1, k1)};
+      final split = {...item, 'payload': twoKeys(k1, k9)};
+      expect(sealingDekId(whole), k1);
+      expect(sealingDekId(split), isNull);
+      expect(
+        unauthorizedWrites([...own.values, whole], a, team: team),
+        isEmpty,
+      );
+      expect(
+        unauthorizedWrites([...own.values, split], a, team: team),
+        {'SPLIT'},
+      );
+    });
   });
 }

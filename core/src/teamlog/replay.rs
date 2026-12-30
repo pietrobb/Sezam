@@ -371,6 +371,7 @@ fn apply_change_in(
                 .insert(dek_id.to_string(), (folder.to_string(), gen));
             new.stale.remove(folder);
             new.former_admins.remove(folder);
+            new.former_writers.remove(folder);
         }
         "access.set" => {
             let folder = text(data, "folder", seq)?;
@@ -379,6 +380,12 @@ fn apply_change_in(
                 return err("folder_unknown");
             }
             let current = new.access.get(folder).and_then(|a| a.get(user_id)).cloned();
+            if current.as_deref() == Some("write") && level != Some("write") {
+                new.former_writers
+                    .entry(folder.to_string())
+                    .or_default()
+                    .insert(user_id.to_string());
+            }
             let Some(level) = level else {
                 if current.is_none() {
                     return err("unchanged");

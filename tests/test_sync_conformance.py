@@ -21,14 +21,12 @@ A client write stays on the client until its next sync (the web page sends
 on save; that send fails as if offline, then the page's periodic pull shows
 what it queued). The ref device also renames,
 moves and deletes folders; "ref2" is a third desktop of the account, made on
-its first step. A pull below the GC floor (410) is reported as a restore is,
-until accept_restore. Server steps: gc (tombstone GC), backup, restore
-(with the rows of every account, as a restore of the server's database).
+its first step. Server steps: backup, restore (with the rows of
+every account, as a restore of the server's database).
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 from pathlib import Path
@@ -46,10 +44,11 @@ from sezam.models import bytes_to_ulid, new_ulid
 from sezam.vault import revocation
 from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META, KeyEpochStale, TofuKeyChangeError
 from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, TeamLogMismatch
-from sezam.vault.team_migration import add_member, found_team_log
+from sezam.vault.team_migration import add_member
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
 from server.app import team_log
+from tests.key_changes import change_keys
 from tests.node_support import node_problem
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PARAMS, PASSWORD
@@ -174,8 +173,7 @@ class Desktop:
             revocation.revoke_member(v, self._client(), self.users[step["member"]])
         elif do == "rotate_identity":  # 'sezam rotate-identity'
             self._client().prepare_key_change()
-            proof = v.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-            proof[:] = b"\x00" * len(proof)
+            change_keys(v, PASSWORD, PASSWORD, rotate_identity=True)
         else:
             raise AssertionError(f"unknown step {step}")
 
@@ -202,24 +200,18 @@ class Desktop:
             return False
         self.said = [c.get("error") for c in pushed.get("conflicts") or []]
         try:
-            try:
-                pulled = client.pull()
-                if pulled.get("key_changes"):  # R18-M8: as 'sezam pull' asks about it
-                    raise pulled["key_changes"][0]
-            except TeamLogMismatch as mismatch:
-                self.said.append(str(mismatch))
-                return False
-            except TofuKeyChangeError as change:
-                # A member rotated their identity: the user checks the new
-                # fingerprint with them, as 'sezam pull' asks, and accepts it.
-                self.said.append(f"{change.user_id} rotated: fingerprint confirmed")
-                client.confirm_tofu_key_change(change, change.new_fingerprint)
-                pulled = client.pull()
-        except RuntimeError as e:  # 410: below the GC floor, as the page and the phone report it
-            if "explicit full resync" not in str(e):
-                raise
-            self.said.append(str(e))
+            pulled = client.pull()
+            if pulled.get("key_changes"):  # R18-M8: as 'sezam pull' asks about it
+                raise pulled["key_changes"][0]
+        except TeamLogMismatch as mismatch:
+            self.said.append(str(mismatch))
             return False
+        except TofuKeyChangeError as change:
+            # A member rotated their identity: the user checks the new
+            # fingerprint with them, as 'sezam pull' asks, and accepts it.
+            self.said.append(f"{change.user_id} rotated: fingerprint confirmed")
+            client.confirm_tofu_key_change(change, change.new_fingerprint)
+            pulled = client.pull()
         if pulled.get("rollback_warning"):
             self.said.append(pulled["rollback_warning"])
             return False
@@ -399,14 +391,7 @@ class Server:
 
     def step(self, step: dict) -> None:
         do = step["do"]
-        if do == "gc":
-            from server.app.main import _cleanup_tombstones
-
-            for obj in self.db._storage["vault_objects"]:
-                if obj.get("is_deleted"):
-                    obj["modified_at"] = 0
-            asyncio.run(_cleanup_tombstones(self.db, 0))
-        elif do == "backup":
+        if do == "backup":
             self.backup = copy.deepcopy(self.db._storage)
         elif do == "restore":
             self.db._storage.clear()
@@ -577,15 +562,12 @@ class Refs:
 
     def _invite(self, admin: Desktop, name: str) -> None:
         """'sezam invite', the member registers and is approved; the admin puts
-        them in the team log ('sezam team-log init' the first time, else
-        'team-log add-member', fingerprints confirmed) and the member pins the
-        genesis the invitation link carries (#g=)."""
+        them in the team log, which the first invitation started ('team-log
+        add-member', fingerprint confirmed), and the member pins the genesis
+        the invitation link carries (#g=)."""
         member = Member(self.tmp / name, self.url, admin, self.server)
         client = admin._client()
-        if client.team_state() is None:
-            found_team_log(admin.vault, client, lambda _uid, _fp: True, confirm_plan=lambda _plan: True)
-        else:
-            add_member(admin.vault, client, member.user_id, lambda _fp: True)
+        add_member(admin.vault, client, member.user_id, lambda _fp: True)
         member.vault.db.set_meta(CONFIRMED_GENESIS_META, admin._client().team_state().genesis_hash)
         # 'sezam team-log confirm-founder': the fingerprint compared with the admin's.
         member.vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {

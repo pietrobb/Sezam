@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 
 from sezam import cli
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
@@ -36,8 +37,7 @@ def test_phone_full_resync_asks_for_the_restored_servers_password(server, tmp_pa
 
     def changed():
         backup.update(copy.deepcopy(db._storage))
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD)
         laptop.unlock(NEW_PASSWORD)
         _client(laptop, url).push()
 

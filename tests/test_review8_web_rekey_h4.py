@@ -17,12 +17,12 @@ from __future__ import annotations
 
 from tests.test_review_web import _run, pytestmark  # noqa: F401
 
-SEAL = ["writesNotToSeal", "unauthorizedWrites", "sealingDekId", "isEncryptedEnvelope"]
-REKEY = ["buildWebRekeyBatch", "generateULID", "removalArchiveId", *SEAL]
-SWEEP = ["resealOwnWritesUnderSuccessors", *SEAL]
+SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
+REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", "teamLogRefusedError", *SEAL]
+SWEEP = ["resealOwnWritesUnderSuccessors", "withWebBase", "webBase", "webServerCopyOf", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
 
 STATE = r"""
-  var ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, BLOB_KIND = { NODE_META: 1 };
+  var ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, MAX_OBJECT_PAYLOAD_BYTES = 1048576, BLOB_KIND = { NODE_META: 1 };
   const OLD = '01JF0000000000000000000000';
   const rec = (id, object_type, parent_ref, signer, extra = {}) => ({
     id, object_type, parent_ref, signer, owner_id: signer, version: 1, is_deleted: 0, payload: '', ...extra });
@@ -81,8 +81,8 @@ def test_without_a_log_the_web_makes_no_rekey():
     """S6.4: without a team log nobody is admin here (the server's is_admin is
     unsigned), so no re-key signs anything again, Eve's folder included."""
     script = REKEY_SCRIPT.replace("const batch = await buildWebRekeyBatch('BOB', sodium);",
-                                  "try { await buildWebRekeyBatch('BOB', sodium); } catch (err) { return err.message; }")
-    assert "admin" in _run(REKEY, script)
+                                  "try { await buildWebRekeyBatch('BOB', sodium); } catch (err) { return err.refusal; }")
+    assert _run(REKEY, script) == "this account is not an admin in the team log"
 
 
 def test_the_successor_sweep_reseals_only_this_accounts_writes():
@@ -94,7 +94,8 @@ def test_the_successor_sweep_reseals_only_this_accounts_writes():
       payloadDekId = obj => (['node', 'entry'].includes(obj.object_type) ? OLD : null);
       const pushed = [];
       resealUnderFolderSuccessor = async held => ({ ...held });
-      pushEncryptedVaultObjectLocked = async obj => { pushed.push(obj.id); };
+      assertTeamLogAllowsWrite = () => {};
+      postWebObjects = async objects => { pushed.push(...objects.map(o => o.id)); };
       (async () => { await resealOwnWritesUnderSuccessors(); return pushed.sort(); })()
     """
     # Before: FORGED and FORGED_ITEM came back admin-signed; S6.4: without a

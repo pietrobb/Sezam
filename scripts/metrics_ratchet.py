@@ -2,7 +2,9 @@
 
 CI counts what made findings grow back: broad exception handlers, catches that
 swallow the error, personal-tree functions, references to the no-log and
-pre-log modes, and team log replays outside the Rust core. A count may fall;
+pre-log modes, and team log replays outside the Rust core. The simplification
+(2026-12) adds what the desktop stores beside its rows: side notes, operations
+and waiting states, each counted once however often it is named. A count may fall;
 it may rise only with an entry in the exception register, which names where
 and why. When it falls, the baseline is lowered with it (``--update``), so the
 gain is kept.
@@ -30,6 +32,7 @@ REGISTER = ROOT / "docs" / "METRICS_RATCHET.json"
 PY = ("src/*.py", "server/*.py")
 JS = ("web/*.js",)
 DART = ("mobile/lib/*.dart",)
+VAULT = ("src/sezam/*.py",)
 _COMMENTS = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
 # A catch whose body is empty, a comment, or only gives up with a constant.
 _SWALLOW = (r"\{" + _COMMENTS + r"(?:(?:return(?:\s+(?:null|false|true|undefined|\[\]|\{\}|new Set\(\)"
@@ -42,6 +45,7 @@ class Metric:
     files: tuple[str, ...]
     pattern: str
     what: str
+    distinct: bool = False  # counts the names the pattern's groups find, not the places
 
 
 METRICS = (
@@ -62,6 +66,19 @@ METRICS = (
     Metric("team_log_replays_outside_core", PY + JS + DART,
            r"(?:def|function|\w[\w<>?, ]*)\s+_?(?:replay\w*|apply_record\w*|applyRecord\w*|_?check_rules\w*)\s*\(",
            "team log replay functions outside core/ (INV-9: one implementation)"),
+    # A state that lives across a request is what every failure combination
+    # was made of (docs/ROOT_CAUSE_PLAN.md): these three only fall.
+    Metric("stored_side_notes", VAULT,
+           r"(?m)^([A-Z][A-Z0-9_]*_META)\b[^=\n]*=\s|set_meta(?:_json)?\(\s*(?:f?\"([^\"]+)\"|(?:\w+\.)?([A-Z][A-Z0-9_]+)\b)",
+           "names the desktop keeps notes under in vault_meta (*_META constants and every other key it writes)",
+           distinct=True),
+    Metric("stored_operations", VAULT,
+           r"(?m)^(?!(?:QUEUED|REFUSED|HELD|ONE|REVIVED_BODY)\b)([A-Z][A-Z_]*) = \"[a-z_]+\"(?=[^\0]*\ndef put\()"
+           r"|CREATE TABLE(?: IF NOT EXISTS)? (\w+)",
+           "operations the desktop stores: the outbox kinds (journals, batches, queues) and the tables",
+           distinct=True),
+    Metric("waiting_states", VAULT, r"PendingState\(\s*(?:\"(\w+)\"|([A-Z]\w*))",
+           "states of the desktop that wait for a later step ('sezam status')", distinct=True),
 )
 
 
@@ -71,11 +88,22 @@ def _files(patterns: tuple[str, ...]) -> list[str]:
     return [f for f in listed if "/vendor/" not in f]
 
 
+def named(metric: Metric, text: str) -> set[str]:
+    """The names a ``distinct`` metric finds in ``text``."""
+    return {next(filter(None, m.groups())) for m in re.finditer(metric.pattern, text)}
+
+
 def where(metric: Metric) -> dict[str, int]:
     pattern = re.compile(metric.pattern)
-    found = {}
+    found, seen = {}, set()
     for name in _files(metric.files):
-        hits = len(pattern.findall((ROOT / name).read_text(encoding="utf-8", errors="replace")))
+        text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        if metric.distinct:
+            new = named(metric, text) - seen
+            seen |= new
+            hits = len(new)
+        else:
+            hits = len(pattern.findall(text))
         if hits:
             found[name] = hits
     return found

@@ -8,7 +8,6 @@ Run: pytest tests/test_spec_compliance.py -v
 
 from __future__ import annotations
 
-import ast
 import json
 import math
 import os
@@ -70,6 +69,7 @@ from sezam.vault.audit import AuditLog
 from sezam.vault.crud import Vault, VaultLocked
 from sezam.vault.dek import DEKManager, generate_dek
 from sezam.vault.search import SearchIndex
+from tests.key_changes import change_keys
 
 
 # ============================================================
@@ -980,6 +980,9 @@ class TestVaultCRUD:
         )
         assert initial["version"] == 1
         assert initial["is_deleted"] == 0
+        # The server has it: one that never left the device is not sent when it is deleted (package 3.2).
+        vault.db.execute("INSERT INTO object_sent_version (object_id, version, payload_hash) VALUES (?, 1, ?)",
+                         (entry_id, initial["payload_hash"]))
 
         vault.delete_entry(entry_id)
 
@@ -1096,7 +1099,7 @@ class TestChangePassword:
         v = Vault.create(str(vault_path), "old_pw", argon2_params=FAST_ARGON2)
         node_id = v.create_node("BeforeChange")
         entry_id = v.create_entry(node_id, "Entry1", [{"key": "k", "value": "v"}])
-        v.change_password("old_pw", "new_pw")
+        change_keys(v, "old_pw", "new_pw")
         v.lock()
 
         # Old password should fail
@@ -1118,7 +1121,7 @@ class TestChangePassword:
         shares = v.setup_org_recovery(threshold=2, shares=3)
         wrapped_before = v.db.get_meta("org_recovery_wrapped_kek")
 
-        v.change_password("old_pw", "new_pw")
+        change_keys(v, "old_pw", "new_pw")
 
         wrapped_after = v.db.get_meta("org_recovery_wrapped_kek")
         assert wrapped_after
@@ -1858,11 +1861,12 @@ class TestSearchIndex:
 class TestSchemaIntegrity:
     """Verify SQLite schema matches spec expectations."""
 
-    def test_schema_version_is_3(self):
+    def test_schema_version_is_4(self):
         # 2 = the outbox schema (R16-L7); d14d368 knows only 1 and refuses it.
         # 3 = R11 part 3: one schema, an older vault is refused, not upgraded.
-        from sezam.vault.schema import SCHEMA_VERSION
-        assert SCHEMA_VERSION == 3
+        # 4 = R1 (plan WP2): key_store; 3 is upgraded (that table only), older is refused.
+        from sezam.vault.schema import SCHEMA_VERSION, UPGRADABLE_FROM
+        assert (SCHEMA_VERSION, UPGRADABLE_FROM) == (4, 3)
 
     def test_all_tables_created(self, vault):
         tables = vault.db.fetchall(
@@ -2063,68 +2067,6 @@ class TestCliSessionSecurity:
 
         assert cli._load_session() is None
         assert not cli._session_path().exists()
-
-
-class TestDeploymentScriptSecurity:
-    """Tracked operational scripts must not embed credentials or trust unknown SSH hosts."""
-
-    SCRIPTS = (
-        "deploy_audit_rebuild.py",
-        "deploy_shamir.py",
-        "setup_demo.py",
-        "test_e2e_real.py",
-        "test_multiuser_e2e.py",
-        "test_stress.py",
-    )
-
-    def test_tracked_scripts_require_known_ssh_hosts_and_external_credentials(self):
-        scripts_dir = Path(__file__).parents[1] / "scripts"
-
-        for script_name in self.SCRIPTS:
-            tree = ast.parse((scripts_dir / script_name).read_text(encoding="utf-8"))
-            attributes = {
-                node.attr
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Attribute)
-            }
-
-            assert "AutoAddPolicy" not in attributes, script_name
-            assert "RejectPolicy" in attributes, script_name
-            assert "load_system_host_keys" in attributes, script_name
-
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and (
-                            target.id == "PASSWORD"
-                            or target.id.endswith("_PASSWORD")
-                            or target.id.endswith("_PASS")
-                        ):
-                            assert not isinstance(node.value.value, str) or not node.value.value, (
-                                script_name,
-                                target.id,
-                            )
-
-                if isinstance(node, ast.Dict):
-                    fields = {
-                        key.value: value
-                        for key, value in zip(node.keys, node.values)
-                        if isinstance(key, ast.Constant) and isinstance(key.value, str)
-                    }
-                    if (
-                        isinstance(fields.get("key"), ast.Constant)
-                        and fields["key"].value == "password"
-                        and isinstance(fields.get("value"), ast.Constant)
-                    ):
-                        pytest.fail(f"{script_name} embeds credential-like demo data")
-
-                if (
-                    isinstance(node, ast.Constant)
-                    and isinstance(node.value, str)
-                    and "mysql" in node.value
-                    and "-p" in node.value
-                ):
-                    assert "$MYSQL_PASSWORD" in node.value, script_name
 
 
 class TestImplementationChecklist:

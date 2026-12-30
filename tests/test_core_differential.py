@@ -32,11 +32,12 @@ from server.app import personal_tree, team_log
 from server.app.models import schemas
 from server.app.routers import ai_policy as server_ai
 from server.app.routers import recovery as server_recovery
+from server.app.routers import sync as server_sync
 from sezam import teamlog, usernames
 from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
 from sezam.vault import (
-    key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_pull, sync_push, sync_vouchers, team_log_state,
+    key_rotation, key_store, reseed, sync_common, sync_core, sync_orphans, sync_pull, sync_push, sync_vouchers, team_log_state,
 )
 from tests.node_support import requires_node
 from tests.test_core_ratchet import core_operations
@@ -67,9 +68,11 @@ SERVER = _vectors("server_rules.json")
 FOLDER_KEY = _vectors("folder_key.json")
 PASSWORDS = _vectors("password_forms.json")
 NOT_SERVED = _vectors("not_served.json")
+KEY_STORE = _vectors("key_store.json")
 LOST = _vectors("lost_by_server.json")
 GATE = _vectors("rollback_gate.json")
 CURSOR = _vectors("next_cursor.json")
+NUMBERS = _vectors("numbers.json")
 # Every head a server serves in tests/vectors/team_log_mismatch.json, as the
 # pull (team_log_head) and the team log endpoint (head) reply with it.
 HEAD_REPLIES = list({
@@ -290,7 +293,7 @@ class Page:
 def _desktop_gate(a: dict) -> str:
     return sync_pull.pull_gate(
         a["checkpoint"]["seq"], a["checkpoint"].get("anchor_token"), a["reply"],
-        rollback_pending=a["rollback_pending"], recheck=a["recheck"], gone=a["reply"]["gone"])
+        rollback_pending=a["rollback_pending"], recheck=a["recheck"])
 
 
 @dataclass
@@ -334,9 +337,7 @@ CORE_UNIFICATION = [
         [_without(c) for c in SIGNED["org_recovery_rewrap"]]
         + _overridden(SIGNED["org_recovery_rewrap"][1], SIGNED["org_recovery_rewrap_refused"]),
         desktop=_rewrap(key_rotation.org_recovery_rewrap_message),
-        server=_rewrap(server_recovery.org_recovery_rewrap_message),
-        web=Page("bytesToHex(orgRecoveryRewrapMessage(c.user_id, c.key_epoch, c.threshold, c.total_shares,"
-                 " hexToBytes(c.wrapped_kek)))", ("orgRecoveryRewrapMessage",))),
+        server=_rewrap(server_recovery.org_recovery_rewrap_message)),
     Row("ai_policy_message",
         [_without(c) for c in SIGNED["ai_policy"]] + _overridden(SIGNED["ai_policy"][0], SIGNED["ai_policy_refused"]),
         desktop=lambda a: remote_policy.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex(),
@@ -409,6 +410,10 @@ CORE_UNIFICATION = [
                                               " c.opened ? state.nodes : null).map(s => [...s].sort())"),
         core_input=_folder_input),
     # R12-N1: what a list from 0 left out, kept and named (never deleted).
+    # R1 (plan WP2): whether a kept key may open what it sealed. The page
+    # asks it with WP8; the phone (WP10, review C11) in key_store.dart.
+    Row("held_key_use", [_without(c) for c in KEY_STORE["cases"]] + [_without(c) for c in KEY_STORE["refused"]],
+        desktop=lambda a: key_store.held_key_use(a["entry"], a["named"], a["user"]), phone=True),
     Row("not_served", [_without(c) for c in NOT_SERVED["cases"]],
         desktop=lambda a: sync_orphans.not_served(_desktop_rows(a["held"]), set(a["served"])),
         phone=True),
@@ -425,17 +430,20 @@ CORE_UNIFICATION = [
     # next pull resumes. The page holds no pending rollback (it asks at once).
     Row("gate", [_without(c) for c in GATE["cases"]],
         desktop=_desktop_gate,
-        web=Page("webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck,"
-                 " c.reply.gone)", ("webPullGate",)),
+        web=Page("webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck)",
+                 ("webPullGate",)),
         phone=True, skip={"web": lambda a: a["rollback_pending"]},
         normal=lambda x: x["gate"] if isinstance(x, dict) else x),
     Row("next_cursor", [_without(c) for c in CURSOR["cases"]],
-        desktop=lambda a: sync_pull.cursor_after(
-            a["last_seq"], a["max_commit_seq"], a["gc_floor_seq"], a["head_commit_seq"]),
-        web=Page("syncPositionAfter(c.last_seq,"
-                 " { responseSeq: c.max_commit_seq, gcFloor: c.gc_floor_seq, headSeq: c.head_commit_seq })",
-                 ("syncPositionAfter",)),
+        desktop=lambda a: sync_pull.cursor_after(a["last_seq"], a["max_commit_seq"]),
+        web=Page("syncPositionAfter(c.last_seq, { responseSeq: c.max_commit_seq })", ("syncPositionAfter",)),
         phone=True),
+    # SPEC G6. The server asks which numbers it takes; the programs give their
+    # numbers, and settle the login record, in the next parts of step 4.1.
+    Row("number_allowed", [_without(c) for c in NUMBERS["number_allowed"]],
+        server=lambda a: server_sync._number_allowed(a["n"], a["last"])),
+    Row("next_number", [_without(c) for c in NUMBERS["next_number"]]),
+    Row("login_step", [_without(c, "line") for c in NUMBERS["login_step"]]),
     # R11-P2-6: a server reply's team log head, read from the reply's text.
     Row("team_log_head_in_reply", HEAD_REPLIES,
         web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),
@@ -663,9 +671,9 @@ def test_a_server_copy_that_agrees_on_every_vector_fails(monkeypatch):
 def test_a_desktop_gate_that_asks_the_core_and_overrides_it_fails(monkeypatch):
     real = sync_pull.pull_gate
 
-    def overriding(seq, anchor_token, resp, *, rollback_pending, recheck, gone=False):
-        verdict = real(seq, anchor_token, resp, rollback_pending=rollback_pending, recheck=recheck, gone=gone)
-        return verdict if gone or recheck else "apply"
+    def overriding(seq, anchor_token, resp, *, rollback_pending, recheck):
+        verdict = real(seq, anchor_token, resp, rollback_pending=rollback_pending, recheck=recheck)
+        return verdict if recheck else "apply"
 
     monkeypatch.setattr(sync_pull, "pull_gate", overriding)
     bad = _python_side(ROWS["gate"], "desktop", ROWS["gate"].desktop)
@@ -675,21 +683,20 @@ def test_a_desktop_gate_that_asks_the_core_and_overrides_it_fails(monkeypatch):
 def test_a_desktop_cursor_that_asks_the_core_and_overrides_it_fails(monkeypatch):
     real = sync_pull.cursor_after
 
-    def floor_past_the_head(last_seq, max_seq, gc_floor, head):
-        known = real(last_seq, max_seq, gc_floor, head)
-        return max(known, gc_floor) if not last_seq else known
+    def back_to_the_last_commit(last_seq, max_seq):
+        real(last_seq, max_seq)
+        return max_seq
 
-    monkeypatch.setattr(sync_pull, "cursor_after", floor_past_the_head)
+    monkeypatch.setattr(sync_pull, "cursor_after", back_to_the_last_commit)
     bad = _python_side(ROWS["next_cursor"], "desktop", ROWS["next_cursor"].desktop)
-    assert bad and all("answers 10, the core 8" in b or "answers 9, the core 3" in b for b in bad), bad
+    assert bad and all("answers 7, the core 9" in b for b in bad), bad
 
 
 @requires_node
 def test_a_page_gate_that_asks_the_core_and_overrides_it_fails():
     row = ROWS["gate"]
-    gate = "webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck, c.reply.gone)"
-    copy = Row(row.op, row.cases, web=Page(f"(c.recheck || c.reply.gone ? {gate} : ({gate}, 'apply'))",
-                                           ("webPullGate",)),
+    gate = "webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck)"
+    copy = Row(row.op, row.cases, web=Page(f"(c.recheck ? {gate} : ({gate}, 'apply'))", ("webPullGate",)),
                skip=row.skip, normal=row.normal)
     assert any("the page answers apply" in b for b in _page_side(copy))
 

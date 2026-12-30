@@ -14,19 +14,16 @@ without the sync lock or as a stale read-modify-write.
 
 from __future__ import annotations
 
-import pytest
-
 from sezam.vault import oplock, personal_root, team_log_forget
 from sezam.vault import crud as crud_module
 from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META
 from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
-from sezam.vault.team_migration import found_team_log
+from sezam.vault.team_migration import add_member
 from sezam.vault.db import VaultDB
+from tests.a_team import alone, org  # noqa: F401
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
 from tests.test_review13_forget_pin import _reseed_server
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
-from tests.legacy_org import before_s6  # noqa: F401
-from tests.test_team_log_migration import org  # noqa: F401
 
 
 def test_forget_pin_checks_and_drops_under_the_sync_lock(team, monkeypatch):  # noqa: F811
@@ -55,26 +52,25 @@ def test_forget_pin_checks_and_drops_under_the_sync_lock(team, monkeypatch):  # 
     assert held == {"checked": True, "asked": True}
 
 
-@pytest.mark.usefixtures("before_s6")  # the org fixture is a pre-S6 organisation
 def test_a_member_confirmed_meanwhile_elsewhere_is_kept(org):  # noqa: F811
     """sync_common.confirm_member_keys reads and writes the list in one transaction."""
-    _db, admin, admin_client, _bob, _bob_client, _carol, _ids, _ops, _dan = org
+    _db, admin, admin_client, _bob, _bob_client, _carol, ids, _ops, _dan = org
     other = VaultDB(admin.db.path)
     other.open()
 
-    def meanwhile(_uid, _fp):
+    def meanwhile(_fp):
         # Another Sezam program of this account confirms someone else's key.
         confirmed = dict(other.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
         confirmed["01ELSEWHERECONFIRMED00000A"] = "fp-elsewhere"
         other.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
-        return False
+        return True
 
     try:
-        found_team_log(admin, admin_client, meanwhile)
+        add_member(admin, admin_client, ids["dan"], meanwhile)
     finally:
         other.close()
     confirmed = admin.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META)
-    assert confirmed.get("01ELSEWHERECONFIRMED00000A") == "fp-elsewhere", confirmed
+    assert confirmed.get("01ELSEWHERECONFIRMED00000A") == "fp-elsewhere" and ids["dan"] in confirmed, confirmed
 
 
 def test_the_unlock_pins_and_folds_under_the_sync_lock(team, monkeypatch):  # noqa: F811

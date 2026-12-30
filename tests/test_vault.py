@@ -11,6 +11,7 @@ import pytest
 from sezam.vault import pending_states
 from sezam.crypto.kdf import Argon2Params, derive_kek_and_proof
 from sezam.vault.crud import Vault, VaultLocked
+from tests.key_changes import change_keys
 
 
 # Fast Argon2id params for testing
@@ -271,12 +272,10 @@ class TestChangePassword:
         entry_id = v.create_entry(
             node_id, "Login", [{"key": "password", "value": "my_secret"}]
         )
-        auth_proof = v.change_password(TEST_PASSWORD, "new_password_456!")
+        change_keys(v, TEST_PASSWORD, "new_password_456!")
         new_salt = bytes.fromhex(v.db.get_meta("argon2_salt"))
-        _, expected_proof = derive_kek_and_proof(
-            "new_password_456!", new_salt, FAST_PARAMS
-        )
-        assert auth_proof == expected_proof
+        kek, _proof = derive_kek_and_proof("new_password_456!", new_salt, FAST_PARAMS)
+        assert kek == v.current_kek
         v.lock()
 
         # Verify old password no longer works
@@ -379,6 +378,7 @@ class TestRekeyRevocation:
 
         requests = []
         client = SyncClient(vault.db, "https://sync.invalid", vault.keypair, vault._user_id)
+        client.set_dek_manager(vault.dek_mgr)
         client.token = "test-token"
 
         def fake_request(method, path, body=None, auth=False, extra_headers=None):
@@ -424,9 +424,12 @@ class TestRekeyRevocation:
             self._shared_folder(vault)
         )
         before_deks = vault.db.fetchall("SELECT id FROM deks")
-        vault.db.execute(
-            "UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"corrupt", entry_id)
-        )
+        # R13 rekey-net: an item sealed with a key this device does not hold.
+        # (Fields that only do not open stop nothing: the next test.)
+        meta = bytearray(vault.db.fetchone(
+            "SELECT encrypted_meta FROM entries WHERE id = ?", (entry_id,))["encrypted_meta"])
+        meta[3:29] = b"01JD00000000000000000000ZZ"
+        vault.db.execute("UPDATE entries SET encrypted_meta = ? WHERE id = ?", (bytes(meta), entry_id))
 
         with pytest.raises(RuntimeError, match="re-key rolled back"):
             vault.rekey_after_revocation(revoked_user_id)
@@ -442,6 +445,21 @@ class TestRekeyRevocation:
             )
         } == set(old_envelope_ids)
         assert (pending_states.rekey_batch(vault.db) or None) is None
+
+    def test_an_entry_that_does_not_open_stays_on_its_key(self, vault):
+        """R13 rekey-net (D5 item 3): it rolled back the whole re-key before."""
+        node_id, entry_id, old_dek_id, revoked_user_id, _envelopes = self._shared_folder(vault)
+        vault.db.execute("UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"corrupt", entry_id))
+        before = vault.db.fetchone("SELECT * FROM entries WHERE id = ?", (entry_id,))
+
+        assert vault.rekey_after_revocation(revoked_user_id) == 1
+
+        assert vault.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))["dek_id"] != old_dek_id
+        after = vault.db.fetchone("SELECT * FROM entries WHERE id = ?", (entry_id,))
+        for column in ("encrypted_meta", "encrypted_data", "version"):
+            assert after[column] == before[column]
+        assert after["dek_id"] == old_dek_id
+        assert entry_id not in pending_states.rekey_batch(vault.db)["object_ids"]
 
 
 class TestBackup:

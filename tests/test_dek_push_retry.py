@@ -44,7 +44,16 @@ def _scopes(vault) -> dict[str, str]:
 
 
 def _server(accept=lambda obj: True, conflicts=()):
+    """Takes what ``accept`` says and serves it to the pull that ends the push
+    (outside a team log nothing asks for a list before the first request)."""
+    held, posted = {}, []
+
     def request(method, path, body=None, auth=False, extra_headers=None):
+        if method == "GET":
+            assert posted or not path.startswith("/api/sync?"), "asked for the list before the first push"
+            return {"objects": list(held.values()), "max_commit_seq": 1} if path.startswith("/api/sync?") else {}
+        posted.append(path)
+        held.update({o["id"]: {**o, "commit_seq": 1} for o in body["objects"] if accept(o)})
         return {
             "accepted": [
                 {"id": o["id"], "commit_seq": 1} for o in body["objects"] if accept(o)
@@ -105,5 +114,6 @@ def test_a_new_version_of_a_pushed_dek_is_pushed_again(vault, client):
     client._request = _server()
     client.push()
     root = next(d for d, s in _scopes(vault).items() if s == "root")
-    vault.db.execute("UPDATE deks SET version = version + 1 WHERE id = ?", (root,))
+    held = vault.db.fetchone("SELECT version FROM deks WHERE id = ?", (root,))["version"]
+    vault.dek_mgr.reseal_own(root, held)  # one version up, as a change of the password seals it
     assert _dek_ids(client) == {root}

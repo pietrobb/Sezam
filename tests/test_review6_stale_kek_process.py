@@ -15,6 +15,7 @@ import pytest
 
 from sezam.vault.crud import Vault
 from sezam.vault.dek import KeyChangedElsewhere
+from tests.key_changes import change_keys
 from tests.test_ai_p3_session_limits import FAST_PARAMS
 
 OLD = "stale-kek-old-password"
@@ -28,7 +29,7 @@ def two_processes(tmp_path):
     gui.unlock(OLD)
     cli.unlock(OLD)
     folder = gui.create_node("before")
-    cli.change_password(OLD, NEW)
+    change_keys(cli, OLD, NEW)
     cli.lock()
     yield tmp_path, gui, folder
     gui.lock()
@@ -56,7 +57,7 @@ def test_stale_process_is_told_to_unlock_again_for_a_key_made_elsewhere(tmp_path
     gui, cli = Vault(tmp_path), Vault(tmp_path)
     gui.unlock(OLD)
     cli.unlock(OLD)
-    cli.change_password(OLD, NEW)
+    change_keys(cli, OLD, NEW)
     folder = cli.create_node("made after the change")
     cli.lock()
     try:
@@ -69,7 +70,7 @@ def test_stale_process_is_told_to_unlock_again_for_a_key_made_elsewhere(tmp_path
 def test_stale_process_cannot_change_the_password_again(two_processes):
     path, gui, _folder = two_processes
     with pytest.raises(KeyChangedElsewhere):
-        gui.change_password(OLD, "third-password-x")
+        change_keys(gui, OLD, "third-password-x")
     fresh = Vault(path)
     fresh.unlock(NEW)
     for row in fresh.db.fetchall("SELECT id FROM deks"):

@@ -2,9 +2,9 @@
 
 A version is the pair (number, payload hash). A folder or entry change must
 name the server copy it was made on by both; the same number with other
-content is a conflict, and so is a change naming no base. Tombstone GC keeps
-the collected copy's pair, so a write to that id builds on it and (id,
-version) never names two contents.
+content is a conflict, and so is a change naming no base. A deleted item keeps
+its pair, so a write to that id builds on it and (id, version) never names two
+contents.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import hashlib
 
 import pytest
 
-from server.app.main import _cleanup_tombstones
 from tests.test_review8_member_push_h7 import ALICE, _folders, _push
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
     _create_regular_user,
@@ -53,7 +52,7 @@ async def test_same_number_other_content_is_a_conflict(app_client, mock_db):  # 
     folder = _folders(mock_db._storage)
     assert (await _push(app_client, [_write(sk, folder, 1, b"v1")])).json()["accepted"]
 
-    for base in (None, (1, _h(b"another v1"))):
+    for base in (None, (1, _h(b"another v1")), (1, None)):
         reply = (await _push(app_client, [_write(sk, folder, 2, b"v2", base)])).json()
         assert not reply["accepted"], reply
         conflict = reply["conflicts"][0]
@@ -66,17 +65,14 @@ async def test_same_number_other_content_is_a_conflict(app_client, mock_db):  # 
 
 
 @pytest.mark.asyncio
-async def test_a_collected_tombstone_keeps_its_version(app_client, mock_db):  # noqa: F811
+async def test_a_deleted_item_keeps_its_version(app_client, mock_db):  # noqa: F811
     sk, _ = _create_regular_user(mock_db._storage, ALICE, "alice")
     folder = _folders(mock_db._storage)
     assert (await _push(app_client, [_write(sk, folder, 1, b"v1")])).json()["accepted"]
     gone = _write(sk, folder, 2, b"gone", (1, _h(b"v1")), deleted=1)
     assert (await _push(app_client, [gone])).json()["accepted"]
-    _stored(mock_db)["modified_at"] = 0
-    await _cleanup_tombstones(mock_db, 0)
-    assert all(o["id"] != ENTRY for o in mock_db._storage["vault_objects"])
 
-    # Sent as new, on the old copy, or again at the collected version: each
+    # Sent as new, on the old copy, or again at the delete's version: each
     # would make (id, 2) or (id, 1) name other content.
     for refused in (
         _write(sk, folder, 1, b"new"),
@@ -91,4 +87,3 @@ async def test_a_collected_tombstone_keeps_its_version(app_client, mock_db):  # 
     revived = _write(sk, folder, 3, b"back", (2, _h(b"gone")))
     assert (await _push(app_client, [revived])).json()["accepted"]
     assert (_stored(mock_db)["version"], _stored(mock_db)["payload_hash"]) == (3, _h(b"back"))
-    assert not mock_db._storage["collected_objects"]

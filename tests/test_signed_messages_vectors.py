@@ -143,17 +143,14 @@ def test_the_web_builds_every_message_through_the_core():
         rotation: V.key_rotation.map(v => bytesToHex(keyRotationMessage(v.user_id,
           hexToBytes(v.old_signing_pk), hexToBytes(v.old_encryption_pk),
           hexToBytes(v.new_signing_pk), hexToBytes(v.new_encryption_pk)))),
-        rewrap: V.org_recovery_rewrap.map(v => bytesToHex(orgRecoveryRewrapMessage(v.user_id,
-          v.key_epoch, v.threshold, v.total_shares, hexToBytes(v.wrapped_kek)))),
         logins: V.auth_challenge.filter(v => !v.current_key).map(v =>
           bytesToHex(signAuthChallenge(v.challenge, kp.privateKey, sodium))),
         refused: V.auth_challenge_refused.map(v =>
           refused(() => signAuthChallenge(v.challenge, kp.privateKey, sodium))),
       };
     })()""" % (json.dumps(V), seed.hex())
-    out = _run(["keyRotationMessage", "orgRecoveryRewrapMessage", "signAuthChallenge"], script)
+    out = _run(["keyRotationMessage", "signAuthChallenge"], script)
     assert out["rotation"] == [v["message"] for v in V["key_rotation"]]
-    assert out["rewrap"] == [v["message"] for v in V["org_recovery_rewrap"]]
     logins = [v for v in V["auth_challenge"] if not v["current_key"]]
     verify = SigningKey(seed).verify_key
     for case, signature in zip(logins, out["logins"], strict=True):

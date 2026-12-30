@@ -10,6 +10,7 @@ import pytest
 from sezam.crypto.kdf import Argon2Params
 from sezam.vault.crud import Vault
 from sezam.password import generate_password, generate_passphrase, estimate_strength
+from tests.key_changes import change_keys
 
 FAST_PARAMS = Argon2Params(time_cost=1, memory_cost=8192, parallelism=1)
 TEST_PASSWORD = "TestHeslo123!"
@@ -237,7 +238,7 @@ class TestLockUnlock:
 class TestChangePassword:
     def test_change_password_works(self, vault_env):
         v = vault_env["vault"]
-        v.change_password(TEST_PASSWORD, "NewPassword!")
+        change_keys(v, TEST_PASSWORD, "NewPassword!")
         v.lock()
         # Old fails
         v2 = Vault(vault_env["path"])
@@ -283,7 +284,7 @@ class TestExportSafety:
         monkeypatch.setattr(
             cli,
             "_export_csv",
-            lambda vault, dest: exported.append((vault, dest)) or {"folders": 0, "entries": 0},
+            lambda vault, dest, *_: exported.append((vault, dest)) or {"folders": 0, "entries": 0},
         )
 
         dest = str(tmp_path / "confirmed.csv")

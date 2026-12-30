@@ -23,6 +23,8 @@ SCRIPT = """
     t = (key, args) => key + (args ? ' ' + JSON.stringify(args) : '');
     let saved = null;
     saveWebDirtyState = async (outbox, conflicts) => { saved = { outbox, conflicts }; };
+    webTeamLogTrusted = () => false;
+    getUserSigningPks = async () => null;
     state.userId = me.uid;
     state.keypair = { signingSk: hexToBytes(me.signingSk), signingPk: hexToBytes(me.signingPk) };
     const signed = async (fields, keys = me) => {
@@ -67,6 +69,10 @@ SCRIPT = """
         new_fields: Object.keys(saved.outbox[ID(1)]).sort(),
         base_kept: [saved.outbox[ID(2)].base_version, saved.outbox[ID(2)].base_payload_hash === 'c'.repeat(64)],
         conflict: Object.keys(saved.conflicts),
+        // R13 i16: the queue holds the conflict's change too, over no copy of the server's.
+        conflict_queued: saved.outbox[ID(3)]?.payload_hash === saved.conflicts[ID(3)]?.local_object.payload_hash,
+        conflict_base: [saved.outbox[ID(3)]?.base_version,
+                        ['c', 'd'].some(c => saved.outbox[ID(3)]?.base_payload_hash === c.repeat(64))],
         conflict_server: saved.conflicts[ID(3)]?.server_object.payload_hash === 'c'.repeat(64),
         not_export: notExport,
     };
@@ -77,8 +83,12 @@ NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectM
          # R11-P0-1: a key only when this account's KEK opens it (ID(8) is no key wrap).
          "webKekOpensKey", "unwrapDEK", "base64ToBytes",
          # R12-N4: the file parsed once; a key of a former KEK re-wrapped.
-         "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "sealingDekId",
-         "buildSignedSyncObject", "wrapDEK", "bytesToHex"]
+         "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "webOneKeyPayload", "sealingDekId",
+         "buildSignedSyncObject", "wrapDEK", "bytesToHex",
+         # Review 13 of 06c2adf (4): an earlier key of this account counts too.
+         "unsentSignedByAccount", "webLogMemberSigningPks",
+         # Package 3.2: the keys the texts lie under come with the file.
+         "unsentFileKeys", "payloadDekId", "isEncryptedEnvelope"]
 
 
 @pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")
@@ -93,12 +103,13 @@ def test_the_import_queues_only_what_this_account_signed():
     first, second, third = (f"01JE00000000000000000000{n:02d}" for n in (1, 2, 3))
     # ID(8), a key no KEK opens, is also named as a key left out (R12-N4).
     assert got["counts"] == {"queued": 2, "conflicted": 1, "skipped": 6, "keys_left": 1}
-    assert got["queued"] == [first, second]
+    assert got["queued"] == [first, second, third]
     # Only the signed fields: no level, no write_policy (R11-P1-3), no unsigned base for a copy not held here.
     assert got["new_fields"] == sorted(["id", "object_type", "parent_ref", "is_deleted", "version",
                                         "payload", "payload_hash", "signature"])
     assert got["base_kept"] == [1, True]
     assert got["conflict"] == [third] and got["conflict_server"]
+    assert got["conflict_queued"] and got["conflict_base"] == [1, False]
     assert got["not_export"] == "sync.import_unsent_not_export"
 
 

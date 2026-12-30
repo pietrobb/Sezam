@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title>Sezam</title>
     <link rel="stylesheet" href="/static/css/fonts.css?v=20261128-1">
-    <link rel="stylesheet" href="/static/css/app.css?v=20261109-1">
+    <link rel="stylesheet" href="/static/css/app.css?v=20261228-1">
     <link rel="manifest" href="/static/manifest.json">
     <link id="argon2-worker" rel="prefetch" href="/static/js/argon2-worker.js">
     <meta name="theme-color" content="#1a1c16">
@@ -155,6 +155,7 @@
                 <div class="header-right">
                     <span id="user-info" title="Kliknutím zobrazíte podrobnosti odtlačku kľúča" data-i18n-title="vault.fingerprint_title"></span>
                     <button id="audit-btn" class="header-btn hidden" title="Auditný záznam" data-i18n="vault.audit" data-i18n-title="vault.audit_title">Audit</button>
+                    <button id="password-btn" class="header-btn" title="Zmeniť heslo účtu" data-i18n="key_change.button" data-i18n-title="key_change.title">Heslo</button>
                     <button id="team-trust-btn" class="header-btn" data-i18n="team.title">Dôvera tímu</button>
                     <button id="lock-btn" title="Zamknúť" data-i18n="vault.lock" data-i18n-title="vault.lock">Zamknúť</button>
                 </div>
@@ -283,6 +284,35 @@
             </div>
         </div>
 
+        <div id="password-change-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="password-change-title">
+            <div class="modal-panel modal-panel-small">
+                <div class="modal-inner">
+                    <h2 id="password-change-title" class="modal-title" data-i18n="key_change.title">Zmeniť heslo účtu</h2>
+                    <p class="modal-message" data-i18n="key_change.help">Nové heslo platí na všetkých zariadeniach. Kým ho server neprevezme, nič sa nemení a platí súčasné.</p>
+                    <form id="password-change-form" action="about:blank" method="post" autocomplete="on">
+                        <div class="modal-input-group">
+                            <label for="password-change-current" data-i18n="recovery.setup_password">Aktuálne heslo účtu</label>
+                            <input id="password-change-current" type="password" autocomplete="current-password" required>
+                        </div>
+                        <div class="modal-input-group">
+                            <label for="password-change-new" data-i18n="recovery.new_password">Nové hlavné heslo</label>
+                            <input id="password-change-new" type="password" autocomplete="new-password" minlength="14" required>
+                            <p class="password-requirements" data-i18n="password.requirements">Minimálne 14 znakov, malé aj veľké písmeno a aspoň jeden špeciálny znak.</p>
+                        </div>
+                        <div class="modal-input-group">
+                            <label for="password-change-confirm" data-i18n="password.confirm_label">Potvrďte heslo</label>
+                            <input id="password-change-confirm" type="password" autocomplete="new-password" minlength="14" required>
+                        </div>
+                        <div class="modal-buttons">
+                            <button id="password-change-cancel" type="button" class="modal-btn cancel" data-i18n="common.cancel">Zrušiť</button>
+                            <button id="password-change-submit" type="submit" class="modal-btn save" data-i18n="key_change.title">Zmeniť heslo účtu</button>
+                        </div>
+                        <div id="password-change-error" class="error hidden" role="alert"></div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
         <div id="team-trust-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="team-trust-title">
             <div class="modal-panel">
                 <div class="modal-inner">
@@ -326,6 +356,20 @@
                             </div>
                             <div class="modal-buttons">
                                 <button id="team-forget-submit" type="submit" class="modal-btn danger" data-i18n="team.forget_button">Zabudnúť</button>
+                            </div>
+                        </form>
+                    </details>
+                    <details id="team-follow-server" class="hidden" open>
+                        <summary data-i18n="team.follow_server_title">Nasledovať denník servera</summary>
+                        <p data-i18n="team.follow_server_help">Len ak autor zmeny, ktorú server stratil, potvrdí mimo servera, že ju vzdal (rolu admina odovzdal natrvalo alebo zmenu zahodil). Porovnajte odtlačok admina na hlave servera s tým, ktorý ukazuje jeho vlastné zariadenie. Prehliadač potom nasleduje denník servera bez stratených zmien iných účtov; vlastné zmeny urobí znova.</p>
+                        <pre id="team-follow-server-admins"></pre>
+                        <form id="team-follow-server-form" autocomplete="off">
+                            <div class="modal-input-group">
+                                <label for="team-follow-server-fingerprint" data-i18n="team.follow_server_fingerprint">Odtlačok admina na hlave servera, ako ho ukazuje jeho zariadenie (64 hex znakov)</label>
+                                <input id="team-follow-server-fingerprint" type="text" autocomplete="off" spellcheck="false" maxlength="200" required>
+                            </div>
+                            <div class="modal-buttons">
+                                <button id="team-follow-server-submit" type="submit" class="modal-btn danger" data-i18n="team.follow_server_button">Nasledovať</button>
                             </div>
                         </form>
                     </details>
@@ -427,9 +471,9 @@
             integrity="sha384-XOR3aNvHciLPIf6r+2glkrmbBbLmIJ1EChMXjw8eBKBf8gE0rDq1TyUNuRdorOqi"></script>
     <!-- The shared sync core (core/, built by core/build_web.py). -->
     <script src="/static/js/vendor/sezam-sync-core.js"
-            integrity="sha384-1Mow4G5iwyskJr/lqW4aXyn9p/c8XKIiMcHan0p/zTHs0nOdwsbEbQ9WySXLpWpP"></script>
-    <script src="/static/js/i18n.js?v=20261120-1"></script>
+            integrity="sha384-Q/7CJSELhHDQThjrZr3ryftZY+IVVDsyz5rOK4r9V0F4M1wROwtZJTC6rgIVx8UH"></script>
+    <script src="/static/js/i18n.js?v=20261230-1"></script>
     <script src="/static/js/teamlog.js?v=20261113-1"></script>
-    <script src="/static/js/app.js?v=20261120-1"></script>
+    <script src="/static/js/app.js?v=20261230-1"></script>
 </body>
 </html>

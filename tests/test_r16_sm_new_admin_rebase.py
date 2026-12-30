@@ -10,7 +10,7 @@ memory, any other did not, and every push raised "No authorized team
 envelope opens this key". Invariant: while this device's own re-key batch
 waits, a key it opened through an envelope opens as before; the envelope the
 batch withdrew is still this account's authority to it, under the same log
-checks. The stateful counterexample is in property_seeds.txt.
+checks.
 """
 
 from __future__ import annotations

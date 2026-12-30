@@ -15,6 +15,7 @@ from sezam.models import new_ulid
 from sezam.vault import outbox
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys
 
 FAST_PARAMS = Argon2Params(time_cost=1, memory_cost=8192, parallelism=1)
 PASSWORD = "review-data-loss-pw!"
@@ -83,7 +84,7 @@ def test_rebind_then_initial_push_uploads_pre_connect_audit(tmp_path, recovery):
             if "/keys" in path:
                 raise RuntimeError("404 unknown user")
             if method == "GET":  # a joined account is pulled before the first push (R15)
-                return {"objects": [], "max_commit_seq": 0, "has_more": False, "next_cursor": None}
+                return {"objects": [], "max_commit_seq": 0, "head_commit_seq": 0, "has_more": False, "next_cursor": None}
             pushed.extend(body["objects"])
             return {"accepted": [{"id": o["id"], "commit_seq": i + 1}
                                  for i, o in enumerate(body["objects"])],
@@ -110,7 +111,7 @@ def test_kdf_upgrade_with_wrong_password_changes_nothing(vault):
     epoch_before = vault.db.get_meta("key_epoch")
     stronger = Argon2Params(time_cost=2, memory_cost=8192, parallelism=1)
     with pytest.raises(ValueError, match="Wrong master password"):
-        vault.change_password("typo" + PASSWORD, "typo" + PASSWORD, stronger)
+        change_keys(vault, "typo" + PASSWORD, "typo" + PASSWORD, new_params=stronger)
     assert vault.db.get_meta("argon2_salt") == salt_before
     assert vault.db.get_meta("key_epoch") == epoch_before
 
@@ -276,6 +277,12 @@ def test_root_audit_and_tier2_deks_are_pushed_once(vault):
     }
     assert {scopes[d] for d in pushed_deks} >= {"root", "audit", "folder", "tier2"}
     client.push()
-    assert not [
-        o for o in client._collect_dirty_objects() if o["object_type"] == "dek"
-    ]
+
+    def left():
+        return {scopes[o["id"]] for o in client._collect_dirty_objects() if o["object_type"] == "dek"}
+
+    # The key of a folder or an item goes with it until a pull has brought it
+    # (package 3.2), and this stand-in for the server cannot answer one.
+    assert left() == {"folder", "tier2"}
+    outbox.drop_all_writes(vault.db)
+    assert left() == set()

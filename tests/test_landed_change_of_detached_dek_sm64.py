@@ -1,55 +1,56 @@
-"""Stateful test finding SM64: a landed key change resends a detached DEK as it is.
+"""Stateful test finding SM64: the key of a folder that is not here goes out under that folder.
 
-The laptop deleted a folder and changed its password; the server took the
-change, but the reply never came. The server then collected the folder's
-tombstone, and the laptop's full resync kept the folder's DEK unbound (the
-server still names the folder as its parent_ref, SM59). Resending the change,
-the laptop built that DEK with no parent_ref: no identical retry, so the
-server refused the whole atomic batch on every sync. The DEK now goes out
-under the folder it remembers.
+The laptop deleted folder F. The phone, not yet synchronised, had made a folder
+below F with an item in it. The server refused both and took the new folder's
+key. So the laptop holds a key without its folder, and remembers the folder's
+name for it. A password change sends every key of the account; this one goes
+out under the folder it remembers. Sent under none, it made the server of that
+time refuse the whole change; today's would lose the name of the folder.
+
+The end of the story (SM59): the phone's unsent work brings F back at its next
+sync, the key is bound to its folder again, and the typed text opens on both.
 """
 
 from __future__ import annotations
 
+import pytest
+
+from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_sync_state_machine import _fail_once
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
 
 NEW_PASSWORD = "pw-2-Sezam!-landed"
 
 
-def test_landed_change_resends_a_detached_dek_under_its_folder(server, tmp_path):  # noqa: F811
+def _folder_of_key(vault, dek: str):
+    return vault.db.fetchone("SELECT node_id FROM deks WHERE id = ?", (dek,))["node_id"]
+
+
+def test_a_key_change_sends_a_detached_dek_under_its_folder(server, tmp_path):  # noqa: F811
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
-    laptop_client = _client(laptop, url)
-    folder = _folder(laptop)
-    laptop.create_entry(folder, "old", [{"key": "k", "value": "v"}])
-    laptop_client.push()
-    dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
-    laptop.delete_node(folder)
-    laptop_client.push()
+    folder = phone.create_node("Sub", parent_id=_folder(phone))
+    entry = phone.create_entry(folder, "typed", [{"key": "k", "value": "v"}])
+    dek = phone.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
+    laptop.delete_node(_folder(laptop))
+    assert not _client(laptop, url).push()["conflicts"]
+    assert {c["id"] for c in _client(phone, url).push()["conflicts"]} == {folder, entry}
+    _client(laptop, url).pull()
+    assert _folder_of_key(laptop, dek) is None
 
-    laptop_client.prepare_key_change()
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
-    laptop_client = _client(laptop, url)
-    undo = _fail_once(laptop_client, "POST", "/api/sync", "after")
-    try:
-        laptop_client.push()
-    except RuntimeError:
-        pass
-    finally:
-        undo()
-    assert laptop_client.has_pending_key_change()
-
-    _gc(db)
-    assert laptop_client.full_resync(confirmed=True)["full_resync"]
-    assert laptop.db.fetchone("SELECT node_id FROM deks WHERE id = ?", (dek,))["node_id"] is None
-
-    laptop_client.push()
-    assert not laptop_client.has_pending_key_change()
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     server_dek = next(o for o in db._storage["vault_objects"] if o["id"] == dek)
     assert server_dek["parent_ref"] == folder
-    laptop.lock()
-    phone.lock()
+
+    with pytest.raises(KeyEpochStale):
+        _client(phone, url).pull()
+    _client(phone, url).adopt_rotated_key_material(phone, NEW_PASSWORD)
+    phone_client = _client(phone, url)
+    phone_client.pull()
+    assert not phone_client.push()["conflicts"]
+    _client(laptop, url).pull()
+    assert _folder_of_key(laptop, dek) == folder
+    for device in (laptop, phone):
+        assert device.get_field_value(entry, "k") == "v"
+        device.lock()

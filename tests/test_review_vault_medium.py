@@ -86,6 +86,9 @@ class _AuditDEK:
     def get_audit_dek(self):
         return self.dek_id, self.dek
 
+    def unopened(self):
+        return set()
+
     def _wrapping_kek_id(self):
         return self.dek_id  # the fake KEK is always the vault's current one
 
@@ -124,6 +127,7 @@ def _vault_object(seq: int) -> dict:
         "commit_seq": seq,
         "is_deleted": 0,
         "payload_hash": hashlib.sha256(b"data").hexdigest(),
+        "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
         "client_signature": b"\x00" * 64,
         "modified_at": int(time.time() * 1000),
     }

@@ -10,13 +10,16 @@ import logging
 import random
 import re
 import secrets
+import weakref
 import aiomysql
 import pymysql
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, Awaitable, Callable, Optional, TypeVar
+from typing import AsyncGenerator, Awaitable, Callable, Collection, Optional, TypeVar
 
 from .config import ServerConfig
 from .models.schemas import normalize_username
+from . import upgrade, whole
+from .whole import NotWhole
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,6 @@ CREATE TABLE IF NOT EXISTS users (
     recovery_attempts_hour INTEGER NOT NULL DEFAULT 0,
     last_recovery_attempt BIGINT,
     key_reset_until BIGINT NULL,
-    key_reset_by    VARCHAR(26) NULL,
     recovery_trusted_nets TEXT NULL,
     recovery_unlock_hash VARCHAR(64) NULL,
     recovery_unlock_until BIGINT NULL,
@@ -60,10 +62,10 @@ CREATE TABLE IF NOT EXISTS user_key_archives (
     encryption_pk   BINARY(32) NOT NULL,
     key_fingerprint VARCHAR(64) NOT NULL,
     archived_at     BIGINT NOT NULL,
-    successor_signing_pk BINARY(32) NULL,
-    rotation_signature BINARY(64) NULL,
-    authorization_signature BINARY(64) NULL,
-    retired_seq     BIGINT NULL,
+    successor_signing_pk BINARY(32) NOT NULL,
+    rotation_signature BINARY(64) NOT NULL,
+    authorization_signature BINARY(64) NOT NULL,
+    retired_seq     BIGINT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_uka_user_time (user_id, archived_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
@@ -109,11 +111,11 @@ CREATE TABLE IF NOT EXISTS vault_objects (
     FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE,
     parent_ref      VARCHAR(26),
     version         INTEGER NOT NULL DEFAULT 1,
-    commit_seq      BIGINT,
+    commit_seq      BIGINT NOT NULL,
     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
     payload_hash    VARCHAR(64) NOT NULL,
-    client_signature BLOB,
-    signature_user_id VARCHAR(26),
+    client_signature BLOB NOT NULL,
+    signature_user_id VARCHAR(26) NOT NULL,
     FOREIGN KEY (signature_user_id) REFERENCES users(id),
     modified_at     BIGINT NOT NULL,
     INDEX idx_vo_type (object_type),
@@ -165,8 +167,7 @@ CREATE TABLE IF NOT EXISTS server_audit (
     FOREIGN KEY (user_id) REFERENCES users(id),
     action          VARCHAR(50) NOT NULL,
     timestamp       BIGINT NOT NULL,
-    request_hash    VARCHAR(64),
-    commit_seq_range TEXT,
+    request_hash    VARCHAR(64) NOT NULL,
     client_signature BLOB NOT NULL,
     client_ip       VARCHAR(45),
     INDEX idx_sa_time (timestamp),
@@ -195,13 +196,6 @@ CREATE TABLE IF NOT EXISTS invitation_tokens (
 CREATE TABLE IF NOT EXISTS spent_challenges (
     challenge_hash  VARCHAR(64) PRIMARY KEY,
     used_at         BIGINT NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
-
-CREATE TABLE IF NOT EXISTS auth_challenge_limits (
-    user_id         VARCHAR(26) PRIMARY KEY,
-    window_started_at BIGINT NOT NULL,
-    issue_count     INTEGER NOT NULL DEFAULT 0,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 CREATE TABLE IF NOT EXISTS org_recovery_rate_limits (
@@ -254,42 +248,30 @@ CREATE TABLE IF NOT EXISTS write_acl (
     PRIMARY KEY (user_id, node_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
+-- One row, locked by every push. log_seq, log_hash: the last record of
+-- team_log, moved with it (app/whole.py).
 CREATE TABLE IF NOT EXISTS commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
     next_seq        BIGINT NOT NULL DEFAULT 1,
-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0,
-    gc_clock_ms     BIGINT NOT NULL DEFAULT 0,
-    gc_clock_wall_ms BIGINT NOT NULL DEFAULT 0
+    log_seq         BIGINT NOT NULL DEFAULT -1,
+    log_hash        VARCHAR(64) NOT NULL DEFAULT ''
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 -- A random token per push transaction (stateful test SM7). A server restored
 -- from a backup hands out the same commit_seq again, under a new token: a
 -- device whose checkpoint names the old token knows the server went back
 -- even when other devices have since pushed the head past its checkpoint.
--- Tombstone GC keeps these rows (one per push): a device anchored below the
--- GC floor must still be told apart from one the server lost commits for.
+-- They stay (one per push): a device anchored at an old one must still be
+-- told apart from one the server lost commits for.
 CREATE TABLE IF NOT EXISTS commit_log (
     last_seq        BIGINT PRIMARY KEY,
     first_seq       BIGINT NOT NULL,
     token           CHAR(32) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
--- Folders and entries tombstone GC removed: their last version and payload
--- hash stay, so the same (id, version) never names other content. A write
--- to a collected id builds on this row (docs/SYNC_SINGLE_SOURCE.md point 1).
-CREATE TABLE IF NOT EXISTS collected_objects (
-    id              VARCHAR(26) PRIMARY KEY,
-    version         INTEGER NOT NULL,
-    payload_hash    VARCHAR(64) NOT NULL,
-    commit_seq      BIGINT
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
-
 CREATE TABLE IF NOT EXISTS sync_state (
     user_id         VARCHAR(26) PRIMARY KEY,
     FOREIGN KEY (user_id) REFERENCES users(id),
-    last_push_seq   BIGINT NOT NULL DEFAULT 0,
-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,
-    last_activity   BIGINT NOT NULL DEFAULT 0,
     key_epoch       INTEGER NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
@@ -365,14 +347,16 @@ CREATE TABLE IF NOT EXISTS org_recovery_blobs (
     total_shares    INTEGER NOT NULL DEFAULT 5,
     created_by      VARCHAR(26) NOT NULL,
     created_at      BIGINT NOT NULL,
-    key_epoch       BIGINT NULL,
-    log_seq         BIGINT NULL
+    key_epoch       BIGINT NOT NULL,
+    log_seq         BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
--- A random id per database: the JWT key is derived from it (review 7c10379).
+-- What this database is. instance_id: a random id, the JWT key is derived
+-- from it (review 7c10379). schema_version: app/upgrade.py.
 CREATE TABLE IF NOT EXISTS server_instance (
     id              INTEGER PRIMARY KEY DEFAULT 1,
-    instance_id     BINARY(32) NOT NULL
+    instance_id     BINARY(32) NOT NULL,
+    schema_version  INTEGER NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 -- Signed team log (docs/DESIGN_TEAM_LOG.md): appended only onto the head.
@@ -436,37 +420,39 @@ def _column_text(column: tuple) -> str:
     return f"{kind}{f'({size})' if size else ''}{'' if nullable else ' NOT NULL'}"
 
 
-async def _outdated_schema(cur) -> Optional[list[str]]:
-    """None for a new, empty database; else what an existing one lacks of
-    SCHEMA_SQL (review 12 of d70aba5, part 3: this version migrates nothing,
-    a database an older version created is not patched column by column)."""
+async def all_tables(cur) -> tuple[dict[str, dict[str, tuple]], set[str]]:
+    """The columns of every table there is, and the collations its text has."""
     await cur.execute(
         "SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
         "IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
     )
-    columns: dict[str, dict[str, tuple]] = {}
+    tables: dict[str, dict[str, tuple]] = {}
     collations = set()
     for table, column, collation, kind, size, nullable in await cur.fetchall():
         kind = kind.lower()
-        columns.setdefault(table, {})[column] = (
+        tables.setdefault(table, {})[column] = (
             kind, int(size) if kind in _SIZED and size is not None else None, nullable == "YES",
         )
-        if collation and collation.startswith("utf8mb4") and collation != SCHEMA_COLLATION:
+        if collation and collation.startswith("utf8mb4"):
             collations.add(collation)
-    if not columns:
-        return None
+    return tables, collations
+
+
+async def _lacking(cur) -> list[str]:
+    """What the database lacks of SCHEMA_SQL."""
+    tables, collations = await all_tables(cur)
     await cur.execute(
         "SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS "
         "WHERE TABLE_SCHEMA = DATABASE()"
     )
     indexes = {(table, index) for table, index in await cur.fetchall()}
-    lacking = [f"collation {c}" for c in sorted(collations)]
+    lacking = [f"collation {c}" for c in sorted(collations - {SCHEMA_COLLATION})]
     for table, (wanted_columns, wanted_indexes) in SCHEMA_SHAPE.items():
-        if table not in columns:
+        if table not in tables:
             lacking.append(f"table {table}")
             continue
         for column, wanted in sorted(wanted_columns.items()):
-            have = columns[table].get(column)
+            have = tables[table].get(column)
             if have is None:
                 lacking.append(f"{table}.{column}")
             elif have != wanted:
@@ -475,9 +461,49 @@ async def _outdated_schema(cur) -> Optional[list[str]]:
     return lacking
 
 
-INIT_SQL = """
-INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0);
-"""
+async def look(cur) -> tuple[bytes, int]:
+    """Id and version of a whole database, in this transaction. NotWhole when it is not whole."""
+    if lacking := await _lacking(cur):
+        raise NotWhole(f"the database lacks {', '.join(lacking)}")
+    await cur.execute("SELECT instance_id, schema_version FROM server_instance WHERE id = 1")
+    row = await cur.fetchone()
+    if row is None:
+        raise NotWhole("server_instance has lost its row")
+    await whole.check(cur)
+    return bytes(row[0]), row[1]
+
+
+async def table_names(cur) -> list[str]:
+    """Without the views somebody made for himself: no backup holds them."""
+    await cur.execute("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'")
+    return sorted(row[0] for row in await cur.fetchall())
+
+
+async def drop_leftovers(cur) -> None:
+    """The tables of a restore that did not end. Under SCHEMA_LOCK_NAME, which
+    a running one holds too."""
+    if left := [name for name in await table_names(cur) if name.startswith((NEW, OLD))]:
+        await cur.execute("SET FOREIGN_KEY_CHECKS = 0")
+        await cur.execute("DROP TABLE IF EXISTS " + ", ".join(f"`{name}`" for name in left))
+        await cur.execute("SET FOREIGN_KEY_CHECKS = 1")
+
+
+async def _create_tables(cur, tables: dict[str, dict]) -> None:
+    """The tables of a new database, or the rest of them: a server killed
+    while it made them left some, all empty (review 13 of 06c2adf, rec. 3).
+    Rows in one of them mean that ``server_instance`` was lost, not that it was
+    never written."""
+    for table in sorted(tables.keys() & SCHEMA_SHAPE.keys()):
+        await cur.execute(f"SELECT 1 FROM {table} LIMIT 1")
+        if await cur.fetchone():
+            raise NotWhole(f"server_instance has lost its row, while {table} has data")
+    await cur.execute("SHOW COLLATION LIKE %s", (SCHEMA_COLLATION,))
+    if not await cur.fetchall():
+        raise NotWhole(f"the database server has no {SCHEMA_COLLATION} collation",
+                       "A Sezam database needs MariaDB 10.10 or later (compose.yaml has 11.8).")
+    for statement in SCHEMA_SQL.split(";"):
+        if statement.strip():
+            await cur.execute(statement.strip())
 
 
 async def _username_taken(cur, username: str, user_id: str) -> bool:
@@ -531,7 +557,13 @@ async def trim_stored_usernames(cur) -> None:
 
 
 SCHEMA_LOCK_NAME = "sezam_schema_migration"
+# No database selected, unknown column, no such table: dropped under a running server.
+SHAPE_ERRORS = frozenset({1046, 1054, 1146})
 MAINTENANCE_LOCK_NAME = "sezam_periodic_maintenance"
+RESTORE_LOCK_NAME = "sezam_restore"
+FILE_WAIT_S = 10  # for a disk that hangs, at the start
+# Tables of a restore on their way in and out (app/restore.py).
+NEW, OLD = "restoring__", "replaced__"
 
 
 class Database:
@@ -542,6 +574,12 @@ class Database:
         self._pool: Optional[aiomysql.Pool] = None
         self._maintenance_conn: Optional[aiomysql.Connection] = None
         self.instance_id: Optional[bytes] = None  # set by create_schema
+        # Why this worker serves nothing any more, until it is started again.
+        self.refusal: Optional[NotWhole] = None
+        self.last_backup = None  # the last good one the background task saw (app/backup.py)
+        self.keeper = None  # that task, once it runs
+        # Connections over which the database was found whole.
+        self._seen_whole: weakref.WeakSet[aiomysql.Connection] = weakref.WeakSet()
 
     async def connect(self) -> None:
         self._pool = await aiomysql.create_pool(
@@ -566,45 +604,106 @@ class Database:
             await self._pool.wait_closed()
 
     async def create_schema(self) -> None:
-        async with self.acquire() as conn:
+        """At the start: the tables of a new database, or the upgrade of an
+        older one (app/upgrade.py), and the look whether it is whole. Raises
+        NotWhole, logged, and refuses from then on, when it must not be served."""
+        try:
+            async with self._connection() as conn:
+                async with conn.cursor() as cur:
+                    # Every worker calls this; one works, the others wait for it
+                    # (a dead one lets go of the lock with its connection).
+                    await cur.execute("SELECT GET_LOCK(%s, 60)", (SCHEMA_LOCK_NAME,))
+                    while (await cur.fetchone() or [0])[0] != 1:
+                        logger.info("Waiting for the worker that prepares the database")
+                        await cur.execute("SELECT GET_LOCK(%s, 60)", (SCHEMA_LOCK_NAME,))
+                    try:
+                        await self.prepare(conn, cur)
+                    finally:
+                        await cur.execute("SELECT RELEASE_LOCK(%s)", (SCHEMA_LOCK_NAME,))
+        except NotWhole as exc:
+            self.refuse(exc)
+            raise
+
+    async def prepare(self, conn, cur, backed_up: bool = False, keep: Collection[str] = ()) -> list[str]:
+        """Under SCHEMA_LOCK_NAME. ``backed_up``: it was just read from a backup.
+        Returns who got back a newer password than the one in it; the accounts
+        ``keep`` keep that one."""
+        await self._bring_up_to_date(conn, cur, backed_up)
+        await self._look(conn)
+        await trim_stored_usernames(cur)
+        return await self._newer_logins(conn, keep)
+
+    async def _newer_logins(self, conn, keep: Collection[str]) -> list[str]:
+        """Somebody may have put the database back, with the command or without
+        it (an image of the disk). The server also starts when the file cannot
+        be read, or its disk hangs: then the background task does this later."""
+        from . import team_changes
+
+        try:
+            lines = await asyncio.wait_for(
+                asyncio.to_thread(team_changes.entries, self._config.backup_dir), FILE_WAIT_S)
+            return await team_changes.put_back(conn, [line for line in lines if line[1].get("account") not in keep])
+        except (OSError, pymysql.err.MySQLError) as exc:
+            logger.error("Whether %s knows a newer password could not be seen yet: %s", team_changes.FILE, exc)
+            return []
+
+    async def _bring_up_to_date(self, conn, cur, backed_up: bool) -> None:
+        tables, _ = await all_tables(cur)
+        version = await upgrade.version_of(cur, tables)
+        if version is not None and version > upgrade.SCHEMA_VERSION:
+            raise NotWhole(f"a newer Sezam made this database (version {version}, this one knows up to "
+                           f"{upgrade.SCHEMA_VERSION})", whole.NEWER)
+        if not backed_up:  # a restore still needs them; a database that is refused stays as it is
+            await drop_leftovers(cur)
+        if version == upgrade.SCHEMA_VERSION:
+            return
+        if version is None:
+            await _create_tables(cur, tables)
+        elif lost := sorted(SCHEMA_SHAPE.keys() - tables.keys() - upgrade.new_tables(version)):
+            raise NotWhole(f"the database lacks table {', '.join(lost)}")
+        try:
+            if version is not None and not backed_up:
+                await upgrade.backup_before_upgrade(self._config, version)
+            await upgrade.run_steps(cur, version or upgrade.FIRST)
+        except upgrade.FAILURES as exc:
+            raise NotWhole(f"the upgrade from version {version or upgrade.FIRST} stopped: {exc}", whole.STOPPED) from exc
+        if version is None:
+            if await _lacking(cur):
+                raise NotWhole("another version of Sezam began this database and never finished it; it holds nothing",
+                               whole.START_NEW)
+            # Last, together: with this row the database is a finished one.
+            await conn.begin()
+            await cur.execute("INSERT IGNORE INTO commit_counter (id, next_seq) VALUES (1, 1)")
+            await cur.execute(
+                "INSERT INTO server_instance (id, instance_id, schema_version) VALUES (1, %s, %s)",
+                (secrets.token_bytes(32), upgrade.SCHEMA_VERSION))
+            await conn.commit()
+
+    async def _look(self, conn) -> None:
+        """Is the database behind this connection whole, and the one this worker
+        started on? Before anything is served over it (app/whole.py)."""
+        await conn.begin()
+        try:
             async with conn.cursor() as cur:
-                # Every worker calls this at startup; serialize them so two
-                # workers never create a new database's tables concurrently.
-                await cur.execute("SELECT GET_LOCK(%s, 120)", (SCHEMA_LOCK_NAME,))
-                row = await cur.fetchone()
-                if not row or row[0] != 1:
-                    raise RuntimeError("Timed out waiting for the schema migration lock")
-                try:
-                    lacking = await _outdated_schema(cur)
-                    if lacking:
-                        raise RuntimeError(
-                            "This database was created by an older Sezam server and lacks "
-                            f"{', '.join(lacking)}. This version does not migrate a database: "
-                            "start it on a new, empty one and bring the team back from the "
-                            "devices ('sezam server reseed', docs/TECHNICKA_DOKUMENTACIA.md)."
-                        )
-                    if lacking is None:
-                        await cur.execute("SHOW COLLATION LIKE %s", (SCHEMA_COLLATION,))
-                        if not await cur.fetchall():
-                            raise RuntimeError(
-                                f"The database server has no {SCHEMA_COLLATION} collation: "
-                                "a new Sezam database needs MariaDB 10.10 or later"
-                            )
-                    for statement in SCHEMA_SQL.split(";"):
-                        stmt = statement.strip()
-                        if stmt:
-                            await cur.execute(stmt)
-                    await cur.execute(INIT_SQL)
-                    await cur.execute(
-                        "INSERT IGNORE INTO server_instance (id, instance_id) VALUES (1, %s)",
-                        (secrets.token_bytes(32),),
-                    )
-                    await cur.execute("SELECT instance_id FROM server_instance WHERE id = 1")
-                    self.instance_id = bytes((await cur.fetchone())[0])
-                    await trim_stored_usernames(cur)
-                    await conn.commit()
-                finally:
-                    await cur.execute("SELECT RELEASE_LOCK(%s)", (SCHEMA_LOCK_NAME,))
+                # The lock goes with the command that restores (app/restore.py).
+                await cur.execute("SELECT IS_USED_LOCK(%s) <> CONNECTION_ID()", (RESTORE_LOCK_NAME,))
+                if (await cur.fetchone())[0]:
+                    raise NotWhole("a backup is being restored", whole.REPLACED)
+                found = await look(cur)
+                if self.instance_id is not None and found != (self.instance_id, upgrade.SCHEMA_VERSION):
+                    raise NotWhole("the database was replaced by another one while the server ran", whole.REPLACED)
+        finally:
+            await conn.rollback()
+        self.instance_id = found[0]
+        self._seen_whole.add(conn)
+
+    def require_whole(self) -> None:
+        if self.refusal is not None:
+            raise NotWhole(self.refusal.reason, self.refusal.way_out)
+
+    def refuse(self, why: NotWhole) -> None:
+        self.refusal = why
+        logger.critical("SEZAM DOES NOT SERVE: %s.\n%s", why.reason, why.way_out)
 
     async def hold_maintenance_lock(self) -> bool:
         """Return True while this worker is the single maintenance runner.
@@ -670,13 +769,31 @@ class Database:
             conn.close()
 
     @asynccontextmanager
-    async def acquire(self) -> AsyncGenerator[aiomysql.Connection, None]:
+    async def _connection(self) -> AsyncGenerator[aiomysql.Connection, None]:
         assert self._pool is not None, "Database not connected"
         conn = await self._pool.acquire()
         try:
             yield conn
         finally:
             self._pool.release(conn)
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncGenerator[aiomysql.Connection, None]:
+        """A connection to a whole database; NotWhole (503) when it is not."""
+        self.require_whole()
+        async with self._connection() as conn:
+            if conn not in self._seen_whole:  # new: MariaDB may have come back with other data
+                try:
+                    await self._look(conn)
+                except NotWhole as exc:
+                    self.refuse(exc)
+                    raise
+            try:
+                yield conn
+            except pymysql.err.MySQLError as exc:
+                if exc.args and exc.args[0] in SHAPE_ERRORS:
+                    self._seen_whole.discard(conn)  # look again before the next use
+                raise
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[aiomysql.Connection, None]:
@@ -686,7 +803,9 @@ class Database:
             try:
                 yield conn
                 await conn.commit()
-            except BaseException:
+            except BaseException as exc:
+                if isinstance(exc, NotWhole):
+                    self.refuse(exc)
                 # A connection whose rollback failed never goes back to the
                 # pool. The rollback's connection error never hides the first
                 # error (a cancellation or Ctrl-C, which shutdown waits for);

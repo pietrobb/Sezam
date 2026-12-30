@@ -28,7 +28,6 @@ def _admin_routes():
         ("post", "/api/users/invite"),
         ("patch", f"/api/users/{BOB}/approve"),
         ("delete", f"/api/users/{BOB}"),
-        ("patch", f"/api/users/{BOB}/reactivate"),
         ("post", f"/api/users/{BOB}/unlock-recovery"),
         ("post", f"/api/users/{BOB}/allow-key-reset"),
         ("get", "/api/shares"),

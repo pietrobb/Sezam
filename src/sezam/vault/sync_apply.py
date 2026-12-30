@@ -14,18 +14,15 @@ from typing import Optional
 from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import outbox, pending_states, sync_core
+from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed_removal
+from .misplaced import PULLED_MOVES_META, leaves_its_folder, note_pulled_move
 from .schema import row_payload_hash
-from .key_rotation import (
-    open_old_kek,
-)
 
 from .sync_common import (
     DETACHED_DEKS_META,
-    STALE_OWN_WRAPS_META,
     logger,
 )
-from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
+from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 
 
 class ApplyMixin:
@@ -59,51 +56,69 @@ class ApplyMixin:
                 (obj_id,),
             )
             if local_row and local_row["queued"]:
+                if self._question_stands(obj):
+                    return
                 found = self._base(obj_id)
                 # The shared core decides (docs/SYNC_SINGLE_SOURCE.md 4b,
                 # sezam-sync-core pull::decide). The cases it was built from:
-                # SM56 (tombstone GC reused a version number: same number,
-                # other hash is a conflict), SM86 (the row is the server copy:
+                # SM56 (a version number given twice: same number, other hash
+                # is a conflict), SM86 (the row is the server copy:
                 # left queued, a re-key sent it at a version the server holds)
                 # and the deep run on ed9a3f1 (this device's own earlier push
                 # whose reply was lost becomes the base).
+                held_hash = row_payload_hash(local_row["encrypted_meta"], local_row["encrypted_data"])
+                mine = {
+                    "version": local_row["version"], "hash": held_hash,
+                    "parent_ref": local_row["parent"] or None, "is_deleted": bool(local_row["is_deleted"]),
+                }
+                theirs = {
+                    "version": version, "hash": payload_hash or "",
+                    "parent_ref": parent_ref or None, "is_deleted": bool(is_deleted),
+                }
+                # In the list of what I sent, and signed by me: a colleague's
+                # copy can have the number and the bytes of a lost move of mine.
+                sent_by_me = self._own_sent_version(
+                    obj_id, version, payload_hash) and self._signer_id(obj) == self._user_id
+                if sent_by_me and mine["is_deleted"] and version == mine["version"]:
+                    # A delete went with the text and the folder it had before (sync_collect._carries).
+                    mine.update(hash=payload_hash, parent_ref=theirs["parent_ref"])
                 decision = sync_core.call(
                     "decide_pulled",
-                    unsent={
-                        "version": local_row["version"],
-                        "hash": row_payload_hash(
-                            local_row["encrypted_meta"], local_row["encrypted_data"]),
-                        "parent_ref": local_row["parent"] or None,
-                        "is_deleted": bool(local_row["is_deleted"]),
-                        "base": None if found is None
-                        else {"version": found[0], "hash": found[1] or ""},
-                    },
-                    pulled={
-                        "version": version,
-                        "hash": payload_hash or "",
-                        "parent_ref": parent_ref or None,
-                        "is_deleted": bool(is_deleted),
-                        "own_earlier_push": self._own_sent_version(
-                            obj_id, version, payload_hash),
-                    },
+                    unsent={**mine, "base": None if found is None else {
+                        "version": found[0], "hash": found[1] or "",
+                        **queued_base.place(self._db, obj_id, found)}},
+                    pulled={**theirs, "own_earlier_push": sent_by_me},
                 )
+                in_batch = decision == "sent" and obj_id in (
+                    pending_states.rekey_batch(self._db).get("object_ids") or [])
+                gives_way = decision == "sent" and any(mine[k] != theirs[k] for k in ("version", "hash", "parent_ref"))
+                if gives_way and (in_batch or not self._keep_typed_before_delete(
+                        obj, local_row, typed=found is None or found[1] != held_hash)):
+                    gives_way, decision = False, "conflict"
                 if decision in ("sent", "adopt_as_base"):
-                    self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
+                    # An open question about an earlier copy goes with it.
+                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj_id,))
+                    self._set_base(obj_id, version, payload_hash, own=sent_by_me, parent=parent_ref or "")
+                    # Review 8 B1: a drop goes back to the copy the change now builds on.
+                    queued_base.follow(self._db, obj_id, object_type, version, payload, parent_ref,
+                                       is_deleted, payload_hash)
                 # Stateful test SecondAdminMachine@40: the server holds this
                 # very change (here a delete another device made too), but the
                 # row also rides in this device's unsent re-key batch - its
                 # folder carries the new key. Dropped, the batch was short of
                 # it on every push. It stays queued at its new base.
-                if decision == "sent" and obj_id not in (
-                    pending_states.rekey_batch(self._db).get("object_ids") or []
-                ):
+                if decision == "sent" and not in_batch:
                     outbox.drop_write(self._db, obj_id)
-                if decision == "conflict":
+                if decision == "conflict":  # one that says the same goes at the end of the pull (second_pass)
                     self._record_pull_conflict(obj, payload, local_row["version"])
-                return
+                if not gives_way:
+                    return
 
         if object_type == "node":
+            held = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (obj_id,))
             self._apply_node(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
+            if obj_id in self._pulled_moves:
+                note_pulled_move(self._db, obj_id, held["parent_id"], self._signer_id(obj))
         elif object_type == "entry":
             self._apply_entry(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
         elif object_type == "dek":
@@ -117,6 +132,27 @@ class ApplyMixin:
         else:
             raise ValueError(f"Unknown pulled object type {object_type!r} for id {obj_id}")
 
+    def _question_stands(self, obj: dict) -> bool:
+        """An open question is about the newest copy seen: an older one changes
+        nothing in it. Another copy of the same number neither: the server
+        showed two versions, and the pull reports that."""
+        asked = self._db.fetchone(
+            "SELECT server_version AS version, server_payload_hash AS hash, COALESCE(server_parent_ref, '') AS parent, "
+            "server_is_deleted AS is_deleted FROM sync_conflicts WHERE object_id = ?", (obj["id"],))
+        if asked is None or obj["version"] > asked["version"]:
+            return False
+        theirs = (obj["version"], obj.get("payload_hash"), obj.get("parent_ref") or "", int(bool(obj.get("is_deleted"))))
+        if theirs == tuple(asked):
+            return False
+        self._verified_entries.pop(obj["id"], None)  # as for a copy held here that stays
+        if obj["version"] == asked["version"]:
+            logger.warning("EQUIVOCATION DETECTED on %s at version %d, which a question is open about",
+                           obj["id"], obj["version"])
+            self._equivocations.append({
+                "id": obj["id"], "type": obj["object_type"], "version": obj["version"],
+                "local_hash": str(asked["hash"])[:16], "server_hash": str(theirs[1])[:16]})
+        return True
+
     def _keeps_held_copy(
         self, kind: str, obj_id: str, existing, local_hash: str, version: int,
         payload_hash: Optional[str],
@@ -124,24 +160,52 @@ class ApplyMixin:
         """Whether the copy held here stays: the pulled one is an older
         version, or another copy of the version held (equivocation, logged and
         reported). The shared core decides (sezam-sync-core pull::against_held,
-        review c78fd19), as on the web and phone; a copy over a tombstone the
-        server collected comes in (SM8, SM21)."""
-        seq = self._db.fetchone(
-            "SELECT commit_seq FROM object_server_seq WHERE object_id = ?", (obj_id,)
-        )
+        review c78fd19), as on the web and phone."""
+        row_hash, pulled_hash = local_hash, (payload_hash or "").lower()
         local_hash, payload_hash = self._copy_hashes(obj_id, existing, version, local_hash, payload_hash)
         decision = sync_core.call(
             "against_held",
-            gc_floor_seq=self._gc_floor,
             items=[{
-                "held": {
-                    "version": existing["version"], "hash": local_hash,
-                    "is_deleted": bool(existing["is_deleted"]), "queued": bool(existing["queued"]),
-                    "commit_seq": seq["commit_seq"] if seq else None,
-                },
+                "held": {"version": existing["version"], "hash": local_hash},
                 "pulled": {"version": version, "hash": payload_hash or ""},
             }],
         )[0]
+        left_unsent = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        if obj_id in left_unsent:
+            # R13 ph5 (sync_resync._unsent_work_on_held): the row is unsent
+            # work a full resync left in place of the server's copy, which
+            # waited. That work is in the copy the resync saved (rule (b));
+            # the row's version is this device's own number, confirmed by no
+            # server. The server copy it was made on (the very message held,
+            # R17-N1), or a later one, comes in; an older one is a rollback
+            # as ever. A row changed since (edited again, or taken from the
+            # server) is judged as any.
+            base_version, base_hash, left_version, left_hash, _parent = left_unsent[obj_id]
+            still_left = not existing["queued"] and (existing["version"], row_hash) == (left_version, left_hash)
+            from_base_on = version > base_version or (
+                version == base_version and pulled_hash == base_hash and self._held_as_verified(obj_id, version))
+            if decision == "apply" or not still_left or from_base_on:
+                self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, {
+                    i: left for i, left in left_unsent.items() if i != obj_id})
+                if decision != "apply" and still_left:
+                    logger.warning(
+                        "The server's copy of %s %s (version %d) replaces the unsent work a full "
+                        "resync left in its place", kind, obj_id, version)
+                    return False
+        rejoin_held = self._db.get_meta_json(pending_states.REJOIN_HELD_META) or []
+        if obj_id in rejoin_held:
+            self._db.set_meta_json(pending_states.REJOIN_HELD_META, [i for i in rejoin_held if i != obj_id])
+            if decision == "equivocation" and not existing["queued"]:
+                # R13 x1 (reseed._note_copies_held_back_at_rejoin): the rejoin's
+                # server state wins for what its closing pull held back. As rule
+                # (b), the copy replaced is in the file the rejoin saved, and
+                # reported (capability run 1096).
+                saved_to = self._db.get_meta(pending_states.REJOIN_HELD_SAVED_META)
+                logger.warning("Rejoin: the server's copy of %s %s replaces the one held (version %d); "
+                               "this device's copy is saved to %s", kind, obj_id, version, saved_to)
+                self._replaced_at_rejoin.append(
+                    {"id": obj_id, "type": kind, "version": version, "saved_to": saved_to})
+                return False
         if decision == "equivocation":
             logger.warning(
                 "EQUIVOCATION DETECTED on %s %s at version %d: local hash %s != server hash %s",
@@ -163,6 +227,16 @@ class ApplyMixin:
             # held here, so no voucher names it.
             self._verified_entries.pop(obj_id, None)
         return decision != "apply"
+
+    def _held_as_verified(self, obj_id: str, version: int) -> bool:
+        """The pulled copy that just verified is the message this device holds
+        at ``version``, signer and key included (held_signed)."""
+        verified = self._verified_entries.get(obj_id)
+        entry = key_vouchers.object_entry(*verified) if verified is not None else None
+        return entry is not None and self._db.fetchone(
+            "SELECT 1 FROM held_signed WHERE object_id = ? AND version = ? AND digest = ?",
+            (obj_id, version, entry[2]),
+        ) is not None
 
     def _copy_hashes(
         self, obj_id: str, existing, version: int, local_hash: str,
@@ -194,6 +268,29 @@ class ApplyMixin:
             f"{local_hash}|{existing['parent'] or ''}|{int(bool(existing['is_deleted']))}",
             f"{payload_hash or ''}|{pulled.get('parent_ref') or ''}|{int(bool(pulled.get('is_deleted')))}",
         )
+
+    def _follow_pulled_moves(self) -> None:
+        """The folders this pull moved take their target's keys here too
+        (personal_root.follow_pulled_move); what it sealed again goes out
+        with the next push."""
+        from .personal_root import follow_pulled_move
+        from .team_log_local import local_team_state
+
+        # Kept with the pull itself (R13 r2-launder): one that ended in between
+        # left the folder to fold_unlogged_folder_keys, which seals all of it.
+        noted = self._db.get_meta_json(PULLED_MOVES_META) or {}
+        moved = {**{node_id: [None, None] for node_id in self._pulled_moves}, **noted}
+        self._pulled_moves = []
+        if not moved or self._dek_mgr is None:
+            return
+        team = local_team_state(self._db)
+        for node_id, (held_in, signer) in moved.items():
+            with self._db.transaction(immediate=True):
+                resealed = follow_pulled_move(self._db, self._dek_mgr, node_id, team, held_in, signer)
+                if noted.pop(node_id, None) is not None:
+                    self._db.set_meta_json(PULLED_MOVES_META, noted)
+            for object_id in resealed:
+                self._push_cache.pop(object_id, None)
 
     def _apply_node(
         self, obj_id: str, parent_ref: Optional[str],
@@ -272,6 +369,8 @@ class ApplyMixin:
                 "is_deleted = ? WHERE id = ?",
                 (parent_ref, payload, dek_id, version, is_deleted, obj_id),
             )
+            if not is_deleted and existing["parent"] != parent_ref:
+                self._pulled_moves.append(obj_id)
         else:
             self._db.execute(
                 "INSERT INTO nodes (id, parent_id, encrypted_meta, dek_id, version, is_deleted) "
@@ -319,13 +418,17 @@ class ApplyMixin:
                 f"Entry {obj_id} payload too short ({len(payload)} bytes)"
             )
         meta_len = struct.unpack(">I", payload[:4])[0]
-        if 4 + meta_len > len(payload):
-            raise ValueError(
-                f"Entry {obj_id} meta_len {meta_len} exceeds payload size {len(payload)}"
-            )
-        encrypted_meta = payload[4:4 + meta_len]
-        encrypted_data = payload[4 + meta_len:]
+        encrypted_meta, encrypted_data = payload[4:4 + meta_len], payload[4 + meta_len:]
+        if len(encrypted_data) <= 4:
+            # rekey_net: too few for any data. It does not open, but it stops
+            # no pull (its own writer could not be removed). The length is held
+            # in the data's place, so that a delete builds on the copy as it
+            # came: four bytes held there are always that (schema.row_payload).
+            encrypted_meta, encrypted_data = payload[4:], payload[:4]
 
+        if existing and not existing["is_deleted"] and leaves_its_folder(
+                self._judged_team, existing["encrypted_meta"], encrypted_meta):
+            self._keep_replaced_fields(obj_id, existing)
         outbox.drop_write(self._db, obj_id)
         if existing:
             # A tombstone carries what was deleted (stateful test SM2): keeping
@@ -351,34 +454,26 @@ class ApplyMixin:
         existing = self._db.fetchone(
             "SELECT version, encrypted_dek FROM deks WHERE id = ?", (obj_id,)
         )
+        opens = self._dek_mgr is not None and self._dek_mgr.can_unwrap(obj_id, payload, version)
+        mine = obj.get("signature_user_id") == self._user_id  # checked before; the unsigned owner_id says nothing
         # A rotation that lost the race (another device pushed its own from
         # the same epoch first) left this DEK unpushed at the version the
         # winner's wrap holds on the server. Once the device adopted the
         # winner's KEK that wrap opens: it is the same DEK, take it and the
-        # DEK is settled instead of conflicting on every push.
+        # DEK is settled instead of conflicting on every push. So it is, at
+        # whatever version, when the wrap here does not open: the server's
+        # may be the last one that does (SPEC section 2, "takes the keys along").
         superseded_local_wrap = (
             existing is not None
-            and existing["version"] == version
-            and self._dek_mgr is not None
-            and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
-            and self._dek_mgr.can_unwrap(obj_id, payload, version)
+            and opens
+            and (
+                (existing["version"] == version
+                 and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version)
+                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])
+            )
         )
-        change_rewrap = None
         if (
-            existing is not None
-            and existing["version"] == version
-            and not superseded_local_wrap
-            and self._dek_mgr is not None
-            and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
-            and not self._dek_mgr.can_unwrap(obj_id, payload, version)
-        ):
-            # Stateful test SM44: this device's waiting change re-wrapped the
-            # DEK at the version another device's rotation took meanwhile
-            # (an org recovery pulls nothing first). The change was refused on
-            # every push; the server's copy joins it at the next version.
-            change_rewrap = self._rewrap_under_pending_change(obj_id, payload, version)
-        if (
-            existing and not superseded_local_wrap and change_rewrap is None
+            existing and not superseded_local_wrap
             and self._keeps_held_copy(
                 "dek", obj_id, {"version": existing["version"], "is_deleted": 0, "queued": 0},
                 hashlib.sha256(bytes(existing["encrypted_dek"])).hexdigest(), version, payload_hash,
@@ -388,20 +483,24 @@ class ApplyMixin:
             # stale server wrap (e.g. one under our pre-password-change KEK).
             return
 
-        server_version = version
-        if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, payload, version):
-            # Stateful test SM31: made elsewhere while this device's password
-            # change waits, so wrapped under the KEK the server still has.
-            # Unreadable here, and the change (it must carry every active DEK)
-            # was refused on every push. It joins the change at the next version.
-            rewrapped = self._rewrap_under_pending_change(obj_id, payload, version)
-            if rewrapped is not None:
-                payload, version = rewrapped, version + 1
         foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
+        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
+        pushed_dek_versions[obj_id] = version
+        self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
+        if existing and existing["version"] and not opens and self._dek_mgr is not None and mine and (
+                obj_id not in foreign_dek_ids):
+            # SPEC G4: a copy no key of this account opens replaces no row of
+            # its own key (version 0: a full resync takes the server's). Does
+            # the key open here, it goes back sealed again; else the row stays
+            # until a copy that opens comes.
+            self._dek_mgr.reseal_own(obj_id, version)
+            return
         # owner_id is unsigned server metadata; a server could use it to hide
-        # our own DEKs. Ours is exactly what our KEK can unwrap.
+        # our own DEKs. Ours is what our KEK can unwrap, or what this account
+        # signed (checked): a copy of it no KEK opens stays this account's
+        # own key, named and asked for again (DEKManager.unopened).
         if self._dek_mgr is not None:
-            foreign = not self._dek_mgr.can_unwrap(obj_id, payload, version)
+            foreign = not opens and not mine
         else:
             signer = obj.get("signature_user_id") or obj.get("owner_id")
             foreign = bool(signer) and signer != self._user_id
@@ -410,22 +509,6 @@ class ApplyMixin:
         else:
             foreign_dek_ids.discard(obj_id)
         self._db.set_meta_json("foreign_dek_ids", sorted(foreign_dek_ids))
-        # Stateful test (review 7c10379 R7-G): signed by this account (the
-        # signature was checked) at the key epoch this device holds, yet its
-        # KEK does not open it - the copy from before a password change that a
-        # server kept and sent into a full resync. The current copy sits at a
-        # commit_seq the checkpoint has passed, so no delta pull brings it and
-        # the folder stayed unreadable here for good.
-        stale_own = set(self._db.get_meta_json(STALE_OWN_WRAPS_META) or [])
-        if foreign and self._dek_mgr is not None and self._signer_id(obj) == self._user_id:
-            stale_own.add(obj_id)
-        else:
-            stale_own.discard(obj_id)
-        if stale_own:
-            self._db.set_meta_json(STALE_OWN_WRAPS_META, sorted(stale_own))
-        else:
-            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (STALE_OWN_WRAPS_META,))
-
         # The scope label is unsigned. A DEK's role never changes after it is
         # made, and this device derives the changes it knows of from its own
         # facts (tier 2 from a second key under a folder, see
@@ -438,9 +521,14 @@ class ApplyMixin:
         # folder can open (run 149). root / audit / personal need a key that
         # names no folder and that this user's KEK opens.
         scope = obj.get("scope")
-        if node_id is not None or foreign or scope not in ("root", "audit", "personal"):
+        if node_id is not None or not opens or scope not in ("root", "audit", "personal"):
             scope = None
         if existing:
+            if self._dek_mgr is not None:
+                key_store.keep_opened(self._dek_mgr, obj_id)  # R1: before its wrap is replaced
+            if node_id is None and superseded_local_wrap and self._db.fetchone(
+                    "SELECT 1 FROM deks WHERE id = ? AND scope = 'folder'", (obj_id,)):
+                self._new_unbound_dek_ids.add(obj_id)  # it came in a copy that did not open: what it is, now
             self._db.execute(
                 "UPDATE deks SET node_id = ?, encrypted_dek = ?, version = ? WHERE id = ?",
                 (node_id, payload, version, obj_id),
@@ -454,27 +542,10 @@ class ApplyMixin:
             if node_id is None:
                 self._new_unbound_dek_ids.add(obj_id)
 
-        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
-        pushed_dek_versions[obj_id] = server_version
-        self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
         # Node binding is resolved after the whole batch is applied, see
         # _bind_pulled_deks: a second DEK under a folder is tier-2 unless an
         # archive marks it as the folder's re-key replacement.
         self._pulled_dek_ids.append(obj_id)
-
-    def _rewrap_under_pending_change(
-        self, dek_id: str, payload: bytes, version: int
-    ) -> Optional[bytes]:
-        """``payload`` re-wrapped under this device's pending KEK, when the
-        KEK the pending change replaces opens it."""
-        journal = pending_states.key_change_journal(self._db)
-        if "old_kek" not in journal:
-            return None
-        old_kek = open_old_kek(journal, self._dek_mgr._kek, self._user_id)
-        try:
-            return self._dek_mgr.rewrap_from(dek_id, payload, version, old_kek)
-        finally:
-            old_kek[:] = b"\x00" * len(old_kek)
 
     def _apply_envelope(
         self, obj_id: str, dek_id: Optional[str],
@@ -491,9 +562,12 @@ class ApplyMixin:
         waiting = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
         if waiting.pop(obj_id, None) is not None:  # this copy decides now
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
+        not_taken = self._db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+        if not_taken.pop(obj_id, None) is not None:  # and here
+            self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
         if is_deleted:
             # Stateful test SM24a: another device of this account withdrew a
-            # grant with no folder to re-key (tombstone GC took it there); this
+            # grant with no folder to re-key (the folder was gone there); this
             # one brings the folder back on that key. Forgotten with the
             # envelope, the member's re-key found nothing and they could read
             # the folder again.
@@ -505,9 +579,14 @@ class ApplyMixin:
                 "SELECT 1 FROM nodes WHERE dek_id = ? AND is_deleted = 0", (held["dek_id"],)
             ):
                 pending_states.note_withdrawn_holder(self._db, held["dek_id"], held["user_id"])
-            if self.hold_own_envelope(obj_id):
-                outbox.sent(self._db, outbox.WITHDRAWAL, obj_id)
-                return
+            # This account's own envelope goes even while own items here are
+            # sealed with its key: key_store keeps the key (R1, kept just
+            # below), which is what hold_own_envelope (R17 #501, R18 #518,
+            # p503_sa3) did; plan WP3 review 1 B2 removed that duplicate.
+            mine = self._db.fetchone(
+                "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (obj_id, self._user_id))
+            if mine is not None and self._dek_mgr is not None:
+                key_store.keep_opened(self._dek_mgr, mine["dek_id"])  # R1: at receipt, before it goes
             self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (obj_id,))
             self._db.execute(
                 "INSERT OR IGNORE INTO withdrawn_envelopes (envelope_id) VALUES (?)", (obj_id,)
@@ -530,8 +609,15 @@ class ApplyMixin:
                 team, created_by, user_id, dek_id, obj.get("access_level"), target.encryption_pk,
             ):
                 logger.warning("Envelope %s refused by the team log", obj_id)
+                own_to_removed = unnamed_removal.goes_with_their_rekey(self, team, created_by, user_id, dek_id)
+                if not own_to_removed and teamlog.current_key(team, team.dek_index[dek_id][0]) == dek_id:
+                    # Not stored and not used; kept as the server sent it for
+                    # the pull after the log takes it, or removes its member
+                    # (LOG_REFUSED_ENVELOPES_META).
+                    not_taken[obj_id] = obj
+                    self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
                 if (
-                    created_by == self._user_id and target is not None and not target.active
+                    own_to_removed
                     and obj_id not in lost
                     and not self._db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (obj_id,))
                 ):
@@ -557,7 +643,9 @@ class ApplyMixin:
             logger.warning("Envelope %s on a key the team log does not know; held until it does", obj_id)
             waiting[obj_id] = obj
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
+            unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)
             return
+        unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)
         # Save only a signature verified with the log's current key at receipt,
         # never a key picked from the server's archive after it was retired.
         if team is not None and dek_id in team.dek_index:

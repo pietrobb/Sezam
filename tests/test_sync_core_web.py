@@ -30,28 +30,25 @@ TEAM_G3 = {"folders": {"F": ["g1", "g2", "g3"]}, "may_hold": ["g3"]}
 CASES = [
     ("version", {}),
     ("gate", {"checkpoint": {"seq": 9, "anchor_token": "t"},
-              "reply": {"gone": False, "head_commit_seq": 12, "check_token": "x"}, "rollback_pending": False}),
-    ("gate", {"checkpoint": {"seq": 9}, "reply": {"gone": False, "head_commit_seq": 4}, "rollback_pending": False}),
+              "reply": {"head_commit_seq": 12, "check_token": "x"}, "rollback_pending": False}),
+    ("gate", {"checkpoint": {"seq": 9}, "reply": {"head_commit_seq": 4}, "rollback_pending": False}),
     # Review c78fd19: a security field left out is refused, not read as false;
     # so is a field the core does not know (a misspelt one).
-    ("gate", {"checkpoint": {"seq": 9}, "reply": {"gone": False}}),
+    ("gate", {"checkpoint": {"seq": 9}, "reply": {}}),
     ("gate", {"checkpoint": {"seq": 9}, "reply": {"head_commit_seq": 4}, "rollback_pending": True}),
-    ("gate", {"checkpoint": {"seq": 9}, "reply": {"gone": False}, "rollback_pending": False, "rolback": 1}),
-    ("next_cursor", {"last_seq": 0, "max_commit_seq": 7, "gc_floor_seq": 10, "head_commit_seq": 9}),
-    ("check_state", {"stored": {"seq": 9, "state_hash": "h", "live_state_hash": "l"},
-                     "candidate": {"max_commit_seq": 7, "state_hash": "x", "live_state_hash": "l",
-                                   "gc_floor_seq": 9, "served": True}}),
+    ("gate", {"checkpoint": {"seq": 9}, "reply": {}, "rollback_pending": False, "rolback": 1}),
+    ("next_cursor", {"last_seq": 0, "max_commit_seq": 7}),
+    ("check_state", {"stored": {"seq": 9, "state_hash": "h"},
+                     "candidate": {"max_commit_seq": 7, "state_hash": "x", "served": True}}),
     ("decide_pulled", {"unsent": {"version": 4, "hash": "b", "is_deleted": False, "base": {"version": 3, "hash": "a"}},
                        "pulled": {"version": 3, "hash": "a", "is_deleted": False, "own_earlier_push": False}}),
     ("decide_pulled", {"unsent": {"version": 4, "hash": "b", "is_deleted": False},
                        "pulled": {"version": 3, "hash": "a", "is_deleted": False}}),
     # The core rejects older copies and tells equivocation for every client.
-    ("against_held", {"gc_floor_seq": 10, "items": [
-        {"held": {"version": 5, "hash": "h5", "is_deleted": False, "queued": False}, "pulled": {"version": 4, "hash": "h4"}},
-        {"held": {"version": 5, "hash": "h5", "is_deleted": False, "queued": False}, "pulled": {"version": 5, "hash": "x"}},
-        {"held": {"version": 5, "hash": "h5", "is_deleted": False, "queued": False}, "pulled": {"version": 5, "hash": "h5"}},
-        {"held": {"version": 5, "hash": "h5", "is_deleted": True, "queued": False, "commit_seq": 8},
-         "pulled": {"version": 3, "hash": "h3"}},
+    ("against_held", {"items": [
+        {"held": {"version": 5, "hash": "h5"}, "pulled": {"version": 4, "hash": "h4"}},
+        {"held": {"version": 5, "hash": "h5"}, "pulled": {"version": 5, "hash": "x"}},
+        {"held": {"version": 5, "hash": "h5"}, "pulled": {"version": 5, "hash": "h5"}},
         {"held": None, "pulled": {"version": 1, "hash": "h1"}},
     ]}),
     ("missing_successor", {"archives": [{"id": "A", "replaced_by": "K"}], "keys": ["K"]}),
@@ -145,9 +142,9 @@ def test_the_send_side_after_a_rekey():
     assert call("reseal_targets", successors={"a": "b", "b": "c"}, held=["b"], keys=["a"]) == [
         {"send": "wait", "key": "c"}
     ]
-    assert call("against_held", gc_floor_seq=0, items=[
-        {"held": {"version": 5, "hash": "h5", "is_deleted": False, "queued": False}, "pulled": {"version": 4, "hash": "h4"}},
-        {"held": {"version": 5, "hash": "h5", "is_deleted": False, "queued": False}, "pulled": {"version": 5, "hash": "x"}},
+    assert call("against_held", items=[
+        {"held": {"version": 5, "hash": "h5"}, "pulled": {"version": 4, "hash": "h4"}},
+        {"held": {"version": 5, "hash": "h5"}, "pulled": {"version": 5, "hash": "x"}},
     ]) == ["keep_held", "equivocation"]
     assert call("may_open_superseded", team=TEAM_G3, key="g1") is True
     assert call("may_open_superseded", team=revoked, key="g1") is False

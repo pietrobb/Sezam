@@ -400,6 +400,33 @@ def test_a_red_line_of_a_core_change_runs_on_the_core_before_it(repo):
 
 
 @needs_git
+def test_a_red_line_runs_on_its_own_trees_core_though_a_later_commit_changes_it(repo):
+    """CI run of 49e1fe4 (7b1fa97): the commit leaves core/ alone, but a later
+    one changed it, and the red ran with the head's core on the old code. In
+    the stand-in the test passes with the installed core and fails, as it did
+    then, only on the core of the commit's parent."""
+    py = repo / "core" / "py"
+    (py / "fakecore").mkdir(parents=True)
+    (py / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools>=61"]\nbuild-backend = "setuptools.build_meta"\n\n'
+        '[project]\nname = "fakecore"\nversion = "0"\n\n[tool.setuptools]\npackages = ["fakecore"]\n')
+    (py / "fakecore" / "__init__.py").write_text("ANSWER = 1\n")
+    _git(repo, "add", "core")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "core")
+    base = _head(repo)
+    (repo / "tests" / "test_core.py").write_text(
+        "def test_answer():\n    try:\n        import fakecore\n    except ImportError:\n        return\n"
+        "    assert fakecore.ANSWER != 1\n")
+    (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_core.py")).returncode == 0
+    red = _head(repo)
+    (py / "fakecore" / "__init__.py").write_text("ANSWER = 2\n")
+    _git(repo, "add", "core")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "a later core")
+    assert cd.verify_red(red, base, "python -m pytest -q tests/test_core.py", repo, 120) == ""
+
+
+@needs_git
 def test_a_red_line_that_only_runs_long_is_no_red(repo):
     """Capability run 448: a run past the timeout proves no test failed."""
     base = _head(repo)
@@ -435,3 +462,32 @@ def test_a_commit_without_product_code_runs_its_red_on_the_parents_oracle(repo, 
         assert len(problems) == 1 and "it passes" in problems[0], problems
     else:
         assert problems == [], problems
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["repaired", "never broken", "no claim", "with the oracle", "only a new name"])
+def test_a_commit_that_only_repairs_a_test_shows_the_parents_test_failing(repo, case):
+    """eda22a1: a helper lost an argument and one test still gave it. That test
+    is red on the parent with the parent's own file and never with the
+    repaired one, so the true red line was called false. Only a commit that
+    says "No fix:" and leaves the oracle alone may show it, and the run still
+    has to fail."""
+    test, oracle = repo / "tests" / "test_calc.py", repo / "tests" / "test_sync_state_machine.py"
+    broken = {"never broken": "assert double(2) == 5", "only a new name": "import calc\n    calc.triple(2)"}
+    test.write_text("from calc import double\n\n\ndef test_double():\n    " + broken.get(case, "double(2, old=1)") + "\n")
+    oracle.write_text("RULES = 1\n")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "one caller forgotten")
+    base = _head(repo)
+    test.write_text("from calc import double\n\n\ndef test_double():\n    assert double(2) == 5\n    double(2)\n")
+    if case == "with the oracle":
+        oracle.write_text("RULES = 2\n")
+    red = f"Red on {base[:9]}: python -m pytest -q tests/test_calc.py -> 1 failed"
+    assert _commit(repo, _message(red=red if case == "no claim" else f"No fix: one word in a test.\n{red}")
+                   ).returncode == 0
+    problems = cd.check_range(base, _head(repo), repo, verify=True, timeout=120)
+    if case == "repaired":
+        assert problems == [], problems
+    else:
+        why = "only on a name" if case == "only a new name" else "it passes"
+        assert len(problems) == 1 and why in problems[0], problems

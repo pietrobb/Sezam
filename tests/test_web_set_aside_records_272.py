@@ -117,12 +117,14 @@ def test_an_unfinished_set_aside_revocation_stays_for_the_next_login():
 
 
 def test_retry_rebuilds_a_refused_rekey_batch_instead_of_resending_it():
-    functions = JOURNAL + ["retryAllWebDirtyObjects", "saveWebDirtyState", "webDirtyStateRecordId",
+    functions = JOURNAL + ["retryAllWebDirtyObjects", "sendWebUnsent", "sendWebRound", "webOfferWaysOut",
+                           "saveWebDirtyState", "webDirtyStateRecordId",
                            "webDirtyStateAAD"] + WEB_DIRTY_SAVE
     script = FAKE_IDB + FAKE_NET + """
       state.kek = newKek;
       state.outbox = {}; state.syncConflicts = {};
       globalThis.oversizedQueuedObjects = () => [];
+      globalThis.renderWebSyncConflicts = () => {};
       await saveWebRekeyJournal({ revoked_user_id: 'BOB', phase: 'prepared', objects: [{ id: 'OLD' }] }, sodium);
       refuse.add('OLD');  // an object in the batch changed on the server since it was built
       await retryAllWebDirtyObjects();
@@ -154,6 +156,8 @@ SET_ASIDE_CHANGES = FAKE_IDB + """
   // Argon2 stand-in: the KEK is a hash of the password form and salt.
   deriveKEK = async (password, salt) => sodium.crypto_generichash(64, `${password}:${bytesToHex(salt)}`);
   buildSignedSyncObject = async (_s, fields, bytes) => ({ ...fields, payload: bytesToBase64(bytes), resigned: true });
+  // Plan WP8 (R3): no folder of these changes was re-keyed: each goes as it is.
+  resealUnderFolderSuccessor = async object => object;
   t = key => key;
   const oldSalt = 'aa'.repeat(16);
   const oldKdfKek = (await deriveKEK('old-pw', hexToBytes(oldSalt))).slice(0, 32);
@@ -219,8 +223,8 @@ def test_changes_set_aside_without_kdf_data_are_reported_not_guessed():
 def test_login_offers_set_aside_work_back_and_lock_clears_the_password_field():
     login = _function("handleLogin")
     finish = login.index("await finishSetAsideWebRevocations(_sodium)")
-    assert login.index("await settleUnfinishedKekRotation(") < finish
     assert finish < login.index("await renderSetAsideWebChanges()") < login.index("showScreen('vault-screen')")
-    assert "document.getElementById('set-aside-banner')?.remove();" in _function("clearSensitiveDom")
+    assert "document.querySelectorAll('.sync-conflict-banner').forEach(bar => bar.remove());" in _function("clearSensitiveDom")
+    assert "banner.className = 'sync-conflict-banner';" in _function("renderSetAsideWebChanges")
     assert "kdf: state.kdf || null" in _function("sealWebDirtyState")
     assert "state.kdf = null;" in _function("resetSession")

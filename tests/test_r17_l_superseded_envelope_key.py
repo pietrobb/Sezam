@@ -61,9 +61,15 @@ def test_a_refused_key_leaves_the_other_cached_keys(team, server):  # noqa: F811
     cached = bob.dek_mgr.unlock_dek(key)
     envelope = bob.db.fetchone(
         "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (key, bob.db.get_meta("user_id")))
+    raw = bytes(cached)
     bob.db.execute("INSERT INTO withdrawn_envelopes (envelope_id) VALUES (?)", (envelope["id"],))
+    # R1 (plan WP2, D3): the withdrawn envelope opens nothing and its cached
+    # copy goes; the log still lets Bob hold the key, which his device kept:
+    # it opens from key_store (not cached), never through the envelope.
     with pytest.raises(CryptoError):
-        bob.dek_mgr.unlock_dek(key)
+        bob.dek_mgr._open_team_envelope(key, receiver.team_state())
+    assert bytes(bob.dek_mgr.unlock_dek(key)) == raw
+    assert bob.dek_mgr.opened_by(key) is None
     assert not any(cached)
     assert key not in bob.dek_mgr._dek_cache
     assert bytes(bob.dek_mgr._dek_cache[own_key]) == own_raw

@@ -52,7 +52,7 @@ async def held_objects(
                     (object_id,),
                 )
                 row = await cur.fetchone()
-                if row and row[1] != "key_archive":
+                if row:
                     held.append(HeldObject(
                         id=row[0], object_type=row[1], version=row[2], is_deleted=bool(row[3]),
                     ))

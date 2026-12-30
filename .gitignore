@@ -32,6 +32,7 @@ sezam.db-shm
 .sezam-key
 .session
 jwt_key.bin
+/backups/
 .env*
 *.key
 *.pem

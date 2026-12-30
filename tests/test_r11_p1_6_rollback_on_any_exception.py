@@ -106,6 +106,7 @@ def test_a_cancelled_server_transaction_rolls_back():
     conn = _Conn()
     db = Database(config=None)
     db._pool = _Pool(conn)
+    db._seen_whole.add(conn)  # served before (server/app/whole.py)
 
     async def cancelled():
         async with db.transaction():

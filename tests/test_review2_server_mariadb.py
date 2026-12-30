@@ -23,6 +23,8 @@ from ulid import ULID
 
 aiomysql = pytest.importorskip("aiomysql")
 
+from fastapi import HTTPException  # noqa: E402
+
 from server.app.database import Database  # noqa: E402
 from server.app.models.schemas import PushRequest, SyncObject  # noqa: E402
 from server.app.routers.sync import sync_push  # noqa: E402
@@ -39,7 +41,7 @@ def _parse_dsn(dsn: str) -> dict:
 
 
 @pytest_asyncio.fixture
-async def mariadb():
+async def mariadb(tmp_path):
     if not _DSN:
         if os.environ.get("SEZAM_REQUIRE_MARIADB"):
             pytest.fail("SEZAM_REQUIRE_MARIADB is set but SEZAM_TEST_MARIADB is not")
@@ -54,7 +56,7 @@ async def mariadb():
         await cur.execute(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4")
     db = Database(SimpleNamespace(
         db_host=params["host"], db_port=params["port"], db_user=params["user"],
-        db_password=params["password"], db_name=name,
+        db_password=params["password"], db_name=name, backup_dir=str(tmp_path),
     ))
     await db.connect()
     try:
@@ -161,28 +163,6 @@ async def test_two_devices_of_one_user_update_and_create_concurrently(mariadb):
     assert len(set(seqs)) == len(seqs)
 
 
-@pytest.mark.asyncio
-async def test_tombstone_gc_running_during_pushes_never_deadlocks(mariadb):
-    from server.app.main import _cleanup_tombstones
-
-    user_id, sk = await _add_user(mariadb, "gc")
-    for _ in range(4):
-        doomed = [str(ULID()) for _ in range(10)]
-        await _push(mariadb, user_id, [_signed(sk, oid, 1) for oid in doomed])
-        async with mariadb.acquire() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "UPDATE vault_objects SET is_deleted = 1, modified_at = 0 WHERE id IN ("
-                    + ",".join(["%s"] * len(doomed)) + ")",
-                    doomed,
-                )
-        jobs = [_push(mariadb, user_id, [_signed(sk, str(ULID()), 1)]) for _ in range(15)]
-        jobs.insert(7, _cleanup_tombstones(mariadb, 1))
-        results = await asyncio.gather(*jobs, return_exceptions=True)
-        failures = [r for r in results if isinstance(r, BaseException)]
-        assert not failures, repr(failures[0]) if failures else ""
-
-
 def test_run_transaction_retries_deadlocks_only():
     """Unit check (no MariaDB needed) of the retry wrapper itself."""
     import pymysql
@@ -261,21 +241,21 @@ async def test_pool_sessions_reject_truncation_instead_of_storing_it(mariadb):
 
 
 @pytest.mark.asyncio
-async def test_today_s_schema_restarts_and_a_pre_widen_column_is_refused(mariadb):
+async def test_today_s_schema_restarts_and_a_column_of_another_type_is_refused(mariadb):
     """Capability review 858 (review 12, part 3): the startup check compares
     each column's type, length and nullability with what the real server
-    reports, not only names. d70aba5 widened server_audit.commit_seq_range from
-    VARCHAR(100) to TEXT by MODIFY COLUMN; such a database is refused unaltered."""
+    reports, not only names. Such a database is refused unaltered."""
     await mariadb.create_schema()  # today's schema: no false refusal
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
-            await cur.execute("ALTER TABLE server_audit MODIFY COLUMN commit_seq_range VARCHAR(100)")
-    with pytest.raises(RuntimeError, match=r"server_audit\.commit_seq_range as text, not varchar\(100\)"):
+            await cur.execute("ALTER TABLE users MODIFY COLUMN recovery_trusted_nets VARCHAR(100)")
+    with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
-    async with mariadb.acquire() as conn:
+    assert "users.recovery_trusted_nets as text, not varchar(100)" in refused.value.reason
+    async with mariadb._connection() as conn:  # acquire() refuses from now on
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-                "AND TABLE_NAME = 'server_audit' AND COLUMN_NAME = 'commit_seq_range'"
+                "AND TABLE_NAME = 'users' AND COLUMN_NAME = 'recovery_trusted_nets'"
             )
             assert (await cur.fetchone())[0] == "varchar"  # nothing altered

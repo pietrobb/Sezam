@@ -22,7 +22,6 @@ String _decide({String? parentRef = 'P', int version = 3}) => heldDecision(
   objectType: 'entry',
   version: version,
   hash: _hash,
-  gcFloor: 0,
   parentRef: parentRef,
 );
 

@@ -42,7 +42,7 @@ def _gate_refusals():
                 "teamLogUnreachable",
                 "assertTeamLogAllowsWrite",
                 "webPersonalWrite",
-                "payloadDekId",
+                "webOneKeyPayload", "payloadDekId",
             )
         ),
         script,

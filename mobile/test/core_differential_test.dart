@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sezam_mobile/services/ai_brake_service.dart';
 import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/crypto_service.dart';
+import 'package:sezam_mobile/services/key_store.dart';
 import 'package:sezam_mobile/services/password_forms.dart';
 import 'package:sezam_mobile/services/sync_core.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
@@ -101,6 +102,12 @@ final clients = <String, Object? Function(Map c)>{
     ))
       [p.$1, p.$2],
   ],
+  // R1 (plan WP10, review C11): whether a kept key may be used.
+  'held_key_use': (c) => heldKeyUse(
+    Map<String, Object?>.from(c['entry'] as Map),
+    c['named'] == null ? null : Map<String, Object?>.from(c['named'] as Map),
+    c['user'] as String,
+  ),
   // The phone's rows (getAllObjects): SQLite ints, a commit_seq once confirmed.
   'not_served': (c) => notServedRows(
     [
@@ -145,14 +152,9 @@ final clients = <String, Object? Function(Map c)>{
     c['reply'] as Map,
     rollbackPending: c['rollback_pending'] as bool,
     recheck: c['recheck'] as bool,
-    gone: (c['reply'] as Map)['gone'] == true,
   ),
-  'next_cursor': (c) => nextCursorAfter(
-    c['last_seq'] as int,
-    c['max_commit_seq'] as int,
-    c['gc_floor_seq'],
-    c['head_commit_seq'],
-  ),
+  'next_cursor': (c) =>
+      nextCursorAfter(c['last_seq'] as int, c['max_commit_seq'] as int),
 };
 
 // Proof the ratchet bites (SEZAM_CORE_DIFF_COPY=padded_size): a copy of the
@@ -173,7 +175,6 @@ final copies = <String, Object? Function(Map c)>{
       c['reply'] as Map,
       rollbackPending: c['rollback_pending'] as bool,
       recheck: c['recheck'] as bool,
-      gone: (c['reply'] as Map)['gone'] == true,
     );
     return c['recheck'] == true ? asked : 'apply';
   },

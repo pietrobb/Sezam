@@ -22,13 +22,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
-from .config import JWTKeyManager, ServerConfig, require_hmac_secret
+from .config import JWTKeyManager, ServerConfig
 from .database import Database
-from .dependencies import get_db, set_globals
+from .dependencies import get_db, set_globals, whole_database
 from .errors import ApiError
 from .models.schemas import MAX_REQUEST_BODY_BYTES
-from . import team_log as team_log_state
+from . import backup, clock, team_log as team_log_state
 from .routers import ai_policy, audit, auth, recovery, share, sync, sync_held, team_log, users
+from .whole import NotWhole
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +41,6 @@ async def _cleanup_spent_challenges(db: Database, ttl_seconds: int) -> None:
         async with conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM spent_challenges WHERE used_at < %s", (cutoff_ms,)
-            )
-            await cur.execute(
-                "DELETE FROM auth_challenge_limits WHERE window_started_at < %s",
-                (cutoff_ms,),
             )
             await cur.execute(
                 "DELETE FROM org_recovery_rate_limits WHERE window_started_at < %s",
@@ -119,141 +116,6 @@ async def _cleanup_expired_shares(db: Database) -> None:
         await conn.commit()
 
 
-# Review d150605 N7: how far the GC clock may move on the first run of a
-# process, which has no elapsed time of its own to go by.
-GC_CLOCK_RESTART_STEP_MS = 86_400_000
-# (monotonic time, GC clock written) of this process's last GC run.
-_gc_clock_last_run: tuple[float, int] | None = None
-
-
-def _gc_clock(stored_ms: int, stored_wall_ms: int, wall_ms: int) -> int:
-    """The time tombstone GC goes by: the wall clock, but never faster than time passes.
-
-    Review d150605 N7: a server clock set forward by more than the retention
-    (a bad NTP source, a reset RTC) made every tombstone look expired, and one
-    GC run collected all of them. Between runs the clock advances at most by
-    the elapsed monotonic time; it never goes back. A long outage leaves it
-    behind, which only keeps tombstones longer.
-
-    Review 8595ec1: the elapsed time was per worker while the clock is shared.
-    Each new worker's first run moved it a full day, and workers taking turns
-    each added their own elapsed time. A worker now moves it at most to what
-    it wrote last plus its own elapsed time; a first run at most by the wall
-    time since the last run of any worker, and never more than a day.
-    """
-    global _gc_clock_last_run
-    now = time.monotonic()
-    last, _gc_clock_last_run = _gc_clock_last_run, None
-    if not stored_ms:
-        result = wall_ms
-    else:
-        if last is None:
-            since_wall = wall_ms - stored_wall_ms if stored_wall_ms else GC_CLOCK_RESTART_STEP_MS
-            limit = stored_ms + min(GC_CLOCK_RESTART_STEP_MS, max(0, since_wall))
-        else:
-            limit = last[1] + int((now - last[0]) * 1000) + 60_000
-        if wall_ms > limit:
-            logger.warning(
-                "Server clock is %d s ahead of the time that passed since the last "
-                "tombstone GC; GC goes by the elapsed time",
-                (wall_ms - limit) // 1000,
-            )
-        result = max(stored_ms, min(wall_ms, limit))
-    _gc_clock_last_run = (now, result)
-    return result
-
-
-async def _cleanup_tombstones(db: Database, tombstone_gc_days: int) -> None:
-    """Delete tombstoned vault_objects older than tombstone_gc_days.
-
-    Updates gc_floor_seq to the max commit_seq of deleted tombstones
-    BEFORE removing them, so clients that haven't synced in time
-    get a 410 (full resync required).
-    """
-    async with db.transaction() as conn:
-        async with conn.cursor() as cur:
-            # Same lock order as sync_push (commit_counter first), so GC and a
-            # push never wait for each other's vault_objects locks.
-            await cur.execute(
-                "SELECT gc_floor_seq, gc_clock_ms, gc_clock_wall_ms FROM commit_counter "
-                "WHERE id = 1 FOR UPDATE"
-            )
-            row = await cur.fetchone()
-            gc_floor = (row[0] if row else 0) or 0
-            wall_ms = int(time.time() * 1000)
-            clock_ms = _gc_clock(
-                (row[1] if row else 0) or 0, (row[2] if row else 0) or 0, wall_ms
-            )
-            await cur.execute(
-                "UPDATE commit_counter SET gc_clock_ms = %s, gc_clock_wall_ms = %s WHERE id = 1",
-                (clock_ms, wall_ms),
-            )
-            cutoff_ms = clock_ms - tombstone_gc_days * 86400 * 1000
-            await cur.execute(
-                "SELECT id, commit_seq, object_type, version, payload_hash FROM vault_objects "
-                "WHERE is_deleted = 1 AND modified_at < %s",
-                (cutoff_ms,),
-            )
-            # Review d150605 S5: an envelope tombstone stays. Collected, the
-            # access it took away came back when an outdated device resent the
-            # envelope: the server took it as a new object and restored write_acl.
-            tombstones = await cur.fetchall()
-            doomed = {
-                oid: seq for oid, seq, object_type, _v, _h in tombstones
-                if object_type != "envelope"
-            }
-            ledger = {
-                oid: (version, payload_hash)
-                for oid, _seq, object_type, version, payload_hash in tombstones
-                if object_type in ("node", "entry")
-            }
-            if doomed:
-                # Review d150605 #1: a deleted folder that something kept still
-                # hangs below (a live item an older server let in, or a tombstone
-                # that stays) keeps its tombstone. Collecting it left that item
-                # without a parent and broke every new device and full resync.
-                await cur.execute(
-                    "SELECT id, object_type, parent_ref FROM vault_objects "
-                    "WHERE parent_ref IS NOT NULL"
-                )
-                children = [
-                    (oid, parent) for oid, object_type, parent in await cur.fetchall()
-                    if object_type in ("node", "entry") and parent
-                ]
-                while True:
-                    still_parents = {parent for oid, parent in children if oid not in doomed}
-                    kept = still_parents & doomed.keys()
-                    if not kept:
-                        break
-                    for oid in kept:
-                        del doomed[oid]
-
-            if doomed:
-                # Update gc_floor_seq BEFORE deleting the tombstones
-                await cur.execute(
-                    "UPDATE commit_counter SET gc_floor_seq = %s WHERE id = 1",
-                    (max(gc_floor, max(doomed.values())),),
-                )
-                for oid in doomed:
-                    if oid in ledger:
-                        await cur.execute(
-                            "INSERT INTO collected_objects (id, version, payload_hash, commit_seq) "
-                            "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
-                            "version = VALUES(version), payload_hash = VALUES(payload_hash), "
-                            "commit_seq = VALUES(commit_seq)",
-                            (oid, *ledger[oid], doomed[oid]),
-                        )
-                    await cur.execute(
-                        "DELETE FROM vault_objects WHERE id = %s AND is_deleted = 1",
-                        (oid,),
-                    )
-                    # Only the collected folder's write_acl goes. Review
-                    # 8595ec1: dropping every row of a folder that is not live
-                    # also took it from a folder in the trash, and restored it
-                    # came back read-only for its members.
-                    await cur.execute("DELETE FROM write_acl WHERE node_id = %s", (oid,))
-
-
 async def _periodic_cleanup(db: Database, config: ServerConfig) -> None:
     """Background task running periodic cleanups.
 
@@ -268,7 +130,6 @@ async def _periodic_cleanup(db: Database, config: ServerConfig) -> None:
             await _cleanup_spent_challenges(db, config.spent_challenge_ttl_seconds)
             await _cleanup_revoked_tokens(db)
             await _cleanup_expired_shares(db)
-            await _cleanup_tombstones(db, config.tombstone_gc_days)
             await _cleanup_recovery_name_limits(db, config.recovery_lock_seconds)
             await _cleanup_key_material_archive(db, config.key_material_archive_days)
         except Exception:
@@ -313,7 +174,7 @@ async def _db_watchdog(db: Database, exit_process=os._exit) -> None:
             await _db_ping(db)
             failures = 0
             busy_since = None
-        except Exception:
+        except Exception as failed:
             if db.pool_exhausted():
                 try:
                     await asyncio.wait_for(
@@ -327,9 +188,9 @@ async def _db_watchdog(db: Database, exit_process=os._exit) -> None:
                         logger.warning("DB pool busy (every connection in use); the database answers")
                         continue
             failures += 1
-            logger.error("DB ping failed (%d/%d)", failures, WATCHDOG_MAX_FAILURES)
+            logger.error("DB ping failed (%d/%d): %s", failures, WATCHDOG_MAX_FAILURES, failed)
             if failures >= WATCHDOG_MAX_FAILURES:
-                logger.critical("DB pool unusable; exiting the worker for a restart")
+                logger.critical("The database is unusable; exiting the worker for a restart")
                 exit_process(1)
                 return
 
@@ -342,26 +203,28 @@ async def lifespan(app: FastAPI):
     jwt_mgr = JWTKeyManager(config.jwt_signing_key_path)
 
     await db.connect()
-    await db.create_schema()
-    async with db.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SELECT 1 FROM users LIMIT 1")
-            require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
-    # Replays the log once before serving (review c78fd19: the first requests
-    # of a fresh worker each waited for it) and makes write_acl its access.
-    async with db.transaction() as conn:
-        async with conn.cursor() as cur:
-            await team_log_state.rebuild_write_acl(cur)
-    jwt_mgr.bind_database(db.instance_id)
     set_globals(config, db, jwt_mgr)
-
-    # Start periodic cleanup background task
-    cleanup_task = asyncio.create_task(_periodic_cleanup(db, config))
-    watchdog_task = asyncio.create_task(_db_watchdog(db))
+    tasks = []
+    try:
+        await db.create_schema()
+        # Makes write_acl the log's access; the log is replayed by now (review
+        # c78fd19: the first requests of a fresh worker each waited for it).
+        async with db.transaction() as conn:
+            async with conn.cursor() as cur:
+                await team_log_state.rebuild_write_acl(cur)
+        jwt_mgr.bind_database(db.instance_id)
+        tasks.append(asyncio.create_task(_periodic_cleanup(db, config)))
+        tasks.append(asyncio.create_task(backup.keep(db, config)))
+    except NotWhole:
+        # Said in the log. The worker stays and answers every request with 503:
+        # one that ended here was started again twice a second.
+        pass
+    # Ends a worker that cannot serve; its next start looks at the database again.
+    tasks.append(asyncio.create_task(_db_watchdog(db)))
 
     yield
 
-    for task in (cleanup_task, watchdog_task):
+    for task in tasks:
         task.cancel()
         try:
             await task
@@ -475,6 +338,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=63072000; includeSubDomains"
         )
+        response.headers["Sezam-Time"] = str(clock.now_s())
         path = request.url.path
         is_share_response = (
             path in {"/api/share", "/api/shares", "/s"}
@@ -507,17 +371,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 app.add_middleware(SecurityHeadersMiddleware)
 
 # Routers
-app.include_router(auth.bootstrap_router)
-app.include_router(auth.router)
-app.include_router(auth.keypair_router)
-app.include_router(users.router)
-app.include_router(sync.router)
-app.include_router(sync_held.router)
-app.include_router(team_log.router)
-app.include_router(share.router)
-app.include_router(audit.router)
-app.include_router(recovery.router)
-app.include_router(ai_policy.router)
+for _router in (
+    auth.bootstrap_router, auth.router, auth.keypair_router, users.router, sync.router, sync_held.router,
+    team_log.router, share.router, audit.router, recovery.router, ai_policy.router,
+):
+    app.include_router(_router, dependencies=[Depends(whole_database)])
 
 
 @app.get("/health")
@@ -528,7 +386,10 @@ async def health(db: Database = Depends(get_db)):
         await _db_ping(db)
     except Exception:
         return JSONResponse({"status": "unavailable"}, status_code=503)
-    return {"status": "ok", "version": "0.1.0"}
+    # As app/backup.py saw it last; None: no backup at all. The disk is not
+    # asked here: one that hangs would keep a thread for each of Docker's checks,
+    # and pushes need them.
+    return {"status": "ok", "version": "0.1.0", "backup_age_hours": backup.age_hours(db.last_backup)}
 
 
 _STATIC_REF = re.compile(r'((?:src|href)=")(/static/[A-Za-z0-9_./-]+)(?:\?v=[^"]*)?(")')

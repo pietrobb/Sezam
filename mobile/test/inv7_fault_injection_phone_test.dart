@@ -80,7 +80,8 @@ void main() {
                 net.refusePath = path;
               }
             };
-            await vault.createEntry(parentRef: personal.id, name: 'entry-${n++}', fields: const []);
+            final typed = await vault.createEntry(parentRef: personal.id, name: 'entry-${n++}', fields: const []);
+            net.pushed.clear();
             await net.settle();
             try {
               await sync.sync();
@@ -97,7 +98,9 @@ void main() {
             expect(await readConfirmedTeamGenesis(uid), confirmed, reason: label);
             if (faulted != null && faulted != '/api/sync') {
               // INV-7: only the push's own request can hold the personal change.
-              expect(await sync.getDirtyObjectCount(), 0, reason: '$label: the personal change went out');
+              // (Package 3.2: a fault in the pull after it leaves it marked
+              // unsent, though the server has it: only a pull ends it.)
+              expect(net.pushed.join(), contains(typed.id), reason: '$label: the personal change went out');
             }
             // The next clean sync sends whatever waited and follows the log again.
             await sync.sync();

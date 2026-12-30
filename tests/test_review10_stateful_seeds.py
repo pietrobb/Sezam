@@ -31,7 +31,7 @@ def test_a_resent_rotation_meets_a_grant_the_second_admin_revoked(loopback_serve
         (folder,) = machine.granted[member]
         machine.rotate_identity(_Scripted(device="B"), "after")
         machine.delete_folder(_Scripted(device="B", folder=folder))
-        machine.server_lies_into_full_resync(_Scripted(device="A"), "gone", False)
+        machine.server_lies_into_full_resync(_Scripted(device="A"), False)
         machine._member_sync(admin)
         machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
         assert member in machine.revoked, machine._trace()
@@ -60,9 +60,9 @@ def test_a_resent_rotation_meets_a_folder_key_a_revocation_replaced(loopback_ser
         machine.rotate_identity(_Scripted(device="B"), "after")
         machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
         assert member in machine.revoked, machine._trace()
-        # The server says 'gone' and B resyncs in full, taking the re-key
-        # (and the old wraps) before its resend goes out.
-        machine.server_lies_into_full_resync(_Scripted(device="B"), "gone", True)
+        # The server makes up that it went back and B resyncs in full, taking
+        # the re-key (and the old wraps) before its resend goes out.
+        machine.server_lies_into_full_resync(_Scripted(device="B"), True)
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()
@@ -122,14 +122,14 @@ def test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it(
             ("create_entry", dict(device="A", folder=f2), {}),
             ("delete_folder", dict(device="B", folder=f2), {}),
             ("server_lies_about_users", dict(device="B"), dict(lie="member_admin")),
-            ("server_lies_into_full_resync", dict(device="A"), dict(trigger="gone", old_wraps=False)),
+            ("server_lies_into_full_resync", dict(device="A"), dict(old_wraps=False)),
             ("second_admin_revokes", dict(admin=admin, member=member), dict(failure=revocation)),
             ("grant", dict(device="B", member=admin, folder=f1), dict(access="read")),
             ("change_password", dict(device="B"), dict(failure="after")),
             ("rotate_identity", dict(device="B"), dict(failure=None)),
             ("resolve_conflicts", dict(device="A"), {}),
             ("create_entry", dict(device="A", folder=f1), {}),
-            ("server_lies_into_full_resync", dict(device="B"), dict(trigger="check_token", old_wraps=False)),
+            ("server_lies_into_full_resync", dict(device="B"), dict(old_wraps=False)),
             ("rotate_identity", dict(device="A"), dict(failure="after")),
             ("change_password", dict(device="B"), dict(failure="before")),
             ("member_write", dict(member=admin, folder=f2), dict(op="add entry")),
@@ -146,7 +146,8 @@ def test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it(
             getattr(machine, rule)(_Scripted(**draws), **args)
             _invariants(machine)
         # The failed password change ran (the server took it, the reply was lost).
-        assert "B: push failed (after)" in machine.log, machine._trace()
+        assert any(line.startswith("B: change password") and "not confirmed (after)" in line
+                   for line in machine.log), machine._trace()
     finally:
         machine.teardown()
 
@@ -218,7 +219,6 @@ def test_a_folder_renamed_before_a_server_restore_reaches_every_device(loopback_
             ("server_withholds", dict(device="B"), dict(kind="envelope")),
             ("member_sync", dict(member=admin), {}),
             ("server_restore", {}, None),
-            ("gc_tombstones", {}, None),
             ("server_backup", {}, None),
             ("second_admin_revokes", dict(admin=admin, member=member), dict(failure="before")),
         ]

@@ -30,13 +30,12 @@ from ..auth import (
     key_rotation_message,
     unknown_name_mac,
 )
-from .. import authority, key_vouchers, personal_tree, team_log
+from .. import authority, key_vouchers, personal_tree, team_log, whole
 from ..config import JWTKeyManager, ServerConfig
 from ..database import Database, run_transaction
 from ..dependencies import get_config, get_db, get_jwt_manager, get_rotation_user
 from ..errors import (
     ATOMIC_BATCH_CONFLICT,
-    COLLECTED_OBJECT,
     FOLDER_MOVE_CYCLE,
     FOLDER_KEY_MOVED,
     HISTORY_CHANGED,
@@ -45,11 +44,13 @@ from ..errors import (
     KEY_CHANGE_MISSES_DEKS,
     KEY_CHANGE_NEEDS_PROOF,
     KEY_VOUCHERS_INCOMPLETE,
+    NUMBER_TOO_HIGH,
     PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     STALE_KEY_EPOCH,
     TEAM_LOG_REQUIRED,
+    TOO_DEEP,
     WRONG_CURRENT_PASSWORD,
     ApiError,
 )
@@ -59,7 +60,7 @@ from .auth import (
     record_wrong_account_proof,
     require_kdf_params_json,
 )
-from .recovery import consume_org_recovery_proof
+from .recovery import WrongStoreProof, check_recovery_blob, consume_org_recovery_proof, write_recovery_blob
 from ..models.schemas import (
     normalize_username,
     CLIENT_DEFAULT_ACCOUNT_KDFS,
@@ -100,25 +101,15 @@ def _builds_on(obj: SyncObject, stored_type: str, version: int, payload_hash: st
     )
 
 
-OUTDATED_CLIENT_BASE = (
-    "This app version sends changes in a form the server no longer accepts. "
-    "Update the Sezam app."
-)
+NAMED_TWICE = "This request names one thing twice; nothing was stored. Update the Sezam app."
+NUMBER_REFUSED = "The server takes no number this high; nothing was stored. Synchronise and try again."
 
 
-def _refuse_base_by_version_only(objects) -> None:
-    """Review 18c300f R16-M2: a folder or entry change naming its base by
-    version only comes from an app before the base hash (d14d368, after
-    "keep mine"). _builds_on refuses it, so the old app got 'conflict' on
-    every push and showed nothing: 426, update the app. Current clients send
-    both or none (a new object)."""
-    for obj in objects:
-        if (
-            obj.object_type in ("node", "entry")
-            and obj.base_version is not None
-            and not obj.base_payload_hash
-        ):
-            raise HTTPException(status_code=426, detail=OUTDATED_CLIENT_BASE)
+def _number_allowed(number: int, last: int) -> bool:
+    """SPEC G6: whether a row or a login record may get this number; ``last``:
+    the one it has (0: none). The core's rule (core/src/number.rs): none so high
+    that nothing could follow it, and nothing about the time."""
+    return team_log.core_rule("number_allowed", n=number, last=last) is True
 
 
 def _verify_sync_signature(
@@ -188,7 +179,7 @@ async def _with_staged_objects(
     with it, or kept for a resend when it rolls back. ``staged`` was read
     before the lock under this account's push claim, which no stage request
     of the account passes, so only the row numbers are read again here (the
-    hourly GC may have dropped rows meanwhile).
+    hourly clean-up of old staged rows may have dropped some meanwhile).
     """
     if req.staged_batch_id is None:
         if req.staged_count:
@@ -547,7 +538,6 @@ async def _sync_push(
     if not name_row:
         raise HTTPException(status_code=401, detail="User not found")
     username = name_row[0]
-    _refuse_base_by_version_only(staged + list(req.objects))
 
     # Everything CPU-bound is checked before the global lock, off the event
     # loop, against the keys the locked pass will most likely use.
@@ -609,43 +599,10 @@ async def _sync_push(
                     "full resync required before pushing.",
                 )
             objects = await _with_staged_objects(cur, user_id, req, staged)
-            # Team log records land first, onto the head, in this transaction:
-            # a refused record or a moved head refuses the whole push.
-            # The objects below are then checked against the log as it stands
-            # after these records (None: no log yet, the old rules apply).
-            if team_log_records:
-                if log_refusal is not None:
-                    raise log_refusal
-                identity_keys = (
-                    (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
-                    if identity_pre is not None else None
-                )
-                # U9: a handover's envelopes for the new admin come in the
-                # push of its member.role records; their sender is the admin
-                # of the log these records continue, not of the log after them.
-                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
-                team_state = await team_log.append(
-                    cur, team_log_records, user_id,
-                    pending_identity=identity_keys, prepared=log_prepared,
-                )
-            else:
-                team_state = await team_log.load_state(cur)
-                is_admin = await authority.team_admin(cur, user_id, state=team_state)
-            # Review R17-R9s (V5): whether this account is the admin, from the
-            # log as it stands under this lock; the request's answer is from
-            # before it (a handover meanwhile).
-            # S6.3: the cache's admin next to other accounts and no log is no
-            # admin until the log is founded or put back; its admin objects are
-            # refused with that reason (team_log_required), not as a member's.
-            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
-                cur, user_id, state=team_state) else None
-            # Everything an identity rotated by this push could still have
-            # signed carries a commit_seq up to here (review 688edcb V4).
-            seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
-            # Review 7c10379: the commit_seq of each object is counted here and
-            # written once at the end, under the same row lock; two statements
-            # per object kept the global lock 67 s for a 100k-object push.
-            next_seq = seq_before_push + 1
+            if len({obj.id for obj in objects}) != len(objects):
+                # The second copy would go over the first in one request: two
+                # texts, and nobody was asked which of them is the newer one.
+                raise HTTPException(status_code=400, detail=NAMED_TWICE)
             # Review e4cd15a (low): the identity key as of this lock. Read
             # before it, a rotation another device committed meanwhile left
             # the retired key verifying this batch, which then landed behind
@@ -656,11 +613,8 @@ async def _sync_push(
                 raise HTTPException(status_code=401, detail="User not found")
             current_pk = bytes(key_row[0])
             await cur.execute(
-                "INSERT INTO sync_state "
-                "(user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
-                "VALUES (%s, 0, 0, %s, 0) "
-                "ON DUPLICATE KEY UPDATE user_id = user_id",
-                (user_id, now_ms),
+                "INSERT INTO sync_state (user_id) VALUES (%s) ON DUPLICATE KEY UPDATE user_id = user_id",
+                (user_id,),
             )
             await cur.execute(
                 "SELECT key_epoch FROM sync_state WHERE user_id = %s FOR UPDATE",
@@ -700,7 +654,59 @@ async def _sync_push(
                         "Stale key epoch; another device changed the key material "
                         "first. Recover with the current password before push.",
                     )
+            if req.org_recovery is not None:
+                # Before the records below: a recovery key they name is
+                # vouched for by the present password, not by itself. Only a
+                # change that replaces the login record proves the new one: the
+                # record this server already has, sent again, proves nothing.
+                await check_recovery_blob(
+                    cur, config, req.org_recovery, user_id,
+                    await authority.team_admin(cur, user_id, state=await team_log.load_state(cur)),
+                    with_new_password=req.key_epoch > server_key_epoch,
+                )
+            # Team log records land first, onto the head, in this transaction:
+            # a refused record or a moved head refuses the whole push.
+            # The objects below are then checked against the log as it stands
+            # after these records (None: no log yet, the old rules apply).
+            if team_log_records:
+                if log_refusal is not None:
+                    raise log_refusal
+                identity_keys = (
+                    (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
+                    if identity_pre is not None else None
+                )
+                # U9: a handover's envelopes for the new admin come in the
+                # push of its member.role records; their sender is the admin
+                # of the log these records continue, not of the log after them.
+                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
+                team_state = await team_log.append(
+                    cur, team_log_records, user_id,
+                    pending_identity=identity_keys, prepared=log_prepared,
+                    stores_recovery_pk=(
+                        req.org_recovery.recovery_signing_pk.lower() if req.org_recovery else None
+                    ),
+                )
+            else:
+                team_state = await team_log.load_state(cur)
+                is_admin = await authority.team_admin(cur, user_id, state=team_state)
+            # Review R17-R9s (V5): whether this account is the admin, from the
+            # log as it stands under this lock; the request's answer is from
+            # before it (a handover meanwhile).
+            # S6.3: the cache's admin next to other accounts and no log is no
+            # admin until the log is founded or put back; its admin objects are
+            # refused with that reason (team_log_required), not as a member's.
+            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
+                cur, user_id, state=team_state) else None
+            # Everything an identity rotated by this push could still have
+            # signed carries a commit_seq up to here (review 688edcb V4).
+            seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
+            # Review 7c10379: the commit_seq of each object is counted here and
+            # written once at the end, under the same row lock; two statements
+            # per object kept the global lock 67 s for a 100k-object push.
+            next_seq = seq_before_push + 1
             if req.key_epoch > server_key_epoch:
+                if not _number_allowed(req.key_epoch, server_key_epoch):
+                    raise ApiError(409, NUMBER_TOO_HIGH, NUMBER_REFUSED)
                 if not req.atomic_batch:
                     raise HTTPException(
                         status_code=409,
@@ -717,11 +723,14 @@ async def _sync_push(
                     (user_id,),
                 )
                 server_dek_ids = {row[0] for row in await cur.fetchall()}
-                missing_dek_ids = server_dek_ids - requested_dek_ids
+                # SPEC G4: a key the device named as one it cannot open stays as
+                # it is; one it did not name was made elsewhere meanwhile.
+                named = set(rotation.unopened_deks) if rotation is not None else set()
+                missing_dek_ids = server_dek_ids - requested_dek_ids - named
                 # An account without any own DEK (a member who only reads
                 # shared folders) has nothing to rewrap; review 1141a20 H2:
                 # its anchor publication must still advance the epoch.
-                if missing_dek_ids or (server_dek_ids and not requested_dek_ids):
+                if missing_dek_ids:
                     raise ApiError(
                         409, KEY_CHANGE_MISSES_DEKS,
                         "Key epoch advance must include every active DEK.",
@@ -837,7 +846,14 @@ async def _sync_push(
                 # Review a159e97 H7: only an admin names a target user (an
                 # envelope). A member's object naming one share-locked that
                 # users row to commit, and the admin's login waited (500).
-                if obj.target_user_id is not None and not is_admin:
+                # An envelope a person seals to himself, with new keys of his
+                # own: the log decides whether he may hold the key (below).
+                to_himself = (
+                    stored_type == "envelope" and team_state is not None
+                    and obj.target_user_id == user_id
+                    and (existing is None or (existing[2], existing[6]) == (user_id, user_id))
+                )
+                if obj.target_user_id is not None and not is_admin and not to_himself:
                     conflicts.append(PushObjectResult(
                         id=obj.id, error="target_user_id is admin only"
                     ))
@@ -857,13 +873,21 @@ async def _sync_push(
 
                 # Non-admins may manage only their own metadata-free personal DEKs.
                 # Shared envelopes, archives and audit records remain admin-only.
-                if not is_admin and stored_type in ("dek_archive", "envelope", "audit"):
+                if not is_admin and stored_type in ("dek_archive", "envelope", "audit") and not to_himself:
                     conflicts.append(PushObjectResult(
                         id=obj.id, error="admin only", code=admin_code,
                     ))
                     continue
                 if not is_admin and stored_type == "dek":
-                    if _not_a_personal_dek(obj):
+                    # Who gave the admin role away still owns the keys he made for
+                    # his folders: with a new password he seals them again, and a
+                    # device of his that still opens one replaces the copy here
+                    # that opens nowhere (SPEC G4; refused, every push was).
+                    # Without a log nobody did (S6.3): the reason stays that one.
+                    kept = existing[5] if (
+                        admin_code is None and not obj.is_deleted and existing and existing[2] == user_id
+                    ) else None
+                    if _not_a_personal_dek(obj, kept):
                         conflicts.append(PushObjectResult(
                             id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                         ))
@@ -908,8 +932,8 @@ async def _sync_push(
                     else:
                         envelope_acl_node = dek_row[0]
                     # Review d150605 S5: no live access for a removed member. An
-                    # outdated device resent a revoked member's envelope after its
-                    # tombstone was collected, and it came back as a new object
+                    # outdated device resent a revoked member's envelope to a
+                    # server that had no mark of it, and it came back as a new object
                     # with write_acl. Stateful test R10-G (seed 377002): also when
                     # the server holds a newer copy. A lost-reply resend of an
                     # identity rotation re-sealed a grant another admin revoked
@@ -1036,8 +1060,8 @@ async def _sync_push(
                         continue
 
                 # Review d150605 #1: nothing live may hang below a missing or
-                # deleted folder, admin included. Such an object outlived the
-                # folder's tombstone GC and broke every new device's sync.
+                # deleted folder, admin included. Nobody could see such an object
+                # to delete it, and without its folder no new device could sync.
                 if (
                     writes
                     and stored_type in ("node", "entry")
@@ -1074,6 +1098,28 @@ async def _sync_push(
                         server_version=existing[0] if existing else None,
                         server_payload_hash=existing[1] if existing else None,
                         stored_object=await _stored_object(cur, obj.id) if existing else None,
+                    ))
+                    continue
+                # Review 13 (06c2adf) recommendation 7: every client refuses a
+                # folder or item with 64 folders or more above it. A move took
+                # its subtree past that: devices holding the subtree kept it,
+                # a device pulling from 0 cut it off. Refused here, the move
+                # (or the new object) never reaches a device.
+                if (
+                    writes and stored_type in ("node", "entry") and not obj.is_deleted
+                    and obj.parent_ref is not None
+                    and (existing is None or existing[8] or obj.parent_ref != existing[5])
+                    and await _too_deep(
+                        cur, obj.id, obj.parent_ref,
+                        stored_type == "node" and existing is not None, authority_cache,
+                    )
+                ):
+                    conflicts.append(PushObjectResult(
+                        id=obj.id, code=TOO_DEEP,
+                        error="more than 64 folders would be above it or an item or folder "
+                              "below it; it stays where it is",
+                        server_version=existing[0] if existing else None,
+                        server_payload_hash=existing[1] if existing else None,
                     ))
                     continue
                 # Review a159e97 H8: a member's folder tombstone buried what
@@ -1115,29 +1161,10 @@ async def _sync_push(
                     dek_scope = existing[9] if existing else None
 
                 if existing is None:
-                    if stored_type in ("node", "entry"):
-                        # Tombstone GC kept the collected copy's (version, hash):
-                        # a write to that id builds on it, at a higher version.
-                        await cur.execute(
-                            "SELECT version, payload_hash FROM collected_objects "
-                            "WHERE id = %s FOR UPDATE",
-                            (obj.id,),
-                        )
-                        collected = await cur.fetchone()
-                        if collected is not None:
-                            if not (
-                                obj.version > collected[0]
-                                and _builds_on(obj, stored_type, collected[0], collected[1])
-                            ):
-                                conflicts.append(PushObjectResult(
-                                    id=obj.id, error="conflict", code=COLLECTED_OBJECT,
-                                    server_version=collected[0],
-                                    server_payload_hash=collected[1],
-                                ))
-                                continue
-                            await cur.execute(
-                                "DELETE FROM collected_objects WHERE id = %s", (obj.id,)
-                            )
+                    if not _number_allowed(obj.version, 0):
+                        conflicts.append(PushObjectResult(
+                            id=obj.id, error=NUMBER_REFUSED, code=NUMBER_TOO_HIGH))
+                        continue
                     # New object — assign commit_seq
                     commit_seq = next_seq
                     next_seq += 1
@@ -1187,6 +1214,11 @@ async def _sync_push(
                         conflicts.append(PushObjectResult(
                             id=obj.id, error="not owner (read-only)"
                         ))
+                        continue
+
+                    if not _number_allowed(obj.version, existing[0]):
+                        conflicts.append(PushObjectResult(
+                            id=obj.id, error=NUMBER_REFUSED, code=NUMBER_TOO_HIGH))
                         continue
 
                     # Only owner/admin may change the write_policy, and only when
@@ -1263,9 +1295,7 @@ async def _sync_push(
             commit_token = None
             last_seq = next_seq - 1
             if last_seq > seq_before_push:
-                await cur.execute(
-                    "UPDATE commit_counter SET next_seq = %s WHERE id = 1", (next_seq,)
-                )
+                await whole.commit(cur, next_seq, team_state)
                 commit_token = secrets.token_hex(16)
                 await cur.execute(
                     "INSERT INTO commit_log (last_seq, first_seq, token) VALUES (%s, %s, %s)",
@@ -1283,10 +1313,10 @@ async def _sync_push(
                 )
 
             await cur.execute(
-                "UPDATE sync_state SET key_epoch = %s, last_activity = %s "
-                "WHERE user_id = %s",
-                (req.key_epoch, now_ms, user_id),
+                "UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (req.key_epoch, user_id)
             )
+            if req.org_recovery is not None:
+                await write_recovery_blob(cur, req.org_recovery, user_id)
         return PushResponse(
             accepted=accepted, conflicts=conflicts, commit_token=commit_token,
         ), rotated_token_epoch
@@ -1297,7 +1327,7 @@ async def _sync_push(
         # took the whole pool and /health answered 503.
         async with _push_gate():
             response, rotated_token_epoch = await run_transaction(db, _apply)
-    except WrongCurrentProof:
+    except (WrongCurrentProof, WrongStoreProof) as exc:
         # Counted outside the rolled-back push: guessing the password here
         # is bounded by the same per-name lock as /recover.
         async with db.transaction() as conn:
@@ -1305,7 +1335,9 @@ async def _sync_push(
                 locked = await record_wrong_account_proof(cur, config, user_id)
         if locked:
             raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
-        raise
+        raise WrongCurrentProof() from exc
+    if req.key_rotation is not None and db.keeper is not None:
+        await db.keeper.note()  # from now on no restore brings the old password back
     if rotated_token_epoch is not None:
         response.token = create_jwt(
             jwt_mgr.signing_key, user_id, username, bool(is_admin),
@@ -1364,6 +1396,23 @@ async def _archive_key_material(cur, user_id: str, key_epoch: int, now_ms: int) 
         await cur.execute(
             "DELETE FROM user_key_material_archive WHERE id = %s", (stale_id,)
         )
+
+
+async def replace_key_material(
+    cur, user_id: str, old_key_epoch: int, now_ms: int, encrypted_keypair: bytes, argon2_salt: bytes,
+    auth_salt: bytes, verify_salt: bytes, auth_proof_hash: str, argon2_params: Optional[str], token_epoch: int,
+) -> None:
+    """A password change, or one taken back out of team-changes.log (app/team_changes.py)."""
+    await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
+    await cur.execute(
+        "UPDATE users SET "
+        "encrypted_keypair = %s, argon2_salt = %s, auth_salt = %s, "
+        "verify_salt = %s, auth_proof_hash = %s, argon2_params = %s, "
+        "token_epoch = %s "
+        "WHERE id = %s",
+        (encrypted_keypair, argon2_salt, auth_salt, verify_salt, auth_proof_hash, argon2_params, token_epoch,
+         user_id),
+    )
 
 
 async def _rotate_identity(
@@ -1511,9 +1560,7 @@ async def _readmission_rotation(cur, team_state, user_id: str, current_pk: bytes
     row = await cur.fetchone()
     if not row or row[0] is None or int(row[0]) <= int(time.time() * 1000):
         return False
-    await cur.execute(
-        "UPDATE users SET key_reset_until = %s, key_reset_by = %s WHERE id = %s", (None, None, user_id)
-    )
+    await cur.execute("UPDATE users SET key_reset_until = %s WHERE id = %s", (None, user_id))
     return True
 
 
@@ -1566,10 +1613,7 @@ async def _authorize_key_material_change(
             return
         recovery_refused = True
     if reset_until and int(reset_until) > now_ms:
-        await cur.execute(
-            "UPDATE users SET key_reset_until = %s, key_reset_by = %s WHERE id = %s",
-            (None, None, user_id),
-        )
+        await cur.execute("UPDATE users SET key_reset_until = %s WHERE id = %s", (None, user_id))
         return
     if wait_s:
         raise HTTPException(
@@ -1631,24 +1675,10 @@ async def _apply_key_rotation(
     new_token_epoch = int((row[1] if row else 0) or 0) + 1
     if identity is not None:
         await _rotate_identity(cur, user_id, identity, now_ms, retired_seq, checked_vouchers)
-    await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
-    await cur.execute(
-        "UPDATE users SET "
-        "encrypted_keypair = %s, argon2_salt = %s, auth_salt = %s, "
-        "verify_salt = %s, auth_proof_hash = %s, argon2_params = %s, "
-        "token_epoch = %s "
-        "WHERE id = %s",
-        (
-            new_keypair,
-            bytes.fromhex(rotation.argon2_salt),
-            bytes.fromhex(rotation.auth_salt),
-            verify_salt,
-            compute_auth_proof_hash(verify_salt, bytes.fromhex(rotation.auth_proof)),
-            kdf_json,
-            new_token_epoch,
-            user_id,
-        ),
-    )
+    await replace_key_material(
+        cur, user_id, old_key_epoch, now_ms, new_keypair, bytes.fromhex(rotation.argon2_salt),
+        bytes.fromhex(rotation.auth_salt), verify_salt,
+        compute_auth_proof_hash(verify_salt, bytes.fromhex(rotation.auth_proof)), kdf_json, new_token_epoch)
     return new_token_epoch
 
 
@@ -1678,24 +1708,10 @@ async def sync_pull(
 
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
-            # Check gc_floor_seq
-            await cur.execute(
-                "SELECT gc_floor_seq FROM commit_counter WHERE id = 1"
-            )
-            gc_row = await cur.fetchone()
-            gc_floor = gc_row[0] if gc_row else 0
-
             if full_resync and since_commit_seq != 0:
                 raise HTTPException(
                     status_code=400,
                     detail="Explicit full resync requires since_commit_seq=0.",
-                )
-            # A pull from 0 has no baseline that a collected tombstone could
-            # leave stale (a brand-new device), so only real deltas get 410.
-            if 0 < since_commit_seq < gc_floor and not full_resync:
-                raise HTTPException(
-                    status_code=410,
-                    detail="Data too old. Explicit full resync required.",
                 )
             page_after = cursor if cursor is not None else since_commit_seq
             if page_after < since_commit_seq:
@@ -1705,8 +1721,7 @@ async def sync_pull(
             )
 
             await cur.execute(
-                "SELECT MAX(commit_seq) FROM vault_objects "
-                "WHERE object_type != 'key_archive'"
+                "SELECT MAX(commit_seq) FROM vault_objects"
             )
             max_row = await cur.fetchone()
             current_max = max_row[0] if max_row and max_row[0] else 0
@@ -1718,8 +1733,7 @@ async def sync_pull(
             # payloads that fit, so the DB never hands over ~250 MiB per page.
             await cur.execute(
                 "SELECT commit_seq, LENGTH(payload) "
-                "FROM vault_objects WHERE commit_seq > %s "
-                "AND object_type != 'key_archive' ORDER BY commit_seq "
+                "FROM vault_objects WHERE commit_seq > %s ORDER BY commit_seq "
                 "LIMIT %s",
                 (page_after, _PULL_MAX_OBJECTS + 1),
             )
@@ -1747,8 +1761,7 @@ async def sync_pull(
                     "version, commit_seq, is_deleted, payload_hash, client_signature, modified_at, "
                     "write_policy, access_level, signature_user_id, dek_scope "
                     "FROM vault_objects WHERE commit_seq > %s AND commit_seq <= %s "
-                    "AND object_type != 'key_archive' ORDER BY commit_seq "
-                    "LIMIT %s",
+                    "ORDER BY commit_seq LIMIT %s",
                     (page_after, last_seq, selected),
                 )
                 rows = list(await cur.fetchall())
@@ -1764,8 +1777,8 @@ async def sync_pull(
                 hashlib.sha256(bytes(keypair_row[0])).hexdigest()
                 if keypair_row and keypair_row[0] is not None else None
             )
-            # The counter never decreases (tombstone GC can delete the row
-            # holding MAX(commit_seq)), so it is the honest head.
+            # The counter never decreases, whatever rows there are: it is the
+            # honest head.
             await cur.execute("SELECT next_seq - 1 FROM commit_counter WHERE id = 1")
             counter_row = await cur.fetchone()
             head_seq = max(current_max, counter_row[0] if counter_row else 0)
@@ -1780,7 +1793,6 @@ async def sync_pull(
         has_more=has_more,
         next_cursor=max_seq if has_more else None,
         head_commit_seq=head_seq,
-        gc_floor_seq=gc_floor or 0,
         check_token=server_check_token,
         max_token=max_token,
         team_log_head=team_log_head,
@@ -1927,9 +1939,8 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
     """New folder keys of a re-key batch that race one the device never saw.
 
     Stateful test SM16 (R16-Z): two devices of one admin re-keyed a folder
-    after the same revocation. GC had collected the folder's items, so the
-    second batch built on the collected copies and landed: two live keys of
-    one folder, and the devices kept different ones. A key of the folder
+    after the same revocation, and the second batch landed too: two live keys
+    of one folder, and the devices kept different ones. A key of the folder
     committed after the device's checked commit makes this batch's new key a
     sibling; the device pulls and drops its batch (superseded re-key).
     """
@@ -1961,10 +1972,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
     return refused
 
 
-def _not_a_personal_dek(obj) -> bool:
-    """A member pushes only personal DEKs: none names a folder, a user, a level or a share."""
+def _not_a_personal_dek(obj, kept_folder: Optional[str] = None) -> bool:
+    """A member pushes only personal DEKs: none names a folder (but the one an
+    own key names here already), a user, a level or a share."""
     return (
-        obj.parent_ref is not None or obj.target_user_id is not None
+        obj.parent_ref not in (None, kept_folder) or obj.target_user_id is not None
         or obj.access_level is not None or obj.write_policy == "shared"
     )
 
@@ -2112,16 +2124,16 @@ def _pull_object(r) -> PullObject:
         object_type=r[1],
         payload=base64.b64encode(r[2]).decode("ascii"),
         owner_id=r[3],
-        signature_user_id=r[14] or r[3],
+        signature_user_id=r[14],
         parent_ref=r[4],
         target_user_id=r[5],
         version=r[6],
         commit_seq=r[7],
         is_deleted=r[8],
         payload_hash=r[9],
-        client_signature=r[10].hex() if r[10] else None,
+        client_signature=r[10].hex(),
         modified_at=r[11],
-        write_policy=r[12] if r[12] else "owner_only",
+        write_policy=r[12],
         access_level=r[13],
         scope=r[15],
     )
@@ -2161,6 +2173,37 @@ async def _is_below(cur, node_id: str, ancestor_id: str, cache: dict) -> bool:
     if not isinstance(answer, bool):
         raise ValueError(f"sync core server_is_below: not a verdict: {answer!r}")  # review 12
     return answer
+
+
+async def _too_deep(cur, obj_id: str, parent_id: str, holds_subtree: bool, cache: dict) -> bool:
+    """Would ``obj_id`` below ``parent_id``, or the deepest folder or item
+    stored below it (``holds_subtree``), have personal_tree._MAX_DEPTH
+    folders or more above it (core authority.rs MAX_DEPTH)?"""
+    limit = personal_tree._MAX_DEPTH
+    above, current, seen = 0, parent_id, set()
+    while current is not None and current not in seen and above < limit:
+        seen.add(current)
+        above += 1
+        row = await personal_tree.node_row(cur, current, cache)
+        current = row[1] if row else None
+    below, layer, visited = 0, [obj_id] if holds_subtree else [], {obj_id}
+    while layer and above + below < limit:
+        if len(visited) >= _MAX_BURIED_CHECK:
+            return True  # too big to tell: refused
+        children = []
+        for folder in layer:
+            await cur.execute(
+                "SELECT id, object_type FROM vault_objects "
+                "WHERE parent_ref = %s AND object_type IN ('node', 'entry') AND is_deleted = 0",
+                (folder,),
+            )
+            children += [(r[0], r[1]) for r in await cur.fetchall() if r[1] in ("node", "entry")]
+        if not children:
+            break
+        below += 1
+        layer = [child for child, kind in children if kind == "node" and child not in visited]
+        visited.update(layer)
+    return above + below >= limit
 
 
 _MAX_BURIED_CHECK = 10_000

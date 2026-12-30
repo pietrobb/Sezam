@@ -130,6 +130,6 @@ void main() {
     final screen = File('lib/screens/settings_screen.dart').readAsStringSync();
     final tile = screen.indexOf("title: 'Zabudnúť pripnutý tímový denník'");
     expect(screen.lastIndexOf('if (_teamLogLost)', tile), greaterThan(screen.lastIndexOf('_settingsTile(', tile) - 40));
-    expect(screen, contains('lost = (await _sync.teamLogRefusal())?.offersForget ?? false;'));
+    expect(screen, contains('final refusal = await _sync.teamLogRefusal();\n      lost = refusal?.offersForget ?? false;'));
   });
 }

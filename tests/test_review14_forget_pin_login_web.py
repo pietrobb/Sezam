@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.test_review13_forget_pin_web import _run
+from tests.page_left_a_log import _run
 from tests.test_review_web import _function, pytestmark  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]

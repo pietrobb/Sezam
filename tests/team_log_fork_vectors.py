@@ -75,7 +75,7 @@ def build_cases() -> list[dict]:
     cases = []
 
     def case(name, lost, theirs, *, user=A, held=A, withdrawn=(), refusal=None, missing=(), remade=(),
-             abandoned=()):
+             abandoned=(), given_up=(), settled=None, kept=None):
         expect = {"refusal": refusal, "missing": list(missing)}
         if refusal is None:
             # R16-M5: each missing change as the device makes it again on the
@@ -89,6 +89,11 @@ def build_cases() -> list[dict]:
             "user_id": None if user is None else user.uid,
             "held_keys": None if held is None else [held.spk, held.epk],
             "withdrawn": list(withdrawn),
+            **({"given_up": list(given_up)} if given_up else {}),
+            **({"settled": settled} if settled is not None else {}),
+            # Review 1 of int10-b, B1: of the missing changes, the ones the
+            # device does make again after it left out what a removal took.
+            **({"kept": list(kept)} if kept is not None else {}),
             "lost": lost,
             "theirs": theirs,
             "expect": expect,
@@ -153,6 +158,48 @@ def build_cases() -> list[dict]:
     # goes out to the member again (a desktop's waiting one: the pull drops it).
     case("own_fork_access_of_a_member_removed_and_added_back_since", own,
          _from(_other(_base()).key(F1, 0, K[1], None).remove(B).member(B)), abandoned=[3, 4])
+    # Review 1 of int10-b, B1: this device lost the removal too, after what it
+    # gave the member. The removal stands there and is not made again, so the
+    # grant went out alone: a member let in again there got the folder back.
+    # What this device gave after its removal is made again.
+    given = _base().key(F1, 0, K[1], None).access(F1, B, "write")
+    there = _from(_other(_base()).key(F1, 0, K[1], None).remove(B).member(B))
+    case("own_fork_access_a_lost_removal_took", _from(copy.deepcopy(given).remove(B)), there, missing=[4],
+         remade=[access_b], abandoned=[3, 4, 5], kept=[])
+    case("own_fork_access_a_lost_removal_took_let_in_again_here_too",
+         _from(copy.deepcopy(given).remove(B).member(B)), there, missing=[4], remade=[access_b],
+         abandoned=[3, 4, 5, 6], kept=[])
+    access_b_read = ("access.set", {"folder": F1, "user_id": B.uid, "level": "read"})
+    case("own_fork_access_given_after_the_lost_removal",
+         _from(copy.deepcopy(given).remove(B).member(B).access(F1, B, "read")), there, missing=[4, 7],
+         remade=[access_b, access_b_read], abandoned=[3, 4, 5, 6, 7], kept=[7])
+    # The last lost removal counts: let in again between two, they stay out.
+    case("own_fork_member_let_in_between_two_lost_removals",
+         _from(_base().remove(B).key(F1, 0, K[1], None).member(B).remove(B)),
+         _from(_other(_base()).key(F1, 0, K[1], None).remove(B)), missing=[5], remade=[("member.add", member_data(B))],
+         abandoned=[3, 4, 5, 6], kept=[])
+    # Not there: the removal is made again itself, after what it took (a
+    # removal of somebody the log never named would leave no record).
+    case("own_fork_member_added_and_removed_here_only",
+         _from(_base().member(D).key(F1, 0, K[1], None).access(F1, D, "write").remove(D)), _from(_other(_base())),
+         missing=[3, 4, 5, 6], remade=[("member.add", member_data(D)), key_f1, (
+             "access.set", {"folder": F1, "user_id": D.uid, "level": "write"})], abandoned=[3, 4, 5, 6],
+         kept=[3, 4, 5, 6])
+    # A hand-over to them goes whole, this account's own step down with it;
+    # one to a member nobody removed stays whole.
+    handed_back = _from(_handover(_base()).add("member.role", B, {"user_id": A.uid, "role": "admin"})
+                        .add("member.role", A, {"user_id": B.uid, "role": "member"})
+                        .key(F1, 0, K[1], None).access(F1, A, "write").member(D).remove(B))
+    case("own_fork_hand_over_a_lost_removal_took", handed_back, there, missing=[3, 4, 6, 8, 9],
+         given_up=[_hash(handed_back[2])], remade=[
+             ("member.role", {"user_id": B.uid, "role": "admin"}),
+             ("member.role", {"user_id": A.uid, "role": "member"}),
+             ("access.set", {"folder": F1, "user_id": A.uid, "level": "write"}),
+             ("member.add", member_data(D)),
+         ], abandoned=[3, 4, 6, 7, 8, 9, 10], kept=[8, 9])
+    case("own_fork_hand_over_to_a_member_nobody_removed", handed, _from(_other(_base())), missing=[3, 4], remade=[
+        ("member.role", {"user_id": B.uid, "role": "admin"}), ("member.role", {"user_id": A.uid, "role": "member"}),
+    ], abandoned=[3, 4], kept=[3, 4])
     # Capability finding 505: the device followed the shorter copy, withdrew
     # its records 3 and 4, and set their changes aside (the server refused
     # them made again); a server that serves the originals again is refused.
@@ -201,11 +248,44 @@ def build_cases() -> list[dict]:
     case("member_folder_moved_off_the_same_key_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
          _from(copy.deepcopy(rekeyed).key(F1, 1, K[3], K[1])), user=B, held=B)
     case("member_folder_moved_off_another_key_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
-         _from(_base().key(F1, 0, K[3], None).key(F1, 1, K[4], K[3])), user=B, held=B,
+         _from(_base().key(F1, 0, K[3], None).key(F1, 1, K[4], K[3])), user=B, held=B, settled=True,
          refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
     case("member_other_folder_moved_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
-         _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B,
+         _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B, settled=True,
          refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # R13 restore-fix ("settled": what a client answers, which names the core
+    # the lost records nobody makes again; the core alone refuses them). The
+    # admin of the device's own copy keyed the folder, or removed the member,
+    # there, or the folder waits for no re-key there (above: another folder
+    # moved, and F1's re-key has no reason in the log). Not settled: a removal,
+    # an admin only that side names, another member, a re-key whose reason (a
+    # removal, a hand-over) is there without it.
+    waits = "record {} this device saw is not on the server's side (it follows once its author makes that change again)"
+    granted = copy.deepcopy(rekeyed).access(F1, C, "write")
+    case("member_two_rekeys_lost_one_made_there",
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1]).key(F1, 2, K[3], K[2])),
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[4], K[1])), user=B, held=B, settled=True, refusal=waits.format(5))
+    case("member_removal_lost_with_its_rekey_a_rekey_made_there",
+         _from(copy.deepcopy(granted).remove(C).key(F1, 1, K[2], K[1])),
+         _from(copy.deepcopy(granted).key(F1, 1, K[4], K[1])), user=B, held=B, settled=False, refusal=waits.format(5))
+    case("member_folder_keyed_there_by_an_admin_only_that_side_names",
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
+         _from(_handover(copy.deepcopy(rekeyed), to=B).key(F1, 1, K[4], K[1], by=B)), user=C, held=C, settled=False,
+         refusal=waits.format(4))
+    case("member_rekey_lost_its_removal_there",
+         _from(copy.deepcopy(granted).remove(C).key(F1, 1, K[2], K[1])),
+         _from(copy.deepcopy(granted).remove(C).key(F2, 0, K[3], None)), user=B, held=B, settled=False,
+         refusal=waits.format(6))
+    handed_over = _handover(copy.deepcopy(rekeyed), to=B)
+    case("member_rekey_lost_the_hand_over_it_answers_there",
+         _from(copy.deepcopy(handed_over).key(F1, 1, K[2], K[1], by=B)),
+         _from(copy.deepcopy(handed_over).key(F2, 0, K[3], None, by=B)), user=C, held=C, settled=False,
+         refusal=waits.format(6))
+    case("member_access_lost_of_a_member_removed_there", _from(copy.deepcopy(granted).access(F1, C, "read")),
+         _from(copy.deepcopy(granted).remove(C)), user=B, held=B, settled=True, refusal=waits.format(5))
+    case("member_access_lost_of_another_member_than_removed_there",
+         _from(copy.deepcopy(granted).access(F1, B, "read")),
+         _from(copy.deepcopy(granted).remove(C)), user=B, held=B, settled=False, refusal=waits.format(5))
     # R12 SA2@75: the lost re-key carried the admin's org recovery in its
     # append; that admin's device sends it again (its re-key is made there).
     # A lost recovery with no re-key of its admin there: refused.
@@ -216,6 +296,63 @@ def build_cases() -> list[dict]:
          _from(copy.deepcopy(rekeyed).recovery(A, R1).wrap(A, W1)),
          _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B,
          refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # d14-tl (TeamLogMachine, deep run on 8ae294a): the server restored from
+    # a backup lost the admin's records Bob had pulled; another device of the
+    # admin, which never saw them, handed the role on the restored log, to Bob
+    # in the end. The admin makes nothing again there; Bob, the one who could
+    # give the role back, follows without them. Any other device still waits:
+    # the role with another member, back with the admin, or a lost record of
+    # an author who handed nothing away (R16-H1).
+    def handed_on(log: Log, via: Actor, to: Actor) -> Log:
+        return _handover(log, to=via).add("member.role", via, {"user_id": to.uid, "role": "admin"}).add(
+            "member.role", via, {"user_id": via.uid, "role": "member"})
+    case("member_the_admin_handed_the_role_to_after_a_restore", own, _from(_handover(_base())),
+         user=B, held=B, abandoned=[])
+    case("member_the_role_was_handed_on_to_after_a_restore", own, _from(handed_on(_base(), C, B)),
+         user=B, held=B, abandoned=[])
+    case("member_another_member_has_the_role_after_a_restore", own, _from(_handover(_base(), to=C)),
+         user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_the_role_went_back_to_the_author_after_a_restore", own, _from(handed_on(_base(), B, A)),
+         user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_the_role_handed_to_lost_a_record_of_another_author",
+         _from(_handover(_base(), to=C).rotate(C, E, author=C)), _from(_handover(_base(), to=C).add(
+             "member.role", C, {"user_id": B.uid, "role": "admin"}).add(
+             "member.role", C, {"user_id": C.uid, "role": "member"})),
+         user=B, held=B,
+         refusal="record 5 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review 1 of d14-tl: the log holds several admins at once. The last
+    # record on the server's side that sets Bob's role or removes him
+    # decides; a grant later taken back is no role at the head.
+    def two_admins(log: Log) -> Log:
+        return log.add("member.role", A, {"user_id": C.uid, "role": "admin"}).add(
+            "member.role", A, {"user_id": B.uid, "role": "admin"}).add(
+            "member.role", A, {"user_id": A.uid, "role": "member"})
+    case("member_one_of_two_admins_the_role_was_handed_to_after_a_restore", own, _from(two_admins(_base())),
+         user=B, held=B, abandoned=[])
+    case("member_demoted_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).add(
+        "member.role", C, {"user_id": B.uid, "role": "member"})), user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_removed_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).add(
+        "member.role", C, {"user_id": B.uid, "role": "member"}).remove(B, by=C)), user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review 2 of d14-tl: the rules let an admin remove another admin without
+    # demoting it first; the removal alone decides (no admin at the head).
+    case("member_removed_without_demotion_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).remove(
+        B, by=C)), user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review 1 of d14-tl: what the device's user confirmed the author gave up
+    # ('sezam team-log follow-server'): lost records of another account named
+    # by hash. Only those; this account's own lost changes are made again.
+    pulled = _from(_base().key(F1, 0, K[1], None).access(F1, C, "read"))
+    kept = _from(_handover(_base()))
+    case("member_lost_changes_their_author_gave_up", pulled, kept, user=C, held=C,
+         given_up=sorted(_hash(r) for r in pulled), abandoned=[])
+    case("member_lost_changes_one_given_up", pulled, kept, user=C, held=C, given_up=[_hash(pulled[0])],
+         refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("own_lost_changes_named_given_up", own, shorter, given_up=[_hash(r) for r in own], missing=[3, 4],
+         remade=[key_f1, access_b], abandoned=[3, 4])
     case("no_account", own, _from(_other(_base())), user=None, held=None,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     return cases

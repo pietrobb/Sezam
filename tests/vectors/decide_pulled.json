@@ -1,0 +1,205 @@
+{
+  "about": "Package 3.2: what a pulled copy does to an unsent change of a folder or item (core/src/pull.rs decide). 'line' is the line of the table that decides: 1 it is exactly mine: arrived; 2 my base or older: nothing; 3 both are deletes: the server's is taken; 4 my own earlier push, and I typed on: it becomes the base; 5 it says the same as mine: arrived; 6 it says the same as the copy mine was made on: it becomes the base; 7 anything else: a question. A base that names no folder and no delete mark is a client from before the package: it gets the answers it got then. The desktop, the page and the phone run these cases.",
+  "cases": [
+    {
+      "name": "the_bases_number_and_bytes_but_deleted", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "the_bases_number_and_bytes_in_another_folder", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "G", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_lost_moves_number_and_bytes_deleted_by_a_colleague", "line": 7, "expect": "conflict",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "G", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "G", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "the_same_from_a_client_that_names_neither", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a"}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "my_change_has_arrived", "line": 1, "expect": "sent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_new_item_has_arrived", "line": 1, "expect": "sent",
+      "unsent": {"version": 1, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": null},
+      "pulled": {"version": 1, "hash": "b", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_delete_has_arrived", "line": 1, "expect": "sent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "my_number_and_bytes_in_another_folder", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "G", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_number_and_bytes_but_deleted", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "a_row_that_stands_at_its_base", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_base", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_base_when_i_moved_it", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "G", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_base_when_i_deleted_it", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "my_base_at_the_top_of_the_tree", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": null, "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": null, "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": null, "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "the_folder_is_not_known_the_delete_mark_is", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "a", "parent_ref": "G", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "older_than_my_base", "line": 2, "expect": "keep_unsent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 2, "hash": "z", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "the_bases_number_with_other_bytes", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 3, "hash": "x", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "both_deleted_it", "line": 3, "expect": "sent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 5, "hash": "d", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "both_deleted_it_and_the_client_names_neither", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "base": {"version": 3, "hash": "a"}},
+      "pulled": {"version": 5, "hash": "d", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "both_deleted_it_and_mine_has_no_base", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "base": null},
+      "pulled": {"version": 5, "hash": "d", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "both_deleted_it_and_i_had_moved_it", "line": 3, "expect": "sent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "G", "is_deleted": true, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "d", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "a_colleague_deleted_what_i_changed", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "d", "parent_ref": "F", "is_deleted": true, "own_earlier_push": false}
+    },
+    {
+      "name": "a_colleague_changed_what_i_deleted", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": true, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "d", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "i_typed_on_after_a_lost_reply", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "i_moved_it_after_a_lost_reply", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "G", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "i_typed_on_after_a_lost_move", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "G", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "G", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "i_deleted_it_after_a_lost_reply", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "F", "is_deleted": true, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "i_typed_on_a_new_item_after_a_lost_reply", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 2, "hash": "c", "parent_ref": "F", "is_deleted": false, "base": null},
+      "pulled": {"version": 1, "hash": "b", "parent_ref": "F", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "my_own_with_a_number_above_the_rows", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 6, "hash": "d", "parent_ref": "F", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "my_own_number_and_bytes_in_a_third_folder", "line": 7, "expect": "conflict",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "G", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "b", "parent_ref": "H", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "my_own_delete_after_i_took_it_out_of_the_trash", "line": 7, "expect": "conflict",
+      "unsent": {"version": 6, "hash": "c", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 5, "hash": "b", "parent_ref": "F", "is_deleted": true, "own_earlier_push": true}
+    },
+    {
+      "name": "a_client_that_names_neither_follows_its_own_delete", "line": 4, "expect": "adopt_as_base",
+      "unsent": {"version": 6, "hash": "c", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a"}},
+      "pulled": {"version": 5, "hash": "b", "parent_ref": "F", "is_deleted": true, "own_earlier_push": true}
+    },
+    {
+      "name": "a_client_that_names_neither_needs_the_higher_number", "line": 7, "expect": "conflict",
+      "unsent": {"version": 5, "hash": "c", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a"}},
+      "pulled": {"version": 6, "hash": "d", "parent_ref": "F", "is_deleted": false, "own_earlier_push": true}
+    },
+    {
+      "name": "another_copy_that_says_the_same_as_mine", "line": 5, "expect": "sent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "n", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false, "says_mine": true}
+    },
+    {
+      "name": "only_the_key_or_the_number_is_new", "line": 6, "expect": "adopt_as_base",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "n", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false, "says_base": true}
+    },
+    {
+      "name": "it_says_the_same_as_both", "line": 5, "expect": "sent",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "n", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false, "says_mine": true, "says_base": true}
+    },
+    {
+      "name": "a_colleagues_change", "line": 7, "expect": "conflict",
+      "unsent": {"version": 4, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "c", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "a_colleagues_change_below_my_number", "line": 7, "expect": "conflict",
+      "unsent": {"version": 6, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": {"version": 3, "hash": "a", "parent_ref": "F", "is_deleted": false}},
+      "pulled": {"version": 4, "hash": "c", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "never_on_the_server_and_there_is_one", "line": 7, "expect": "conflict",
+      "unsent": {"version": 1, "hash": "b", "parent_ref": "F", "is_deleted": false, "base": null},
+      "pulled": {"version": 1, "hash": "c", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    },
+    {
+      "name": "nothing_unsent", "line": 0, "expect": "apply",
+      "unsent": null,
+      "pulled": {"version": 4, "hash": "c", "parent_ref": "F", "is_deleted": false, "own_earlier_push": false}
+    }
+  ]
+}

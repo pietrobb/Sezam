@@ -9,17 +9,17 @@ rest. Now the conflicted change stays queued and named, and the rest is sent.
 from __future__ import annotations
 
 from tests.test_review_web import pytestmark  # noqa: F401
-from tests.test_web_push_limits import STUBS, _run
-from tests.test_web_queued_too_large_r5s2 import PUSH
+from tests.test_web_push_limits import SEND, STUBS, _run
 
 
 def test_a_conflict_does_not_hold_back_the_rest_of_the_retry():
     result = _run(
-        PUSH + ["retryAllWebDirtyObjects", "oversizedQueuedObjects"],
+        SEND + ["retryAllWebDirtyObjects"],
         STUBS + """
         globalThis.pendingWebRevocations = async () => [];
-        globalThis.pullAndBuildTree = async () => {};
-        globalThis.resealUnderFolderSuccessor = async (o) => o;
+        // Package 3.2: the pull brings B back and asks about A, not the answer.
+        pulled = () => { delete state.outbox.B; state.syncConflicts.A = { local_object: state.outbox.A, server_object: { version: 5 } }; };
+        globalThis.webOutgoing = async (o) => o;
         globalThis.apiFetch = async (path, opts) => {
             const o = opts.body.objects[0];
             sent.push(o.id);
@@ -44,14 +44,13 @@ def test_a_write_the_log_refuses_does_not_hold_back_the_rest_of_the_retry():
     # the folder offline) ended the Retry after the re-pull; the personal write
     # after it never went out. The desktop sends the rest; the server refuses
     # that one write.
-    functions = [name for name in PUSH if name != "assertTeamLogAllowsWrite"]
+    functions = [name for name in SEND if name != "assertTeamLogAllowsWrite"]
     result = _run(
-        functions + ["retryAllWebDirtyObjects", "oversizedQueuedObjects", "teamLogRefusedError"],
+        functions + ["retryAllWebDirtyObjects", "teamLogRefusedError"],
         STUBS + """
         globalThis.pendingWebRevocations = async () => [];
-        let pulls = 0;
-        globalThis.pullAndBuildTree = async () => { pulls += 1; };
-        globalThis.resealUnderFolderSuccessor = async (o) => o;
+        pulled = () => { delete state.outbox.PERS_E; };
+        globalThis.webOutgoing = async (o) => o;
         globalThis.webPushOrder = (objects) => objects;
         globalThis.assertTeamLogAllowsWrite = (o) => {
             if (o.id === 'TEAM_E') throw teamLogRefusedError('not a member');
@@ -70,4 +69,4 @@ def test_a_write_the_log_refuses_does_not_hold_back_the_rest_of_the_retry():
     assert result["sent"] == ["PERS_E"], result
     assert result["left"] == ["TEAM_E"], result
     assert result["err"] == "TEAM_E: vault.team_log_refused", result  # t() is the key here
-    assert result["pulls"] >= 2, result  # the re-pull, then the closing pull
+    assert result["pulls"] >= 1, result  # the pull that ends the round

@@ -25,7 +25,10 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from functools import cache
+from typing import Any, Callable, Iterator, Optional
+
+from nacl.exceptions import CryptoError
 
 from ..vault import ai_access, oplock
 from ..vault.crud import Vault
@@ -397,7 +400,7 @@ class MCPBroker:
         from the decrypted policies only (no secret fields)."""
 
         def walk(node_id: str, prefix: str) -> Iterator[tuple[str, dict, int]]:
-            if self._get_effective_node_tier(self._vault.read_node(node_id)) >= 2:
+            if self._get_effective_node_tier(self._node_policy(node_id)) >= 2:
                 return  # a tier 2 folder hides everything below it
             for listed in self._vault.list_entries(node_id):
                 policy = self._vault.read_entry_policy(listed["id"])
@@ -426,20 +429,43 @@ class MCPBroker:
             self._close_connections()
             raise MCPError("ai_disabled", "AI access is turned off ('sezam ai on').")
 
+    def _node_policy(self, node_id: str) -> dict:
+        """A folder's policy; one that does not open here may hide what is
+        below it, so it does (tier 2)."""
+        try:
+            return self._vault.read_node(node_id)
+        except (CryptoError, KeyError, ValueError):
+            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}
+
     def _iter_node_policy(self, node_id: Optional[str]):
         """Yield decrypted folder policies from nearest folder to root."""
         while node_id is not None:
-            node = self._vault.read_node(node_id)
+            node = self._node_policy(node_id)
             yield node
             node_id = node["parent_id"]
 
     def _hidden_by_folder(self, node_id: Optional[str]) -> bool:
         """Tier 2 on any folder is a ceiling: nothing below it is visible,
-        whatever lower tier an entry or subfolder sets for itself."""
-        return any(
-            _policy_tier(node) is not None and _policy_tier(node) >= 2
-            for node in self._iter_node_policy(node_id)
-        )
+        whatever lower tier an entry or subfolder sets for itself. Nor is
+        anything below a folder whose key is not here: what the owner typed
+        there and has not sent yet opens for the owner (vault/own_text.py),
+        never for an agent."""
+        return any(self._hides(node) for node in self._iter_node_policy(node_id))
+
+    def _hides(self, node: dict) -> bool:
+        """What _hidden_by_folder asks of each folder."""
+        return not self._vault._opens_node(node["id"]) or (
+            _policy_tier(node) is not None and _policy_tier(node) >= 2)
+
+    def hidden_for_export(self) -> Callable[[Optional[str]], bool]:
+        """_hidden_by_folder for an export, which asks about every item: each
+        folder is read once."""
+        @cache
+        def hidden(node_id: Optional[str]) -> bool:
+            node = None if node_id is None else self._node_policy(node_id)
+            return node is not None and (self._hides(node) or hidden(node["parent_id"]))
+
+        return hidden
 
     def _get_effective_node_tier(self, node: dict) -> int:
         """Resolve a folder tier from the nearest explicit ancestor."""
@@ -639,8 +665,7 @@ class MCPBroker:
         else:
             node_id = self._vault.db.get_meta("root_node_id")
 
-        current_node = self._vault.read_node(node_id)
-        if self._get_effective_node_tier(current_node) >= 2:
+        if self._hidden_by_folder(node_id):
             return {"nodes": [], "entries": []}
 
         nodes = self._vault.list_nodes(node_id)
@@ -649,7 +674,7 @@ class MCPBroker:
         visible_nodes = [
             {"name": node["name"]}
             for node in nodes
-            if self._get_effective_node_tier(node) < 2
+            if self._get_effective_node_tier(self._node_policy(node["id"])) < 2
         ]
         visible_entries = [
             {"name": entry["name"], "path": f"{path}/{entry['name']}".strip("/")}

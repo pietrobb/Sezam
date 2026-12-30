@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import struct
 import time
 from typing import Optional
 
@@ -17,8 +16,8 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 
-from . import outbox, pending_states, sync_core
-from .schema import row_payload_hash
+from . import outbox, pending_states, queued_base, sync_core
+from .schema import row_payload, row_payload_hash
 from .sealed import open_sealed
 from .sync_common import (
     _CHECKPOINT_META_KEY,
@@ -33,18 +32,19 @@ from .sync_common import (
 class SyncStateMixin:
     """SyncClient methods: sync checkpoint, rollback check, per-object base versions, revived folders."""
 
-    def _forget_session_after_lost_rotation(self) -> None:
-        """Drop what this session learned before the identity rotation is sent again.
+    # This pull found a push answer's anchor wrong (_settle_push_anchor); its own replaces it.
+    _push_answer_was_wrong = False
+
+    def _forget_session(self) -> None:
+        """Drop what this session learned under the keys it signed in with.
 
         R16-Z SM26b: the ring loaded before the server went back named this
-        device's key as the account's: the rotation's lists came out empty
-        (as for one that landed, SM43) and the server refused every push
-        with key_vouchers_incomplete.
+        device's key as the account's: the rotation's lists came out empty and
+        the server refused it with key_vouchers_incomplete.
         """
         self._token = None
         self._push_cache.clear()
         self._signing_key_rings.pop(self._user_id, None)
-        self._rotation_authorizer = None
 
     # ── Sync Checkpoint (spec 8.3) ──
 
@@ -84,9 +84,12 @@ class SyncStateMixin:
                 (row["version"], row["payload_hash"], row["digest"])
             )
         bases = self._all_bases() if unsent else {}
+        dead = self._dek_mgr.unopened() if self._dek_mgr is not None else ()
         out = set()
         local = set()
-        for obj_id, version, payload, *_signed in self._local_objects():
+        for obj_id, version, payload, _parent, is_deleted, *_signed in self._local_objects():
+            if obj_id in dead:
+                continue  # SPEC G4: its row stayed as it was; what the server has is the copy that verified
             local.add(obj_id)
             if obj_id not in signed:
                 continue
@@ -94,13 +97,13 @@ class SyncStateMixin:
                 if obj_id not in bases:
                     continue
                 version, payload_hash = bases[obj_id][0], str(bases[obj_id][1]).lower()
-            else:
-                payload_hash = hashlib.sha256(payload).hexdigest()
+            else:  # a deleted row can keep what was typed here (queued_base.served_hash)
+                payload_hash = None if is_deleted else hashlib.sha256(payload).hexdigest()
             out.update(
                 (obj_id, version, digest) for held_version, held_hash, digest in signed[obj_id]
-                if held_version == version and held_hash == payload_hash
+                if held_version == version and payload_hash in (None, held_hash)
             )
-        # A copy with no row left here is held as the message it verified or
+        # A copy with no such row here is held as the message it verified or
         # the server took: an envelope withdrawn here (that digest names the
         # deleted flag, no live version matches it; it keeps the live version
         # it withdrew, _hold_signed), or one the cache lost. Review 10
@@ -145,14 +148,13 @@ class SyncStateMixin:
                     row["parent_id"], row["is_deleted"], "node", None,
                 ))
 
-        # Entries: payload = u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
+        # Entries: schema.row_payload
         for row in self._db.fetchall(
             "SELECT id, node_id, version, is_deleted, encrypted_meta, encrypted_data, "
             f"{outbox.queued('entries')} AS queued FROM entries"
         ):
             if not shadowed(row):
-                meta_bytes = bytes(row["encrypted_meta"])
-                payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + bytes(row["encrypted_data"])
+                payload = row_payload(row["encrypted_meta"], row["encrypted_data"])
                 objects.append((row["id"], row["version"], payload, row["node_id"], row["is_deleted"], "entry", None))
 
         # DEKs (parent: the folder) and archived DEKs (parent: the successor):
@@ -313,8 +315,83 @@ class SyncStateMixin:
         return int(anchor.get("seq") or 0), anchor.get("token")
 
     def _advance_commit_anchor(self, seq: int, token: Optional[str], *, reset: bool = False) -> None:
-        if reset or seq > self._commit_anchor()[0]:
+        """A pull reply's or a full resync's anchor. It replaces a push
+        answer's (see _anchor_push) also at the same seq, when it names the
+        very commit, and at a lower one when _settle_push_anchor found the
+        answer wrong: the reply was applied on the anchor before that push."""
+        held = json.loads(self._db.get_meta(COMMIT_ANCHOR_META) or "{}")
+        named = "before" in held and bool(token) and (seq, token) == (int(held.get("seq") or 0), held.get("token"))
+        if reset or named or self._push_answer_was_wrong or seq > int(held.get("seq") or 0):
             self._db.set_meta(COMMIT_ANCHOR_META, json.dumps({"seq": seq, "token": token}))
+        self._push_answer_was_wrong = False
+
+    def _anchor_push(self, resp: dict, objects: list[dict], only_objects: bool) -> None:
+        """The anchor after a push the server answered: the highest commit_seq
+        the answer names and its commit token, as before.
+
+        R13 deep d12-tl1 (INV-3, INV-7): both come from one unsigned answer.
+        One with a wrong commit_seq (or token) left an anchor no server holds;
+        every later honest pull read it as a server that went back (R11-P0-4's
+        second question asks about the same anchor) and only a full resync,
+        which sets unsent work aside, led on. Until a pull reply confirms it,
+        such an anchor keeps beside it the anchor it replaced (``before``) and
+        the signature of every object sent since (``sent``), for
+        _settle_push_anchor. ``sent`` is None when a push carried more than
+        objects (team log records): no pull list shows those.
+        """
+        accepted = {acc.get("id"): acc.get("commit_seq") for acc in resp.get("accepted") or []}
+        seq = max((s for s in accepted.values() if isinstance(s, int)), default=0)
+        held = json.loads(self._db.get_meta(COMMIT_ANCHOR_META) or "{}")
+        ahead = seq > int(held.get("seq") or 0)
+        if not accepted or not (ahead or "before" in held):
+            return
+        unconfirmed = "before" in held
+        before = held["before"] if unconfirmed else {"seq": int(held.get("seq") or 0), "token": held.get("token")}
+        sent = held.get("sent") if unconfirmed else {}
+        signed = {obj["id"]: obj.get("signature") for obj in objects if obj["id"] in accepted}
+        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):
+            sent = None
+        else:
+            sent = {**sent, **signed}
+        anchor = {"seq": seq, "token": resp.get("commit_token")} if ahead else {
+            "seq": int(held.get("seq") or 0), "token": held.get("token")}
+        self._db.set_meta(COMMIT_ANCHOR_META, json.dumps({**anchor, "before": before, "sent": sent}))
+
+    def _settle_push_anchor(self, resp: dict, verdict: str, since: int, last_seq: int) -> tuple[dict, str]:
+        """A pull the gate read as a rollback (twice) against an anchor only a
+        push answer named: was it the answer that was wrong?
+
+        The server is asked about the anchor from before those pushes. If it
+        still holds that commit as this device saw it (the core's gate) and
+        its list holds every object sent since exactly as this device signed
+        it, it lost nothing this device saw or sent: the reply is applied as
+        one that matched, and the pull's own anchor replaces the push answer's
+        in the transaction that applies it (_advance_commit_anchor). Anything
+        else is the rollback it looked like: a server that went back to before
+        one of those pushes does not hold what it brought
+        (tests/test_r13_push_answer_is_no_rollback.py). A failed request fails
+        the pull; nothing is decided on it.
+        """
+        self._push_answer_was_wrong = False
+        held = json.loads(self._db.get_meta(COMMIT_ANCHOR_META) or "{}")
+        before, sent = held.get("before"), held.get("sent")
+        if verdict != "reissued" or not before or not sent or (last_seq and not before.get("token")):
+            return resp, verdict
+        from .sync_pull import pull_gate
+
+        again = self._fetch_pull_pages(since, check=(int(before.get("seq") or 0), before.get("token")))
+        served = {obj.get("id"): obj.get("client_signature") for obj in again.get("objects") or []}
+        if pull_gate(last_seq, before.get("token"), again, rollback_pending=False, recheck=True) != "apply" or any(
+            served.get(obj_id) != signature for obj_id, signature in sent.items()
+        ):
+            return resp, verdict
+        self._push_answer_was_wrong = True
+        logger.warning(
+            "The server does not hold commit_seq %s as its push answer named it, but it holds this "
+            "device's checkpoint and all %d object(s) sent since: the answer was wrong, not a rollback",
+            held.get("seq"), len(sent),
+        )
+        return again, "apply"
 
     def _set_base(
         self, object_id: str, version: int, payload_hash: str, *, own: bool = False,
@@ -361,18 +438,18 @@ class SyncStateMixin:
         the copy the write was made on. None: never on the server (or no such row).
         """
         row = self._db.fetchone(
-            f"SELECT version, {outbox.queued('nodes')} AS queued, base_version, base_hash, "
+            f"SELECT version, is_deleted, {outbox.queued('nodes')} AS queued, base_version, base_hash, "
             "encrypted_meta, NULL AS encrypted_data FROM nodes WHERE id = ?",
             (object_id,),
         ) or self._db.fetchone(
-            f"SELECT version, {outbox.queued('entries')} AS queued, base_version, base_hash, "
+            f"SELECT version, is_deleted, {outbox.queued('entries')} AS queued, base_version, base_hash, "
             "encrypted_meta, encrypted_data FROM entries WHERE id = ?",
             (object_id,),
         )
         if row is None:
             return None
         if not row["queued"]:
-            return row["version"], row_payload_hash(row["encrypted_meta"], row["encrypted_data"])
+            return row["version"], queued_base.served_hash(self._db, object_id, row)
         if row["base_version"] is None:
             return None
         return row["base_version"], row["base_hash"]
@@ -407,11 +484,33 @@ class SyncStateMixin:
             (object_id, version, payload_hash),
         ) is not None
 
+    def _work_on_left_rows_takes_their_base(self) -> None:
+        """R13 ph5: a folder or item a full resync left as it was, unsent work
+        with no queued write (RESYNC_LEFT_UNSENT_META), was changed here again.
+        The queue took the row as it was left for the server copy the change
+        builds on, a copy no server held: the server refused the change on
+        every push and no pulled copy was its base. Its base is the server
+        copy the work left was made on. In the caller's transaction."""
+        left = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        kept = {}
+        for obj_id, (base_version, base_hash, left_version, left_hash, base_parent) in left.items():
+            rebased = 0
+            for table in ("nodes", "entries"):
+                rebased += self._db.execute(
+                    f"UPDATE {table} SET base_version = ?, base_hash = ?, base_parent = ? WHERE id = ? "
+                    f"AND base_version = ? AND base_hash = ? AND {outbox.queued(table)}",
+                    (base_version or None, base_hash or None, base_parent, obj_id, left_version, left_hash),
+                ).rowcount
+            if not rebased:
+                kept[obj_id] = left[obj_id]
+        if len(kept) != len(left):
+            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, kept)
+
     def _stamp_base_versions(self, objects: list[dict]) -> None:
         """Send folders and entries as changes of the server copy they were
         made on (stateful test SM1), and remember what was sent."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
+            self._work_on_left_rows_takes_their_base()
             for obj in objects:
                 if obj["object_type"] not in ("node", "entry"):
                     continue
@@ -433,10 +532,6 @@ class SyncStateMixin:
                     "VALUES (?, ?, ?)",
                     (obj["id"], obj["version"], obj["payload_hash"]),
                 )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
     def _record_server_seq(self, object_id: str, commit_seq, modified_at=None) -> None:
         if isinstance(commit_seq, int) and commit_seq > 0:
@@ -478,12 +573,17 @@ class SyncStateMixin:
                 f"SELECT e.node_id AS p FROM entries e WHERE {outbox.queued('e')} "
                 "AND e.is_deleted = 0 AND e.node_id IS NOT NULL UNION "
                 f"SELECT c.parent_id AS p FROM nodes c WHERE {outbox.queued('c')} "
-                "AND c.is_deleted = 0 AND c.parent_id IS NOT NULL"
+                "AND c.is_deleted = 0 AND c.parent_id IS NOT NULL UNION "
+                # Also above a folder that lives on in a deleted one: what is typed in
+                # it was refused on every push ("sealed with another folder's team key").
+                "SELECT f.parent_id FROM up JOIN nodes f ON f.id = up.p "
+                "WHERE f.is_deleted = 0 AND f.parent_id IS NOT NULL"
             )
             rows = {row["id"]: row for row in self._db.fetchall(
                 "SELECT n.id, n.encrypted_meta, n.version, "
                 "(SELECT MAX(version) FROM object_sent_version s WHERE s.object_id = n.id) AS sent "
-                f"FROM nodes n WHERE n.is_deleted = 1 AND n.id IN ({parents})"
+                f"FROM nodes n WHERE n.is_deleted = 1 AND n.id IN "
+                f"(WITH RECURSIVE up(p) AS ({parents}) SELECT p FROM up)"
             ) if row["id"] not in unopened}
             work_in = list(rows)  # the deleted ones among the parents of queued work
             # docs/CORE_UNIFICATION.md U7e: which come back, at which version

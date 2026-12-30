@@ -18,6 +18,7 @@ import pytest
 import sezam.vault.dek as dek_mod
 from sezam.vault.crud import Vault
 from sezam.vault.db import VaultChangedElsewhere
+from tests.key_changes import change_keys
 from tests.test_ai_p3_session_limits import FAST_PARAMS
 
 OLD = "stale-kek-old-password"
@@ -52,7 +53,7 @@ def test_a_password_change_between_the_check_and_the_wrap_misses_no_dek(
 
     def change_password_elsewhere():
         try:
-            cli.change_password(OLD, NEW)
+            change_keys(cli, OLD, NEW)
         except Exception as exc:  # noqa: BLE001
             refused.append(exc)
 

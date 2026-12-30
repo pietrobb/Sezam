@@ -21,6 +21,7 @@ import pytest
 from sezam.vault import pending_states
 from sezam import cli
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live, _status
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
@@ -149,21 +150,9 @@ def test_rewrap_of_a_replaced_folder_key_stays_retired(
     phone_client.pull()
     old = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
 
-    phone_client.prepare_key_change()
-    phone.change_password(PASSWORD, "phone-pw-sm62!")
-    phone_client = _client(phone, url)
-    undo = _fail_once(phone_client, "POST", "/api/sync", "before")
-    try:
-        phone_client.push()
-    except RuntimeError:
-        pass
-    finally:
-        undo()
-    assert phone_client.has_pending_key_change()
     revocation.revoke_member(laptop, laptop_client, bob_id)
     assert not (pending_states.rekey_batch(laptop.db) or None)
-    phone_client.push()
-    assert not phone_client.has_pending_key_change()
+    change_keys(phone, PASSWORD, "phone-pw-sm62!")
 
     laptop_client.adopt_rotated_key_material(laptop, "phone-pw-sm62!")
     _client(laptop, url).pull()

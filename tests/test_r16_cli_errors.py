@@ -86,7 +86,10 @@ def test_an_unreachable_server_is_a_message(offline, args):
     done = _sezam(offline, *args)
     assert done.returncode != 0
     assert "Traceback" not in done.stderr, done.stderr
-    assert "could not be reached" in done.stderr, done.stderr
+    # A change of the keys says what became of it (SPEC section 2).
+    said = "You are offline. Nothing was changed" if args[0] in (
+        "change-password", "rotate-identity", "org-recovery-setup") else "could not be reached"
+    assert said in done.stderr, done.stderr
 
 
 def test_rotate_identity_without_a_server_is_a_message(tmp_path):

@@ -17,6 +17,7 @@ import pytest
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -36,7 +37,7 @@ def test_key_change_after_a_server_restore_waits_for_the_full_resync(server, tmp
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)
 
-    laptop.change_password(PASSWORD, FIRST)
+    change_keys(laptop, PASSWORD, FIRST)
     assert not _client(laptop, url).push()["conflicts"]
     backup = copy.deepcopy(db._storage)
     phone_client = _client(phone, url)
@@ -50,15 +51,13 @@ def test_key_change_after_a_server_restore_waits_for_the_full_resync(server, tmp
 
     with pytest.raises(RuntimeError, match="full-resync"):
         phone_client.prepare_key_change()
-    assert not phone_client.has_pending_key_change()
 
     # The way out it names: the full resync, then the change goes through.
     phone_client.full_resync(confirmed=True)
     phone_client.prepare_key_change()
-    phone.change_password(FIRST, SECOND)
+    change_keys(phone, FIRST, SECOND)
     phone_client = _client(phone, url)
     assert not phone_client.push()["conflicts"]
-    assert not phone_client.has_pending_key_change()
     phone.lock()
     phone.unlock(SECOND)
     phone.lock()

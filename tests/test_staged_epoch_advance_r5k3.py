@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import pytest
 
-from sezam.vault import pending_states
 from sezam import cli
 from sezam.vault import sync_limits
 from sezam.vault.crud import Vault
-from sezam.vault.sync_limits import SyncUnitTooLarge
+from sezam.vault.key_change import NotChanged
+from tests.key_changes import change_keys, print_shares
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -49,7 +49,7 @@ def _assert_epoch_landed(db, vault) -> None:
 def test_password_change_with_over_1000_deks(server, tmp_path):  # noqa: F811
     url, db = server
     laptop = _laptop_with_many_deks(url, tmp_path)
-    laptop.change_password(PASSWORD, NEW)
+    change_keys(laptop, PASSWORD, NEW)
     laptop.unlock(NEW)
     assert _client(laptop, url).push()["conflicts"] == []
     _assert_epoch_landed(db, laptop)
@@ -64,10 +64,7 @@ def test_password_change_with_over_1000_deks(server, tmp_path):  # noqa: F811
 def test_shamir_recovery_with_over_1000_deks(server, tmp_path):  # noqa: F811
     url, db = server
     laptop = _laptop_with_many_deks(url, tmp_path)
-    shares = laptop.setup_org_recovery(threshold=2, shares=3)
-    _client(laptop, url).store_org_recovery(
-        pending_states.org_recovery_registration(laptop.db), laptop.current_auth_proof(PASSWORD)
-    )
+    shares = print_shares(laptop, PASSWORD)
     laptop.lock()
 
     recovered = Vault(tmp_path / "laptop")
@@ -89,12 +86,12 @@ def test_shamir_recovery_over_the_unit_limit_is_refused_up_front(
     laptop = _vault(tmp_path / "laptop", "admin")
     laptop.create_node("A")
     cli._server_connect_flow(url, laptop, PASSWORD)
-    shares = laptop.setup_org_recovery(threshold=2, shares=3)
+    shares = print_shares(laptop, PASSWORD)
     laptop.lock()
 
     monkeypatch.setattr(sync_limits, "MAX_STAGED_OBJECTS", 1)
     recovered = Vault(tmp_path / "laptop")
-    with pytest.raises(SyncUnitTooLarge, match="Shamir recovery"):
+    with pytest.raises(NotChanged, match="takes at most 1 objects"):
         recovered.org_recovery(shares[:2], NEW)
     recovered.lock()
     recovered.unlock(PASSWORD)  # nothing changed: the old password still opens it

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from sezam.vault import org_recovery_server
 from sezam.vault.org_recovery_server import STALE_NOTE, register_while_password_known
-from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys, print_shares
 from tests.test_org_recovery_registration_check import NEW, _cli, _connected
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
 
@@ -23,14 +23,14 @@ def _status(vault) -> dict:
 
 
 def _change_password_and_push(vault) -> None:
-    vault.change_password(PASSWORD, NEW)
+    change_keys(vault, PASSWORD, NEW)
     client = org_recovery_server._client(vault)
     client.push()
 
 
 def test_a_stale_recovery_is_told_after_a_password_change(server, tmp_path, monkeypatch):  # noqa: F811
     url, _db = server
-    vault = _connected(url, tmp_path / "laptop", registered=True)
+    vault = _connected(url, tmp_path / "laptop")
     try:
         assert org_recovery_server.registration_issue(vault) is None
         _change_password_and_push(vault)
@@ -48,11 +48,10 @@ def test_a_stale_recovery_is_told_after_a_password_change(server, tmp_path, monk
 
 def test_a_new_setup_after_it_is_current_again(server, tmp_path):  # noqa: F811
     url, _db = server
-    vault = _connected(url, tmp_path / "laptop", registered=True)
+    vault = _connected(url, tmp_path / "laptop")
     try:
         _change_password_and_push(vault)
-        vault.setup_org_recovery(threshold=2, shares=3, replace=True)
-        assert SyncClient.register_org_recovery(vault, NEW)
+        print_shares(vault, NEW, replace=True)
         assert _status(vault).get("stale") is False
         assert org_recovery_server.registration_issue(vault) is None
     finally:

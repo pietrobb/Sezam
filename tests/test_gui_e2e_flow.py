@@ -217,6 +217,10 @@ class TestFolderOps:
             QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes
         )
 
+        # The server has them: what never left the device is not sent when it is deleted (package 3.2).
+        for table in ("nodes", "entries"):
+            vault.db.execute("INSERT INTO object_server_seq (object_id, commit_seq) "
+                             f"SELECT id, 1 FROM {table} WHERE id <> ?", (root_id,))
         window._delete_node(parent)
 
         nodes = vault.db.fetchall(

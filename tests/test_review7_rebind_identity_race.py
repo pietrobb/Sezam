@@ -15,6 +15,7 @@ import threading
 import sezam.crypto.aead as aead_mod
 from sezam.models import new_ulid
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_ai_p3_session_limits import FAST_PARAMS
 
 OLD = "rebind-race-old-password"
@@ -33,7 +34,7 @@ def test_a_password_change_in_the_gap_leaves_a_vault_one_password_opens(tmp_path
 
     def change_password_elsewhere():
         try:
-            cli.change_password(OLD, NEW)
+            change_keys(cli, OLD, NEW)
         except Exception as exc:  # noqa: BLE001
             refused.append(exc)
 

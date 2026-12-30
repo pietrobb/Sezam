@@ -1,11 +1,13 @@
-"""Org recovery endpoints — store/retrieve Shamir-wrapped KEK blob.
+"""Org recovery — store/retrieve Shamir-wrapped KEK blob.
 
 The server is content-blind: it stores the wrapped KEK blob without
 being able to decrypt it. The actual Shamir splitting and
 reconstruction happens entirely on the client side.
 
+The admin's client stores the blob with POST /api/sync (``org_recovery``;
+check_recovery_blob, write_recovery_blob).
+
 Endpoints:
-  POST /api/org-recovery/store   — admin stores wrapped KEK blob
   GET  /api/org-recovery/blob    — returns the wrapped KEK blob (public)
   GET  /api/org-recovery/status  — returns whether org recovery is configured
 """
@@ -29,9 +31,9 @@ from ..auth import (
     verify_challenge_signature,
 )
 from ..config import ServerConfig
-from ..database import Database, run_transaction
-from ..dependencies import get_config, get_current_user, get_db, get_optional_reader
-from ..errors import ORG_RECOVERY_SUPERSEDED, WRONG_CURRENT_PASSWORD, ApiError
+from ..database import Database
+from ..dependencies import get_config, get_db, get_optional_reader
+from ..errors import ORG_RECOVERY_SUPERSEDED, ApiError
 from ..models.schemas import (
     ChallengeResponse,
     OrgRecoveryBlobResponse,
@@ -40,61 +42,12 @@ from ..models.schemas import (
     OrgRecoveryStatusResponse,
     OrgRecoveryStoreRequest,
 )
-from .auth import key_gate_wait_s, record_wrong_account_proof
+from .auth import key_gate_wait_s
 
 router = APIRouter(prefix="/api/org-recovery", tags=["org-recovery"])
 
 
-@router.post("/store")
-async def store_recovery_blob(
-    req: OrgRecoveryStoreRequest,
-    db: Database = Depends(get_db),
-    user: dict = Depends(get_current_user),
-    config: ServerConfig = Depends(get_config),
-):
-    """Store wrapped KEK blob for organizational recovery. Admin only."""
-    if not user.get("is_admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only admins can configure org recovery",
-        )
-
-    if req.total_shares < req.threshold:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="total_shares must be >= threshold",
-        )
-
-    try:
-        wrapped_kek_bytes = bytes.fromhex(req.wrapped_kek)
-        recovery_signing_pk = bytes.fromhex(req.recovery_signing_pk)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid recovery key encoding",
-        ) from exc
-    if len(recovery_signing_pk) != 32:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Recovery signing public key must be 32 bytes",
-        )
-    now_ms = int(time.time() * 1000)
-    try:
-        await _store_recovery_blob(
-            db, config, req, user, wrapped_kek_bytes, recovery_signing_pk, now_ms
-        )
-    except _WrongStoreProof:
-        async with db.transaction() as conn:
-            async with conn.cursor() as cur:
-                locked = await record_wrong_account_proof(cur, config, user["sub"])
-        if locked:
-            raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
-        raise ApiError(status.HTTP_403_FORBIDDEN, WRONG_CURRENT_PASSWORD,
-                       "Wrong current account password")
-    return {"status": "ok"}
-
-
-class _WrongStoreProof(Exception):
+class WrongStoreProof(Exception):
     pass
 
 
@@ -114,8 +67,6 @@ def _rewrap_signature_ok(
     from nacl.exceptions import BadSignatureError
     from nacl.signing import VerifyKey
 
-    if req.key_epoch is None:
-        return False
     message = org_recovery_rewrap_message(
         user_id, req.key_epoch, req.threshold, req.total_shares, wrapped_kek
     )
@@ -163,147 +114,159 @@ async def _require_current_password(
         )
     computed = compute_auth_proof_hash(bytes(row[0]), bytes.fromhex(proof_hex))
     if not hmac.compare_digest(computed, row[1]):
-        raise _WrongStoreProof()
+        raise WrongStoreProof()
 
 
-async def _store_recovery_blob(
-    db: Database, config: ServerConfig, req: OrgRecoveryStoreRequest, user: dict,
-    wrapped_kek_bytes: bytes, recovery_signing_pk: bytes, now_ms: int,
+async def check_recovery_blob(
+    cur, config: ServerConfig, req: OrgRecoveryStoreRequest, user_id: str, is_admin: bool,
+    *, with_new_password: bool = False,
 ) -> None:
-    # Review 8595ec1: run_transaction, because MariaDB 11.6+ (compose) aborts
-    # a racing store with 1020 at the locking read below.
-    await run_transaction(db, lambda conn: _store_recovery_blob_in(
-        conn, config, req, user, wrapped_kek_bytes, recovery_signing_pk, now_ms
+    """Whether ``user_id`` may store this recovery blob; the caller holds the
+    commit_counter lock and has not appended the request's log records yet.
+
+    ``with_new_password``: the same request replaces the account's password,
+    which proves itself (sync._authorize_key_material_change); the wrap of the
+    current recovery key then needs no proof of its own. The login record the
+    server has already, sent again, replaces nothing. A NEW key always does,
+    before its record is in the log: named there first, it would vouch for the
+    change of the password itself (a record without a blob does not come here).
+    """
+    if not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins can configure org recovery",
+        )
+    if req.total_shares < req.threshold:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="total_shares must be >= threshold",
+        )
+    try:
+        wrapped_kek_bytes = bytes.fromhex(req.wrapped_kek)
+        recovery_signing_pk = bytes.fromhex(req.recovery_signing_pk)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid recovery key encoding",
+        ) from exc
+    existing = await _locked_blob(cur)
+    if existing and existing[0] != user_id and not req.replace_other_admin:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Org recovery was set up by another admin; replacing it "
+                "voids every share they handed out"
+            ),
+        )
+    if "expected_signing_pk" in req.model_fields_set:
+        # Review c78fd19 R13-10: an older setup saved on a desktop replaced
+        # the newer one set up on the web meanwhile, voiding its shares.
+        current = await _current_blob(cur)
+        current_pk = current["recovery_signing_pk"] if current else None
+        expected = (req.expected_signing_pk or "").lower() or None
+        if current_pk not in (None, expected, recovery_signing_pk.hex()):
+            raise ApiError(
+                status.HTTP_409_CONFLICT, ORG_RECOVERY_SUPERSEDED,
+                "A newer org recovery was set up after this one (on the web or "
+                "another device); it is kept",
+            )
+    # Re-storing the same recovery key (the KEK it wraps after a
+    # recovery changed the password) grants no new key, but the blob
+    # it replaces is what the shares open: a stolen identity key alone
+    # swapped it for garbage, so recovery failed when it was needed
+    # (review d615826). Without the password it must be signed by the
+    # recovery key itself, which only the shares' holders have.
+    # Review 8595ec1 #4: on a server restored from before the
+    # registration that is the key the team log names. Review e443cbc
+    # #438 (INV-2): only the current org recovery's key (_current_recovery),
+    # not an older one the log still names; its shares were voided.
+    _stored, current, _state = await _current_recovery(cur)
+    same_key = current is not None and current["created_by"] == user_id and (
+        current["recovery_signing_pk"] == recovery_signing_pk.hex()
+    )
+    proven = same_key and (with_new_password or (
+        req.recovery_signature is not None
+        and _rewrap_signature_ok(req, user_id, wrapped_kek_bytes, recovery_signing_pk)
     ))
+    if not proven:
+        await _require_current_password(cur, config, user_id, req.current_auth_proof)
 
 
-async def _store_recovery_blob_in(
-    conn, config: ServerConfig, req: OrgRecoveryStoreRequest, user: dict,
-    wrapped_kek_bytes: bytes, recovery_signing_pk: bytes, now_ms: int,
-) -> None:
-    async with conn.cursor() as cur:
-        # Review e443cbc, goal #440: the lock a team log append takes, before
-        # any read. The blob ranks by the log head read below (log_seq); an
-        # org.recovery append committing after this store's snapshot left the
-        # blob one record short, so the log's key, with no blob, was current.
-        await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
-        await cur.fetchone()
-        # Review 7c10379 (R7-H): a locking read of the blob before the
-        # first setup found no row and took a gap lock; admins storing at
-        # once then deadlocked on the INSERT (MariaDB: 5 of 6 parallel
-        # first stores, 500). Only an existing blob is locked; a first
-        # setup is decided by the primary key of the INSERT below.
-        await cur.execute("SELECT 1 FROM org_recovery_blobs WHERE id = 1")
-        existing = None
-        if await cur.fetchone():
-            await cur.execute(
-                "SELECT created_by, recovery_signing_pk FROM org_recovery_blobs "
-                "WHERE id = 1 FOR UPDATE"
-            )
-            existing = await cur.fetchone()
-        if existing and existing[0] != user["sub"] and not req.replace_other_admin:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "Org recovery was set up by another admin; replacing it "
-                    "voids every share they handed out"
-                ),
-            )
-        if "expected_signing_pk" in req.model_fields_set:
-            # Review c78fd19 R13-10: an older setup saved on a desktop replaced
-            # the newer one set up on the web meanwhile, voiding its shares.
-            current = await _current_blob(cur)
-            current_pk = current["recovery_signing_pk"] if current else None
-            expected = (req.expected_signing_pk or "").lower() or None
-            if current_pk not in (None, expected, recovery_signing_pk.hex()):
-                raise ApiError(
-                    status.HTTP_409_CONFLICT, ORG_RECOVERY_SUPERSEDED,
-                    "A newer org recovery was set up after this one (on the web or "
-                    "another device); it is kept",
-                )
-        # Re-storing the same recovery key (the KEK it wraps after a
-        # recovery changed the password) grants no new key, but the blob
-        # it replaces is what the shares open: a stolen identity key alone
-        # swapped it for garbage, so recovery failed when it was needed
-        # (review d615826). Without the password it must be signed by the
-        # recovery key itself, which only the shares' holders have.
-        # Review 8595ec1 #4: on a server restored from before the
-        # registration that is the key the team log names. Review e443cbc
-        # #438 (INV-2): only the current org recovery's key (_current_recovery),
-        # not an older one the log still names; its shares were voided.
-        _stored, current, _state = await _current_recovery(cur)
-        same_key = current is not None and current["created_by"] == user["sub"] and (
-            current["recovery_signing_pk"] == recovery_signing_pk.hex()
+async def _locked_blob(cur):
+    """(created_by, recovery_signing_pk) of the stored blob, locked, or None.
+
+    Review 7c10379 (R7-H): a locking read of the blob before the first setup
+    found no row and took a gap lock; admins storing at once then deadlocked
+    on the INSERT (MariaDB: 5 of 6 parallel first stores, 500). Only an
+    existing blob is locked; a first setup is decided by the primary key of
+    the INSERT."""
+    await cur.execute("SELECT 1 FROM org_recovery_blobs WHERE id = 1")
+    if not await cur.fetchone():
+        return None
+    await cur.execute(
+        "SELECT created_by, recovery_signing_pk FROM org_recovery_blobs "
+        "WHERE id = 1 FOR UPDATE"
+    )
+    return await cur.fetchone()
+
+
+async def write_recovery_blob(cur, req: OrgRecoveryStoreRequest, user_id: str) -> None:
+    """Store the blob check_recovery_blob let through, in its transaction:
+    after the request's log records and its key change, so it wraps the KEK of
+    the epoch the account has then and ranks as new as the log's head."""
+    await cur.execute(
+        "SELECT key_epoch FROM sync_state WHERE user_id = %s", (user_id,)
+    )
+    epoch_row = await cur.fetchone()
+    account_epoch = int(epoch_row[0]) if epoch_row else 0
+    # The blob wraps the KEK of the epoch the client says it wrapped;
+    # a later password change makes it stale (lockout review #3).
+    # Taking the server's epoch instead stored a blob wrapping an
+    # older KEK as current (review 688edcb #3b).
+    if req.key_epoch != account_epoch:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"The wrapped key is from key epoch {req.key_epoch}, but the "
+                f"account is at {account_epoch}: the password was changed "
+                "elsewhere. Sign in again and set up org recovery once more"
+            ),
         )
-        signed_by_recovery_key = same_key and req.recovery_signature is not None and (
-            _rewrap_signature_ok(req, user["sub"], wrapped_kek_bytes, recovery_signing_pk)
-        )
-        if not signed_by_recovery_key:
-            await _require_current_password(
-                cur, config, user["sub"], req.current_auth_proof
-            )
-        # The blob wraps the KEK of the epoch the client says it wrapped;
-        # a later password change makes it stale (lockout review #3).
-        # Taking the server's epoch instead stored a blob wrapping an
-        # older KEK as current (review 688edcb #3b).
+    existing = await _locked_blob(cur)
+    if existing:
+        await cur.execute("DELETE FROM org_recovery_blobs WHERE id = 1")
+    # Review 4acfdde R11 #2: newer than every team-log record so far
+    # (_current_recovery): the caller holds the commit_counter lock an append
+    # takes too, or this would be one record short (goal #440).
+    state = await team_log.load_state(cur)
+    log_seq = state.head_seq if state is not None else -1
+    try:
         await cur.execute(
-            "SELECT key_epoch FROM sync_state WHERE user_id = %s", (user["sub"],)
+            "INSERT INTO org_recovery_blobs "
+            "(id, wrapped_kek, recovery_signing_pk, threshold, total_shares, "
+            "created_by, created_at, key_epoch, log_seq) "
+            "VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (bytes.fromhex(req.wrapped_kek), bytes.fromhex(req.recovery_signing_pk), req.threshold,
+             req.total_shares, user_id, int(time.time() * 1000), req.key_epoch, log_seq),
         )
-        epoch_row = await cur.fetchone()
-        account_epoch = int(epoch_row[0]) if epoch_row else 0
-        if req.key_epoch is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    "This client does not report which key epoch it wrapped; "
-                    "update it to set up org recovery"
-                ),
-            )
-        if req.key_epoch != account_epoch:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"The wrapped key is from key epoch {req.key_epoch}, but the "
-                    f"account is at {account_epoch}: the password was changed "
-                    "elsewhere. Sign in again and set up org recovery once more"
-                ),
-            )
-        if existing:
-            await cur.execute("DELETE FROM org_recovery_blobs WHERE id = 1")
-        # Review 4acfdde R11 #2: newer than every team-log record so far
-        # (_current_recovery).
-        state = await team_log.load_state(cur)
-        log_seq = state.head_seq if state is not None else -1
-        try:
-            await cur.execute(
-                "INSERT INTO org_recovery_blobs "
-                "(id, wrapped_kek, recovery_signing_pk, threshold, total_shares, "
-                "created_by, created_at, key_epoch, log_seq) "
-                "VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (wrapped_kek_bytes, recovery_signing_pk, req.threshold,
-                 req.total_shares, user["sub"], now_ms, req.key_epoch, log_seq),
-            )
-        except pymysql.err.IntegrityError as exc:
-            if existing or not exc.args or exc.args[0] != 1062:
-                raise
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Org recovery was set up by another request at the same "
-                "time; check its status and try again",
-            ) from exc
+    except pymysql.err.IntegrityError as exc:
+        if existing or not exc.args or exc.args[0] != 1062:
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Org recovery was set up by another request at the same "
+            "time; check its status and try again",
+        ) from exc
 
 
 async def _blob_is_stale(cur, created_by: str, blob_epoch) -> bool:
-    """True when the owner's KEK changed after the blob was stored.
-
-    Blobs from before the epoch column count as epoch 0.
-    """
+    """True when the owner's KEK changed after the blob was stored."""
     await cur.execute(
         "SELECT key_epoch FROM sync_state WHERE user_id = %s", (created_by,)
     )
     row = await cur.fetchone()
     owner_epoch = int(row[0]) if row else 0
-    return owner_epoch != int(blob_epoch or 0)
+    return owner_epoch != int(blob_epoch)
 
 
 async def _stored_blob(cur) -> dict | None:
@@ -316,7 +279,7 @@ async def _stored_blob(cur) -> dict | None:
         "wrapped_kek": bytes(row[0]), "created_by": row[1], "key_epoch": row[2],
         "recovery_signing_pk": bytes(row[3]).hex() if row[3] is not None else None,
         "threshold": row[4], "total_shares": row[5], "created_at": row[6],
-        "log_seq": -1 if row[7] is None else int(row[7]),
+        "log_seq": int(row[7]),
     }
 
 

@@ -15,7 +15,8 @@ import sqlite3
 
 from sezam import cli
 from sezam.vault.reseed import reseed_server
-from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
+from tests.restored_team import _wipe
+from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _client,
     _entry_value,
@@ -76,9 +77,7 @@ def test_full_resync_takes_the_reseeded_state_and_saves_the_newer_copy(server, t
 
 
 def test_full_resync_against_a_server_ahead_still_follows_the_server(server, tmp_path):
-    """Tombstone GC: an object the server dropped was deleted elsewhere."""
-    from tests.test_integration_client_server import _gc_tombstones
-
+    """What was deleted elsewhere is gone here too."""
     url, db = server
     laptop = _seeded_laptop(url, db, tmp_path)
     phone = _vault(tmp_path / "phone", "admin")
@@ -86,7 +85,6 @@ def test_full_resync_against_a_server_ahead_still_follows_the_server(server, tmp
     web = _entry_id(laptop, "Servers", "web")
     laptop.delete_entry(web)
     assert _client(laptop, url).push()["conflicts"] == []
-    _gc_tombstones(db)
 
     assert _client(phone, url).full_resync(confirmed=True)["full_resync"]
 

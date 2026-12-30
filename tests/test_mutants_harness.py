@@ -6,6 +6,8 @@ mutant whose tests were merely slow was reported caught.
 
 from __future__ import annotations
 
+import os
+
 from scripts import mutants as mutants_module
 from scripts.mutants import MUTANTS, ROOT, Mutant, check
 
@@ -78,7 +80,7 @@ def test_the_push_subset_has_what_review_11_asked_for():
     push = getattr(mutants_module, "PUSH", ())
     assert {"O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1"} <= set(push) <= names
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    job = workflow.split("\n  python:\n", 1)[-1].split("\n\n  ", 1)[0]
+    job = workflow.split("\n  python-half:\n", 1)[-1].split("\n\n  ", 1)[0]
     assert job.index("python scripts/mutants.py --here --push") > job.index("python -m pytest -q")
 
 
@@ -97,6 +99,16 @@ def test_a_mutant_test_needing_qt_has_qt_in_the_job_that_runs_it():
             assert "--extra gui" in job and "QT_QPA_PLATFORM: offscreen" in job and "libegl1" in job, (mutant.name, name)
 
 
+def test_a_mutant_test_needing_keepass_has_it_in_the_job_that_runs_it():
+    """As above, for the library that reads a KeePass file (IMP113)."""
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    needs = {m.name for m in MUTANTS for t in m.tests if t.startswith("tests/")
+             and 'importorskip("pykeepass")' in (ROOT / t.split("::")[0]).read_text(encoding="utf-8")}
+    for name, played in (("mutants", needs), ("mutants-pr", needs & set(getattr(mutants_module, "PR", ())))):
+        job = workflow.split(f"\n  {name}:\n", 1)[-1].split("\n\n  ", 1)[0]
+        assert not played or "--extra import" in job, (name, played)
+
+
 def test_the_pull_request_subset_has_what_review_10_asked_for():
     """Review 10 section 7 point 5: O2, the vouchers' binding, the web's
     identity from the verify reply, the core's tombstone and the personal
@@ -109,3 +121,16 @@ def test_the_pull_request_subset_has_what_review_10_asked_for():
     job = workflow.split("\n  mutants-pr:\n", 1)[-1].split("\n\n  ", 1)[0]
     assert "if: github.event_name == 'pull_request'" in job
     assert "python scripts/mutants.py --here --pr" in job
+
+
+def test_a_mutant_is_never_judged_by_the_code_of_the_one_before_it(tmp_path):
+    """Two mutants of one file, of the same length and written in the same second."""
+    (tmp_path / "src").mkdir()
+    code, check = tmp_path / "src" / "judged_module.py", tmp_path / "check_it.py"
+    check.write_text("import judged_module\n\n\ndef test_it():\n    assert judged_module.VALUE == 1\n")
+    codes = []
+    for value in (1, 2):
+        code.write_text(f"VALUE = {value}\n")
+        os.utime(code, (1_700_000_000, 1_700_000_000))
+        codes.append(mutants_module._run_tests(tmp_path, ["check_it.py"], False).returncode)
+    assert codes == [0, 1]

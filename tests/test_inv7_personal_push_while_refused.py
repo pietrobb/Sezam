@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, TeamLogMismatch, local_team_state
+from tests.key_changes import change_keys, server_has_the_keys_of
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
 from tests.test_inv7_unlock_never_blocked import OTHER_GENESIS, _wrap_keys
 from tests.test_team_log_desktop import _client, _confirm_founder, _found_with_bob, team  # noqa: F401
@@ -22,6 +23,15 @@ STATES = ("anchor_names_other", "holds_damaged_hash")
 
 def _on_server(db, obj_id: str) -> bool:
     return any(o["id"] == obj_id for o in db._storage["vault_objects"])
+
+
+def _a_second_push_brings_nothing_new(db, client) -> bool:
+    """No pull can say while the log is refused that what was sent arrived: it
+    stays marked unsent (package 3.2) and goes again, to an 'already there'."""
+    before = [dict(o) for o in db._storage["vault_objects"]]
+    with pytest.raises(TeamLogMismatch):
+        client.push()
+    return [dict(o) for o in db._storage["vault_objects"]] == before
 
 
 def _refused_member(team, state):  # noqa: F811
@@ -60,14 +70,19 @@ def test_the_personal_tree_goes_out_while_the_log_is_refused(team, state):  # no
     assert "personal change(s) went out" in str(waits.value) and str(waits.value).endswith(refusal), waits.value
     assert waits.value.cause == ("anchor_conflict" if state == "anchor_names_other" else "local_damaged")
     assert ("forget-pin" in str(waits.value)) is (state == "anchor_names_other"), waits.value
-    assert not bob.db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write' AND object_id IN (?, ?)", (sub, entry))
+    assert _a_second_push_brings_nothing_new(db, client)
 
 
 @pytest.mark.parametrize("state", STATES)
 def test_a_key_change_waits_whole_while_the_log_is_refused(team, state):  # noqa: F811
     db, bob, client, mine, _ = _refused_member(team, state)
     entry = bob.create_entry(mine, "written", [{"key": "password", "value": "new"}])
-    bob.change_password(PASSWORD, PASSWORD + "-2")
-    with pytest.raises(TeamLogMismatch):
-        client.push()
-    assert not _on_server(db, entry)
+    if state == "anchor_names_other":
+        with pytest.raises(TeamLogMismatch):
+            change_keys(bob, PASSWORD, PASSWORD + "-2")
+        assert bob.verify_password(PASSWORD)
+        assert not _on_server(db, entry)
+    else:  # the change's own pull fetched the log again
+        change_keys(bob, PASSWORD, PASSWORD + "-2")
+        assert bob.verify_password(PASSWORD + "-2")
+    assert server_has_the_keys_of(db, bob)

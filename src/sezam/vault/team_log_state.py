@@ -50,6 +50,7 @@ IDENTITY_CONTINUATION_META = "team_log_identity_continuation"
 _CONTINUATION_AAD = b"sezam/team-log-identity-continuation/v1/"
 FETCH_PAGES = 1000  # pages of up to 1000 records per pull
 TEAM_LOG_APPEND_MAX = 1000  # records per append the server takes (TeamLogAppend, PushRequest.team_log)
+TEAM_LOG_WHOLE_MAX = 20_000  # and per restore onto no log at all (TeamLogRestore)
 
 
 # INV-7 (docs/ROOT_CAUSE_PLAN.md): the one list of why a device refuses the
@@ -115,6 +116,12 @@ def set_aside_changes(db) -> list[dict]:
 
 def _set_aside(db, aside: list[dict]) -> None:
     outbox.replace_items(db, outbox.TEAM_CHANGE, [(None, item) for item in aside], outbox.REFUSED)
+
+
+def keep_aside(db, changes: list, reason: str) -> None:
+    """Changes that could not even be queued, for 'sezam team-log queue'."""
+    with db.transaction(immediate=True):
+        _set_aside(db, set_aside_changes(db) + [{"change": change, "reason": reason} for change in changes])
 
 
 def retry_set_aside(db) -> tuple[int, list[dict]]:
@@ -562,33 +569,6 @@ def drop_identity_continuation(db) -> None:
     db.execute("DELETE FROM vault_meta WHERE key = ?", (IDENTITY_CONTINUATION_META,))
 
 
-def kept_keypair_named(signing_pk: str, kept):
-    """``kept`` (identity_continuation) when the log names its key ``signing_pk``, else None (zeroized).
-
-    R16-N12: a lost committed rotation under a pending one goes out again from
-    the server's keys; the kept keys the log names sign its member.keys and
-    prove the log's key at a login with a retired one.
-    """
-    if kept is not None and kept.signing_pk.hex() != signing_pk:
-        kept.zeroize()
-        return None
-    return kept
-
-
-def settle_lost_rotation_keys(db, kek, user_id: str, log_keys, keep: bool) -> None:
-    """R16-N12: ``log_keys`` (the pending rotation's old keys, the log's) are kept
-    to sign the re-sent rotation's member.keys when ``keep``; zeroized either way."""
-    if log_keys is None:
-        return
-    private = bytearray(log_keys.serialize_private())
-    try:
-        if keep:
-            keep_identity_continuation(db, kek, user_id, bytes(private))
-    finally:
-        private[:] = b"\x00" * len(private)
-        log_keys.zeroize()
-
-
 def member_keys_record(state: teamlog.TeamState, user_id: str, old, new) -> dict:
     """member.keys moving ``user_id`` from ``old`` to ``new``: signed by the
     key the log names, with the new key's signature over the head."""
@@ -695,10 +675,14 @@ def rekey_changes(state: Optional[teamlog.TeamState], batch: dict) -> list[list]
     if state is None:
         return []
     changes = []
+    # R13 d12-sa1 (review; lost_log_key): a key made from an earlier one of
+    # the folder, over a current key that is lost, replaces that lost key.
+    log_prev = batch.get("log_prev") or {}
     for old, new in sorted((batch.get("dek_map") or {}).items()):
         found = state.dek_index.get(old)
         if found is not None:
-            changes.append(["folder.key", {"folder": found[0], "dek_id": new, "prev_dek_id": old}])
+            changes.append(["folder.key", {
+                "folder": found[0], "dek_id": new, "prev_dek_id": log_prev.get(old, old)}])
     return changes
 
 
@@ -725,7 +709,8 @@ def rekey_waiting_for_log_key(db, state: Optional[teamlog.TeamState], batch: dic
                 "message": (
                     f"The re-key of folder {data['folder']} waits: the team log moved it on to "
                     f"key {current}, which another device re-keyed and this one does not hold "
-                    "yet (the server lost it). It goes on once that device has synced."
+                    "yet (the server lost it). It goes on once that device has synced; if no "
+                    "device holds the key any more: 'sezam abandon-rekey', then 'sezam push'."
                 ),
             }
     return None

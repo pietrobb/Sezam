@@ -1,11 +1,10 @@
 """Stateful test finding SM9: a password change the restored server can never take.
 
 The laptop changed the password and the server took it; then the server was
-restored from a backup made before. The laptop's next password change proves
-the password it last sent, which the server no longer has, so the push was
-refused with 403 'Wrong current account password' on every sync, and the
-refusal named no way out. It now names 'sezam abandon-pending-change', which
-takes over the server's key material with the password it has now.
+restored from a backup made before. The laptop's next change proved the
+password it last sent, which the server no longer had, and was refused with
+403 on every sync. The change now learns first what the server has, says so
+and changes nothing; the device takes over the password the server has.
 """
 
 from __future__ import annotations
@@ -15,6 +14,9 @@ import copy
 import pytest
 
 from sezam import cli
+from sezam.vault.key_change import ServerWentBack
+from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -27,7 +29,7 @@ SECOND = "second-new-pw!"
 
 
 def _change(vault, url, old: str, new: str) -> dict:
-    vault.change_password(old, new)
+    change_keys(vault, old, new)
     return _client(vault, url).push()
 
 
@@ -41,21 +43,21 @@ def test_change_refused_by_restored_server_names_the_way_out(server, tmp_path): 
     db._storage.clear()
     db._storage.update(copy.deepcopy(backup))
 
-    laptop.change_password(FIRST, SECOND)
-    client = _client(laptop, url)
-    with pytest.raises(RuntimeError, match="403.*abandon-pending-change"):
-        client.push()
+    with pytest.raises(ServerWentBack, match="Nothing was changed"):
+        change_keys(laptop, FIRST, SECOND)
+    laptop.lock()
+    laptop.unlock(FIRST)
 
-    # The way out works with the password the server has now.
-    client.abandon_pending_change(laptop, PASSWORD)
-    assert not client.has_pending_key_change()
-    client.pull()
-    # The server went back: since R11-P0-4 a push is blocked like a pull
-    # until the user confirms the full resync.
+    # The way out: the full resync asks for the password the server has now.
+    client = _client(laptop, url)
+    with pytest.raises(KeyEpochStale):
+        client.full_resync(confirmed=True)
+    client.adopt_rotated_key_material(laptop, PASSWORD)
     client.full_resync(confirmed=True)
     laptop.lock()
     laptop.unlock(PASSWORD)
     # And a new change goes out normally.
     assert not _change(laptop, url, PASSWORD, SECOND)["conflicts"]
-    assert not _client(laptop, url).has_pending_key_change()
+    laptop.lock()
+    laptop.unlock(SECOND)
     laptop.lock()

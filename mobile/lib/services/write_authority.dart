@@ -36,11 +36,28 @@ bool isOwnRow(Map<String, dynamic> row, String? ownUserId) =>
 String _hex(List<int> bytes) =>
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
+/// R13 r2-launder: false for an item whose name and fields are sealed with two
+/// keys. Every client seals both with one, and the log judges an item by the
+/// key its name is sealed with. A member who writes in Ops, with the server,
+/// put the sealed fields of an item of a folder they never were in behind a
+/// name sealed with Ops's key: opened here, the next edit seals the secret
+/// with Ops's key. Its key is none the log knows (desktop: one_key_payload).
+bool oneKeyPayload(String objectType, Uint8List payload) {
+  if (objectType != 'entry' || payload.length < 4) return true;
+  final cut = 4 + ByteData.sublistView(payload).getUint32(0, Endian.big);
+  if (cut < 33 || payload.length < cut + 29) return true;
+  for (var i = 3; i < 29; i++) {
+    if (payload[4 + i] != payload[cut + i]) return false;
+  }
+  return true;
+}
+
 /// The DEK id a sealed folder meta or item meta names in its header (the
 /// core's rule, core/src/authority.rs: 57 bytes of the payload suffice).
 String? sealingDekId(Map<String, dynamic> row) {
   final payload = row['payload'];
   if (payload is! Uint8List) return null;
+  if (!oneKeyPayload(row['object_type'] as String, payload)) return null;
   final head = payload.length > 57
       ? Uint8List.sublistView(payload, 0, 57)
       : payload;
@@ -193,6 +210,46 @@ Set<String> unauthorizedWrites(
           })
           as Map;
   return {for (final id in out['blocked'] as List) id as String};
+}
+
+/// Ids among [pulled], copies the log does not refuse, that are not taken all
+/// the same: somebody else's over what is this account's outside every team
+/// folder, and which this phone would not show ([unauthorizedWrites], by the
+/// same [team] and [teamAdmins]). With the bytes of what was typed here such
+/// a copy ended it ("arrived") and hid it. The row in [held] stays, as on the
+/// desktop and the page.
+Set<String> hiddenOverMine(
+  List<Map<String, dynamic>> pulled,
+  Map<String, Map<String, dynamic>> held,
+  String? ownUserId, {
+  TeamState? team,
+  Set<String>? teamAdmins,
+}) {
+  final mine = {
+    for (final row in pulled)
+      if (row['signer_id'] != ownUserId)
+        if (held[row['id']] case final had?
+            // (Typed here it is mine whomever the server names its owner.)
+            when had['queued'] == 1 || isOwnRow(had, ownUserId))
+          row['id'] as String: had,
+  };
+  if (mine.isEmpty) return const {};
+  final hidden = unauthorizedWrites(
+    [
+      ...{...held, for (final row in pulled) row['id'] as String: row}.values,
+    ],
+    ownUserId,
+    team: team,
+    teamAdmins: teamAdmins,
+  );
+  return {
+    for (final MapEntry(key: id, value: had) in mine.entries)
+      if (hidden.contains(id) &&
+          (team == null ||
+              teamFolderAbove(held, team, had['parent_ref'] as String?) ==
+                  null))
+        id,
+  };
 }
 
 /// INV-7, rule 3 of the INV-5/INV-7 precedence (docs/ROOT_CAUSE_PLAN.md):

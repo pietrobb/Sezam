@@ -15,6 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from sezam import cli
+from tests.key_changes import recovery_push
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
@@ -63,7 +64,7 @@ async def test_blob_turns_stale_after_the_owner_changes_password(app_client, moc
     _create_admin_user(mock_db._storage)
     _set_epoch(mock_db, ADMIN, 2)
     stored = await app_client.post(
-        "/api/org-recovery/store", json=_store_body(key_epoch=2), headers=_auth(ADMIN, "admin")
+        "/api/sync", json=recovery_push(_store_body(key_epoch=2)), headers=_auth(ADMIN, "admin")
     )
     assert stored.status_code == 200, stored.text
     assert mock_db._storage["org_recovery_blobs"][0]["key_epoch"] == 2
@@ -79,23 +80,11 @@ async def test_blob_turns_stale_after_the_owner_changes_password(app_client, moc
 
     # Setting it up again under the current KEK makes it usable again.
     again = await app_client.post(
-        "/api/org-recovery/store", json=_store_body(key_epoch=3), headers=_auth(ADMIN, "admin")
+        "/api/sync", json=recovery_push(_store_body(key_epoch=3)), headers=_auth(ADMIN, "admin")
     )
     assert again.status_code == 200
     assert len(mock_db._storage["org_recovery_blobs"]) == 1
     assert (await app_client.get("/api/org-recovery/status")).json()["stale"] is False
-
-
-@pytest.mark.asyncio
-async def test_legacy_blob_without_epoch_is_stale_once_the_owner_rotated(app_client, mock_db):
-    _create_admin_user(mock_db._storage)
-    mock_db._storage["org_recovery_blobs"].append({
-        "id": 1, "wrapped_kek": os.urandom(72), "recovery_signing_pk": os.urandom(32),
-        "threshold": 2, "total_shares": 3, "created_by": ADMIN, "created_at": 1,
-    })
-    assert (await app_client.get("/api/org-recovery/status")).json()["stale"] is False
-    _set_epoch(mock_db, ADMIN, 1)
-    assert (await app_client.get("/api/org-recovery/status")).json()["stale"] is True
 
 
 @pytest.mark.usefixtures("team_log_exists")  # S6.3: a log that names the cached admin(s)
@@ -107,11 +96,11 @@ async def test_second_admin_cannot_silently_replace_the_first_admins_setup(
     _create_admin_user(mock_db._storage, OTHER, "admin2")
     first = _store_body()
     assert (await app_client.post(
-        "/api/org-recovery/store", json=first, headers=_auth(ADMIN, "admin")
+        "/api/sync", json=recovery_push(first), headers=_auth(ADMIN, "admin")
     )).status_code == 200
 
     refused = await app_client.post(
-        "/api/org-recovery/store", json=_store_body(), headers=_auth(OTHER, "admin2")
+        "/api/sync", json=recovery_push(_store_body()), headers=_auth(OTHER, "admin2")
     )
     assert refused.status_code == 409
     blob = mock_db._storage["org_recovery_blobs"]
@@ -119,8 +108,8 @@ async def test_second_admin_cannot_silently_replace_the_first_admins_setup(
     assert blob[0]["wrapped_kek"].hex() == first["wrapped_kek"]
 
     replaced = await app_client.post(
-        "/api/org-recovery/store",
-        json=_store_body(replace_other_admin=True),
+        "/api/sync",
+        json=recovery_push(_store_body(replace_other_admin=True)),
         headers=_auth(OTHER, "admin2"),
     )
     assert replaced.status_code == 200
@@ -138,7 +127,7 @@ def test_cli_change_password_warns_that_web_org_recovery_went_stale(
     db._storage["org_recovery_blobs"].append({
         "id": 1, "wrapped_kek": os.urandom(72), "recovery_signing_pk": os.urandom(32),
         "threshold": 2, "total_shares": 3, "created_by": user_id, "created_at": 1,
-        "key_epoch": 0,
+        "key_epoch": 0, "log_seq": -1,
     })
     _cli_env(tmp_path / "laptop", monkeypatch)
 
@@ -146,4 +135,4 @@ def test_cli_change_password_warns_that_web_org_recovery_went_stale(
         cli.main, ["change-password"], input=f"{PASSWORD}\n{NEW_PASSWORD}\n{NEW_PASSWORD}\n"
     )
     assert result.exit_code == 0, result.output
-    assert "organization recovery shares" in result.output
+    assert "the printed recovery shares no longer work on the server" in result.output

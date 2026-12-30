@@ -44,6 +44,9 @@ class Field:
 _VOUCHER_NEXT = ("paging (R17-N10): a lie ends the lists early (what a left-out list names is not "
                  "vouched for) or repeats a page; at most MAX_PAGES pages")
 _OBJECT_SIG = ("vault.sync_client:SyncClient._verify_object_signature",)
+_CONFLICT_COPY = ("the copy a refused write is rebased on; the next pull brings that copy checked, and where no "
+                  "pull does (R13 x2: the copy is behind the cursor) the pull after asks the list from 0, once per "
+                  "copy named (vault/sync_reask.py): a lie costs one such list")
 _TOFU = ("vault.sync_client:SyncClient._get_signing_pk",)
 _KDF = ("vault.crud:server_account_kdf",)
 _LOG = ("teamlog:_passed", "teamlog:replay")
@@ -149,7 +152,7 @@ FIELDS: dict[str, Field] = {
         "signature it verifies, under the retiring "
         "key, or a retired one where a list or the held copy already names it; a lie leaves an object out, "
         "and the server then refuses the rotation naming it",
-        ("key_vouchers:object_entry", "vault.sync_vouchers:VoucherMixin._rotation_vouchers")),
+        ("key_vouchers:object_entry", "vault.sync_vouchers:VoucherMixin.rotation_vouchers")),
     "GET /api/users/me/signed-objects .more": Field(HINT, "a lie only ends the paging early or asks for an empty page"),
     "POST /api/users/{user_id}/unlock-recovery .expires_at": Field(UNREAD, _SHOWN),
     "POST /api/users/{user_id}/unlock-recovery .status": Field(UNREAD),
@@ -159,29 +162,33 @@ FIELDS: dict[str, Field] = {
     "PATCH /api/users/{user_id}/approve .status": Field(UNREAD),
     "DELETE /api/users/{user_id} .note": Field(UNREAD, _SHOWN),
     "DELETE /api/users/{user_id} .status": Field(UNREAD),
-    "PATCH /api/users/{user_id}/reactivate .note": Field(UNREAD, _SHOWN),
-    "PATCH /api/users/{user_id}/reactivate .status": Field(UNREAD),
     # ── Sync ────────────────────────────────────────────────────────────────
     "StageResponse.staged": Field(UNREAD, "the client counts what it staged itself"),
     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
-    "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased on this device's own or the collected version, or stops; the server could drop the write anyway (withholding)"),
+    "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased, or stops; the server could drop the write anyway (withholding)"),
     "PushResponse.token": Field(HINT, _TOKEN),
-    "PushResponse.commit_token": Field(HINT, "rollback anchor: a made-up one only makes a later pull see a rollback and ask for a full resync", (), ("server_lies_into_full_resync:check_token",)),
+    "PushResponse.commit_token": Field(
+        HINT, "rollback anchor of the push, with the highest PushObjectResult.commit_seq. A wrong one makes the "
+        "next pull ask about the anchor from before the push: with that commit held and every object sent since "
+        "served as signed, the answer was wrong and the pull goes on (R13 d12-tl1, _settle_push_anchor); else, "
+        "and for a push with team log records or a key change, it reads as a rollback and asks for a full resync",
+        (), ("server_lies_into_full_resync:check_token",)),
     "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
-    "PushObjectResult.commit_seq": Field(HINT, "the held copy's seq; against_held lets it pick only between copies of one version (core/src/pull.rs), and a full resync between a conflict and a push of the newer copy"),
+    "PushObjectResult.commit_seq": Field(
+        HINT, "kept beside the copy only as a mark that a server had it. The highest one "
+        "is the seq of the push's rollback anchor: a wrong one is settled as a wrong PushResponse.commit_token is"),
     "PushObjectResult.error": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
     "PushObjectResult.code": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
-    "PushObjectResult.server_version": Field(HINT, "the copy a refused write is rebased on; the next pull brings that copy checked"),
-    "PushObjectResult.server_payload_hash": Field(HINT, "the copy a refused write is rebased on; the next pull brings that copy checked"),
+    "PushObjectResult.server_version": Field(HINT, _CONFLICT_COPY),
+    "PushObjectResult.server_payload_hash": Field(HINT, _CONFLICT_COPY),
     # R16-Z SM22: a refused crossed folder move goes back to this copy's parent,
     # taken only when it is the base copy of the move and its signature holds.
     "PushObjectResult.stored_object": _signed(*_OBJECT_SIG, "vault.move_back:signed_server_parent"),
     "PullResponse.objects": Field(
         HINT, "each object is checked on its own; which ones come and in what order is the server's; "
         "one left out of a list from 0 is never deleted (R12-N1: kept and named)",
-        (), ("server_withholds", "server_lies:replay", "server_lies:dek_order",
-             "zeroed_list_after_a_410_leaves_out_held_objects")),
-    "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused", (), ("server_withholds",)),
+        (), ("server_withholds", "server_lies:replay", "server_lies:dek_order", "server_lies:old_over_a_delete")),
+    "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused, except in the list from 0 a pull asks by itself after a delta that brought nothing (R13 x2, vault/sync_reask.py: the device's unsent work is what moved its state; each copy is judged by its signature and the log, and a lower seq still refuses the list)", (), ("server_withholds",)),
     "PullResponse.key_epoch": Field(
         HINT, "a higher epoch makes the client ask for the account password; its keys stay",
         (), ("server_lies:epoch_up", "server_lies:epoch_down")),
@@ -189,7 +196,6 @@ FIELDS: dict[str, Field] = {
     "PullResponse.has_more": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.next_cursor": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.head_commit_seq": Field(HINT, "a lower head reports a rollback and asks for a full resync; a higher one hides one, which is withholding", (), ("server_lies_into_full_resync:check_token",)),
-    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged", (), ("server_lies:gc_floor",)),
     "PullResponse.check_token": Field(
         HINT, "a made-up one forces a full resync, which may only refuse or keep every key",
         (), ("server_lies_into_full_resync:check_token",)),
@@ -226,8 +232,8 @@ FIELDS: dict[str, Field] = {
         (), ("server_lies:scope", "server_lies:dek_order")),
     "PullObject.commit_seq": Field(
         HINT,
-        "held as the copy's seq it picks only between copies of one version (core/src/pull.rs against_held); "
-        "a retired key's signature no longer depends on it, only on the voucher lists (goal #443)"),
+        "kept beside the copy only as a mark that a server had it, and shown with a conflict; a retired key's "
+        "signature no longer depends on it, only on the voucher lists (goal #443)"),
     "PullObject.modified_at": Field(HINT, "a full resync records a conflict for the user or sends this device's newer copy over the server's, which the server could drop that copy anyway (withholding)"),
     "HeldResponse.objects": Field(HINT, "only whether a pending re-key landed: a lie stops resending it (withholding) or resends it, which the server refuses"),
     "HeldObject.id": Field(HINT, "see HeldResponse.objects"),
@@ -268,7 +274,6 @@ FIELDS: dict[str, Field] = {
     "ShareInfo.notify_on_view": Field(UNREAD, _SHOWN),
     "POST /api/share .id": Field(HINT, "names the share in the link handed out; a wrong id only gives the recipient nothing, the key in the link opens no other blob (AEAD)"),
     "POST /api/share .status": Field(UNREAD),
-    "PATCH /api/share/{share_id} .status": Field(UNREAD),
     "DELETE /api/share/{share_id} .status": Field(UNREAD),
     # ── Audit ───────────────────────────────────────────────────────────────
     "AuditResponse.entries": Field(UNREAD, "not read by the desktop; see AuditEntry"),
@@ -281,45 +286,43 @@ FIELDS: dict[str, Field] = {
     "AuditEntry.action": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
     "AuditEntry.timestamp": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
     "AuditEntry.request_hash": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
-    "AuditEntry.commit_seq_range": Field(UNREAD, "not read by the desktop; the web shows it, outside the signature"),
     "AuditEntry.client_signature": Field(UNREAD, "not read by the desktop; the web shows it with a badge from client_signature, checked against the pinned key (buildServerAuditCanonical)"),
     "AuditEntry.client_ip": Field(UNREAD, _SHOWN),
     "POST /api/audit/log .ok": Field(UNREAD),
     # ── Org recovery ────────────────────────────────────────────────────────
     "OrgRecoveryStatusResponse.configured": Field(
         HINT,
-        "superseded_by only withholds this device's waiting org recovery setup (its registration and "
-        "queued org.recovery record); its local recovery key stays until the team log names a newer one "
+        "a lie has a setup or the shares' new wrap refused, which the server could do anyway; the local "
+        "recovery key stays until the team log names a newer one "
         "(tests/test_inv3_org_recovery_status_withholds.py)",
-        ("vault.org_recovery_server:superseded_by", "vault.org_recovery_server:withhold_superseded_setup"),
+        ("vault.org_recovery_server:setup_and_register", "vault.org_recovery_server:_reset_proof"),
         ("server_lies_about_org_recovery",)),
     "OrgRecoveryStatusResponse.threshold": Field(HINT, "a label kept with an adopted recovery; the shares' threshold was fixed when they were split"),
     "OrgRecoveryStatusResponse.total_shares": Field(HINT, "a label kept with an adopted recovery; the shares' threshold was fixed when they were split"),
     "OrgRecoveryStatusResponse.created_at": Field(UNREAD, _SHOWN),
     "OrgRecoveryStatusResponse.created_by": Field(
         HINT,
-        "superseded_by only withholds this device's waiting org recovery setup (its registration and "
-        "queued org.recovery record); its local recovery key stays until the team log names a newer one "
+        "a lie has a setup or the shares' new wrap refused, which the server could do anyway; the local "
+        "recovery key stays until the team log names a newer one "
         "(tests/test_inv3_org_recovery_status_withholds.py)",
-        ("vault.org_recovery_server:superseded_by", "vault.org_recovery_server:withhold_superseded_setup"),
+        ("vault.org_recovery_server:setup_and_register", "vault.org_recovery_server:_reset_proof"),
         ("server_lies_about_org_recovery",)),
     "OrgRecoveryStatusResponse.stale": Field(HINT, "only tells the user to set up again, or skips adopting the key the log names (withholding)"),
     "OrgRecoveryStatusResponse.recovery_signing_pk": Field(
         HINT,
-        "superseded_by only withholds this device's waiting org recovery setup (its registration and "
-        "queued org.recovery record); its local recovery key stays until the team log names a newer one "
+        "a lie has a setup or the shares' new wrap refused, which the server could do anyway; the local "
+        "recovery key stays until the team log names a newer one "
         "(tests/test_inv3_org_recovery_status_withholds.py)",
-        ("vault.org_recovery_server:superseded_by", "vault.org_recovery_server:withhold_superseded_setup"),
+        ("vault.org_recovery_server:setup_and_register", "vault.org_recovery_server:_reset_proof"),
         ("server_lies_about_org_recovery",)),
-    "OrgRecoveryBlobResponse.wrapped_kek": Field(HINT, "only whether a registration whose answer was lost landed: a lie registers again or "
-        "stops resending it, which the server could do anyway"),
+    "OrgRecoveryBlobResponse.wrapped_kek": Field(HINT, "only whether a setup whose answer was lost landed: a lie shows shares the server does not "
+        "have, or withholds ones it has; it could do both anyway"),
     "OrgRecoveryBlobResponse.stale": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.encrypted_keypair": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.argon2_salt": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.user_id": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.username": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.signing_pk": Field(UNREAD, "not read by the desktop"),
-    "POST /api/org-recovery/store .status": Field(UNREAD),
     # ── AI policy and anchor ────────────────────────────────────────────────
     "AIPolicyResponse.policy": Field(HINT, "none is withholding; one present is checked (AIPolicy)"),
     "AIPolicy.user_id": _signed("mcp.remote_policy:verify_policy"),
@@ -334,12 +337,11 @@ FIELDS: dict[str, Field] = {
     # ── Other ───────────────────────────────────────────────────────────────
     "GET /health .status": Field(UNREAD),
     "GET /health .version": Field(UNREAD, _SHOWN),
+    "GET /health .backup_age_hours": Field(UNREAD, _SHOWN + " (sezam status)"),
 }
 
 _SIGNED_FIELDS = ("id", "object_type", "payload", "payload_hash", "parent_ref", "target_user_id", "version",
                   "is_deleted", "client_signature")
-_HELD_SEQ = ("held as the copy's seq it picks only between copies of one version (the shared core's "
-             "against_held) and moves the cursor, as on the desktop; ")
 _NO_BOUND = ("not read for a signature any more: a retired key counts only for what the current key's voucher "
              "lists name (goal #443)")
 _SIGNER = "only picks whose pinned keys verify the signature; a wrong one fails the check"
@@ -437,15 +439,31 @@ def _auth_fields(signin: str, challenge: str, recover: str) -> dict[str, Field]:
     }
 
 
-_HELD_NOT_ASKED = {key: Field(UNREAD, "this client never calls /api/objects/held (only the desktop's re-key "
-                                       "does); the names are its own objects'") for key in (
-    "HeldResponse.objects", "HeldObject.id", "HeldObject.object_type", "HeldObject.version",
-    "HeldObject.is_deleted")}
+def _held_asked(check: str) -> dict[str, Field]:
+    """H1: web and mobile ask only about the new keys of their own lost re-keys."""
+    why = ("the new keys of this account's lost re-keys that the server holds: 'not held' leaves the folder "
+           "waiting for a re-key an admin's desktop makes afresh; 'held' names the key again in this account's own "
+           "record, as withholding the key object does anyway")
+    return {
+        **{key: Field(HINT, why, (check,)) for key in ("HeldResponse.objects", "HeldObject.id")},
+        **{key: Field(UNREAD, "the names are its own objects'") for key in (
+            "HeldObject.object_type", "HeldObject.version", "HeldObject.is_deleted")},
+    }
+
 
 # The only ``note`` read is the core's anchor-pin answer (team_log_anchor_pin:
 # note, pin, conflict), not this server's.
 _ANCHOR_NOTE = {key: Field(UNREAD, "the name is the core's anchor-pin answer, not the server's") for key in (
-    "DELETE /api/users/{user_id} .note", "PATCH /api/users/{user_id}/reactivate .note")}
+    "DELETE /api/users/{user_id} .note",)}
+
+# R13 int8-fix: the page reads no created_at of a server reply (its user list,
+# share list and org-recovery status show none). The one ``['created_at'`` in
+# its sources is handleModalSave's list of the time keys of a decrypted
+# entry's own payload (storedPayload of the copy it opened and of the one after
+# its pull), which the desktop's re-seal stamps; PullObject has no created_at.
+_ENTRY_TIME = {key: Field(UNREAD, "the name is a field of a decrypted entry (handleModalSave compares the "
+                                  "copies before and after its pull), not the server's") for key in (
+    "UserInfo.created_at", "ShareInfo.created_at", "OrgRecoveryStatusResponse.created_at")}
 
 CLIENT_FIELDS: dict[str, dict[str, Field]] = {
     "web": {
@@ -477,18 +495,14 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "a label: it picks the root key among the ones this KEK opened (selectRootDekId) and "
             "orders a folder's own keys (nearestFolderDekId); every choice is a key this account holds",
             ("selectRootDekId", "nearestFolderDekId")),
-        "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
-            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
-            "a wrong floor withholds or asks for a full resync (withholding)",
-            ("webPulledIsStale", "syncPositionAfter")),
         "PullResponse.head_commit_seq": Field(
-            HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
-            "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
+            HINT, "into the shared core as on the desktop (gate): a lower head asks for a full "
+            "resync, a higher one hides a rollback (withholding); 0 without any item gives the account an empty "
+            "top folder, once per sign-in", ("webPullGate",)),
         "PullResponse.key_epoch": Field(
             HINT, "a lower one is refused; a higher one (or another key_material_hash) ends the session, and "
-            "the next login's key material opens only under the password; a journal from before epochs "
-            "takes it +1, which the server refuses if wrong", ("applyKekRotationJournal",)),
+            "the next login's key material opens only under the password; a new password goes out with it "
+            "+1, which the server refuses if wrong", ("replaceWebPasswordLocked",)),
         "PushResponse.commit_token": Field(UNREAD, "the name is the browser's own checkpoint field; the "
                                            "token comes from the pull's max_token"),
         "RecoverResponse.key_epoch": Field(UNREAD, "the recover reply gives only encrypted_keypair and user_id"),
@@ -498,35 +512,34 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             ("buildWebRekeyBatch",)),
         **{key: Field(UNREAD, _NO_JSON_STATUS) for key in (
             "DELETE /api/share/{share_id} .status", "DELETE /api/users/{user_id} .status", "GET /health .status",
-            "PATCH /api/share/{share_id} .status", "PATCH /api/users/{user_id}/approve .status",
-            "PATCH /api/users/{user_id}/reactivate .status", "POST /api/auth/logout .status",
-            "POST /api/me/key-material-archive/purge .status", "POST /api/org-recovery/store .status",
+            "PATCH /api/users/{user_id}/approve .status", "POST /api/auth/logout .status",
+            "POST /api/me/key-material-archive/purge .status",
             "POST /api/share .status", "POST /api/users/{user_id}/allow-key-reset .status",
             "POST /api/users/{user_id}/unlock-recovery .status", "PUT /api/me/kdf-params .status",
             "PUT /api/me/keypair .status")},
         **_pull_fields(("verifyObjectSignature", "pullAndBuildTreeLocked"), "pullAndBuildTreeLocked",
-                       "syncWebTeamLog", Field(HINT, _HELD_SEQ + _NO_BOUND, ("webPulledIsStale",))),
+                       "syncWebTeamLog", Field(UNREAD, _NO_BOUND)),
         "PullObject.modified_at": Field(UNREAD, "the name is a field of a decrypted entry, not the server's"),
+        **_ENTRY_TIME,
         **_ANCHOR_NOTE,
         **_log_fields("syncWebTeamLog", "webTeamLogRefusal", "replay"),
-        **_HELD_NOT_ASKED,
+        **_held_asked("webRekeysTheServerLost"),
         "PushResponse.accepted": Field(
-            HINT, "marks a sent write, a re-key or a member's envelopes landed: the queued copy leaves and "
-            "its own version is the next base; a lie keeps it from the server, which could drop it anyway "
-            "(withholding), and the next pull brings the server's copy checked",
-            ("pushEncryptedVaultObjectLocked", "pushWebRekeyBatch", "sealToRotatedMembers")),
+            HINT, "a sent write is not sent twice in one push, and stays queued until a pull brings it back "
+            "checked; marks a re-key or a member's envelopes landed: a lie keeps them from the server, which "
+            "could drop them anyway (withholding)",
+            ("sendWebChangeLocked", "pushWebRekeyBatch", "sealToRotatedMembers")),
         "PushResponse.conflicts": Field(
             HINT, "a refused write stays queued and is shown; a re-key or envelope batch with one is "
-            "refused and tried again", ("pushEncryptedVaultObjectLocked", "pushWebRekeyBatch")),
-        "PushResponse.token": Field(HINT, _TOKEN, ("applyKekRotationJournal",)),
+            "refused and tried again", ("sendWebChangeLocked", "pushWebRekeyBatch")),
+        "PushResponse.token": Field(HINT, _TOKEN, ("deliverWebKeyRequest",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.server_version": Field(
-            HINT, "shown in the conflict; none lets the next accepted copy settle the refusal, which only "
-            "clears a conflict whose write has landed", ("pushEncryptedVaultObjectLocked",)),
-        "PushObjectResult.server_payload_hash": Field(
-            HINT, "equal to the sent hash counts a password change's DEK as landed by an earlier attempt; a "
-            "lie leaves a wrap the server did not keep, as dropping it would (withholding), and the old "
-            "wrap opens only under the old password", ("applyKekRotationJournal",)),
+            HINT, "shown in the refusal, and keeps a question open while above the newest signed copy seen "
+            "(webNewestSeen); no base comes from it. A version outside [0, 2^31-1] (the server's SyncObject "
+            "bound) raises no floor, and no write above 2^31-1 is sealed (N4 review 6 B1): a lie only leaves "
+            "the question, whose 'Use the server's version' stays its way out",
+            ("sendWebChangeLocked", "webRefusal", "webNewestSeen")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (
             "PushObjectResult.commit_seq", "PushObjectResult.error", "PushObjectResult.code")},
@@ -536,8 +549,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "state this browser saw it open (webKdfStateOf, bound to the recovered KEK), never these",
             ("accountKdfParams", "webKdfStateOf")),
         "MetaResponse.argon2_salt": Field(
-            HINT, "the salt the keypair wrap opens under (AEAD); none is no such user, another one than a "
-            "password-change journal's stops its resume", ("deriveLoginKey",)),
+            HINT, "the salt the keypair wrap opens under (AEAD); none is no such user. After a new password "
+            "whose answer was lost it says whether the server took it: a lie keeps or drops a password the "
+            "server could keep or drop anyway", ("deriveLoginKey", "webServerHasSalt")),
         "MetaResponse.version": Field(UNREAD, "the name is an object's version; the server's is not read"),
         **_auth_fields("signedInUserId", "signAuthChallenge", "decryptLoginKeypair"),
         "VerifyResponse.user_id": Field(
@@ -599,7 +613,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "AuditEntry.id", "AuditEntry.user_id", "AuditEntry.action", "AuditEntry.timestamp",
             "AuditEntry.request_hash", "AuditEntry.client_signature")},
         **{key: Field(UNREAD, _SHOWN + ", outside the signature") for key in (
-            "AuditEntry.username", "AuditEntry.client_ip", "AuditEntry.commit_seq_range")},
+            "AuditEntry.username", "AuditEntry.client_ip")},
         "POST /api/audit/log .ok": Field(UNREAD, "the ok read is the fetch Response's"),
         **_not_called("/api/ai-policy", "AIPolicy.signature", "AIPolicy.user_id"),
         # ── Org recovery ──
@@ -618,7 +632,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "OrgRecoveryStatusResponse.threshold", "OrgRecoveryStatusResponse.total_shares")},
         "OrgRecoveryStatusResponse.recovery_signing_pk": Field(
             UNREAD, "the one read is this browser's own journal's (resumed.recovery_signing_pk)"),
-        "OrgRecoveryBlobResponse.wrapped_kek": _signed("handleOrgRecovery"),
+        "OrgRecoveryBlobResponse.wrapped_kek": _signed("handleOrgRecovery", "registerWebRecoveryLocked"),
         "OrgRecoveryBlobResponse.stale": Field(HINT, "only ends the recovery (withholding)", ("handleOrgRecovery",)),
         "OrgRecoveryKeypairResponse.encrypted_keypair": _signed("decryptLoginKeypair"),
         "OrgRecoveryKeypairResponse.user_id": _signed("decryptLoginKeypair"),
@@ -646,12 +660,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "a DEK's owner is the verified signer (verifiedOwnerId), the signer fallback is checked "
             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "
             "write against the team log", ("verifiedOwnerId",)),
-        "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
-            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
-            "a wrong floor withholds or asks for a full resync (withholding)", ("heldDecision", "_pull")),
         "PullResponse.head_commit_seq": Field(
-            HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
+            HINT, "into the shared core as on the desktop (gate): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)"),
         "PullResponse.key_epoch": Field(
             HINT, "a lower one is taken only while this phone holds exactly the server's key material "
@@ -660,38 +670,39 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
                                            "comes from the pull's max_token"),
         "RecoverResponse.key_epoch": Field(UNREAD, "the recover reply's epoch is not read; the pull's is"),
         **_pull_fields(("buildSyncSignatureData", "keyMayVouch"), "_pull", "syncTeamLog",
-                       Field(HINT, _HELD_SEQ + _NO_BOUND, ("heldDecision",))),
+                       Field(HINT, "kept with the row only as a mark that a server had it; " + _NO_BOUND)),
         "PullObject.modified_at": Field(
             HINT, "kept as the row's time; the queue orders only this phone's own edits, stamped here"),
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
-        **_HELD_NOT_ASKED,
+        **_held_asked("_teamLogRemake"),
         "PushResponse.accepted": Field(
-            HINT, "marks the sent version clean (markClean); a lie keeps it from the server, which could drop "
-            "it anyway (withholding), and the next pull brings the server's copy checked",
-            ("_push", "markClean", "advanceKeyEpoch")),
-        "PushResponse.conflicts": Field(
-            HINT, "counted and shown; the write stays queued, a key-epoch advance with one is refused",
-            ("_push", "advanceKeyEpoch")),
+            HINT, "ends a sent key nothing unsent needs, and a row that stands at its base (endAccepted), never "
+            "what was typed: only a pull ends that; a lie keeps the key from the server, which could drop it "
+            "anyway (withholding)",
+            ("_pushRound", "endAccepted")),
+        "PushResponse.conflicts": Field(HINT, "counted and shown; the write stays queued", ("_pushRound",)),
         "PushResponse.token": Field(HINT, _TOKEN, ("advanceKeyEpoch",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.commit_seq": Field(
-            HINT, "the accepted copy's seq (markClean): it drops held-aside copies below it, which the server "
-            "could have withheld; a full resync takes the server's state whatever it says (RC1 rule b), so a "
-            "lie only drops a write the server may drop anyway (withholding)",
-            ("markClean",)),
+            HINT, "the seq kept with a key or a row that stands at its base (endAccepted); a full resync takes "
+            "the server's state whatever it says (RC1 rule b), so a lie only drops a write the server may "
+            "drop anyway (withholding)",
+            ("endAccepted",)),
         "PushObjectResult.server_payload_hash": Field(
-            HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
-            "lie leaves a wrap the server did not keep, as dropping it would (withholding)",
-            ("advanceKeyEpoch",)),
+            HINT, "noted and shown with a change below a folder the pulls refused, never a base: that is the "
+            "refused copy a pull stored", ("noteConflictsBelowRefused",)),
         "PushObjectResult.server_version": Field(
-            UNREAD, "the name is the phone's own sync_conflicts column, filled from the pulled copy"),
+            HINT, "as .server_payload_hash; and a refusal of a row the phone only sealed again (nothing typed) is "
+            "not counted when it names this version or a higher one", ("_pushRound", "noteConflictsBelowRefused")),
         "PushObjectResult.error": Field(UNREAD, _SHOWN),
-        "PushObjectResult.code": Field(UNREAD, "the code read is an HTTP error body's (_errorCode)"),
+        "PushObjectResult.code": Field(HINT, "only words the refusal that is shown", ("_pushRound",)),
         "MetaResponse.argon2_params": Field(
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "MetaResponse.argon2_salt": Field(
             HINT, "the salt the keypair wrap opens under (AEAD); this phone's own params while it is the "
-            "local salt", ("_accountKdfFor",)),
+            "local salt. After a password change nobody answered: ours means that the server took it; a lie "
+            "only words the answer, the phone takes the change over from keys that open under the new password",
+            ("_accountKdfFor", "_servesSalt")),
         "MetaResponse.version": Field(UNREAD, "the name is an object's version; the server's is not read"),
         **_auth_fields("requireCanonicalUserObjectId", "signAuthChallenge", "_openAnchoredAccountKeypair"),
         "VerifyResponse.user_id": Field(
@@ -748,14 +759,16 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **{key: Field(UNREAD, "the brake reads only the stored policy's epoch") for key in (
             "AIPolicy.signature", "AIPolicy.user_id")},
         **_not_called("/api/ai-anchor", "AIAnchor.epoch"),
+        "AIAnchor.mac": Field(UNREAD, "the name is the phone's own sealed key copy's mac (key_store.dart); "
+                              "the phone never calls /api/ai-anchor"),
         # ── Org recovery ──
         **{key: Field(
-            HINT, "only refuses a password change of the account that set org recovery up (publishTeamAnchor); "
-            "a lie the other way leaves the recovery wrapping the old KEK, which the server could make useless "
-            "by dropping its blob anyway (withholding)", ("publishTeamAnchor",)) for key in (
-            "OrgRecoveryStatusResponse.configured", "OrgRecoveryStatusResponse.created_by",
-            "OrgRecoveryStatusResponse.stale")},
+            HINT, "after a password change only says whether to print the recovery shares again; a lie leaves "
+            "shares of the old KEK, which the server could make useless by dropping its blob anyway "
+            "(withholding)", ("changePassword",)) for key in (
+            "OrgRecoveryStatusResponse.configured", "OrgRecoveryStatusResponse.created_by")},
         **{key: Field(UNREAD, "the names read are a signed team log record's") for key in (
+            "OrgRecoveryStatusResponse.stale",
             "OrgRecoveryStatusResponse.threshold", "OrgRecoveryStatusResponse.total_shares")},
         **_ANCHOR_NOTE,
         **_not_called("/api/org-recovery/blob or /keypair (recovery is the desktop's and the web's)",

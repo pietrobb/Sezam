@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
+import time
+from unittest.mock import ANY
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -265,8 +268,6 @@ async def test_registration_network_skips_the_ration(app_client, mock_db):
     """Run 88: a new account had no network past the ration until its first
     /recover. The network it registered from (invitation redeemed there) counts
     as the owner's."""
-    import json
-
     from tests.test_server_spec import _do_challenge_verify, _make_ed25519_keypair
 
     admin_sk, _ = _create_admin_user(mock_db._storage)
@@ -283,7 +284,16 @@ async def test_registration_network_skips_the_ration(app_client, mock_db):
         })
     assert resp.status_code == 200, resp.text
     row = next(u for u in mock_db._storage["users"] if u["username"] == "newbie")
-    assert len(json.loads(row["recovery_trusted_nets"])) == 1
+    one_network_seen_today(row)
+
+
+def one_network_seen_today(row: dict) -> None:
+    """An account that was just made knows the network it was made from, as
+    seen on this one day. Without the time, the next sign-in an hour later
+    counted as a second day."""
+    (net,) = json.loads(row["recovery_trusted_nets"])
+    assert net == {"n": ANY, "d": 1, "t": ANY}
+    assert abs(net["t"] - time.time() * 1000) < 600_000
 
 
 @pytest.mark.asyncio

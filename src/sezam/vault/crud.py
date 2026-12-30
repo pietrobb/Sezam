@@ -10,9 +10,12 @@ import json
 import sqlite3
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from hmac import compare_digest
 from pathlib import Path
 from typing import Callable, Optional
+
+from nacl.exceptions import CryptoError
 
 from .. import teamlog
 from ..crypto.aead import HEADER_SIZE, TAG_SIZE, BlobKind, decrypt, encrypt, parse_envelope
@@ -28,20 +31,24 @@ from ..models import (
     new_ulid,
     ulid_to_bytes,
 )
-from . import oplock, outbox, pending_states, sync_core
+from . import key_store, oplock, outbox, pending_states, queued_base, sync_core
 from .audit import AuditLog
-from .db import IdentityChangedElsewhere, VaultDB
-from .dek import DEKManager
+from .db import (
+    IdentityChangedElsewhere,
+    VaultDB,
+    VaultUnfinished,
+    set_aside_unfinished,
+    unfinished_vault,
+)
+from .dek import DEKManager, KeyDoesNotOpen
 from .key_rotation import (
     ORG_RECOVERY_VERSIONS,
-    make_journal,
-    open_current_auth_proof,
-    open_old_kek,
-    open_old_keypair,
     org_recovery_box_key,
     org_recovery_server_wrap,
     org_recovery_signing_key,
 )
+from .misplaced import OtherReaders, header_key, moved_to_others, sealed_for_readers_here, take_strays_along
+from .own_text import NOT_OPENED, OwnText, for_the_sender, own_text
 from .personal_root import (
     fold_personal_tree_keys,
     in_personal_tree,
@@ -49,7 +56,11 @@ from .personal_root import (
     moved_subtree_keys,
     personal_root_ids,
     reseal_moved_subtree,
+    without_what_waits,
 )
+from .lost_rekey_record import refuse_if_removed_is_back
+from .rekey_net import stays_because
+from .reseal_plan import batch_replaced, confirmed_team, replaced_in_log
 from .sealed import open_sealed
 from .search import SearchIndex
 from .snapshots import (
@@ -60,7 +71,6 @@ from .snapshots import (
     take_snapshot,
 )
 from .sync_common import (
-    STALE_OWN_WRAPS_META,
     queued_for_removal,
     reseal_key_row,
     server_error,
@@ -72,6 +82,7 @@ from .team_log_local import (
     keep_identity_continuation, projected_team_state, publishable_anchor,
     record_account_anchor, team_folder_at_or_above,
 )
+from .team_log_state import SERVER_WRAP_META, TeamLogMismatch
 from .sync_limits import (
     MAX_OBJECT_PAYLOAD_BYTES,
     SyncUnitTooLarge,
@@ -79,6 +90,7 @@ from .sync_limits import (
     payload_too_large,
     require_fits_atomic_unit,
 )
+from .whose import Whose
 
 logger = logging.getLogger(__name__)
 # Review 9 E3: how long an unlock waits for another program's sync (INV-7:
@@ -97,6 +109,16 @@ PRE_ANCHOR_PASSWORD_REFUSED = (
     "This password opened the account before the team anchor was published; a server "
     "could still give a new device the older keys under it. Choose a password never used before."
 )
+
+
+@dataclass
+class NewShares:
+    """Printed recovery shares just made (Vault.new_org_recovery)."""
+
+    shares: list[tuple[int, bytes]]
+    recovery_pk: str
+    wrapped_kek: str  # what they open on this device
+    server_blob: dict  # what they open anywhere else
 
 
 def open_server_keypair(recover_resp: dict, server_kek: bytes | bytearray) -> KeyPair | None:
@@ -237,151 +259,6 @@ def server_account_kdf(meta: dict, db: Optional[VaultDB] = None) -> Argon2Params
     return Argon2Params.from_dict(announced)
 
 
-def reseal_envelopes_for_rotation(
-    db: VaultDB, dek_mgr: DEKManager, user_id: str, new_keypair: KeyPair, rebuild: bool = False,
-) -> None:
-    """Reissue held team keys by the log, and re-seal this user's legacy grants.
-
-    A recipient opens an envelope with the sender's current key; the old one
-    is withdrawn in the same atomic push (the outbox ``rekey`` row with
-    ``identity_rotation``).
-    """
-    from ..crypto.envelope_crypto import create_envelope
-
-    tombstones, new_ids = [], []
-    team = local_team_state(db)
-    withheld = queued_for_removal(db)
-    if team is not None and teamlog.is_admin(team, user_id):
-        foreign = set(db.get_meta_json("foreign_dek_ids") or [])
-        for folder in sorted(team.folders):
-            dek_id = teamlog.current_key(team, folder)
-            if not db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
-                continue
-            # A different device may never have received the old envelopes.
-            # The trusted log, not that cache or known_keys, defines recipients.
-            dek_mgr._team_key_state(dek_id)
-            # A full resync rebuilds a rotation already under way: a folder that
-            # came to wait for a re-key since is held back at push
-            # (sync_rekey.rotation_holds_back_stale), its re-key queued behind.
-            if not teamlog.may_seal(team, folder) and not rebuild:
-                raise RuntimeError(
-                    "The team folder needs a re-key before identity rotation: "
-                    "sync first ('sezam push' re-keys it), then rotate."
-                )
-            recipients = [r for r in teamlog.key_recipients(team, folder) if r[0] != user_id]
-            if dek_id in foreign:
-                # R15 #441 (stateful run): a key the admin holds only by an
-                # envelope (the former admin re-keyed the folder and handed the
-                # role back) is sealed to this account's old key, and nobody
-                # else may reissue it: after the rotation no device of the
-                # account opened the folder. The admin seals it to itself.
-                recipients.append((
-                    user_id, bytes(new_keypair.encryption_pk).hex(),
-                    team.access.get(folder, {}).get(user_id, "write"),
-                ))
-            for uid, encryption_pk, level in recipients:
-                if uid in withheld:
-                    continue
-                new_id = new_ulid()
-                db.execute(
-                    "INSERT INTO access_envelopes "
-                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (new_id, dek_id, uid, user_id, level, create_envelope(
-                        dek_mgr.unlock_dek(dek_id), new_keypair.to_nacl_private_key().encode(),
-                        bytes.fromhex(encryption_pk),
-                    )),
-                )
-                new_ids.append(new_id)
-                outbox.queue_write(db, folder)
-    # Stateful test SM47: an envelope under a folder key a member re-key
-    # replaced (another device's grant, pulled after this device re-keyed)
-    # opens nothing current. Re-sealed, it went out with that key, now
-    # re-wrapped without its folder, and the server refused the whole
-    # rotation for good ("envelope references unknown DEK").
-    for env in db.fetchall(
-        "SELECT e.id, e.dek_id, e.user_id, e.access_level, e.encrypted_dek "
-        "FROM access_envelopes e LEFT JOIN deks d ON d.id = e.dek_id "
-        "WHERE e.created_by = ? "
-        "AND NOT (d.scope = 'folder' AND d.node_id IS NULL)",
-        (user_id,),
-    ):
-        if env["id"] in new_ids:
-            continue
-        # R12 seed 120504 (TL-h on fd932f1): a grant still waiting for its log
-        # records is no recipient of the log yet, so the reissue above skips
-        # it; dropped here as a log key's envelope, its access.set later went
-        # out with no envelope and the member lost the folder. Re-sealed below
-        # it stays a grant (SM26b).
-        grant_waits = outbox.body(db, outbox.TEAM_GRANT, env["id"]) is not None
-        if team is not None and env["dek_id"] in team.dek_index and not grant_waits:
-            tombstones.append({
-                "id": env["id"], "dek_id": env["dek_id"], "user_id": env["user_id"],
-                "access_level": env["access_level"],
-                "encrypted_dek": bytes(env["encrypted_dek"]).hex(),
-                "unsent": outbox.is_pending(db, outbox.ENVELOPE, env["id"]),
-            })
-            db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
-            continue
-        if env["user_id"] in withheld:
-            # Public CI run 44260509986: a member this account revoked, whose
-            # re-key is queued. Re-sealed after a full resync, the envelope
-            # went out under the key that re-key replaces and the server
-            # refused every push ("envelope references unknown DEK"). The
-            # queued re-key withdraws the old envelope.
-            continue
-        key_row = db.fetchone(
-            "SELECT encryption_pk FROM known_keys WHERE user_id = ?", (env["user_id"],)
-        )
-        if key_row is None:
-            raise RuntimeError(f"Missing verified encryption key for user {env['user_id']}")
-        new_id = new_ulid()
-        db.execute(
-            "INSERT INTO access_envelopes "
-            "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                new_id, env["dek_id"], env["user_id"], user_id,
-                vouched_access_level(db, env["id"], env["access_level"]),
-                create_envelope(
-                    dek_mgr.unlock_dek(env["dek_id"]),
-                    new_keypair.to_nacl_private_key().encode(),
-                    bytes(key_row["encryption_pk"]),
-                ),
-            ),
-        )
-        unsent = outbox.is_pending(db, outbox.ENVELOPE, env["id"])
-        grant = outbox.body(db, outbox.TEAM_GRANT, env["id"])
-        db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
-        # Envelopes are pushed with their folder.
-        outbox.queue_writes(
-            db, "nodes", "id = (SELECT node_id FROM deks WHERE id = ?)", (env["dek_id"],)
-        )
-        if grant is not None:
-            # R16-Z SM26b: a grant still waiting with its log records stays a
-            # grant: the new envelope goes with them (_push_team_grants, after
-            # the key change). In the rotation's batch it went without its
-            # access.set and the server refused every push.
-            outbox.sent(db, outbox.TEAM_GRANT, env["id"])
-            outbox.put(db, outbox.TEAM_GRANT, grant, new_id)
-        tombstones.append({
-            "id": env["id"],
-            "dek_id": env["dek_id"],
-            "user_id": env["user_id"],
-            "access_level": env["access_level"],
-            "encrypted_dek": bytes(env["encrypted_dek"]).hex(),
-            "unsent": unsent,
-        })
-        if grant is None:
-            new_ids.append(new_id)
-    if tombstones or new_ids:
-        pending_states.set_rekey_batch(db, {
-            "object_ids": new_ids + [t["id"] for t in tombstones],
-            "envelope_tombstones": tombstones,
-            "identity_rotation": True,
-        })
-
-
 def require_usable_password(password: str) -> None:
     """Refuse a new master password that some client could never type.
 
@@ -401,6 +278,15 @@ def require_usable_password(password: str) -> None:
 
 class VaultLocked(Exception):
     """Raised when vault operations are attempted while locked."""
+
+
+class Refused(RuntimeError, ValueError):
+    """The vault does not take this one folder or item and says why, before it changes anything. The next one may
+    go in: an import goes on after it, and after no error it does not know (importers)."""
+
+
+class NoWriteAccess(Refused):
+    """Only somebody else may write there: the folder or the item is shared with this account to read."""
 
 
 class OrgRecoveryExistsError(Exception):
@@ -439,9 +325,19 @@ class RekeyBlockedByConflicts(RuntimeError):
         self.object_ids = object_ids
 
 
-def _sealed_folder_name(node_id: str) -> str:
-    """A shared folder whose name is sealed under a key this account lacks (R18-L7)."""
-    return f"(shared folder {node_id[-8:]})"
+LOG_DETAILS = "the details of earlier log records"  # what a dead key of the log locks
+DOES_NOT_OPEN = " (does not open)"  # after the name of such a folder, wherever folders are listed
+
+
+def _sealed_folder_name(node_id: str, shared: bool = True) -> str:
+    """A shared folder whose name is sealed under a key this account lacks
+    (R18-L7), or one whose name does not open here (SPEC G4)."""
+    return f"({'shared ' if shared else ''}folder {node_id[-8:]})"
+
+
+def _sealed_item_name(entry_id: str) -> str:
+    """An item that does not open, in a folder that does."""
+    return f"(item {entry_id[-8:]}){DOES_NOT_OPEN}"
 
 
 class Vault:
@@ -491,16 +387,6 @@ class Vault:
             total += estimated_object_bytes(row["size"] if row else 200)
         require_fits_atomic_unit(len(object_ids), total, what)
 
-    def _require_epoch_unit_fits(self, what: str) -> None:
-        """Every own DEK goes in one atomic push (review 526419e #1, d150605 #3)."""
-        if self._db.get_meta("server_url"):
-            foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
-            self._require_one_sync_unit(
-                [r["id"] for r in self._db.fetchall("SELECT id FROM deks")
-                 if r["id"] not in foreign],
-                what,
-            )
-
     def _require_trusted_node_write(self, node_id: str) -> None:
         # Review 1141a20 (R9-E, state machine seed 737373): a process left
         # unlocked while another one changed the vault's password or identity
@@ -515,21 +401,7 @@ class Vault:
             return
         if log_trusted(self._db, self._user_id, self._keypair, team):
             return self._require_log_write_access(node_id)
-        # A founder rotating offline still owns the old identity in the sealed journal.
-        journal = pending_states.key_change_journal(self._db)
-        if "identity" in journal and int(journal.get("epoch", -1)) > pending_states.last_pushed_key_epoch(self._db):
-            private = open_old_keypair(journal, self.dek_mgr._kek, self._user_id)
-            if private is not None:
-                try:
-                    old = KeyPair.from_private_only(bytes(private))
-                    try:
-                        if log_trusted(self._db, self._user_id, old, team):
-                            return self._require_log_write_access(node_id)
-                    finally:
-                        old.zeroize()
-                finally:
-                    private[:] = b"\x00" * len(private)
-        # ... as does the kept one of a rotation taken over without the log (R15, goal #429).
+        # The kept key of a rotation taken over without the log (R15, goal #429).
         kept = identity_continuation(self._db, self.dek_mgr._kek, self._user_id)
         if kept is not None:
             try:
@@ -540,8 +412,8 @@ class Vault:
         if team is None:
             # R16-Z SM23c: a pin without its log is not an unconfirmed founder;
             # the way out is a pull, as the web and the push guard say (INV-7).
-            raise RuntimeError("The independently confirmed team log is not downloaded yet; pull it first.")
-        raise RuntimeError(
+            raise Refused("The independently confirmed team log is not downloaded yet; pull it first.")
+        raise Refused(
             "The team log's founder is not confirmed on this device; "
             "compare their fingerprint out of band and use 'sezam team-log confirm-founder'."
         )
@@ -564,7 +436,7 @@ class Vault:
         found = state.dek_index.get(row["dek_id"]) if row and row["dek_id"] else None
         folder = found[0] if found else team_folder_at_or_above(self._db, state, node_id)
         if folder is not None and not teamlog.may_write(state, folder, self._user_id):
-            raise RuntimeError("The team log gives this account no write access to this folder")
+            raise NoWriteAccess("The team log gives this account no write access to this folder")
 
     def _require_owner_write(self, object_id: str, node_id: str, delete: bool = False) -> None:
         """A change to a folder or item another account made needs its
@@ -589,7 +461,7 @@ class Vault:
         team = local_team_state(self._db)
         if team is None or teamlog.is_admin(team, self._user_id):
             return
-        raise RuntimeError(
+        raise NoWriteAccess(
             "Read-only: another account made this and did not share it for editing; "
             "only they or an admin can change it"
         )
@@ -656,6 +528,7 @@ class Vault:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
         vault = cls(path)
+        set_aside_unfinished(vault._db.path)
         vault._db.open()
         vault._db.create_schema()
 
@@ -719,12 +592,13 @@ class Vault:
             "VALUES (?, NULL, ?, ?, 1, 0)",
             (root_node_id, encrypted_meta, root_dek_id),
         )
-        vault._db.set_meta("root_node_id", root_node_id)
         # Nothing an older client applied: no check of the local tables.
         vault._db.set_meta(WRITES_AUDITED_META, "1")
         from .ai_access import seal_new_vault
 
         seal_new_vault(vault._db, kek)
+        # Last: a vault without it is an unfinished one (db.unfinished_vault).
+        vault._db.set_meta("root_node_id", root_node_id)
         vault._db.conn.commit()
 
         # Same state as after unlock(): actions in this session are audited.
@@ -748,6 +622,8 @@ class Vault:
         """
         if not self._db.exists():
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
+        if unfinished_vault(self._db.path):
+            raise VaultUnfinished()
 
         self._db.open()
 
@@ -774,6 +650,8 @@ class Vault:
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
         if len(kek) != 32:
             raise ValueError("Wrong master password")
+        if unfinished_vault(self._db.path):
+            raise VaultUnfinished()
         self._db.open()
         self._unlock_kek(bytearray(kek), settle=settle)
 
@@ -911,6 +789,13 @@ class Vault:
             )
         except Exception:
             logger.warning("A personal folder stays on a key the server lacks", exc_info=True)
+        if self._db.get_meta(key_store.BACKFILL_DUE_META) == "1":
+            # Review C9: once after the 3 -> 4 upgrade (a migration, not a read).
+            try:
+                self._under_sync_lock(
+                    "kept keys", lambda: key_store.backfill_if_due(self._db, self._dek_mgr), wait=synced)
+            except (sqlite3.Error, CryptoError, OSError, ValueError, RuntimeError):
+                logger.warning("The keys this device opened are kept at the next sync", exc_info=True)
 
         # Build FTS index from decrypted metadata
         self._rebuild_search_index()
@@ -999,12 +884,7 @@ class Vault:
         audit_dek_id = None
         if detail_plaintext and self._dek_mgr:
             try:
-                row = self._db.fetchone(
-                    "SELECT id FROM deks WHERE scope = 'audit' LIMIT 1"
-                )
-                if row:
-                    audit_dek_id = row["id"]
-                    audit_dek = self._dek_mgr.unlock_dek(audit_dek_id)
+                audit_dek_id, audit_dek = self._dek_mgr.get_audit_dek()
             except Exception:
                 if strict:
                     raise
@@ -1103,6 +983,7 @@ class Vault:
                 "VALUES (?, ?, ?, ?, 1, 0)",
                 (node_id, parent_id, encrypted_meta, dek_id),
             )
+            key_store.keep_opened(self.dek_mgr, dek_id)  # the key is stored with the text (own_text.py)
 
             if create_dek:
                 # Now create folder DEK (node exists, FK satisfied)
@@ -1198,10 +1079,7 @@ class Vault:
         if row is None:
             raise KeyError(f"Node not found: {node_id}")
 
-        meta_dek_id, meta_dek = self._node_meta_dek(row)
-        meta = self._decrypt_node_meta(
-            row["encrypted_meta"], meta_dek, meta_dek_id, row["id"], row["version"]
-        )
+        meta = self._open_node(row)
         return {
             "id": row["id"],
             "parent_id": row["parent_id"],
@@ -1215,6 +1093,8 @@ class Vault:
 
         The root's folders include this account's personal roots (TL7): they
         are top-level, but shown, found by path and tree-listed as the root's.
+        One whose name does not open here is listed without it (SPEC G4,
+        _has_a_line): what is in it may open.
         """
         self._require_unlocked()
 
@@ -1222,18 +1102,18 @@ class Vault:
         if parent_id is None:
             parent_id = root_id
 
-        rows = self._db.fetchall(
+        rows = [row for place in self._same_place(parent_id) for row in self._db.fetchall(
             "SELECT id, parent_id, encrypted_meta, dek_id, version "
-            "FROM nodes WHERE parent_id = ? AND is_deleted = 0",
-            (parent_id,),
-        )
-        shared_tops: set[str] = set()
+            "FROM nodes WHERE parent_id = ? AND is_deleted = 0", (place,))]
+        shared_tops, whose = set(), self._whose()
         if parent_id == root_id:
-            personal = [i for i in personal_root_ids(self._db, self.dek_mgr) if i != root_id]
-            shared_tops = set(self._shared_top_ids(root_id))
-            extra = personal + sorted(shared_tops)
+            own_tops = set(personal_root_ids(self._db, self.dek_mgr))
+            own_tops |= {r["id"] for r in self._db.fetchall(
+                "SELECT id FROM nodes WHERE parent_id IS NULL AND is_deleted = 0") if self.does_not_open(r["id"])}
+            shared_tops = set(self._shared_top_ids(root_id, whose))
+            extra = sorted((own_tops | shared_tops) - {root_id} - {row["id"] for row in rows})
             if extra:
-                rows = list(rows) + self._db.fetchall(
+                rows += self._db.fetchall(
                     "SELECT id, parent_id, encrypted_meta, dek_id, version FROM nodes "
                     f"WHERE id IN ({','.join('?' * len(extra))})",
                     tuple(extra),
@@ -1242,10 +1122,7 @@ class Vault:
         results = []
         for row in rows:
             try:
-                meta_dek_id, meta_dek = self._node_meta_dek(row)
-                meta = self._decrypt_node_meta(
-                    row["encrypted_meta"], meta_dek, meta_dek_id, row["id"], row["version"]
-                )
+                meta = self._open_node(row)
                 results.append({
                     "id": row["id"],
                     "name": meta.name,
@@ -1254,12 +1131,11 @@ class Vault:
                     "parent_id": row["parent_id"],
                 })
             except Exception:
-                if row["id"] in shared_tops:
+                if self._has_a_line(row["id"], whose):
                     results.append({
-                        "id": row["id"], "name": _sealed_folder_name(row["id"]), "tier": None,
+                        "id": row["id"], "name": _sealed_folder_name(row["id"], row["id"] in shared_tops), "tier": None,
                         "ai_read_secret": None, "parent_id": row["parent_id"],
                     })
-                continue  # Skip nodes we can't decrypt
 
         return sorted(results, key=lambda x: x["name"].lower())
 
@@ -1278,10 +1154,17 @@ class Vault:
         if row is None:
             raise KeyError(f"Node not found: {node_id}")
 
-        parent_dek_id, parent_dek = self._node_meta_dek(row)
-        meta = self._decrypt_node_meta(
-            row["encrypted_meta"], parent_dek, parent_dek_id, row["id"], row["version"]
-        )
+        def key_of_the_name() -> tuple[str, bytearray]:
+            held = self._node_meta_dek(row)
+            if self._key_in_place(row["encrypted_meta"], held[0], row["parent_id"]) is None:
+                return self.dek_mgr.get_dek_for_node(row["parent_id"])
+            return held
+
+        parent_dek_id, parent_dek = self._key_to_type_on(node_id, key_of_the_name)
+        try:
+            meta = self._open_node(row)
+        except (CryptoError, ValueError):
+            meta = NodeMeta(name=new_name)  # rekey_net: the way out for a name that does not open
         meta.name = new_name
         new_version = row["version"] + 1
 
@@ -1300,6 +1183,7 @@ class Vault:
                 "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
                 (encrypted_meta, new_version, node_id),
             )
+            key_store.keep_opened(self.dek_mgr, parent_dek_id)
         self._rebuild_search_index()
 
     def delete_node(self, node_id: str) -> None:
@@ -1359,6 +1243,7 @@ class Vault:
                 "version = version + 1 WHERE id = ? AND is_deleted = 0",
                 [(item_id,) for item_id in node_ids],
             )
+            queued_base.leave_the_queue(self._db)
             self._db.commit()
         except BaseException:
             self._db.rollback()
@@ -1448,6 +1333,7 @@ class Vault:
                 "VALUES (?, ?, ?, ?, ?, 1, 0)",
                 (entry_id, node_id, encrypted_meta, encrypted_data, entry_dek_id_str),
             )
+            key_store.keep_opened(self.dek_mgr, dek_id)
 
         # Update search index
         node_path = self._build_node_path(node_id)
@@ -1477,32 +1363,7 @@ class Vault:
         if row is None:
             raise KeyError(f"Entry not found: {entry_id}")
 
-        dek_id_str = row["dek_id"]
-        if dek_id_str is None:
-            dek_id_str, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-        else:
-            dek = self.dek_mgr.unlock_dek(dek_id_str)
-
-        meta = EntryMeta.from_json(
-            decrypt(
-                row["encrypted_meta"],
-                dek,
-                ulid_to_bytes(row["id"]),
-                row["version"],
-                expected_blob_kind=BlobKind.ENTRY_META,
-            )
-        )
-
-        data = EntryData.from_json(
-            decrypt(
-                row["encrypted_data"],
-                dek,
-                ulid_to_bytes(row["id"]),
-                row["version"],
-                expected_blob_kind=BlobKind.ENTRY_DATA,
-            )
-        )
-
+        meta, data = self._open_entry(row)
         result = {
             "id": row["id"],
             "node_id": row["node_id"],
@@ -1523,6 +1384,64 @@ class Vault:
             self._audit_log("read", json.dumps({"target": entry_id}).encode())
         return result
 
+    def _open_entry(self, row) -> tuple[EntryMeta, EntryData]:
+        """An item's row opened whole, also what another program wrote into it
+        and this one has no name for (models ``others``): a change starts from
+        it, so that stays (the phone's notes were lost by an edit here)."""
+        text = self._opened(row, self._entry_key, BlobKind.ENTRY_META, BlobKind.ENTRY_DATA).text
+        return EntryMeta.from_json(text[BlobKind.ENTRY_META]), EntryData.from_json(text[BlobKind.ENTRY_DATA])
+
+    def _entry_key(self, row) -> tuple[str, bytearray]:
+        """The usual key of an item: its own, or its folder's."""
+        if row["dek_id"] is None:
+            return self.dek_mgr.get_dek_for_node(row["node_id"])
+        return row["dek_id"], self.dek_mgr.unlock_dek(row["dek_id"])
+
+    def _opened(self, row, usual_key: Callable, *kinds: BlobKind) -> OwnText:
+        """The blobs ``kinds`` of a folder or item, as every reader opens them:
+        with the usual key; where that one is not here or does not open them,
+        my own unsent text with the key it was typed under (own_text)."""
+        try:
+            dek_id, dek = usual_key(row)
+            return OwnText(dek_id, dek, {
+                kind: decrypt(
+                    row["encrypted_data" if kind == BlobKind.ENTRY_DATA else "encrypted_meta"], dek,
+                    ulid_to_bytes(row["id"]), row["version"], expected_blob_kind=kind)
+                for kind in kinds})
+        except NOT_OPENED:
+            mine = own_text(self.dek_mgr, row["id"])
+            if mine is None:
+                raise
+            return mine
+
+    def _key_to_type_on(self, object_id: str, usual_key: Callable) -> tuple[str, bytearray]:
+        """The key a change is sealed with: the usual one. While that one is
+        not here, what I type on goes under the key my unsent text lies under;
+        typing is not refused for a key somebody else has to send."""
+        try:
+            return usual_key()
+        except NOT_OPENED:
+            mine = own_text(self.dek_mgr, object_id)
+            if mine is None:
+                raise
+            return mine.dek_id, mine.dek
+
+    @staticmethod
+    def _changed_fields(typed: list[dict], held: list[EntryField]) -> list[EntryField]:
+        """The fields as the user left them. What the caller does not name of
+        a field that was there under the same key stays as it was: the form
+        knows its value, not that it is a TOTP seed or what another program
+        noted with it."""
+        left = list(held)
+        fields = []
+        for f in typed:
+            same = next((h for h in left if h.key == f["key"]), None)
+            if same is not None:
+                left.remove(same)
+                f = {**same.others, **same.to_dict(), **f}
+            fields.append(EntryField.from_dict(f))
+        return fields
+
     def read_entry_policy(self, entry_id: str) -> Optional[dict]:
         """AI policy of an entry (no secret fields, not audited), or None."""
         self._require_unlocked()
@@ -1533,16 +1452,8 @@ class Vault:
         )
         if row is None:
             return None
-        if row["dek_id"] is None:
-            _, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-        else:
-            dek = self.dek_mgr.unlock_dek(row["dek_id"])
         meta = EntryMeta.from_json(
-            decrypt(
-                row["encrypted_meta"], dek, ulid_to_bytes(row["id"]), row["version"],
-                expected_blob_kind=BlobKind.ENTRY_META,
-            )
-        )
+            self._opened(row, self._entry_key, BlobKind.ENTRY_META).text[BlobKind.ENTRY_META])
         return {
             "id": row["id"],
             "node_id": row["node_id"],
@@ -1587,77 +1498,50 @@ class Vault:
             raise ValueError("tier and inherit_tier are mutually exclusive")
         self._require_unlocked()
 
-        current = self.read_entry(entry_id)
+        self.read_entry(entry_id)
         row = self._db.fetchone(
-            "SELECT node_id, dek_id, version FROM entries WHERE id = ?",
+            "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         node_id = row["node_id"]
         self._require_trusted_node_write(node_id)
         self._require_owner_write(entry_id, node_id)
         new_version = row["version"] + 1
+        held, held_data = self._open_entry(row)
 
-        # Merge updates
-        updated_name = name if name is not None else current["name"]
-        updated_tags = tags if tags is not None else current["tags"]
-        if inherit_tier:
-            updated_tier = None
-        else:
-            updated_tier = tier if tier is not None else current["tier"]
-
-        updated_ai_read_secret = (
-            ai_read_secret if ai_read_secret is not None else current["ai_read_secret"]
-        )
-        updated_allowed_actions = (
-            allowed_actions if allowed_actions is not None else current["allowed_actions"]
-        )
-        updated_fields = fields if fields is not None else current["fields"]
-        if clear_local_root:
-            updated_local_root = None
-        else:
-            updated_local_root = local_root if local_root is not None else current["local_root"]
-        if clear_remote_root:
-            updated_remote_root = None
-        else:
-            updated_remote_root = remote_root if remote_root is not None else current["remote_root"]
-
-        now = int(time.time() * 1000)
-        entry_meta = EntryMeta(
-            name=updated_name,
-            tier=updated_tier,
-            tags=updated_tags,
-            ai_read_secret=updated_ai_read_secret,
-            allowed_actions=updated_allowed_actions,
-            local_root=updated_local_root,
-            max_session_minutes=(
-                max_session_minutes
-                if max_session_minutes is not None
-                else current["max_session_minutes"]
-            ),
-            remote_root=updated_remote_root,
-            created_at=current["created_at"],
-            modified_at=now,
-        )
-        entry_data = EntryData(
-            fields=[EntryField.from_dict(f) for f in updated_fields]
-        )
+        changes = {
+            key: value for key, value in (
+                ("name", name), ("tags", tags), ("tier", tier), ("ai_read_secret", ai_read_secret),
+                ("allowed_actions", allowed_actions), ("local_root", local_root),
+                ("max_session_minutes", max_session_minutes), ("remote_root", remote_root),
+            ) if value is not None
+        }
+        for cleared, key in (
+            (inherit_tier, "tier"), (clear_local_root, "local_root"), (clear_remote_root, "remote_root")
+        ):
+            if cleared:
+                changes[key] = None
+        entry_meta = replace(held, modified_at=int(time.time() * 1000), **changes)
+        entry_data = held_data if fields is None else replace(
+            held_data, fields=self._changed_fields(fields, held_data.fields))
         require_syncable_entry(entry_meta.to_json(), entry_data.to_json())
+        if entry_meta.tier == 2:
+            self._refuse_tier2_in_team_folder(node_id)  # before the snapshot: a refusal leaves nothing behind
 
         # Create history snapshot before update
         self._create_history_snapshot(entry_id)
 
         # A tier-2 entry keeps its own DEK; becoming tier 2 creates one, and
-        # leaving tier 2 goes back to the folder's (R11-P2-6n).
-        entry_dek_id = self._tier2_entry_dek(row["dek_id"], updated_tier, node_id)
-        if entry_dek_id is None and self._own_entry_dek(row["dek_id"], current["tier"], node_id):
-            stored_dek_id = None
-        else:
-            stored_dek_id = entry_dek_id or row["dek_id"]
-        dek_id_str = stored_dek_id
-        if dek_id_str is None:
-            dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
-        else:
-            dek = self.dek_mgr.unlock_dek(dek_id_str)
+        # leaving tier 2 goes back to the folder's (R11-P2-6n), unless that
+        # gives it new readers (_key_in_place).
+        entry_dek_id = self._tier2_entry_dek(row["dek_id"], entry_meta.tier, node_id)
+        own = self._own_entry_dek(row["dek_id"], held.tier, node_id)
+        stored_dek_id = entry_dek_id or self._key_in_place(
+            row["encrypted_meta"], None if own else row["dek_id"], node_id)
+        dek_id_str, dek = self._key_to_type_on(
+            entry_id, lambda: self._entry_key({"dek_id": stored_dek_id, "node_id": node_id}))
+        if own and dek_id_str == row["dek_id"]:
+            stored_dek_id = dek_id_str  # leaves tier 2 once the folder's key is here
 
         encrypted_meta = encrypt(
             plaintext=entry_meta.to_json(),
@@ -1684,17 +1568,18 @@ class Vault:
                 (encrypted_meta, encrypted_data, stored_dek_id,
                  new_version, entry_id),
             )
+            key_store.keep_opened(self.dek_mgr, dek_id_str)
 
         # Keep the in-memory index in step: a renamed entry must not stay
         # findable (and listed) under its old name or field keys.
         self._search.remove_entry(entry_id)
         self._search.add_entry(
             entry_id=entry_id,
-            node_id=current["node_id"],
-            node_path=self._build_node_path(current["node_id"]),
-            name=updated_name,
-            field_keys=[f["key"] for f in updated_fields],
-            tags=updated_tags,
+            node_id=node_id,
+            node_path=self._build_node_path(node_id),
+            name=entry_meta.name,
+            field_keys=[f.key for f in entry_data.fields],
+            tags=entry_meta.tags,
         )
 
         self._audit_log("write", json.dumps({"target": entry_id, "action": "update"}).encode())
@@ -1713,6 +1598,7 @@ class Vault:
                 "WHERE id = ? AND is_deleted = 0",
                 (entry_id,),
             )
+            queued_base.leave_the_queue(self._db)
         self._search.remove_entry(entry_id)
         self._audit_log("delete", json.dumps({"target": entry_id}).encode())
 
@@ -1744,6 +1630,14 @@ class Vault:
         new_dek_id, _ = self.dek_mgr.create_dek("tier2", node_id)
         return new_dek_id
 
+    def takes_no_tier2(self, node_id: str) -> bool:
+        """Whether the folder is a shared one or in one (_refuse_tier2_in_team_folder)."""
+        try:
+            self._refuse_tier2_in_team_folder(node_id)
+        except (Refused, TeamLogMismatch):
+            return True
+        return False
+
     def _refuse_tier2_in_team_folder(self, node_id: str) -> None:
         """TL7 (docs/DESIGN_TEAM_LOG.md §10): a tier-2 entry's own key is not in
         the team log, so in a team folder nobody else could read it and the
@@ -1756,10 +1650,9 @@ class Vault:
             if current is None:
                 return
             if teamlog.is_team_folder(team, current):
-                raise ValueError(
-                    "A tier-2 entry cannot be in a shared team folder (its own key is not "
-                    "in the team log). Keep it in a separate folder with its own key: "
-                    "your personal folder, or a new team folder shared with whoever may read it."
+                raise Refused(
+                    "A tier-2 entry cannot be in a shared team folder: closed to AI agents, it has a key of its own, "
+                    "and nobody else gets that. Give it a folder of your own, or tier 1 (an agent has to ask first)."
                 )
             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
             current = row["parent_id"] if row else None
@@ -1773,10 +1666,9 @@ class Vault:
         """
         self._require_unlocked()
 
-        # Read current entry (decrypted)
-        current = self.read_entry(entry_id)
+        self.read_entry(entry_id)
         row = self._db.fetchone(
-            "SELECT node_id, dek_id, version FROM entries WHERE id = ?",
+            "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         if row is None:
@@ -1786,17 +1678,19 @@ class Vault:
         self._require_trusted_node_write(old_node_id)
         self._require_trusted_node_write(new_node_id)
         self._require_owner_write(entry_id, old_node_id)
-        if old_node_id == new_node_id:
+        if old_node_id == new_node_id and not self._sealed_elsewhere(header_key(row["encrypted_meta"]), new_node_id):
             return  # No-op
         self._require_within_depth(new_node_id)
 
         new_version = row["version"] + 1
+        held, entry_data = self._open_entry(row)
+        entry_meta = replace(held, modified_at=int(time.time() * 1000))
 
         self._db.begin()
         try:
             # A tier-2 entry keeps (or gets) its own DEK; the rest take the
             # new folder's DEK.
-            entry_dek_id = self._tier2_entry_dek(row["dek_id"], current["tier"], new_node_id)
+            entry_dek_id = self._tier2_entry_dek(row["dek_id"], entry_meta.tier, new_node_id)
             if entry_dek_id is not None:
                 new_dek_id, new_dek = entry_dek_id, self.dek_mgr.unlock_dek(entry_dek_id)
             else:
@@ -1804,24 +1698,6 @@ class Vault:
 
             # Create history snapshot before move
             self._create_history_snapshot(entry_id)
-
-            # Re-encrypt meta with new DEK
-            now = int(time.time() * 1000)
-            entry_meta = EntryMeta(
-                name=current["name"],
-                tier=current["tier"],
-                tags=current["tags"],
-                ai_read_secret=current["ai_read_secret"],
-                allowed_actions=current["allowed_actions"],
-                local_root=current["local_root"],
-                max_session_minutes=current["max_session_minutes"],
-                remote_root=current["remote_root"],
-                created_at=current["created_at"],
-                modified_at=now,
-            )
-            entry_data = EntryData(
-                fields=[EntryField.from_dict(f) for f in current["fields"]]
-            )
 
             encrypted_meta = encrypt(
                 plaintext=entry_meta.to_json(),
@@ -1848,6 +1724,7 @@ class Vault:
                 (new_node_id, encrypted_meta, encrypted_data, entry_dek_id,
                  new_version, entry_id),
             )
+            key_store.keep_opened(self.dek_mgr, new_dek_id)
 
             self._db.commit()
         except BaseException:
@@ -1861,9 +1738,9 @@ class Vault:
             entry_id=entry_id,
             node_id=new_node_id,
             node_path=node_path,
-            name=current["name"],
-            field_keys=[f["key"] for f in current["fields"]],
-            tags=current["tags"],
+            name=entry_meta.name,
+            field_keys=[f.key for f in entry_data.fields],
+            tags=entry_meta.tags,
         )
 
         self._audit_log(
@@ -1894,7 +1771,9 @@ class Vault:
         self._require_trusted_node_write(node_id)
         self._require_trusted_node_write(new_parent_id)
         self._require_owner_write(node_id, node_id)
-        if old_parent_id == new_parent_id:
+        name_key = header_key(row["encrypted_meta"])
+        own_key = self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (name_key, node_id))
+        if old_parent_id == new_parent_id and (own_key or not self._sealed_elsewhere(name_key, new_parent_id)):
             return  # No-op
 
         # Prevent moving a node into itself or a descendant
@@ -1904,15 +1783,12 @@ class Vault:
 
         # Decrypt meta with old parent's DEK (a personal root: its own)
         meta_dek_id, meta_dek = self._node_meta_dek({**dict(row), "id": node_id})
-        meta = self._decrypt_node_meta(
-            row["encrypted_meta"], meta_dek, meta_dek_id,
-            node_id, row["version"],
-        )
+        meta = self._open_node({**dict(row), "id": node_id})
 
         # Re-encrypt meta with new parent's DEK; a personal root keeps its own.
         # (a personal root is top-level since TL7: no old parent)
         old_parent_dek_id = self.dek_mgr.get_dek_for_node(old_parent_id)[0] if old_parent_id else None
-        if meta_dek_id != old_parent_dek_id:
+        if meta_dek_id != old_parent_dek_id and not self._sealed_elsewhere(meta_dek_id, old_parent_id):
             new_parent_dek_id, new_parent_dek = meta_dek_id, meta_dek
         else:
             new_parent_dek_id, new_parent_dek = self.dek_mgr.get_dek_for_node(new_parent_id)
@@ -1949,7 +1825,13 @@ class Vault:
                 "version = ? WHERE id = ?",
                 (new_parent_id, encrypted_meta, new_version, node_id),
             )
-            reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes)
+            key_store.keep_opened(self.dek_mgr, new_parent_dek_id)
+            log = confirmed_team(self._db)
+            to_others = moved_to_others(self._db, log, node_id, old_parent_id, name_key)
+            changes = without_what_waits(
+                self._db, self.dek_mgr, changes, for_the_sender(self._db, self.dek_mgr) - {node_id, *to_others})
+            reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes, typed_too=True)
+            take_strays_along(self._db, self.dek_mgr, log, node_id, to_others)
         # Every item below has a new path and maybe a new key (R11-P2-6m).
         self._rebuild_search_index()
 
@@ -2012,7 +1894,7 @@ class Vault:
             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
             current = row["parent_id"] if row else None
         if above + below >= MAX_FOLDERS_ABOVE:
-            raise ValueError(
+            raise Refused(
                 f"Too deep: the other devices refuse a folder or item with {MAX_FOLDERS_ABOVE} "
                 "folders or more above it."
             )
@@ -2053,41 +1935,75 @@ class Vault:
             current = row["parent_id"]
         return False
 
-    def list_entries(self, node_id: str) -> list[dict]:
-        """List entries in a node (decrypted meta only, values on-demand)."""
-        self._require_unlocked()
+    def list_entries(self, node_id: str, closed: bool = False) -> list[dict]:
+        """List entries in a node (decrypted meta only, values on-demand).
 
+        ``closed``: with those that do not open here, for a person to see that
+        they are there (whose.py). Who goes on to read what is listed, an
+        AI agent above all, gets what opens. In a folder that does not open
+        they stay out: its own line says so for all of them."""
+        self._require_unlocked()
+        whose = self._whose() if closed else None
+        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place, whose)]
+        return sorted(found, key=lambda x: x["name"].lower())
+
+    def _entries_in(self, node_id: str, whose: Optional[Whose]) -> list[dict]:
         rows = self._db.fetchall(
             "SELECT id, node_id, encrypted_meta, dek_id, version "
             "FROM entries WHERE node_id = ? AND is_deleted = 0",
             (node_id,),
         )
 
-        dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
+        folder, missing = None, None
+        try:
+            folder = self.dek_mgr.get_dek_for_node(node_id)
+        except NOT_OPENED as exc:  # SPEC G4: why_closed says it
+            missing = exc  # what has a key of its own in there still opens, and what I typed and did not send yet
+
+        def usual_key(row) -> tuple[str, bytearray]:
+            if row["dek_id"] is None and missing is not None:
+                raise missing
+            return folder if row["dek_id"] is None else self._entry_key(row)
+
         results = []
         for row in rows:
             try:
-                entry_dek = dek if row["dek_id"] is None else self.dek_mgr.unlock_dek(row["dek_id"])
                 meta = EntryMeta.from_json(
-                    decrypt(
-                        row["encrypted_meta"],
-                        entry_dek,
-                        ulid_to_bytes(row["id"]),
-                        row["version"],
-                        expected_blob_kind=BlobKind.ENTRY_META,
-                    )
-                )
+                    self._opened(row, usual_key, BlobKind.ENTRY_META).text[BlobKind.ENTRY_META])
                 results.append({
                     "id": row["id"],
+                    "node_id": row["node_id"],
                     "name": meta.name,
                     "tier": meta.tier,
                     "tags": meta.tags,
                     "ai_read_secret": meta.ai_read_secret,
                 })
             except Exception:
-                continue
+                if whose is not None and missing is None and not whose.anothers_alone(row, node_id):
+                    results.append({
+                        "id": row["id"], "node_id": row["node_id"], "name": _sealed_item_name(row["id"]),
+                        "tier": None, "tags": [], "ai_read_secret": None,
+                    })
+        return results
 
-        return sorted(results, key=lambda x: x["name"].lower())
+    def _same_place(self, folder_id: str) -> list[str]:
+        """``folder_id``; for the root also the account's other roots. A device
+        that got the root's key in a copy that does not open made a root of its
+        own; once the key opened, all below the first one was out of sight.
+        And every deleted folder with something in it that is not deleted:
+        somebody put it there while another device deleted the folder. It
+        stands where a pull hangs it once the server forgets that folder
+        (_reattach_orphans)."""
+        if folder_id != self._db.get_meta("root_node_id"):
+            return [folder_id]
+        left = self._db.fetchall(
+            "SELECT id FROM nodes f WHERE is_deleted = 1 AND ("
+            "EXISTS (SELECT 1 FROM entries e WHERE e.node_id = f.id AND e.is_deleted = 0) "
+            "OR EXISTS (SELECT 1 FROM nodes n WHERE n.parent_id = f.id AND n.is_deleted = 0)) ORDER BY id")
+        return [folder_id, *(row["id"] for row in left), *(row["id"] for row in self._db.fetchall(
+            "SELECT n.id FROM nodes n JOIN deks d ON d.id = n.dek_id AND d.scope = 'root' "
+            "WHERE n.parent_id IS NULL AND n.is_deleted = 0 AND n.id != ? ORDER BY n.id", (folder_id,))
+            if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]
 
     def get_field_value(self, entry_id: str, field_key: str) -> Optional[str]:
         """Get a single field value from an entry (on-demand decryption)."""
@@ -2148,30 +2064,7 @@ class Vault:
                     continue
 
                 try:
-                    dek_id_str = row["dek_id"]
-                    if dek_id_str is None:
-                        dek_id_str, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-                    else:
-                        dek = self.dek_mgr.unlock_dek(dek_id_str)
-
-                    meta = EntryMeta.from_json(
-                        decrypt(
-                            row["encrypted_meta"],
-                            dek,
-                            ulid_to_bytes(row["id"]),
-                            row["version"],
-                            expected_blob_kind=BlobKind.ENTRY_META,
-                        )
-                    )
-                    data = EntryData.from_json(
-                        decrypt(
-                            row["encrypted_data"],
-                            dek,
-                            ulid_to_bytes(row["id"]),
-                            row["version"],
-                            expected_blob_kind=BlobKind.ENTRY_DATA,
-                        )
-                    )
+                    meta, data = self._open_entry(row)
 
                     # Check if any field value matches all query tokens
                     matched_field = None
@@ -2260,6 +2153,7 @@ class Vault:
 
     # ── Server identity ──
 
+    @oplock.held
     def rebind_server_identity(
         self, server_user_id: str, server_keypair: KeyPair | None = None
     ) -> None:
@@ -2288,6 +2182,9 @@ class Vault:
             # Review 7c10379: a process whose KEK the password moved past wrapped
             # the keypair under it with the new kek_dek_id; no password opened it.
             kek_dek_id = self.dek_mgr._wrapping_kek_id()
+            # R1 (review C6): what the identity held here opens is kept before
+            # another identity replaces it (an envelope to it opens nothing after).
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)
             if (server_user_id == self._user_id and self.keypair.confirmed_genesis is not None
                     and keypair.confirmed_genesis is None):
                 raise RuntimeError("The recovered account keypair is missing this device's authenticated anchor.")
@@ -2310,6 +2207,10 @@ class Vault:
             old_user_id = self._db.get_meta("user_id")
             if server_keypair is not None and old_user_id != server_user_id:
                 self._db.set_meta(pending_states.JOINED_UNPULLED, "1")
+            elif server_keypair is None and not pending_states.has_server(self._db):
+                # A new account there: it starts at epoch 0 with the keys held now,
+                # whatever changes this vault made before it had a server.
+                self._adopt_key_epoch(0)
             AuditLog(self._db).reattribute_unpushed(
                 old_user_id, server_user_id, keypair.to_nacl_signing_key()
             )
@@ -2342,15 +2243,6 @@ class Vault:
             keep_identity_continuation(self._db, self.dek_mgr._kek, server_user_id, bytes(log_named))
         self.rebind_server_identity(server_user_id, server_keypair)
 
-    def held_kdf(self) -> tuple[bytes, Argon2Params, bytearray]:
-        """Salt, Argon2 params and a copy of the KEK this vault unlocks with."""
-        self._require_unlocked()
-        return (
-            bytes.fromhex(self._db.get_meta("argon2_salt")),
-            Argon2Params.from_dict(self._db.get_meta_json("argon2_params")),
-            bytearray(self.dek_mgr._kek),
-        )
-
     @oplock.held
     def adopt_account_kek(
         self,
@@ -2358,9 +2250,9 @@ class Vault:
         salt: bytes,
         params: Argon2Params,
         key_epoch: int | None = None,
-        own_rotation_landed: bool = False,
         connect_snapshot: Optional[Path] = None,
         before_commit: Optional[Callable[[], None]] = None,
+        way_back: Optional[Path] = None,
     ) -> None:
         """Switch this device to the account KEK after Path B recovery.
 
@@ -2370,16 +2262,16 @@ class Vault:
         account KEK and future unlocks derive it from the account salt.
 
         ``key_epoch`` is the server's epoch of that key material: the device
-        now holds it, so it takes the epoch over (the server already has the
-        rotation, nothing is left to push for it). ``own_rotation_landed``:
-        the server's account keypair is this device's own unconfirmed
-        identity rotation, so the envelopes it re-sealed are on the server.
+        now holds it, so it takes the epoch over.
         ``connect_snapshot``: the 'server-connect' snapshot of this connect;
         it stays as the way back from the connect (review 7c10379).
         ``before_commit``: the rest of the takeover, in the same transaction
         (review c02cc47 R17-N5: the binding to the server's keypair refused
         after the epoch, the KEK and the end of an unsent rotation were
         committed, and the device had neither); it raising undoes it all.
+        ``way_back``: the snapshot from before a change made on this device;
+        it opens with the password before it and stays until the new one has
+        opened the vault once.
         """
         self._require_unlocked()
         # Review 7c10379: an outdated KEK equal to the account's took the
@@ -2393,7 +2285,7 @@ class Vault:
             if key_epoch is not None or before_commit is not None:
                 with self._db.transaction(immediate=True):
                     if key_epoch is not None:
-                        self._adopt_key_epoch(key_epoch, own_rotation_landed)
+                        self._adopt_key_epoch(key_epoch)
                     if before_commit is not None:
                         before_commit()
             return
@@ -2411,10 +2303,12 @@ class Vault:
             )
         self._db.begin()
         try:
+            # R1 (d11-saq2 C): first, what the KEK and identity held here open.
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)
             if left_history is not None:
                 self._db.set_meta(PRE_ANCHOR_HISTORY_META, left_history.hex())
             if key_epoch is not None:
-                self._adopt_key_epoch(key_epoch, own_rotation_landed)
+                self._adopt_key_epoch(key_epoch)
             # With a server epoch the server already holds this rotation and
             # its DEK versions; rival local versions would conflict with them.
             self.dek_mgr.rewrap_all_deks(new_kek, bump_version=key_epoch is None)
@@ -2440,7 +2334,9 @@ class Vault:
                 self._db.set_meta("org_recovery_stale", "0")
             elif self._db.get_meta("org_recovery_pk"):
                 self._db.set_meta("org_recovery_stale", "1")
-            self._drop_pending_org_recovery_registration()
+            # The wrap for the server opens the KEK left now: the shares are
+            # printed again for the server (or their new wrap comes with this change).
+            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (SERVER_WRAP_META,))
             if before_commit is not None:
                 before_commit()
             self._db.commit()
@@ -2452,14 +2348,14 @@ class Vault:
             raise
         self._reseal_unsent_copies(old_kek)
         old_kek[:] = b"\x00" * len(old_kek)
-        if connect_snapshot is None:
+        if way_back is None and connect_snapshot is None:
             # Review 8595ec1: the snapshots of the old password go below; one
             # under the password taken over keeps a way back.
             try:
                 take_snapshot(self._db, "password-adopted")
             except SnapshotError as exc:  # the takeover is done; never undo it here
                 logger.warning("No snapshot under the adopted password: %s", exc)
-        self._drop_old_password_snapshots(None, keep=connect_snapshot)
+        self._drop_old_password_snapshots(way_back, keep=connect_snapshot)
 
     def _reseal_unsent_copies(self, old_kek: bytearray) -> None:
         """The copies of the work a full resync set aside open with the
@@ -2479,7 +2375,8 @@ class Vault:
     def _drop_old_password_snapshots(
         self, spare: Optional[Path], keep: Optional[Path] = None
     ) -> None:
-        """After the vault's password changed: no snapshot opens with the old one.
+        """After the vault's password changed: no snapshot opens with the old one,
+        unless something here opens with none ('sezam status' names both).
 
         ``spare`` (taken by the change) stays until the new password has
         opened the vault once (``unlock``), as a way back from a mistyped one.
@@ -2488,6 +2385,8 @@ class Vault:
         vault_dir = self._db.path.parent
         kept = spare or keep
         try:
+            if self._content_is_closed():
+                return  # SPEC G4: such a copy may be the last one that opens what this vault does not
             drop_snapshots_of_other_passwords(
                 vault_dir, self._db.get_meta("argon2_salt"), kept.name if kept else None, unsent=False
             )
@@ -2501,17 +2400,14 @@ class Vault:
         if not name:
             return
         try:
+            if self._content_is_closed():
+                return  # as above
             drop_snapshot_of_other_password(
                 self._db.path.parent, name, self._db.get_meta("argon2_salt")
             )
             self._db.execute("DELETE FROM vault_meta WHERE key = ?", (KEY_CHANGE_SNAPSHOT_META,))
         except Exception as exc:
             logger.warning("The snapshot of the old password was not removed: %s", exc)
-
-    def _drop_pending_org_recovery_registration(self) -> None:
-        """The KEK changed: an unregistered server body wraps the old one."""
-        pending_states.clear_org_recovery_registration(self._db)
-        pending_states.clear_org_recovery_rewrap(self._db)
 
     def _org_recovery_wrap(self, kek: bytes | bytearray) -> Optional[bytes]:
         """``kek`` sealed to the configured org recovery key, or None."""
@@ -2526,59 +2422,14 @@ class Vault:
             return None
         return SealedBox(recovery_pk).encrypt(bytes(kek))
 
-    def _adopt_key_epoch(self, key_epoch: int, own_rotation_landed: bool = False) -> None:
+    def _adopt_key_epoch(self, key_epoch: int) -> None:
         if key_epoch < 0:
             raise ValueError("Invalid server key epoch")
         self._db.set_meta("key_epoch", str(key_epoch))
         pending_states.set_last_pushed_key_epoch(self._db, key_epoch)
         # The epoch is now the server's key material, not what this device sent.
         self._db.execute("DELETE FROM vault_meta WHERE key = 'server_key_material_hash'")
-        # A local rotation that never reached the server is superseded by the
-        # account key material this device just proved it holds.
-        pending_states.clear_key_change_journal(self._db)
-        if own_rotation_landed:
-            self._keep_landed_identity_reseal()
-        else:
-            self._undo_unsent_identity_reseal()
-
-    def _keep_landed_identity_reseal(self) -> None:
-        """The identity rotation's push landed; only its reply was lost.
-
-        Stateful test SM61: taken for a superseded rotation, its re-sealed
-        envelopes were dropped and the originals put back, while the server
-        held the re-sealed ones and the pull had already passed them: a
-        member's grant the server kept live was gone from every device, and
-        revoking the member left it on the server.
-        """
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation"):
-            return
-        withdrawn = {item["id"] for item in pending.get("envelope_tombstones", [])}
-        for obj_id in pending.get("object_ids", []):
-            if obj_id not in withdrawn:
-                outbox.sent(self._db, outbox.ENVELOPE, obj_id)
-        pending_states.clear_rekey_batch(self._db)
-
-    def _undo_unsent_identity_reseal(self) -> None:
-        """Put back the envelopes a superseded identity rotation re-sealed.
-
-        Review 688edcb: the re-sealed envelopes are sealed with the lost
-        rotation's key, which no recipient will ever trust; pushed later they
-        replaced working envelopes with dead ones. The originals (kept in the
-        batch tombstones) come back; a pull then brings whatever the winning
-        rotation did with them.
-        """
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation"):
-            return
-        tombstones = pending.get("envelope_tombstones", [])
-        restored = {item["id"] for item in tombstones}
-        for obj_id in pending.get("object_ids", []):
-            if obj_id not in restored:
-                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (obj_id,))
-        for item in tombstones:
-            outbox.restore_envelope(self._db, item, self._db.get_meta("user_id"))
-        pending_states.clear_rekey_batch(self._db)
+        pending_states.drop_old_change(self._db)
 
     def current_auth_proof(self, password: str) -> bytearray:
         """Auth proof of this vault's password (raises ValueError if wrong).
@@ -2614,411 +2465,150 @@ class Vault:
 
     @oplock.held
     def change_password(
-        self,
-        old_password: str,
-        new_password: str,
-        new_params: Argon2Params | None = None,
-        *,
-        rotate_identity: bool = False,
-        rotation_from: KeyPair | None = None,
-        rotation_kdf: tuple[bytes, Argon2Params, bytearray] | None = None,
-    ) -> bytes:
-        """Change master password (and optionally KDF params).
+        self, old_password: str, new_password: str, new_params: Argon2Params | None = None,
+    ) -> None:
+        """Change the master password (or, with the same one, the KDF params)
+        of a vault without a server, in one local transaction.
 
-        Returns the Option B auth proof for the new KEK. Passing the same
-        password with ``new_params`` performs an Argon2 parameter upgrade with
-        the same verification, org-recovery re-wrap and epoch bump.
-
-        ``rotate_identity`` (idea #11, a leaked identity key) also replaces
-        the signing/encryption keypair in the same epoch advance: both keys
-        sign the rotation certificate, the access envelopes this user sealed
-        are sealed again with the new key (the old ones are withdrawn) and the
-        server takes all of it in one push.
-
-        ``rotation_from`` (with ``rotate_identity``): the keypair the server
-        still has after it lost this device's rotation (capability run 277);
-        the rotation from it to the keypair held here is pushed again.
-        ``rotation_kdf`` (with it): :meth:`held_kdf` from before the server's
-        KEK was adopted; consumed (its KEK copy is zeroed).
+        With a server the account's password is the server's too: it changes
+        there or not at all (SyncClient.change_password). Changed here alone,
+        this device would seal its keys under a password no other device has.
         """
         self._require_unlocked()
+        if pending_states.has_server(self._db):
+            raise ValueError("The password of a vault with a server changes on the server (SyncClient.change_password)")
         # Review e4cd15a (low): only a NEW password is checked. A KDF upgrade
-        # or identity rotation keeps the current one, which may predate the
-        # rule; refusing it blocked both until the password itself changed.
+        # keeps the current one, which may predate the rule.
         if new_password != old_password:
             require_usable_password(new_password)
-        # Review 688edcb K2: a second change would overwrite the journal of
-        # the first, which holds what the server still knows (the proof of
-        # its password, the identity key it still trusts): every login of
-        # this device would then fail for good. Review 526419e V4: pushed
-        # together with a member re-key, the change was refused for good.
-        pending_states.refuse_if_blocked(
-            self._db, pending_states.KEY_CHANGE, rotate_identity=rotate_identity
-        )
-        self._require_epoch_unit_fits("A password change (it re-wraps every folder key)")
+        proof = self.current_auth_proof(old_password)  # ValueError: not the current one
+        proof[:] = bytes(len(proof))
+        self._set_local_password(
+            new_password, take_snapshot(self._db, "kdf-upgrade" if new_params is not None else "change-password"),
+            new_params, keeps_password=new_password == old_password)
 
-        params = Argon2Params.from_dict(self._db.get_meta_json("argon2_params"))
-        old_salt = bytes.fromhex(self._db.get_meta("argon2_salt"))
+    def _set_local_password(
+        self, new_password: str, way_back: Path, new_params: Argon2Params | None = None, *,
+        keeps_password: bool = False,
+    ) -> None:
+        """A new KEK for a vault without a server, in one local transaction."""
+        from ..crypto.aead import password_reopens_pre_anchor
 
-        recovery_pk_hex = self._db.get_meta("org_recovery_pk")
-        recovery_pk = None
-        if recovery_pk_hex:
-            from nacl.public import PublicKey, SealedBox
-
-            if not self._db.get_meta("org_recovery_wrapped_kek"):
-                raise ValueError(
-                    "Legacy organizational recovery must be reconfigured before changing password."
-                )
-            try:
-                recovery_pk = PublicKey(bytes.fromhex(recovery_pk_hex))
-            except (ValueError, TypeError) as exc:
-                raise ValueError("Invalid organizational recovery public key.") from exc
-
-        # Verify old password against the KEK that unlocked this vault.
-        from ..crypto.kdf import password_forms
-
-        self.dek_mgr._wrapping_kek_id()  # changed in another process: say so, not 'wrong password'
-        active_kek = self.dek_mgr._kek
-        old_kek = None
-        # The same Argon2 run yields the proof of the password the server
-        # still has; it authorizes the key material change (review 688edcb K1).
-        current_proof = None
-        for form in password_forms(old_password):
-            candidate, candidate_proof = derive_kek_and_proof(form, old_salt, params, exact=True)
-            if compare_digest(candidate, active_kek):
-                old_kek, current_proof = candidate, candidate_proof
-                break
-            candidate[:] = b"\x00" * len(candidate)
-            candidate_proof[:] = b"\x00" * len(candidate_proof)
-        if old_kek is None:
-            raise ValueError("Wrong master password")
-        from ..crypto.aead import add_pre_anchor, password_reopens_pre_anchor
-        from ..crypto.kdf import canonical_password
-
-        # Capability run 269: the server may keep the account's pre-anchor
-        # bundles; one recorded in the anchor must never open again. Keeping
-        # the current password changes nothing (KDF upgrade, rotation). With no
-        # anchor in the new bundle (run 273) a return loses no pin: allowed.
-        known_pre_anchor = self._known_pre_anchor()
-        anchored = publishable_anchor(self._db, self._db.get_meta("user_id"), self._keypair) is not None
-        if anchored and canonical_password(new_password) != canonical_password(old_password) and (
-            password_reopens_pre_anchor(new_password, known_pre_anchor)
+        if (
+            not keeps_password and publishable_anchor(self._db, self._user_id, self.keypair) is not None
+            and password_reopens_pre_anchor(new_password, self._known_pre_anchor())
         ):
-            old_kek[:] = b"\x00" * len(old_kek)
-            current_proof[:] = b"\x00" * len(current_proof)
-            raise ValueError(PRE_ANCHOR_PASSWORD_REFUSED)
-        old_params = params
-        active_kek_dek_id = self.dek_mgr.kek_dek_id
+            raise ValueError(PRE_ANCHOR_PASSWORD_REFUSED)  # capability runs 269, 273
+        params = new_params or Argon2Params.from_dict(self._db.get_meta_json("argon2_params"))
+        salt = generate_salt()
+        kek, proof = derive_kek_and_proof(new_password, salt, params)
+        proof[:] = bytes(len(proof))
         try:
-            change_snapshot = take_snapshot(
-                self._db, "kdf-upgrade" if new_params is not None else "change-password"
-            )
-        except SnapshotError:
-            old_kek[:] = b"\x00" * len(old_kek)
-            current_proof[:] = b"\x00" * len(current_proof)
-            raise
-
-        # Option B: one Argon2id run yields both the new KEK and auth proof.
-        if new_params is not None:
-            params = new_params
-        new_kek = None
-        if rotation_kdf is not None:
-            # Stateful test SM23b: the account's other devices took the lost
-            # rotation over. Under a new salt it came back as another KEK at
-            # the epoch they hold: the server took their folder keys under the
-            # lost one, which no other device opens. It is the same rotation,
-            # so it goes out under the same salt and KDF, i.e. the same KEK.
-            held_salt, held_params, held_kek = rotation_kdf
-            try:
-                new_kek, auth_proof = derive_kek_and_proof(new_password, held_salt, held_params)
-                if compare_digest(bytes(new_kek), bytes(held_kek)):
-                    new_salt, params = held_salt, held_params
-                    if held_params != old_params:
-                        new_params = held_params
-                else:  # another password: nothing to keep
-                    new_kek[:] = b"\x00" * len(new_kek)
-                    auth_proof[:] = b"\x00" * len(auth_proof)
-                    new_kek = None
-            finally:
-                held_kek[:] = b"\x00" * len(held_kek)
-        if new_kek is None:
-            new_salt = generate_salt()
-            new_kek, auth_proof = derive_kek_and_proof(new_password, new_salt, params)
-        recovery_wrap = (
-            SealedBox(recovery_pk).encrypt(bytes(new_kek))
-            if recovery_pk is not None
-            else None
-        )
-
-        held_keypair = self._keypair
-        previous_anchor = held_keypair.confirmed_genesis
-        previous_pre_anchor = held_keypair.pre_anchor
-        if rotation_from is not None:
-            # The server lost this device's rotation: the same one again,
-            # from the keypair the server still has to the one held here.
-            old_keypair, new_keypair = rotation_from, held_keypair
-        else:
-            old_keypair = held_keypair
-            new_keypair = generate_keypair() if rotate_identity else old_keypair
-        self._db.begin()
-        try:
-            # Review 1141a20 H2: every epoch change publishes the genesis this
-            # device trusts independently, so a new browser or phone inherits it.
-            # Only a NEW password makes that hold against the server: under the
-            # same one, the account's older salt + keys without it still open.
-            anchor = publishable_anchor(self._db, self._db.get_meta("user_id"), held_keypair)
-            new_keypair.confirmed_genesis = anchor
-            new_keypair.pre_anchor = previous_pre_anchor
-            if previous_anchor is None:
-                # The password state left now opened bundles without the anchor;
-                # a publication carries it with every earlier one this device left.
-                left = add_pre_anchor(
-                    known_pre_anchor, old_salt, old_params.time_cost,
-                    old_params.memory_cost, old_params.parallelism, old_kek,
-                )
-                self._db.set_meta(PRE_ANCHOR_HISTORY_META, left.hex())
-                if anchor is not None:
-                    new_keypair.pre_anchor = left
-            if anchor is not None:
-                self._db.set_meta(CONFIRMED_GENESIS_META, anchor)
-            # Re-wrap all DEKs
-            self.dek_mgr.rewrap_all_deks(new_kek)
-
-            # Re-encrypt keypair
-            from ..crypto.aead import encrypt_keypair_wrap
-
-            kek_dek_id = self._db.get_meta("kek_dek_id")
-            user_id = self._db.get_meta("user_id")
-            identity = None
-            if rotate_identity:
-                identity = self._seal_identity_rotation(user_id, old_keypair, new_keypair)
-            encrypted_kp = encrypt_keypair_wrap(
-                keypair_data=new_keypair.serialize_private(),
-                kek=new_kek,
-                kek_dek_id=ulid_to_bytes(kek_dek_id),
-                user_object_id=ulid_to_bytes(user_id),
-            )
-
-            # Update vault_meta
-            self._db.set_meta("argon2_salt", new_salt.hex())
-            self._db.set_meta("encrypted_keypair", encrypted_kp.hex())
-            if new_params is not None:
-                self._db.set_meta_json("argon2_params", new_params.to_dict())
-
-            # Increment key_epoch
-            epoch = int(self._db.get_meta("key_epoch") or "0") + 1
-            self._db.set_meta("key_epoch", str(epoch))
-            # The server half (rewrap batch + epoch + key material, one push)
-            # is replayed from this journal until the server accepts it.
-            old_private = old_keypair.serialize_private() if identity is not None else None
-            try:
-                pending_states.set_key_change_journal(self._db, make_journal(
-                    new_kek, auth_proof, user_id, epoch,
-                    identity=identity, old_keypair_private=old_private,
-                    current_auth_proof=current_proof, old_kek=old_kek,
-                ))
-            finally:
-                if old_private is not None:
-                    old_private[:] = b"\x00" * len(old_private)
-            if identity is not None:
-                self._db.set_meta("signing_pk", new_keypair.signing_pk.hex())
-                self._db.set_meta("encryption_pk", new_keypair.encryption_pk.hex())
-
-            # Re-wrap the new KEK with the public org recovery key (spec 9.1 step 7).
-            if recovery_wrap is not None:
-                self._db.set_meta("org_recovery_wrapped_kek", recovery_wrap.hex())
-                self._db.set_meta("org_recovery_stale", "0")
-            self._drop_pending_org_recovery_registration()
-
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            held_keypair.confirmed_genesis = previous_anchor
-            held_keypair.pre_anchor = previous_pre_anchor
-            self.dek_mgr._kek = active_kek
-            self.dek_mgr._kek_dek_id = active_kek_dek_id
-            new_kek[:] = b"\x00" * len(new_kek)
-            old_kek[:] = b"\x00" * len(old_kek)
-            current_proof[:] = b"\x00" * len(current_proof)
-            auth_proof[:] = b"\x00" * len(auth_proof)
-            if new_keypair is not held_keypair:
-                new_keypair.zeroize()
-            raise
-
-        self._reseal_unsent_copies(old_kek)
-        active_kek[:] = b"\x00" * len(active_kek)
-        old_kek[:] = b"\x00" * len(old_kek)
-        current_proof[:] = b"\x00" * len(current_proof)
-        self._drop_old_password_snapshots(change_snapshot)
-        if new_keypair is not old_keypair:
-            self._keypair = new_keypair
-            old_keypair.zeroize()
-            self._audit_log("key_rotation", json.dumps({
-                "identity": True, "key_fingerprint": new_keypair.fingerprint,
-            }).encode())
-        return auth_proof
-
-    def _seal_identity_rotation(
-        self, user_id: str, old_keypair: KeyPair, new_keypair: KeyPair
-    ) -> dict:
-        """Sign the rotation certificate and re-seal this user's envelopes.
-
-        Runs inside the change_password transaction.
-        """
-        from .sync_client import key_rotation_message
-
-        message = key_rotation_message(
-            user_id, old_keypair.signing_pk, old_keypair.encryption_pk,
-            new_keypair.signing_pk, new_keypair.encryption_pk,
-        )
-        identity = {
-            "new_signing_pk": new_keypair.signing_pk.hex(),
-            "new_encryption_pk": new_keypair.encryption_pk.hex(),
-            "rotation_signature": new_keypair.to_nacl_signing_key().sign(message).signature.hex(),
-            "authorization_signature": (
-                old_keypair.to_nacl_signing_key().sign(message).signature.hex()
-            ),
-        }
-
-        from .sync_common import keep_own_identity_archives
-
-        keep_own_identity_archives(self._db, [{
-            "signing_pk": old_keypair.signing_pk.hex(),
-            "encryption_pk": old_keypair.encryption_pk.hex(),
-            "successor_signing_pk": identity["new_signing_pk"],
-            "rotation_signature": identity["rotation_signature"],
-            "authorization_signature": identity["authorization_signature"],
-        }])
-        reseal_envelopes_for_rotation(self._db, self.dek_mgr, user_id, new_keypair)
-        return identity
+            self.adopt_account_kek(kek, salt, params, way_back=way_back)
+        finally:
+            kek[:] = bytes(len(kek))
 
     # ── Org recovery (Shamir, spec 9.4) ──
 
     def org_recovery_configured(self) -> bool:
         return bool(self._db.get_meta("org_recovery_pk"))
 
-    # Review 7c10379 (R7-H): outside the lock change_password holds, a change
-    # in the gap left the recovery key wrapping the old KEK, marked current.
-    @oplock.held
-    def setup_org_recovery(
-        self, threshold: int = 3, shares: int = 5, *, replace: bool = False,
-        replaces: Optional[str] = ...,
-    ) -> list[tuple[int, bytes]]:
-        """Set up organizational recovery using Shamir's Secret Sharing.
-
-        Generates an X25519 recovery keypair, wraps the root KEK with its
-        public key, stores the public key and wrapped KEK in vault_meta,
-        then splits the private recovery key into N shares via Shamir.
-
-        Args:
-            threshold: Minimum shares needed to reconstruct (default 3).
-            shares: Total shares to generate (default 5).
-            replace: Required when org recovery is already set up: the new
-                key voids every share handed out before (lockout review N4).
-
-        Returns:
-            List of (index, share_bytes) tuples for distribution to key holders.
-        """
+    def new_org_recovery(self, threshold: int, shares: int) -> NewShares:
+        """A new recovery secret, split into ``shares`` of which ``threshold``
+        rebuild it, and what it locks: held in memory, nothing is written."""
         self._require_unlocked()
-        assert self._dek_mgr is not None
-        if self.org_recovery_configured() and not replace:
-            raise OrgRecoveryExistsError(
-                "Org recovery is already set up; a new setup invalidates "
-                "every existing share."
-            )
         # Review 7c10379: the shares of a process with an outdated KEK
         # restored a key the vault no longer has.
-        self._dek_mgr._wrapping_kek_id()
-
+        self.dek_mgr._wrapping_kek_id()
         from nacl.public import SealedBox
         from nacl.utils import random as random_bytes
 
         from ..crypto.shamir import split_secret
 
         # R16-L4: the shares carry a secret each key is derived from (version 2).
-        recovery_secret = bytearray(random_bytes(32))
-        recovery_pk = bytes(org_recovery_box_key(recovery_secret).public_key)
-        wrapped_kek = SealedBox(org_recovery_box_key(recovery_secret).public_key).encrypt(
-            bytes(self._dek_mgr._kek)
-        )
-        # What the server keeps (review e4cd15a #1): the key it checks the
-        # recovery's reset proof against, with a web-format blob of the KEK.
-        # Kept in vault_meta until the server takes it: on a vault not yet
-        # connected, 'connect' registers it (capability review run 91).
-        signing_pk = bytes(org_recovery_signing_key(recovery_secret).verify_key)
-        server_blob = {
-            "wrapped_kek": org_recovery_server_wrap(self._dek_mgr._kek, recovery_secret).hex(),
-            "recovery_signing_pk": signing_pk.hex(),
-            "threshold": threshold,
-            "total_shares": shares,
-            "key_epoch": int(self._db.get_meta("key_epoch") or "0"),
-        }
-        # Review c78fd19 R13-10: the registration names the recovery key it
-        # replaces (``replaces``: the server's current one; by default the one
-        # set up here before), so a newer setup on the web is not voided by it.
-        if replaces is ...:
-            replaces = self._db.get_meta("org_recovery_signing_pk") or None
-        pending_states.set_org_recovery_registration(
-            self._db, {**server_blob, "expected_signing_pk": replaces}
-        )
-        # Capability run 378: kept after the registration, until the team log
-        # names the key (org_recovery_server.waiting_setup).
-        self._db.set_meta_json("org_recovery_replaces", {
-            "recovery_signing_pk": signing_pk.hex(), "expected_signing_pk": replaces,
-        })
-        # Capability run 316: kept for the team log (org.recovery.wrap), so a
-        # server restored from before the registration still serves it.
-        self._db.set_meta_json("org_recovery_server_wrap", server_blob)
-
-        self._db.set_meta("org_recovery_pk", recovery_pk.hex())
-        # Review 8595ec1 #4: named in the team log, so a restored server
-        # still takes the recovery's reset proof (org.recovery record).
-        self._db.set_meta("org_recovery_signing_pk", signing_pk.hex())
-        self._db.set_meta("org_recovery_wrapped_kek", wrapped_kek.hex())
-        self._db.set_meta("org_recovery_stale", "0")
-        self._db.set_meta("org_recovery_threshold", str(threshold))
-        self._db.set_meta("org_recovery_shares", str(shares))
-        self._db.conn.commit()
-
-        shamir_shares = split_secret(bytes(recovery_secret), threshold, shares)
-        recovery_secret[:] = b"\x00" * len(recovery_secret)
-
-        self._audit_log(
-            "org_recovery_setup",
-            json.dumps({"threshold": threshold, "shares": shares}).encode(),
-        )
-
-        return shamir_shares
+        secret = bytearray(random_bytes(32))
+        try:
+            box_pk = org_recovery_box_key(secret).public_key
+            return NewShares(
+                shares=split_secret(bytes(secret), threshold, shares), recovery_pk=bytes(box_pk).hex(),
+                wrapped_kek=SealedBox(box_pk).encrypt(bytes(self.dek_mgr._kek)).hex(),
+                # What the server keeps (review e4cd15a #1): the key it checks the
+                # reset's proof against, with a web-format blob of the KEK.
+                server_blob={
+                    "wrapped_kek": org_recovery_server_wrap(self.dek_mgr._kek, secret).hex(),
+                    "recovery_signing_pk": bytes(org_recovery_signing_key(secret).verify_key).hex(),
+                    "threshold": threshold, "total_shares": shares,
+                    "key_epoch": int(self._db.get_meta("key_epoch") or "0"),
+                },
+            )
+        finally:
+            secret[:] = bytes(len(secret))
 
     @oplock.held
-    def org_recovery(
-        self,
-        shares: list[tuple[int, bytes]],
-        new_password: str,
-    ) -> None:
-        """Perform organizational recovery from Shamir shares.
+    def keep_org_recovery(self, new: NewShares) -> None:
+        """This vault's shares are ``new`` from now on (the server has them, or
+        there is none): the wrap they open here, and the one for a server or
+        team log that has none yet (org_recovery_after_connect, anchor_org_recovery)."""
+        blob = new.server_blob
+        with self._db.transaction(immediate=True):
+            self._db.set_meta_json(SERVER_WRAP_META, blob)
+            self._db.set_meta("org_recovery_pk", new.recovery_pk)
+            self._db.set_meta("org_recovery_signing_pk", blob["recovery_signing_pk"])
+            self._db.set_meta("org_recovery_wrapped_kek", new.wrapped_kek)
+            self._db.set_meta("org_recovery_stale", "0")
+            self._db.set_meta("org_recovery_threshold", str(blob["threshold"]))
+            self._db.set_meta("org_recovery_shares", str(blob["total_shares"]))
+        self._audit_log("org_recovery_setup", json.dumps(
+            {"threshold": blob["threshold"], "shares": blob["total_shares"]}).encode())
 
-        Reconstructs the recovery key from shares, unwraps the KEK,
-        derives a new KEK from the new password, and re-wraps all DEKs.
+    @oplock.held
+    def setup_org_recovery(
+        self, threshold: int = 3, shares: int = 5, *, replace: bool = False,
+    ) -> list[tuple[int, bytes]]:
+        """Printed shares of a vault without a server; with one they are set up
+        there first (org_recovery_server.setup_and_register).
 
-        The vault does NOT need to be unlocked for this — the recovery
-        bypasses the normal password-based unlock flow.
-
-        Args:
-            shares: List of (index, share_bytes) Shamir shares.
-            new_password: New master password to set.
+        ``replace``: required when shares exist: the new ones void every share
+        handed out before (lockout review N4). Returns (index, share) pairs.
         """
+        self._require_unlocked()
+        if pending_states.has_server(self._db):
+            raise ValueError("The shares of a vault with a server are set up on the server (setup_and_register)")
+        if self.org_recovery_configured() and not replace:
+            raise OrgRecoveryExistsError(
+                "Org recovery is already set up; a new setup invalidates "
+                "every existing share."
+            )
+        new = self.new_org_recovery(threshold, shares)
+        self.keep_org_recovery(new)
+        return new.shares
+
+    def org_recovery(self, shares: list[tuple[int, bytes]], new_password: str) -> None:
+        """Set a new password with enough printed shares, on a locked vault
+        (org_recovery_server.reset_with_shares): on the server first, if any."""
+        from .org_recovery_server import reset_with_shares
+
+        reset_with_shares(self, shares, new_password)
+
+    def note_org_recovery(self) -> None:
+        self._audit_log("org_recovery", b'{"action": "password_reset_via_recovery"}')
+
+    def set_password_after_shares(self, new_password: str) -> None:
+        """The local half for a vault without a server (open_with_shares opened it)."""
+        self._set_local_password(new_password, take_snapshot(self._db, "org-recovery"))
+
+    def open_with_shares(self, shares: list[tuple[int, bytes]]) -> bytearray:
+        """Open the locked vault with printed shares; returns the recovery
+        secret they carry (the caller wipes it). Nothing is written but what an
+        unlock writes. ValueError: they are not this vault's shares."""
         from nacl.public import PublicKey, SealedBox
 
+        from ..crypto.aead import decrypt_keypair_wrap
         from ..crypto.shamir import reconstruct_secret
 
-        require_usable_password(new_password)
-        # Open DB if not already open
         if not self._db.exists():
             raise FileNotFoundError("Vault not found.")
         self._db.open()
-
-        # Verify org recovery is configured
         recovery_pk_hex = self._db.get_meta("org_recovery_pk")
         wrapped_kek_hex = self._db.get_meta("org_recovery_wrapped_kek")
         if not recovery_pk_hex and not wrapped_kek_hex:
@@ -3031,186 +2621,60 @@ class Vault:
             recovery_pk = PublicKey(bytes.fromhex(recovery_pk_hex))
         except (ValueError, TypeError) as exc:
             raise ValueError("Invalid organizational recovery public key.") from exc
-
-        # Reconstruct recovery key from Shamir shares
         try:
-            recovery_key = bytearray(reconstruct_secret(shares))
+            secret = bytearray(reconstruct_secret(shares))
         except Exception as e:
             raise ValueError(f"Failed to reconstruct recovery key: {e}") from e
 
-        # Unwrap the KEK only when the reconstructed private key matches the
-        # configured public key. This also rejects a valid-but-wrong share set.
+        kek = bytearray()
         try:
             # R16-L4: a version 2 setup here, or a version 1 one (the secret
-            # itself); a web setup adopted by adopt_org_recovery is sealed to
-            # its Ed25519 key's X25519 form (the log names only that key).
-            candidates = [org_recovery_box_key(recovery_key, version) for version in ORG_RECOVERY_VERSIONS]
+            # itself); a web setup adopted by adopt_logged_org_recovery is sealed
+            # to its Ed25519 key's X25519 form (the log names only that key).
+            candidates = [org_recovery_box_key(secret, version) for version in ORG_RECOVERY_VERSIONS]
             candidates += [
-                org_recovery_signing_key(recovery_key, version).to_curve25519_private_key()
+                org_recovery_signing_key(secret, version).to_curve25519_private_key()
                 for version in ORG_RECOVERY_VERSIONS
             ]
-            recovery_private_key = next(
-                (key for key in candidates if bytes(key.public_key) == bytes(recovery_pk)), None
-            )
-            if recovery_private_key is None:
+            # Also rejects a valid-but-wrong share set.
+            private = next((key for key in candidates if bytes(key.public_key) == bytes(recovery_pk)), None)
+            if private is None:
                 raise ValueError("Recovery shares do not match this vault.")
-            kek = bytearray(
-                SealedBox(recovery_private_key).decrypt(bytes.fromhex(wrapped_kek_hex))
-            )
+            kek[:] = SealedBox(private).decrypt(bytes.fromhex(wrapped_kek_hex))
         except Exception as exc:
-            recovery_key[:] = b"\x00" * len(recovery_key)
+            secret[:] = bytes(len(secret))
             raise ValueError(
                 "Recovery key reconstruction failed — shares may be incorrect."
             ) from exc
 
-        try:
-            # Review d150605 #3: refused here, not by every push afterwards
-            # (with the way back needing the forgotten password).
-            self._require_epoch_unit_fits("A Shamir recovery (it re-wraps every folder key)")
-            recovery_snapshot = take_snapshot(self._db, "org-recovery")
-        except (SnapshotError, SyncUnitTooLarge):
-            kek[:] = b"\x00" * len(kek)
-            recovery_key[:] = b"\x00" * len(recovery_key)
-            raise
-
-        # Now we have the KEK — bootstrap vault state
         user_id = self._db.get_meta("user_id")
-        signing_pk = bytes.fromhex(self._db.get_meta("signing_pk"))
-        encryption_pk = bytes.fromhex(self._db.get_meta("encryption_pk"))
-
-        # Decrypt keypair with recovered KEK
-        from ..crypto.aead import decrypt_keypair_wrap, encrypt_keypair_wrap
-
-        encrypted_kp_hex = self._db.get_meta("encrypted_keypair")
-
+        kp_data = bytearray()
         try:
-            kp_data = decrypt_keypair_wrap(
-                envelope_blob=bytes.fromhex(encrypted_kp_hex),
-                kek=kek,
-                user_object_id=ulid_to_bytes(user_id),
-            )
-        except Exception:
-            kek[:] = b"\x00" * len(kek)
-            recovery_key[:] = b"\x00" * len(recovery_key)
-            raise ValueError("Failed to decrypt keypair with recovered KEK.")
-
-        try:
-            self._keypair = KeyPair.from_private_bytes(kp_data, signing_pk, encryption_pk)
-            from ..crypto.aead import add_pre_anchor, password_reopens_pre_anchor
-
-            recovered_pre_anchor = self._known_pre_anchor()
-            anchored = publishable_anchor(self._db, self._db.get_meta("user_id"), self._keypair) is not None
-            if anchored and password_reopens_pre_anchor(new_password, recovered_pre_anchor):
-                raise ValueError(PRE_ANCHOR_PASSWORD_REFUSED)  # capability runs 269, 273
+            try:
+                kp_data[:] = decrypt_keypair_wrap(
+                    envelope_blob=bytes.fromhex(self._db.get_meta("encrypted_keypair")),
+                    kek=kek, user_object_id=ulid_to_bytes(user_id),
+                )
+            except Exception as exc:
+                raise ValueError("Failed to decrypt keypair with recovered KEK.") from exc
+            self._keypair = KeyPair.from_private_bytes(
+                kp_data, bytes.fromhex(self._db.get_meta("signing_pk")),
+                bytes.fromhex(self._db.get_meta("encryption_pk")))
             self._under_sync_lock("the account anchor", self._record_account_anchor)
-        except Exception:
-            kek[:] = bytes(len(kek))
-            recovery_key[:] = bytes(len(recovery_key))
+            self._user_id = user_id
+            self._dek_mgr = DEKManager(self._db, kek, lambda: (self._user_id, self._keypair))
+            self._dek_mgr.classify_legacy_foreign_deks()
+            self._dek_mgr.unlock_all_deks()
+            self._audit = AuditLog(self._db)
+            self._unlocked = True
+            self._rebuild_search_index()
+        except BaseException:
+            secret[:], kek[:] = bytes(len(secret)), bytes(len(kek))
             self.lock()
             raise
         finally:
             kp_data[:] = bytes(len(kp_data))
-
-        self._user_id = user_id
-        self._dek_mgr = DEKManager(self._db, kek, lambda: (self._user_id, self._keypair))
-        self._dek_mgr.classify_legacy_foreign_deks()
-        self._dek_mgr.unlock_all_deks()
-        self._audit = AuditLog(self._db)
-        self._unlocked = True
-
-        # Review 526419e V4: a member re-key still waiting here would go out
-        # together with the new password and be refused for good; the way
-        # out ('sezam abandon-pending-change') needs the forgotten password.
-        # The re-key is dropped first and the member queued for a fresh one.
-        pending_rekey = pending_states.rekey_batch(self._db)
-        if pending_rekey and not pending_rekey.get("identity_rotation"):
-            from .rekey_abandon import abandon_pending_rekey
-            from .sync_client import SyncClient
-
-            client = SyncClient(
-                self._db, self._db.get_meta("server_url") or "", self._keypair, user_id
-            )
-            client.set_dek_manager(self._dek_mgr)
-            if not client.close_rekey_if_landed():
-                abandon_pending_rekey(client)
-
-        # Now re-derive KEK from new password (like change_password but without old password verification)
-        params = Argon2Params.from_dict(self._db.get_meta_json("argon2_params"))
-        # Capability run 273: without the anchor the forgotten password opened
-        # bundles a server may keep; a later publication must carry it.
-        left_history = None if self.keypair.confirmed_genesis is not None else add_pre_anchor(
-            recovered_pre_anchor, bytes.fromhex(self._db.get_meta("argon2_salt")),
-            params.time_cost, params.memory_cost, params.parallelism, kek,
-        )
-        new_salt = generate_salt()
-        new_kek, auth_proof = derive_kek_and_proof(new_password, new_salt, params)
-
-        # Review 688edcb K2: a change the server has not taken yet still holds
-        # what the server knows (the proof of its password, the identity key
-        # it trusts). The recovered KEK sealed it; it moves into the new journal.
-        pending = pending_states.key_change_journal(self._db)
-        carried_proof = open_current_auth_proof(pending, kek, user_id) if pending else None
-        carried_old_keypair = open_old_keypair(pending, kek, user_id) if pending else None
-        # Stateful test SM40: the KEK the server still wraps DEKs under (the
-        # recovered one, or the one a waiting change replaces) lets a DEK made
-        # elsewhere, or a full resync, re-wrap into this change (SM31).
-        server_kek = open_old_kek(pending, kek, user_id) if pending else bytearray(kek)
-
-        self._db.begin()
-        try:
-            # Re-wrap all DEKs with new KEK
-            self.dek_mgr.rewrap_all_deks(new_kek)
-
-            # Re-encrypt keypair with new KEK
-            new_kek_dek_id = self._db.get_meta("kek_dek_id")  # Updated by rewrap_all_deks
-            encrypted_kp = encrypt_keypair_wrap(
-                keypair_data=self.keypair.serialize_private(),
-                kek=new_kek,
-                kek_dek_id=ulid_to_bytes(new_kek_dek_id),
-                user_object_id=ulid_to_bytes(user_id),
-            )
-
-            # Update vault_meta
-            if left_history is not None:
-                self._db.set_meta(PRE_ANCHOR_HISTORY_META, left_history.hex())
-            self._db.set_meta("argon2_salt", new_salt.hex())
-            self._db.set_meta("encrypted_keypair", encrypted_kp.hex())
-
-            # Increment key_epoch
-            epoch = int(self._db.get_meta("key_epoch") or "0") + 1
-            self._db.set_meta("key_epoch", str(epoch))
-            pending_states.set_key_change_journal(self._db, make_journal(
-                new_kek, auth_proof, user_id, epoch,
-                identity=pending.get("identity") if carried_old_keypair is not None else None,
-                old_keypair_private=carried_old_keypair,
-                current_auth_proof=carried_proof,
-                # Review e4cd15a #1: proves the reset to the server without
-                # the old password or another admin (a lone admin has none).
-                recovery_secret=recovery_key,
-                old_kek=server_kek,
-            ))
-
-            # Preserve break-glass recovery across the password reset.
-            recovery_wrap = SealedBox(recovery_pk).encrypt(bytes(new_kek))
-            self._db.set_meta("org_recovery_wrapped_kek", recovery_wrap.hex())
-            self._db.set_meta("org_recovery_stale", "0")
-            self._drop_pending_org_recovery_registration()
-
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        finally:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-            for secret in (carried_proof, carried_old_keypair, recovery_key, server_kek):
-                if secret is not None:
-                    secret[:] = b"\x00" * len(secret)
-
-        self._drop_old_password_snapshots(recovery_snapshot)
-        self._audit_log("org_recovery", b'{"action": "password_reset_via_recovery"}')
-
-        # Rebuild search index
-        self._rebuild_search_index()
+        return secret
 
     # ── Granting a member access to a folder (spec 2.4, tech docs 5.1) ──
 
@@ -3287,8 +2751,8 @@ class Vault:
             opened[:] = b"\x00" * len(opened)
             return True
 
-        # The pull's reseal for a member.keys (_seal_to_rotated_members) adds
-        # one on the new key next to the dead one; the live one is the held one.
+        # After a member's new keys one sealed to the old ones may stand next to
+        # the live one; the live one is the held one.
         held = [
             (env, sealed_for_member(env)) for env in self._db.fetchall(
                 "SELECT id, access_level, encrypted_dek FROM access_envelopes "
@@ -3296,7 +2760,7 @@ class Vault:
                 (dek_id, user_id),
             )
         ]
-        held.sort(key=lambda pair: not pair[1])
+        held.sort(key=lambda pair: (not pair[1], pair[0]["access_level"] != access_level))
         existing, current = held[0] if held else (None, False)
         stale = None
         if existing is not None:
@@ -3347,12 +2811,22 @@ class Vault:
         return envelope_id
 
     def _withdraw_dead_envelopes(self, keep_id: str, dek_id: str, user_id: str, dead: list) -> None:
-        """Withdraw ``dead`` envelopes of a member in one atomic unit with ``keep_id``."""
+        """Withdraw ``dead`` envelopes of a member in one atomic unit with ``keep_id``.
+
+        R13 i23 (TeamLogMachine, seed 190002): a grant still waiting with its
+        log records goes with them, and the server has nothing to withdraw:
+        ``keep_id`` stays a grant of its own. In a batch the earlier
+        access.set, still queued, decided the level the new envelope was sent
+        at, and the server refused every push of this device; dropped as the
+        full resync asks, the batch took the new access.set with it."""
         tombstones = []
         with self._db.transaction(immediate=True):
             for env in dead:
                 unsent = outbox.is_pending(self._db, outbox.ENVELOPE, env["id"])
                 self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
+                if unsent and outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):
+                    outbox.sent(self._db, outbox.TEAM_GRANT, env["id"])
+                    continue
                 tombstones.append({
                     "id": env["id"],
                     "dek_id": dek_id,
@@ -3361,10 +2835,11 @@ class Vault:
                     "encrypted_dek": bytes(env["encrypted_dek"]).hex(),
                     "unsent": unsent,
                 })
-            pending_states.set_rekey_batch(self._db, {
-                "object_ids": [keep_id] + [t["id"] for t in tombstones],
-                "envelope_tombstones": tombstones,
-            })
+            if tombstones:
+                pending_states.set_rekey_batch(self._db, {
+                    "object_ids": [keep_id] + [t["id"] for t in tombstones],
+                    "envelope_tombstones": tombstones,
+                })
 
     def withdraw_unsent_grant(self, envelope_id: str) -> None:
         """Drop a local envelope the server refused (it was never shared)."""
@@ -3378,8 +2853,8 @@ class Vault:
         No grant: the log gives the admin the keys by the role, so there is
         no access.set, folder write or audit record; they go only in the
         request of the member.role records (SyncClient.send_handover). A key
-        this vault cannot open, or one the member already has an envelope
-        of, is left out. Returns the envelope ids.
+        without a row here, one this vault cannot open, or one the member
+        already has an envelope of, is left out. Returns the envelope ids.
         """
         from nacl.exceptions import CryptoError
 
@@ -3393,7 +2868,9 @@ class Vault:
             raise ValueError("The member's encryption key must be 32 bytes")
         sealed = []
         for dek_id in dek_ids:
-            if self._db.fetchone(
+            # No row: the server lost the folder with its database and the log
+            # names it still (N1 of R13 lost grant D); no row takes its envelope.
+            if not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)) or self._db.fetchone(
                 "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (dek_id, user_id)
             ):
                 continue
@@ -3415,6 +2892,25 @@ class Vault:
                     (envelope_id, dek_id, user_id, self._user_id, encrypted_dek),
                 )
         return [envelope_id for envelope_id, _, _ in sealed]
+
+    def holds_unopenable_key(self, dek_id: str) -> bool:
+        """A row of ``dek_id`` this vault holds but does not open (R13 d15-sa
+        review 5 B1): a re-key from it can never be made here. No row is
+        not this: the key may still come with a pull."""
+        return bool(self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,))) and not self.opens_key(dek_id)
+
+    def opens_key(self, dek_id: str) -> bool:
+        """Whether this vault opens ``dek_id`` now (a row of it is not enough:
+        R13 d15-sa review 5 B1, a new admin held the former admin's row of a
+        folder's current key, which only that account's KEK opens)."""
+        from nacl.exceptions import CryptoError
+
+        self._require_unlocked()
+        try:
+            self.dek_mgr.unlock_dek(dek_id)  # cached by the key manager
+        except (KeyError, CryptoError, ValueError):
+            return False
+        return True
 
     def settle_handover_envelopes(self, envelope_ids: list[str], landed: bool) -> None:
         """After a handover request failed: its envelopes are the server's if
@@ -3446,12 +2942,6 @@ class Vault:
         )
         if rows:
             raise RekeyBlockedByConflicts([r["object_id"] for r in rows])
-
-    def key_change_unpushed(self) -> bool:
-        """A password/key change of this connected vault the server lacks."""
-        if not self._db.get_meta("server_url"):
-            return False
-        return pending_states.key_change_pending(self._db)
 
     @oplock.held
     def rekey_after_handover(self, former_admin_id: str) -> int:
@@ -3501,7 +2991,7 @@ class Vault:
                 "SELECT 1 FROM nodes WHERE id = ? AND dek_id = ?", (folder, dek_id)
             ):
                 # Review 10 follow-up (folder_back_on_the_key_of_a_withdrawn_grant):
-                # tombstone GC took the folder, and the handover had sealed its
+                # the folder was gone here, and the handover had sealed its
                 # key to the new admin. Back as a member, they kept that live
                 # envelope for good: no folder here to re-key. With no folder
                 # _rekey_rows withdraws it; once the folder is back on the key
@@ -3552,7 +3042,9 @@ class Vault:
         return True
 
     @oplock.held  # review 8bc70f7 #3: lost in 3975939 (tests/test_review14_oplock_coverage.py)
-    def rekey_after_revocation(self, revoked_user_id: str, handover: bool = False) -> int:
+    def rekey_after_revocation(
+        self, revoked_user_id: str, handover: bool = False, lost: Optional[dict] = None,
+    ) -> int:
         """Re-key all folders where a revoked user had access.
 
         After revoking a user's access, this method:
@@ -3564,6 +3056,12 @@ class Vault:
 
         Args:
             revoked_user_id: The user_id of the revoked user.
+            handover: Nobody is removed: the folders ``revoked_user_id`` held
+                as admin (rekey_after_handover).
+            lost: Of a handover, only the folders whose current key, made by
+                them, the server lost and this vault never held, from the
+                earlier key held here (lost_log_key.lost_log_keys). The
+                folder.key record names the lost one as replaced (log_prev).
 
         Returns:
             Number of folders re-keyed.
@@ -3577,7 +3075,10 @@ class Vault:
 
         if handover:
             team = local_team_state(self._db)
-            rows = self._handover_rekey_rows(team, revoked_user_id) if team is not None else []
+            if lost:
+                rows = [{"dek_id": old, "sealed_here": 1, "log_prev": key} for key, old in sorted(lost.items())]
+            else:
+                rows = self._handover_rekey_rows(team, revoked_user_id) if team is not None else []
             # The former admin stays a member: only the members queued for
             # removal are withheld, and the archive names nobody as removed.
             withheld = queued_for_removal(self._db)
@@ -3596,9 +3097,7 @@ class Vault:
         # A key sealed here, or an own key whose copy is stale (a server kept
         # it from before a password change), stays in: it must not pass as
         # re-keyed.
-        foreign = set(self._db.get_meta_json("foreign_dek_ids") or []) - set(
-            self._db.get_meta_json(STALE_OWN_WRAPS_META) or []
-        )
+        foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
         rows = [r for r in rows if r["sealed_here"] or r["dek_id"] not in foreign]
         # Stateful test SM24a: a key the member knew through a grant of this
         # account withdrawn without a re-key, that a folder here still uses.
@@ -3621,12 +3120,21 @@ class Vault:
                     or revoked_user_id in team.stale.get(folder, set())
                 ):
                     dek_id = teamlog.current_key(team, folder)
-                    if dek_id not in listed and self._db.fetchone(
+                    if dek_id in listed or not self._db.fetchone(
                         "SELECT 1 FROM deks WHERE id = ?", (dek_id,)
                     ):
-                        rows.append({"dek_id": dek_id, "sealed_here": 1})
-                        listed.add(dek_id)
-        return self._rekey_rows(rows, revoked_user_id, team, withheld)
+                        continue
+                    rows.append({"dek_id": dek_id, "sealed_here": 1})
+                    listed.add(dek_id)
+        # R13 d15-sa review 5 B1, SPEC G4: a row this vault holds but cannot
+        # open (another account's, its only envelope withdrawn; or an own key
+        # that opens nowhere here): every push raised CryptoError and nothing
+        # of this device went out. The member's envelope stays, so the folder
+        # is asked for again (queue_revoked_holders) and waits for a device
+        # that opens the key (rekeys_this_device_cannot_make names it).
+        makes = [r for r in rows if self.opens_key(r["dek_id"]) or not self._db.fetchone(
+            "SELECT 1 FROM nodes WHERE dek_id = ?", (r["dek_id"],))]
+        return self._rekey_rows(makes, revoked_user_id, team, withheld)
 
     def _rekey_rows(
         self, rows: list, revoked_user_id: str, team, withheld: set, handover: bool = False,
@@ -3634,10 +3142,13 @@ class Vault:
         if not rows:
             return 0
         self._refuse_rekey_over_conflicts([r["dek_id"] for r in rows])
+        if team is not None:
+            refuse_if_removed_is_back(self, team, [r["dek_id"] for r in rows], withheld)
 
         rekey_count = 0
         new_dek_ids: list[str] = []
         dek_map: dict[str, str] = {}
+        log_prev: dict[str, str] = {}
         archive_ids: list[str] = []
         changed_node_ids: list[str] = []
         changed_entry_ids: list[str] = []
@@ -3658,7 +3169,7 @@ class Vault:
                 # Every node sharing this DEK (owner folder plus subfolders
                 # created without their own DEK) must move to the new DEK.
                 affected_rows = self._db.fetchall(
-                    "SELECT id FROM nodes WHERE dek_id = ?", (old_dek_id,)
+                    "SELECT id, parent_id, encrypted_meta FROM nodes WHERE dek_id = ?", (old_dek_id,)
                 )
                 if not affected_rows:
                     # DEK not associated with a node (tier2, audit, or a folder
@@ -3666,8 +3177,8 @@ class Vault:
                     # the folder; the other one's re-key withdrew only its own
                     # envelope and the member's envelope here stayed live. With
                     # no folder to re-key, the member's envelope still goes.
-                    # R16-N13 (gate 32 deep run on f842e63): tombstone GC took the
-                    # folder here and another device of the account (a full
+                    # R16-N13 (gate 32 deep run on f842e63): the folder was gone
+                    # here, and another device of the account (a full
                     # resync) sent it back on this key; nobody knew the member
                     # held it. Noted, it is re-keyed once it is back here
                     # (queue_revoked_holders; withdrawn_holder_keys wants it live).
@@ -3709,15 +3220,26 @@ class Vault:
                 )
                 new_dek_ids.append(new_dek_id)
                 dek_map[old_dek_id] = new_dek_id
+                if dict(row).get("log_prev"):
+                    log_prev[old_dek_id] = row["log_prev"]
                 archive_row = self._db.fetchone(
                     "SELECT id FROM dek_archive WHERE replaced_by = ?", (new_dek_id,)
                 )
                 if archive_row is None:
                     raise RuntimeError(f"Missing DEK archive for re-keyed node {node_id}")
                 archive_ids.append(archive_row["id"])
-                changed_node_ids.extend(affected_ids)
+                # Not a folder whose name another folder's key seals (left behind
+                # by a move of the folder above): the server refuses it here, and
+                # with it the whole re-key (r2-launder review 2). It waits for the
+                # user's move like the items beside it.
+                # Nor one under a key of this folder not held here: it cannot be
+                # sealed again, and a push does not take it as it is.
+                own_names = [r["id"] for r in affected_rows if (sealed_with := header_key(r["encrypted_meta"]))
+                             == old_dek_id or not (self._sealed_elsewhere(sealed_with, r["parent_id"])
+                                                   or self._waits_for_its_key(sealed_with, old_dek_id, team))]
+                changed_node_ids.extend(own_names)
 
-                outbox.queue_writes(self._db, "nodes", "dek_id = ?", (old_dek_id,))
+                outbox.queue_writes(self._db, "nodes", f"id IN ({','.join('?' * len(own_names))})", tuple(own_names))
                 self._db.execute(
                     "UPDATE nodes SET dek_id = ? WHERE dek_id = ?",
                     (new_dek_id, old_dek_id),
@@ -3761,27 +3283,34 @@ class Vault:
 
                     entry_id = entry_row["id"]
                     version = entry_row["version"]
-                    new_version = version + 1
+                    new_version = queued_base.number_above_all(self._db, entry_id)
 
                     # Decrypt with old DEK
                     deleted = bool(entry_row["is_deleted"])
-                    try:
-                        meta = EntryMeta.from_json(open_sealed(
-                            entry_row["encrypted_meta"], old_dek, entry_id, version,
-                            BlobKind.ENTRY_META, deleted=deleted,
-                        )[0])
-                        data = EntryData.from_json(open_sealed(
-                            entry_row["encrypted_data"], old_dek, entry_id, version,
-                            BlobKind.ENTRY_DATA, deleted=deleted,
-                        )[0])
-                    except Exception as exc:
-                        raise RuntimeError(
-                            f"Cannot decrypt entry {entry_id}; re-key rolled back"
-                        ) from exc
+                    why = stays_because((
+                        (entry_row["encrypted_meta"], BlobKind.ENTRY_META),
+                        (entry_row["encrypted_data"], BlobKind.ENTRY_DATA),
+                    ), entry_id, version, new_version, old_dek, deleted=deleted)
+                    if why is not None:
+                        self._leave_on_its_key(entry_row, old_dek_id, why, team)
+                        continue
+                    meta = open_sealed(
+                        entry_row["encrypted_meta"], old_dek, entry_id, version,
+                        BlobKind.ENTRY_META, deleted=deleted,
+                    )[0]
+                    data = open_sealed(
+                        entry_row["encrypted_data"], old_dek, entry_id, version,
+                        BlobKind.ENTRY_DATA, deleted=deleted,
+                    )[0]
 
-                    # Re-encrypt with new DEK
+                    # Re-encrypt with new DEK: the bytes opened, as they are
+                    # (N4 review 2 B1). Read into EntryMeta/EntryData and
+                    # written out again, every field gained sort_order 0,
+                    # missing timestamps became now and keys the model does
+                    # not know (the phone's notes) were dropped: a web user's
+                    # queued edit met a content change and stayed a conflict.
                     encrypted_meta = encrypt(
-                        plaintext=meta.to_json(),
+                        plaintext=meta,
                         dek=new_dek,
                         dek_id=ulid_to_bytes(new_dek_id),
                         object_id=ulid_to_bytes(entry_id),
@@ -3789,7 +3318,7 @@ class Vault:
                         blob_kind=BlobKind.ENTRY_META,
                     )
                     encrypted_data = encrypt(
-                        plaintext=data.to_json(),
+                        plaintext=data,
                         dek=new_dek,
                         dek_id=ulid_to_bytes(new_dek_id),
                         object_id=ulid_to_bytes(entry_id),
@@ -3834,15 +3363,18 @@ class Vault:
                         continue
                     meta_node_id = meta_row["id"]
                     meta_version = meta_row["version"]
-                    try:
-                        node_meta = open_sealed(
-                            blob, old_dek, meta_node_id, meta_version, BlobKind.NODE_META,
-                            deleted=bool(meta_row["is_deleted"]),
-                        )[0]
-                    except Exception as exc:
-                        raise RuntimeError(
-                            f"Cannot decrypt folder {meta_node_id}; re-key rolled back"
-                        ) from exc
+                    new_version = queued_base.number_above_all(self._db, meta_node_id)
+                    why = stays_because(
+                        ((blob, BlobKind.NODE_META),), meta_node_id, meta_version, new_version, old_dek,
+                        deleted=bool(meta_row["is_deleted"]),
+                    )
+                    if why is not None:
+                        logger.warning("Folder %s stays on key %s: %s", meta_node_id, old_dek_id, why)
+                        continue
+                    node_meta = open_sealed(
+                        blob, old_dek, meta_node_id, meta_version, BlobKind.NODE_META,
+                        deleted=bool(meta_row["is_deleted"]),
+                    )[0]
                     outbox.queue_write(self._db, meta_node_id)
                     self._db.execute(
                         "UPDATE nodes SET encrypted_meta = ?, version = ? "
@@ -3853,10 +3385,10 @@ class Vault:
                                 dek=new_dek,
                                 dek_id=ulid_to_bytes(new_dek_id),
                                 object_id=ulid_to_bytes(meta_node_id),
-                                version=meta_version + 1,
+                                version=new_version,
                                 blob_kind=BlobKind.NODE_META,
                             ),
-                            meta_version + 1,
+                            new_version,
                             meta_node_id,
                         ),
                     )
@@ -3929,6 +3461,10 @@ class Vault:
                             f"Missing verified encryption key for user {env_user_id}"
                         )
 
+                    if not teamlog.takes_a_key(bytes(key_row["encryption_pk"]).hex()):
+                        logger.warning("The public key of %s cannot be used: no new folder key for them", env_user_id)
+                        continue
+
                     from nacl.public import Box, PublicKey as NaClPublicKey
 
                     recipient_pk = NaClPublicKey(bytes(key_row["encryption_pk"]))
@@ -3999,6 +3535,9 @@ class Vault:
                 # Old → new DEK: lets the sync client carry the batch over
                 # edits other devices push before it lands.
                 "dek_map": dek_map,
+                # A key made from an earlier one over a lost current key
+                # (lost_log_key): the key its folder.key record replaces.
+                **({"log_prev": log_prev} if log_prev else {}),
                 # Versions the re-key alone produced: a row still at its
                 # version carries the server's content, anything else a user edit.
                 "rekeyed_versions": rekeyed_versions,
@@ -4018,6 +3557,32 @@ class Vault:
 
         return rekey_count
 
+    def _waits_for_its_key(self, named: Optional[str], old_dek_id: str, team) -> bool:
+        """Whether ``named`` is a key the team log lists for the folder of
+        ``old_dek_id`` and this device does not hold. int10-e2: after a restore
+        a member put his item back under the key the server lost. A device that
+        holds the key seals it again; the folder's re-key does not wait for it."""
+        folders = team.dek_index if team is not None else {}
+        return (named in folders and folders[named][0] == folders.get(old_dek_id, (None,))[0]
+                and not self.opens_key(named))
+
+    def _leave_on_its_key(self, entry, old_dek_id: str, why: str, team) -> None:
+        """rekey_net: this entry stays as it is while its folder's key moves on.
+        One that names a key this device does not hold, and that was never the
+        folder's (_waits_for_its_key), still stops the re-key."""
+        try:
+            named = bytes_to_ulid(parse_envelope(bytes(entry["encrypted_meta"])).dek_id)
+        except ValueError:
+            named = None
+        if self._waits_for_its_key(named, old_dek_id, team):
+            logger.warning("Entry %s stays on key %s, which this device does not hold", entry["id"], named)
+            return
+        if named is not None and not self.opens_key(named):
+            raise RuntimeError(f"Cannot decrypt entry {entry['id']}; re-key rolled back")
+        logger.warning("Entry %s stays on key %s: %s", entry["id"], old_dek_id, why)
+        if named == old_dek_id:
+            self._db.execute("UPDATE entries SET dek_id = ? WHERE id = ?", (old_dek_id, entry["id"]))
+
     # ── Tree display ──
 
     def get_tree(self, node_id: Optional[str] = None, prefix: str = "") -> list[str]:
@@ -4029,10 +3594,9 @@ class Vault:
 
         lines = []
         children = self.list_nodes(node_id)
-        entries = self.list_entries(node_id)
-
+        entries = self.list_entries(node_id, closed=True)
         all_items = (
-            [(c["name"], c["id"], True) for c in children]
+            [(c["name"] + (DOES_NOT_OPEN if self.why_closed(c["id"]) else ""), c["id"], True) for c in children]
             + [(e["name"], e["id"], False) for e in entries]
         )
 
@@ -4050,14 +3614,45 @@ class Vault:
 
     # ── Internal helpers ──
 
-    def _decrypt_node_meta(
-        self, blob: bytes, dek: bytearray, dek_id: str, node_id: str, version: int
-    ) -> NodeMeta:
-        plaintext = decrypt(
-            blob, dek, ulid_to_bytes(node_id), version,
-            expected_blob_kind=BlobKind.NODE_META,
-        )
-        return NodeMeta.from_json(plaintext)
+    def _open_node(self, row) -> NodeMeta:
+        return NodeMeta.from_json(self._opened(row, self._node_meta_dek, BlobKind.NODE_META).text[BlobKind.NODE_META])
+
+    def _sealed_elsewhere(self, key: Optional[str], folder_id: Optional[str]) -> bool:
+        """Whether something in ``folder_id`` is sealed with ``key`` for others
+        than who reads the folder: the user's move seals it for the folder."""
+        try:
+            return key is not None and sealed_for_readers_here(
+                self._db, confirmed_team(self._db), key, folder_id)
+        except OtherReaders:
+            return True
+
+    def _key_in_place(self, blob: bytes, dek_id: Optional[str], folder_id: Optional[str]) -> Optional[str]:
+        """The key an item or a folder's name, held as ``blob``, is sealed with
+        when it is changed or restored where it is, by the confirmed team log
+        (misplaced.sealed_for_readers_here); None: the key of ``folder_id``,
+        the folder it is in. ``dek_id``: what it is without that log.
+
+        Only the user's move gives new readers. A change that would keeps the
+        key ``blob`` is sealed with and waits for a move (review 1 B2), also
+        what a key of this account alone seals, an item out of the trash and
+        one that leaves tier 2 (review 2 B1). Nor is anything in the root
+        sealed for it in place: a pull hangs there what it holds no folder of
+        (the log is withheld), and an edit took it from the members."""
+        held = header_key(blob)
+        if folder_id == self._db.get_meta("root_node_id"):
+            return dek_id
+        try:
+            return None if sealed_for_readers_here(self._db, confirmed_team(self._db), held, folder_id) else dek_id
+        except OtherReaders:
+            return held
+
+    def waits_for_a_move(self, object_id: str) -> bool:
+        """Whether a change of this folder or item waits for the user's move
+        (_key_in_place): the message about a push names the way out."""
+        row = self._db.fetchone(
+            "SELECT encrypted_meta, parent_id AS folder FROM nodes WHERE id = ? AND is_deleted = 0 UNION ALL "
+            "SELECT encrypted_meta, node_id FROM entries WHERE id = ? AND is_deleted = 0", (object_id, object_id))
+        return row is not None and self._sealed_elsewhere(header_key(row["encrypted_meta"]), row["folder"])
 
     def _node_meta_dek(self, row) -> tuple[str, bytearray]:
         """DEK that encrypts a folder's meta (row: id, parent_id, dek_id, encrypted_meta).
@@ -4070,63 +3665,134 @@ class Vault:
             header_dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
             if header_dek_id == own_dek_id:
                 return own_dek_id, self.dek_mgr.unlock_dek(own_dek_id)
+            if self._sealed_elsewhere(header_dek_id, row["parent_id"]):  # another team folder's (misplaced.py)
+                return header_dek_id, self.dek_mgr.unlock_dek(header_dek_id)
+            usual, team = self.dek_mgr.get_dek_for_node(row["parent_id"]), confirmed_team(self._db)
+            of = {key["id"]: key["node_id"] for key in self._db.fetchall(
+                "SELECT id, node_id FROM deks WHERE id IN (?, ?)", (header_dek_id, usual[0]))}
+            if team is not None and header_dek_id in of and of[header_dek_id] != of.get(usual[0]) and not replaced_in_log(
+                    team, batch_replaced(self._db), header_dek_id):
+                # It lies in a folder that waits, on this or another device of mine: sealed as it is there. An older
+                # key of the same folder stays shut.
+                return header_dek_id, self.dek_mgr.unlock_dek(header_dek_id)
+            return usual
         return self.dek_mgr.get_dek_for_node(row["parent_id"] or row["id"])
 
     def _opens_node(self, node_id: Optional[str]) -> bool:
         """Whether this account holds the key of the folder ``node_id``."""
-        from nacl.exceptions import CryptoError
-        from .team_log_state import TeamLogMismatch
+        return self.why_closed(node_id) is None
 
+    def why_closed(self, node_id: Optional[str]) -> Optional[str]:
+        """What to tell a person about a folder that does not open; None: it opens."""
+        self._require_unlocked()
         try:
             self.dek_mgr.get_dek_for_node(node_id)
-        except (KeyError, CryptoError, ValueError, TeamLogMismatch, teamlog.TeamLogError):
-            return False
-        return True
+        except KeyDoesNotOpen as exc:
+            return str(exc)
+        except NOT_OPENED:
+            return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
+        return None
 
-    def _shared_top_ids(self, root_id: str) -> list[str]:
-        """Review f474fc4 R18-L7: folders this account opens below a folder
-        it cannot (shared from another account's tree). Its root lists them,
-        as the web does; their name is sealed under that parent's key."""
-        rows = self._db.fetchall(
-            "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
-            (root_id,),
-        )
-        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])]
+    def _whose(self) -> Whose:
+        return Whose(self._db, self.dek_mgr)
 
-    def _build_node_path(self, node_id: str) -> str:
-        """Build full path for a node (e.g. 'servers/hetzner')."""
+    def _shared_top_ids(self, root_id: str, whose: Whose) -> list[str]:
+        """Review f474fc4 R18-L7: folders of this account below a folder it
+        cannot open (shared from another account's tree). Its root lists them,
+        as the web does; their name is sealed under that parent's key. Not one
+        below a folder that has a line itself: it stands there."""
+        return [r["id"] for r in self._db.fetchall(
+            "SELECT id, parent_id, encrypted_meta FROM nodes "
+            "WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?", (root_id,),
+        ) if self._is_his(r, whose) and not self._has_a_line(r["parent_id"], whose)]
+
+    def _is_his(self, row, whose: Whose) -> bool:
+        """Whether a folder stands in this account's tree wherever it hangs. One
+        that opens may still be somebody else's: it takes the key of the folder
+        it hangs in here (_apply_node)."""
+        return row["id"] in whose.mine or not whose.anothers_alone(row, row["parent_id"]) and self._opens_node(row["id"])
+
+    def _has_a_line(self, folder_id: str, whose: Whose) -> bool:
+        """Whether the folder stands in this account's tree: by itself
+        (_is_his), or it hangs below one that does, or in the root."""
+        root_id, seen, below = self._db.get_meta("root_node_id"), set(), None
+        while folder_id not in seen:
+            seen.add(folder_id)
+            row = self._db.fetchone(
+                "SELECT id, parent_id, encrypted_meta, is_deleted FROM nodes WHERE id = ?", (folder_id,))
+            if row is None:
+                return False
+            if folder_id == root_id or row["is_deleted"]:  # the root lists what is left in a deleted one
+                return folder_id == root_id if below is None else not whose.anothers_alone(below, root_id)
+            if self._is_his(row, whose):
+                return True
+            if whose.anothers_alone(row, row["parent_id"]):
+                return False
+            if row["parent_id"] is None:
+                return self.does_not_open(folder_id)
+            folder_id, below = row["parent_id"], row
+        return False
+
+    def locked_by(self, dek_id: str) -> Optional[str]:
+        """What a key locks, as a person knows it; None when nothing (a folder's earlier key)."""
+        for what, found in (
+            ("", "SELECT id FROM nodes WHERE dek_id = ? AND is_deleted = 0 ORDER BY id"),
+            ("an item in ", "SELECT node_id FROM entries WHERE dek_id = ? AND is_deleted = 0"),
+            ("earlier versions in ", "SELECT e.node_id FROM entry_history h JOIN entries e ON e.id = h.entry_id "
+                                     "WHERE h.dek_id = ? AND e.is_deleted = 0"),
+        ):
+            row = self._db.fetchone(found, (dek_id,))
+            if row is not None:
+                return what + (self._build_node_path(row[0]) or "the top folder")
+        return LOG_DETAILS if self._db.fetchone(
+            "SELECT 1 FROM audit_log WHERE substr(encrypted_details, 4, 26) = ?", (ulid_to_bytes(dek_id),)) else None
+
+    def closed(self) -> set[str]:
+        """What in this vault does not open here (SPEC G4), as a person knows it."""
+        return {what for key in self.dek_mgr.unopened() if (what := self.locked_by(key))}
+
+    def _content_is_closed(self) -> bool:
+        """Whether a saved copy may be the last that opens a folder, an item or an
+        earlier version. The log's own details are no reason to keep one: a log key
+        that opens nowhere stays so for good, and every copy would stay with it."""
+        return bool(self.closed() - {LOG_DETAILS})
+
+    def does_not_open(self, node_id: Optional[str]) -> bool:
+        """A folder of this account's own whose key opens nowhere here (SPEC G4)."""
+        row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
+        return row is not None and self.dek_mgr.does_not_open(row["dek_id"])
+
+    def _build_node_path(self, node_id: str, whose: Optional[Whose] = None) -> str:
+        """Build full path for a node (e.g. 'servers/hetzner'). ``whose``:
+        for many paths, one that answers for all of them."""
         parts = []
         current = node_id
         root_id = self._db.get_meta("root_node_id")
         # R16-Z SM22: a parent cycle (an unsent move crossed by a pulled one,
         # until the server refuses it) made unlock walk this path forever.
         seen: set[str] = set()
+        whose = whose or self._whose()
 
         while current and current != root_id and current not in seen:
             seen.add(current)
             row = self._db.fetchone(
-                "SELECT parent_id, encrypted_meta, dek_id, version FROM nodes WHERE id = ?",
+                "SELECT parent_id, encrypted_meta, dek_id, version, is_deleted FROM nodes WHERE id = ?",
                 (current,),
             )
-            if row is None:
+            if row is None or row["is_deleted"]:  # what is left in a deleted folder stands in the root
                 break
 
             parent_id = row["parent_id"]
             # A personal root (top-level, TL7) is named like a folder of the root.
-            if parent_id or is_personal_root(self._db, self.dek_mgr, current):
+            if parent_id or is_personal_root(self._db, self.dek_mgr, current) or self.does_not_open(current):
                 try:
-                    meta_dek_id, meta_dek = self._node_meta_dek(
-                        {**dict(row), "id": current}
-                    )
-                    meta = self._decrypt_node_meta(
-                        row["encrypted_meta"], meta_dek, meta_dek_id, current, row["version"]
-                    )
-                    parts.append(meta.name)
+                    parts.append(self._open_node({**dict(row), "id": current}).name)
                 except Exception:
-                    if self._opens_node(current) and not self._opens_node(parent_id):
-                        parts.append(_sealed_folder_name(current))  # R18-L7: a shared top
-                        break
-                    parts.append("?")
+                    shared_top = bool(parent_id) and self._has_a_line(current, whose) and not self._has_a_line(
+                        parent_id, whose)
+                    parts.append(_sealed_folder_name(current, shared_top))  # as list_nodes names it
+                    if shared_top:
+                        break  # R18-L7
 
             current = parent_id
 
@@ -4146,36 +3812,13 @@ class Vault:
             "FROM entries e WHERE e.is_deleted = 0"
         )
 
+        paths, whose = {}, self._whose()
         for row in rows:
             try:
-                dek_id_str = row["dek_id"]
-                if dek_id_str is None:
-                    dek_id_str, dek = self.dek_mgr.get_dek_for_node(row["node_id"])
-                else:
-                    dek = self.dek_mgr.unlock_dek(dek_id_str)
-
-                meta = EntryMeta.from_json(
-                    decrypt(
-                        row["encrypted_meta"],
-                        dek,
-                        ulid_to_bytes(row["id"]),
-                        row["version"],
-                        expected_blob_kind=BlobKind.ENTRY_META,
-                    )
-                )
-
-                # Decrypt data for field keys (not values — standard search)
-                data = EntryData.from_json(
-                    decrypt(
-                        row["encrypted_data"],
-                        dek,
-                        ulid_to_bytes(row["id"]),
-                        row["version"],
-                        expected_blob_kind=BlobKind.ENTRY_DATA,
-                    )
-                )
-
-                node_path = self._build_node_path(row["node_id"])
+                # The data for field keys (not values — standard search)
+                meta, data = self._open_entry(row)
+                if (node_path := paths.get(row["node_id"])) is None:
+                    node_path = paths[row["node_id"]] = self._build_node_path(row["node_id"], whose)
                 self._search.add_entry(
                     entry_id=row["id"],
                     node_id=row["node_id"],
@@ -4188,51 +3831,24 @@ class Vault:
                 continue
 
     def _create_history_snapshot(self, entry_id: str) -> None:
-        """Create a history snapshot of an entry before update."""
+        """Create a history snapshot of an entry before update: its data under
+        the key it lies under, as HISTORY_SNAPSHOT (blob_kind=4)."""
         row = self._db.fetchone(
-            "SELECT encrypted_data, dek_id, node_id, version FROM entries WHERE id = ?",
+            "SELECT id, encrypted_data, dek_id, node_id, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         if row is None:
             return
 
-        dek_id = row["dek_id"]
-        if dek_id is None:
-            node_row = self._db.fetchone(
-                "SELECT dek_id FROM nodes WHERE id = ?", (row["node_id"],)
-            )
-            dek_id = node_row["dek_id"]
-
+        dek_id, dek, text = self._opened(row, self._entry_key, BlobKind.ENTRY_DATA)
         snapshot_id = new_ulid()
-        now_ms = int(time.time() * 1000)
-
-        # Re-encrypt as HISTORY_SNAPSHOT (blob_kind=4) instead of copying ENTRY_DATA (blob_kind=3)
-        from ..crypto.aead import BlobKind, decrypt, encrypt
-        from ..models import ulid_to_bytes
-
-        dek_raw = self._dek_mgr.unlock_dek(dek_id) if self._dek_mgr else None
-        if dek_raw:
-            # Decrypt the existing entry_data blob
-            plaintext = decrypt(
-                row["encrypted_data"], dek_raw,
-                ulid_to_bytes(entry_id), row["version"],
-                enable_padding=True,
-                expected_blob_kind=BlobKind.ENTRY_DATA,
-            )
-            # Re-encrypt as history_snapshot (blob_kind=4)
-            snapshot_blob = encrypt(
-                plaintext, dek_raw,
-                ulid_to_bytes(dek_id), ulid_to_bytes(snapshot_id),
-                version=1,
-                blob_kind=BlobKind.HISTORY_SNAPSHOT,
-                enable_padding=True,
-            )
-        else:
-            # Fallback: store raw (should not happen with unlocked vault)
-            snapshot_blob = row["encrypted_data"]
-
         self._db.execute(
             "INSERT INTO entry_history (id, entry_id, encrypted_snapshot, dek_id, changed_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (snapshot_id, entry_id, snapshot_blob, dek_id, now_ms),
+            (
+                snapshot_id, entry_id,
+                encrypt(text[BlobKind.ENTRY_DATA], dek, ulid_to_bytes(dek_id), ulid_to_bytes(snapshot_id),
+                        version=1, blob_kind=BlobKind.HISTORY_SNAPSHOT, enable_padding=True),
+                dek_id, int(time.time() * 1000),
+            ),
         )

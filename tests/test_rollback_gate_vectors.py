@@ -45,7 +45,7 @@ CURSOR = json.loads((PATH.parent / "next_cursor.json").read_text(encoding="utf-8
 
 
 def _cursor_input(case):
-    return {k: case[k] for k in ("last_seq", "max_commit_seq", "gc_floor_seq", "head_commit_seq")}
+    return {k: case[k] for k in ("last_seq", "max_commit_seq")}
 
 
 @pytest.mark.parametrize("case", CURSOR, ids=lambda c: c["name"])

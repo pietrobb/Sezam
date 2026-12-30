@@ -9,6 +9,7 @@ from typing import Optional
 
 from nacl.signing import VerifyKey
 
+from .. import teamlog
 from . import outbox, pending_states, sync_core
 
 # Kept under the original module name (log filters, review 6 R6-H split).
@@ -30,15 +31,18 @@ SERVER_ROLLBACK_META = "server_rollback_head"
 # R11-P0-4: a restored copy from before a full resync; its first pull sends
 # again first what it sent and the server lost (sync_push._requeue_lost_by_restore).
 RESEND_LOST_META = "resend_lost_by_restore"
+# R13 i9: this member rejoined and has not run its full resync yet (saved_copy).
+REJOINED_META = "rejoined_not_resynced"
 # {seq, token}: the highest commit this device saw (pushed or pulled) and the
 # server's token for it (stateful test SM7).
 COMMIT_ANCHOR_META = "commit_anchor"
 # Base of a change built on no server copy (stateful test SM42): version 0
 # names no server copy, so the server takes it only as a new object.
 NO_SERVER_COPY_HASH = "0" * 64
-# DEKs this account signed that arrived wrapped under a KEK it no longer has
-# (an older copy the server kept); a delta pull never sends the current one.
-STALE_OWN_WRAPS_META = "stale_own_dek_wraps"
+SERVER_SENT_NOTHING = (
+    "The server holds data but sent none of it. Nothing was changed. "
+    "Try again; if it stays like this, tell whoever runs the server."
+)
 # RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
 # manual, nothing is merged back automatically.
 FULL_RESYNC_HINT = (
@@ -46,8 +50,10 @@ FULL_RESYNC_HINT = (
     "1) if the server is empty, an admin runs 'sezam server reseed' on the device with the newest team log; "
     "2) every other member runs 'sezam server rejoin'; "
     "3) every device runs 'sezam pull --full-resync'. The server's state wins: "
-    "what this device has not sent is saved to a file first ('sezam restore PATH' opens it); "
-    "4) the admin shares again what the server lost ('sezam grant-access')."
+    "this device's whole copy (also what it sent and the server lost) is saved to a file first "
+    "('sezam restore PATH' opens it and sends again what the server lost); "
+    "4) the admin shares again what the server lost: the admin's full resync lists each grant "
+    "with its 'sezam grant-access' command."
 )
 
 
@@ -165,14 +171,6 @@ def current_folder_key(
         seen.add(dek_id)
 
 
-REKEY_TOO_LARGE_MESSAGE = (
-    "The pending folder re-key holds an item over the server's 1 MiB limit per "
-    "item (saved before that limit was checked); the server never takes it. Run "
-    "'sezam abandon-rekey', shorten or split the item, then 'sezam push' re-keys "
-    "the folder again."
-)
-
-
 # Stable server error codes (review d615826 R6-H); must match server/app/errors.py.
 HISTORY_CHANGED = "history_changed"
 STALE_KEY_EPOCH = "stale_key_epoch"
@@ -193,10 +191,11 @@ TEAM_LOG_UNREADABLE = "team_log_unreadable"
 # Per-object code of a refused push object.
 REVOKED_ENVELOPE = "revoked_envelope"
 TEAM_LOG_ENVELOPE = "team_log_envelope"
-COLLECTED_OBJECT = "collected_object"
 FOLDER_KEY_MOVED = "folder_key_moved"
 FOLDER_MOVE_CYCLE = "folder_move_cycle"
 PARENT_DELETED = "parent_deleted"
+TOO_DEEP = "too_deep"
+NUMBER_TOO_HIGH = "number_too_high"
 ACCOUNT_EXISTS = "account_exists"
 USERNAME_TAKEN = "username_taken"
 ORG_RECOVERY_SUPERSEDED = "org_recovery_superseded"
@@ -217,6 +216,11 @@ DETACHED_DEKS_META = "detached_dek_folders"
 # held by it: a password change does not carry them (review d615826 E8).
 REFUSED_DEKS_META = "refused_folder_deks"
 INVALID_PERSONAL_DEK = "invalid personal DEK metadata"
+# I15: the server holds the key under another account: the admin sent a key
+# this account made as the admin for a while (key_resend.send_as_own).
+NOT_OWNER = "not owner (read-only)"
+# A key of its own the server takes from this account at no push.
+DEK_REFUSALS = (INVALID_PERSONAL_DEK, NOT_OWNER)
 # Stateful run p521: a folder or item sealed with a key the same push had refused.
 SEALED_WITH_REFUSED_KEY = "sealed with a key this push may not add"
 # S6.3: what a refused unit with code team_log_required tells the admin.
@@ -320,13 +324,24 @@ class ServerError(RuntimeError):
 
 class AccountLostOnServer(RuntimeError):
     """The server refuses the login of an account the team log names as a
-    current member with this device's keys (review 8595ec1 #1)."""
+    current member with this device's keys (review 8595ec1 #1).
+
+    Plan WP0b (R13 deep tldk1): the same refusal meets a member an admin
+    removed while this device held an older copy of the log (it never pulls
+    the record that removed it). The server answers both alike and nothing
+    signed reaches a device that cannot sign in, so the removal comes first,
+    with its own way out, and the rejoin only for a restore the admin names;
+    the server's log refuses the rejoin of an account it removed."""
 
     def __init__(self):
         super().__init__(
-            "The server does not know this account although the team log names it "
-            "with this device's keys. If the server was restored from a backup older "
-            "than the account, run 'sezam server rejoin' to bring it back under its id."
+            "The server refuses this account's sign-in although this device's copy of the "
+            "team log names it as a member with this device's keys. If you were removed "
+            "from the team, this device holds a copy of the log from before that and "
+            "nothing syncs any more: export your own items ('sezam export'). Only if the "
+            "server was restored from a backup older than the account (your admin knows), "
+            "run 'sezam server rejoin' to bring it back under its id; the server's team log "
+            "refuses an account it removed."
         )
 
 
@@ -414,6 +429,20 @@ def equivocation_warning(ids: list[str]) -> str:
     return sync_core.call("equivocation_warning", ids=list(ids))
 
 
+UNUSABLE_KEY = (
+    "the public key of {user_id} cannot be used, nothing can be sealed to it: they get no folder key and "
+    "open no team folder. They have to make new keys ('sezam rotate-identity'), or remove them "
+    "('sezam revoke-user {user_id}') and invite them again."
+)
+
+
+def unusable_key_warnings(state: Optional[teamlog.TeamState], me: str) -> list[str]:
+    """For the team log's admin ``me``: who was left out, and the way out."""
+    if state is None or not teamlog.is_admin(state, me):
+        return []
+    return ["Warning: " + UNUSABLE_KEY.format(user_id=uid) for uid in teamlog.without_a_usable_key(state)]
+
+
 def pull_warnings(result: dict) -> list[str]:
     """Security warnings of a pull/full-resync result that the user must see."""
     warnings = []
@@ -437,11 +466,19 @@ def pull_warnings(result: dict) -> list[str]:
     if result.get("held_for_retired_key"):
         warnings.append(
             f"{result['held_for_retired_key']} change(s) signed by a key the team log retired are "
-            "held back until that account syncs the device that changed its key; the rest of the "
-            "pull came in."
+            "held back until that account syncs the device that changed its key ('sezam status' "
+            "says more); the rest of the pull came in."
         )
+    warnings += result.get("unusable_keys", [])
     if result.get("equivocations"):
         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
+    for saved_to in sorted({str(r["saved_to"]) for r in result.get("replaced_at_rejoin", [])}):
+        ids = [r["id"] for r in result["replaced_at_rejoin"] if str(r["saved_to"]) == saved_to]
+        warnings.append(
+            f"After the server rejoin, the server's copy replaced this device's copy of {len(ids)} "
+            f"item(s) or folder(s) ({', '.join(ids)}); this device's copy is saved to {saved_to} "
+            "('sezam restore PATH' opens it)."
+        )
     if result.get("conflicts"):
         warnings.append(
             f"SYNC CONFLICT: {len(result['conflicts'])} item(s) were changed both here "
@@ -481,13 +518,6 @@ class TofuKeyChangeError(RuntimeError):
         self.signing_key_ring = signing_key_ring or (signing_pk,)
 
 
-KEY_CHANGE_REFUSED = (
-    "If the server no longer has the password this pending change starts from (was it "
-    "restored from a backup?), run 'sezam abandon-pending-change' with the password the "
-    "server has now, then change the password again"
-)
-
-
 class KeyEpochStale(RuntimeError):
     """The account's key material was rotated on another device.
 
@@ -514,10 +544,6 @@ class _AuditLostByRestore(RuntimeError):
     """A push that cannot wait for a full resync met a server restored from a backup."""
 
 
-class _KeyChangeMissesDeks(RuntimeError):
-    """A pending key change lacks folder keys made elsewhere; a pull re-wraps them in."""
-
-
 class _RevokedEnvelopesRefused(RuntimeError):
     """An atomic batch was refused only for envelopes sealed for a removed member."""
 
@@ -526,8 +552,9 @@ class _RekeyRecipientsMoved(RuntimeError):
     """The team log moved under a pending re-key and its envelopes were sealed again."""
 
 
-class _RekeyRebasedOnCollected(RuntimeError):
-    """A re-key batch item was rebased on a tombstone the server collected."""
+class _RekeyGoesOutAgain(RuntimeError):
+    """A re-key batch the server cannot take as it was made was put right here: what it never takes left
+    out, a crossed folder move taken back, what lies below a deleted folder put in the trash with it."""
 
 
 def _batch_conflicts(exc: Exception) -> list[dict]:
@@ -585,8 +612,6 @@ def withdraw_from_removed_members(db, team, user_id: str) -> None:
     R12 seed 120506 (@73): only an admin's. A former admin's envelopes are
     the new admin's to re-key (queue_revoked_holders, SM14 R16-Z); queued
     on a member, the re-key never ran and its sync waited for good."""
-    from .. import teamlog
-
     if team is None or not teamlog.is_admin(team, user_id):
         return
     queue = pending_states.revocation_queue(db)

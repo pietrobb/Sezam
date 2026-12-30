@@ -25,6 +25,7 @@ from sezam.crypto.kdf import Argon2Params
 from sezam.models import bytes_to_ulid
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
 from tests.node_support import fetchable_socket
 from tests.test_server_spec import MockDatabase
 
@@ -197,54 +198,48 @@ def test_second_device_recovers_account_and_round_trips_edits(server, tmp_path):
     phone.lock()
 
 
-def test_password_change_reaches_server_as_one_resendable_unit(server, tmp_path):
+def test_password_change_is_one_unit_or_nothing(server, tmp_path):
     """Review 2052248 #1: the keypair upload and the epoch push were separate.
 
     A failure between them left the server with the new password but every
-    DEK under the old KEK. Now one push carries both; if it fails, nothing
-    changed on the server and the next sync resends it from the journal.
+    DEK under the old KEK. One request carries both; when it does not arrive,
+    nothing changed on the server and nothing here, and nothing goes out later.
     """
+    from urllib.error import URLError
+
+    from sezam.vault.key_change import NotConfirmed
+
     url, db = server
-    new_password = "integration-new-pw!"
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Servers")
     laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
     user_id = laptop.db.get_meta("user_id")
 
-    def server_user():
-        return next(u for u in db._storage["users"] if u["id"] == user_id)
-
     def server_epoch():
         return next(s for s in db._storage["sync_state"] if s["user_id"] == user_id)["key_epoch"]
 
-    old_server_keypair = server_user()["encrypted_keypair"]
-    proof = laptop.change_password(PASSWORD, new_password)
-    proof[:] = b"\x00" * len(proof)
-
-    offline = _client(laptop, url)
-    real_request = offline._request
+    client = _client(laptop, url)
+    real_request = client._request
 
     def drop_sync(method, path, *args, **kwargs):
         if path == "/api/sync" and method == "POST":
-            raise RuntimeError("network down")
+            raise URLError("network down")
         return real_request(method, path, *args, **kwargs)
 
-    offline._request = drop_sync
-    with pytest.raises(RuntimeError, match="network down"):
-        offline.push()
-    assert server_user()["encrypted_keypair"] == old_server_keypair
-    assert server_epoch() == 0
-    assert (pending_states.key_change_journal(laptop.db) or None)
-
+    client._request = drop_sync
+    with pytest.raises(NotConfirmed):
+        client.change_password(laptop, PASSWORD, NEW_PASSWORD)
     _client(laptop, url).push()  # the next sync
-    assert bytes(server_user()["encrypted_keypair"]).hex() == laptop.db.get_meta("encrypted_keypair")
-    assert server_epoch() == 1
-    assert (pending_states.key_change_journal(laptop.db) or None) is None
+    assert server_has_the_keys_of(db, laptop) and server_epoch() == 0
+    assert laptop.verify_password(PASSWORD) and laptop.db.get_meta("key_epoch") == "0"
+
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
+    assert server_has_the_keys_of(db, laptop) and server_epoch() == 1
 
     # A new device signs in with the NEW password and reads the data.
     phone = _vault(tmp_path / "phone", "admin")
-    cli._server_connect_flow(url, phone, new_password)
+    cli._server_connect_flow(url, phone, NEW_PASSWORD)
     assert phone.db.get_meta("user_id") == user_id
     assert _entry_value(phone, "Servers", "db01", "password") == "s3cret"
     laptop.lock()
@@ -254,7 +249,7 @@ def test_password_change_reaches_server_as_one_resendable_unit(server, tmp_path)
 NEW_PASSWORD = "integration-new-pw!"
 
 
-def _rotate_on_laptop(url, tmp_path):
+def _rotate_on_laptop(url, tmp_path, on_the_phone_before=lambda phone: None):
     """Laptop and phone share one account; the laptop changes the password."""
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Servers")
@@ -264,8 +259,8 @@ def _rotate_on_laptop(url, tmp_path):
     cli._server_connect_flow(url, phone, PASSWORD)
     assert _entry_value(phone, "Servers", "db01", "password") == "s3cret"
 
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    on_the_phone_before(phone)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     folder = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
@@ -322,44 +317,32 @@ def test_other_device_adopts_a_password_changed_elsewhere(server, tmp_path):
     laptop.lock()
 
 
-def test_rival_password_change_from_the_same_epoch_is_taken_over(server, tmp_path):
-    """Capability finding (run 10): both devices rotated from epoch 0.
-
-    The laptop's rotation reached the server first (epoch 1). The phone's own
-    rotation also targets epoch 1, so neither "server epoch > local" check
-    fired: push failed with a generic 409 on every sync and pull applied DEKs
-    wrapped under a KEK the phone does not have. It must be a typed
-    KeyEpochStale, and adopting the server's password must drop the losing
-    rotation and resume syncing.
-    """
+def test_a_password_changed_on_two_devices_the_second_learns_the_first(server, tmp_path):
+    """Capability finding (run 10): both devices changed it from epoch 0. The
+    second change is refused before anything of it exists; it names the other
+    one, and the device takes that over."""
     from sezam.vault.sync_client import KeyEpochStale
 
     url, _db = server
     laptop, phone = _rotate_on_laptop(url, tmp_path)
-    proof = phone.change_password(PASSWORD, "phone-offline-pw!")
-    proof[:] = b"\x00" * len(proof)
-    phone.unlock("phone-offline-pw!")
-    assert (pending_states.key_change_journal(phone.db) or None)
+    with pytest.raises(KeyEpochStale):
+        change_keys(phone, PASSWORD, "phone-second-pw!")
+    assert phone.verify_password(PASSWORD)
 
     client = _client(phone, url)
-    with pytest.raises(KeyEpochStale):
-        client.push()
-    with pytest.raises(KeyEpochStale):
-        client.pull()
-
     assert client.adopt_rotated_key_material(phone, NEW_PASSWORD) == 1
-    assert (pending_states.key_change_journal(phone.db) or None) is None
     client.pull()
     assert _entry_value(phone, "Servers", "web", "password") == "after"
+    change_keys(phone, NEW_PASSWORD, "phone-second-pw!")
+    client = _client(phone, url)
     pushed = client.push()
     assert not pushed["conflicts"]
-    pulled = client.pull()
-    assert not pulled.get("equivocations"), pulled
+    client.pull()
     assert client.pull()["pulled"] == 0
 
-    # Everything the phone pushed after taking over opens on the laptop too:
-    # no DEK on the server is wrapped under the phone's losing KEK.
+    # Everything the phone sent opens on the laptop too, under the password now.
     laptop_client = _client(laptop, url)
+    laptop_client.adopt_rotated_key_material(laptop, "phone-second-pw!")
     laptop_client.pull()
     assert laptop_client.push()["conflicts"] == []
     for row in laptop.db.fetchall("SELECT id, encrypted_dek, version FROM deks"):
@@ -367,41 +350,9 @@ def test_rival_password_change_from_the_same_epoch_is_taken_over(server, tmp_pat
 
     phone.lock()
     reopened = Vault(tmp_path / "phone")
-    reopened.unlock(NEW_PASSWORD)
+    reopened.unlock("phone-second-pw!")
     assert _entry_value(reopened, "Servers", "db01", "password") == "s3cret"
     reopened.lock()
-    laptop.lock()
-
-
-def test_own_rotation_with_a_lost_response_is_not_a_rival(server, tmp_path):
-    """Same epoch, same key material: the server applied OUR rotation."""
-    url, _db = server
-    laptop = _vault(tmp_path / "laptop", "admin")
-    folder = laptop.create_node("Servers")
-    laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
-    cli._server_connect_flow(url, laptop, PASSWORD)
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
-
-    lossy = _client(laptop, url)
-    real_request = lossy._request
-
-    def lose_response(method, path, *args, **kwargs):
-        resp = real_request(method, path, *args, **kwargs)
-        if path == "/api/sync" and method == "POST":
-            raise RuntimeError("connection reset")
-        return resp
-
-    lossy._request = lose_response
-    with pytest.raises(RuntimeError, match="connection reset"):
-        lossy.push()
-    assert (pending_states.key_change_journal(laptop.db) or None)
-
-    client = _client(laptop, url)
-    client.pull()  # no KeyEpochStale: the server holds this device's rotation
-    client.push()  # idempotent resend clears the journal
-    assert (pending_states.key_change_journal(laptop.db) or None) is None
-    assert laptop.db.get_meta("last_pushed_key_epoch") == "1"
     laptop.lock()
 
 
@@ -568,21 +519,9 @@ def test_gui_bootstrap_with_failed_keypair_upload_finishes_on_reconnect(
     laptop.lock()
 
 
-def _gc_tombstones(db) -> None:
-    """What server.app.main._cleanup_tombstones does once the GC window passed."""
-    objects = db._storage["vault_objects"]
-    tombstones = [o for o in objects if o.get("is_deleted")]
-    assert tombstones, "nothing to collect"
-    counter = db._storage["commit_counter"][0]
-    counter["gc_floor_seq"] = max(
-        counter.get("gc_floor_seq") or 0, max(o["commit_seq"] for o in tombstones)
-    )
-    db._storage["vault_objects"] = [o for o in objects if not o.get("is_deleted")]
-
-
-def test_new_device_and_full_resync_survive_tombstone_gc(server, tmp_path):
-    """Review 2052248 item 3: a GC'd folder's DEK still names the folder."""
-    url, db = server
+def test_new_device_and_full_resync_after_a_folder_was_deleted(server, tmp_path):
+    """Review 2052248 item 3: a deleted folder's DEK still names the folder."""
+    url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     keep = laptop.create_node("Keep")
     laptop.create_entry(keep, "web", [{"key": "password", "value": "kept", "sensitive": True}])
@@ -592,7 +531,6 @@ def test_new_device_and_full_resync_survive_tombstone_gc(server, tmp_path):
 
     laptop.delete_node(gone)
     assert _client(laptop, url).push()["accepted"]
-    _gc_tombstones(db)
 
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)
@@ -608,48 +546,36 @@ def test_new_device_and_full_resync_survive_tombstone_gc(server, tmp_path):
     phone.lock()
 
 
-def test_full_resync_refuses_an_unpushed_password_change(server, tmp_path):
-    """Lockout review #1: full resync replaced the new-KEK DEK wraps.
-
-    The server still held every DEK under the old KEK. After the resync the
-    vault opened with the new password but no entry could be read, and push
-    had nothing left to send. A change whose journal keeps the old KEK re-wraps
-    every server wrap into itself (SM40); any other one is still refused.
-    """
-    url, db = server
+def test_full_resync_after_a_password_change_reads_everything(server, tmp_path):
+    """Lockout review #1: a full resync replaced the DEK wraps with ones of
+    another KEK. The vault opened with the new password but read nothing."""
+    url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Servers")
     laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
 
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
-    laptop.unlock(NEW_PASSWORD)
-    client = _client(laptop, url)
-    journal = (pending_states.key_change_journal(laptop.db) or None)
-    without_old_kek = {k: v for k, v in journal.items() if k != "old_kek"}
-    with oplock.exclusive(laptop.db.path):  # INV-6
-        pending_states.set_key_change_journal(laptop.db, without_old_kek)
-    deks_before = laptop.db.fetchall("SELECT id, encrypted_dek, version FROM deks")
-    with pytest.raises(RuntimeError, match="password change the server has not received"):
-        client.full_resync(confirmed=True)
-    assert laptop.db.fetchall("SELECT id, encrypted_dek, version FROM deks") == deks_before
-    with oplock.exclusive(laptop.db.path):  # INV-6
-        pending_states.set_key_change_journal(laptop.db, journal)
-
-    assert client.full_resync(confirmed=True)["full_resync"]
-    assert (pending_states.key_change_journal(laptop.db) or None)
-    assert _entry_value(laptop, "Servers", "db01", "password") == "s3cret"
-
-    # The resync left the rotation intact: the push still sends it.
-    client.push()
-    assert not client.has_pending_key_change()
-    laptop.lock()
-    laptop.unlock(NEW_PASSWORD)
-    assert _entry_value(laptop, "Servers", "db01", "password") == "s3cret"
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     assert _client(laptop, url).full_resync(confirmed=True)["full_resync"]
     assert _entry_value(laptop, "Servers", "db01", "password") == "s3cret"
     laptop.lock()
+    laptop.unlock(NEW_PASSWORD)
+    assert _entry_value(laptop, "Servers", "db01", "password") == "s3cret"
+    laptop.lock()
+
+
+def test_full_resync_with_another_password_on_the_server_changes_nothing(server, tmp_path):
+    from sezam.vault.sync_client import KeyEpochStale
+
+    url, _db = server
+    laptop, phone = _rotate_on_laptop(url, tmp_path)
+    deks_before = phone.db.fetchall("SELECT id, encrypted_dek, version FROM deks")
+    with pytest.raises(KeyEpochStale):
+        _client(phone, url).full_resync(confirmed=True)
+    assert phone.db.fetchall("SELECT id, encrypted_dek, version FROM deks") == deks_before
+    assert _entry_value(phone, "Servers", "db01", "password") == "s3cret"
+    laptop.lock()
+    phone.lock()
 
 
 def test_full_resync_refuses_an_unpushed_member_rekey(server, tmp_path):
@@ -669,20 +595,15 @@ def test_cli_pull_full_resync_is_refused_before_the_prompt(server, tmp_path, mon
     url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     cli._server_connect_flow(url, laptop, PASSWORD)
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
-    laptop.unlock(NEW_PASSWORD)
-    # A change that cannot re-wrap the server's DEKs (no old KEK in its journal).
-    journal = (pending_states.key_change_journal(laptop.db) or None)
     with oplock.exclusive(laptop.db.path):  # INV-6
-        pending_states.set_key_change_journal(laptop.db, {k: v for k, v in journal.items() if k != "old_kek"})
+        pending_states.set_rekey_batch(laptop.db, {"object_ids": ["x"]})
     monkeypatch.setattr(cli, "_open_vault", lambda: laptop)
     monkeypatch.setattr(cli, "_unlock_vault", lambda vault: None)
     monkeypatch.setattr(laptop, "lock", lambda: None)
     result = CliRunner().invoke(cli.main, ["pull", "--full-resync"], input="y\n")
     assert "Continue with full resync?" not in result.output
-    assert "password change the server has not received" in result.output
-    assert (pending_states.key_change_journal(laptop.db) or None)
+    assert "re-key the server has not received" in result.output
+    assert pending_states.rekey_batch(laptop.db)
 
 
 def test_org_recovery_still_works_after_adopting_a_password_changed_elsewhere(
@@ -694,8 +615,9 @@ def test_org_recovery_still_works_after_adopting_a_password_changed_elsewhere(
     decrypt keypair with recovered KEK"): the rescue path was silently gone.
     """
     url, _db = server
-    laptop, phone = _rotate_on_laptop(url, tmp_path)
-    shares = phone.setup_org_recovery(threshold=2, shares=3)
+    shares = []
+    laptop, phone = _rotate_on_laptop(
+        url, tmp_path, lambda phone: shares.extend(print_shares(phone, PASSWORD)))
     assert _client(phone, url).adopt_rotated_key_material(phone, NEW_PASSWORD) == 1
     assert phone.db.get_meta("org_recovery_stale") == "0"
     phone.lock()
@@ -722,7 +644,7 @@ def test_cli_org_recovery_sends_the_new_password_to_the_server(server, tmp_path,
     folder = laptop.create_node("Servers")
     laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
-    shares = laptop.setup_org_recovery(threshold=2, shares=3)
+    shares = print_shares(laptop, PASSWORD)
     user_id = laptop.db.get_meta("user_id")
     laptop.lock()
 
@@ -732,16 +654,8 @@ def test_cli_org_recovery_sends_the_new_password_to_the_server(server, tmp_path,
         cli.main, ["org-recovery"], input=f"{typed}\n{NEW_PASSWORD}\n{NEW_PASSWORD}\n"
     )
     assert result.exit_code == 0, result.output
-    # Review 688edcb K1: without the old password the server wants another
-    # admin's approval ('sezam allow-key-reset'); granted here directly.
-    assert f"sezam allow-key-reset {user_id}" in result.output, result.output
-    user = next(u for u in db._storage["users"] if u["id"] == user_id)
-    user["key_reset_until"] = int(time.time() * 1000) + 60_000
     recovered = Vault(tmp_path / "laptop")
     recovered.unlock(NEW_PASSWORD)
-    client = SyncClient(recovered.db, url, recovered.keypair, user_id)
-    client.set_dek_manager(recovered.dek_mgr)
-    client.push()
     recovered.lock()
 
     state = next(s for s in db._storage["sync_state"] if s["user_id"] == user_id)
@@ -935,17 +849,14 @@ def test_team_member_completes_the_epoch_push_of_a_password_change(
     admin_client.approve_user(bob_id)
     _client(bob, url).pull()
 
-    proof = bob.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(bob, PASSWORD, NEW_PASSWORD)
     bob.unlock(NEW_PASSWORD)
     _client(bob, url).push()
 
     epoch = next(s for s in db._storage["sync_state"] if s["user_id"] == bob_id)["key_epoch"]
-    account = next(u for u in db._storage["users"] if u["id"] == bob_id)
     assert epoch == 1
-    assert bytes(account["encrypted_keypair"]).hex() == bob.db.get_meta("encrypted_keypair")
+    assert server_has_the_keys_of(db, bob)
     assert bob.db.get_meta("last_pushed_key_epoch") == "1"
-    assert (pending_states.key_change_journal(bob.db) or None) is None
     admin.lock()
     bob.lock()
 

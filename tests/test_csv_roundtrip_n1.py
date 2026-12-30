@@ -8,7 +8,7 @@ came back as 'Prod' inside 'Work'.
 
 from sezam import cli
 from sezam.crypto.kdf import Argon2Params
-from sezam.importers.csv_import import import_csv
+from sezam.importers import import_items, read_items
 from sezam.vault.crud import Vault
 
 PARAMS = Argon2Params(time_cost=1, memory_cost=8_192, parallelism=1)
@@ -21,7 +21,7 @@ def _roundtrip(tmp_path, build):
     dest = tmp_path / "out.csv"
     cli._export_csv(source, str(dest))
     target = Vault.create(tmp_path / "b", PASSWORD, PARAMS)
-    import_csv(target, dest)
+    import_items(target, read_items("csv", dest))
     return target
 
 

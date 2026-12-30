@@ -19,10 +19,9 @@ import pytest
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
-from sezam.vault.sync_common import STALE_OWN_WRAPS_META
+from tests.keys_changed_elsewhere import _pull_confirming
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
-from tests.test_review9_team_log_restore import _pull_confirming
 from tests.test_team_log_desktop import _forget_server_cache, _found_with_bob, team  # noqa: F401
 
 
@@ -52,9 +51,6 @@ def test_a_lost_rotation_goes_out_again_under_the_kek_the_other_device_holds(
     desktop_client = _taken_over(desktop, url)
     lost_salt = desktop.db.get_meta("argon2_salt")
     assert lost_salt == laptop.db.get_meta("argon2_salt")
-    salt, _params, kek = laptop.held_kdf()  # what the rotation is sent again with
-    assert salt.hex() == lost_salt and bytes(kek) == bytes(laptop.dek_mgr._kek)
-    kek[:] = b"\x00" * len(kek)
 
     db._storage.clear()
     db._storage.update(copy.deepcopy(backup))
@@ -77,6 +73,6 @@ def test_a_lost_rotation_goes_out_again_under_the_kek_the_other_device_holds(
     assert any(o["id"] == folder for o in db._storage["vault_objects"])
     laptop_client = _client(laptop, url)
     _pull_confirming(laptop_client)
-    assert not laptop.db.get_meta_json(STALE_OWN_WRAPS_META)
+    assert not laptop.dek_mgr.unopened()
     assert "Written on the desktop" in {n["name"] for n in laptop.list_nodes()}
     desktop.lock()

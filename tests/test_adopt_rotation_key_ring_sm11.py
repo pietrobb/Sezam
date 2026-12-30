@@ -13,6 +13,7 @@ import pytest
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -33,7 +34,7 @@ def test_push_after_taking_over_a_rotated_identity(server, tmp_path):  # noqa: F
     assert not phone_client.push()["conflicts"]  # loads the key ring
 
     _client(laptop, url).pull()
-    laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
     assert not _client(laptop, url).push()["conflicts"]
 
     phone.create_node("after")  # an audit record signed with the old key

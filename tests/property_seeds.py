@@ -25,13 +25,14 @@ it runs with the phone app's rules on (and needs flutter).
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from hypothesis import HealthCheck, Phase, given, reproduce_failure, settings
 from hypothesis import strategies as st
-from hypothesis.errors import DidNotReproduce
+from hypothesis.errors import DidNotReproduce, HypothesisException
 from hypothesis.stateful import run_state_machine_as_test
 
 SEEDS = Path(__file__).with_name("property_seeds.txt")
@@ -163,7 +164,31 @@ def _run_program(machine: type, program: dict) -> None:
             rule.function(run, **args)
             invariants()
     finally:
-        run.teardown()
+        keep_step_failure(run.teardown)
+
+
+def keep_step_failure(teardown) -> None:
+    """Run ``teardown``; when it fails while a step's failure is on its way
+    out, the step's failure is what is raised, the teardown's attached.
+
+    Plan WP0 (tldk3): the settle of the teardown failed too ('holds ...
+    which no device ever wrote') and its error replaced the step's ('W:
+    create folder ... failed'), so the case was named after what followed
+    it. The test fails either way; it now fails on the first thing that went
+    wrong, and the teardown's failure is its context and a note. Only a
+    failure is kept: Hypothesis' own control flow (an unsatisfied assume, a
+    stopped example) gives way to the teardown's failure as before."""
+    step = sys.exception()
+    try:
+        teardown()
+    finally:
+        failed = sys.exception()
+        if (failed is not None and failed is not step
+                and isinstance(step, (Exception, pytest.fail.Exception))
+                and not isinstance(step, HypothesisException)):
+            first = str(failed).splitlines()[0] if str(failed) else ""
+            step.add_note(f"the teardown failed too: {type(failed).__name__}: {first}")
+            raise step
 
 
 def replay_given(test, seed: Seed, **kwargs) -> None:

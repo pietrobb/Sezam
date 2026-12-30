@@ -186,6 +186,21 @@ Niektoré programy (clipboard managers) ukladajú históriu schránky. Skopírov
 
 ---
 
+## Upgrading Sezam (prechod na novú verziu)
+
+Server si databázu staršej verzie prerobí sám. Trezor v zariadení nová verzia neprerába: trezor, zálohu ani snapshot staršej verzie neotvorí, ak sa ich formát zmenil. Nič sa pri tom nezmení ani nezmaže, ale zmeny, ktoré zariadenie ešte neodoslalo, musíte preniesť sami. Postupujte v tomto poradí:
+
+1. **Ešte so starou verziou** na každom zariadení odošlite zmeny (`sezam push`; v aplikácii synchronizácia bez čakajúcich zmien, `sezam status` nesmie nič vypísať). Starý klient novému serveru nič neodošle.
+2. **Zálohujte** trezor starou verziou: `sezam export <súbor> --format backup`. Webová stránka a telefón: stiahnite neodoslané zmeny do súboru (Nastavenia).
+3. **Server** (správca): spustite novú verziu na tej istej databáze. Najprv ju sama zálohuje do adresára `backups`, potom ju prerobí; účty aj dáta ostanú. Ak neobsluhuje, dôvod a príkaz sú v jej logu (`docker logs sezam-api`), viac v [TECHNICKA_DOKUMENTACIA.md](TECHNICKA_DOKUMENTACIA.md), 16.7.
+4. **Zariadenia**: nainštalujte novú verziu. Ak trezor odmietne („This vault was made by an older Sezam“, v aplikácii hláška, že nejde o zlé heslo), presuňte priečinok trezoru bokom (napr. `~/.sezam` na `~/.sezam-stary`) a spustite `sezam init --server <URL>` s rovnakým menom a heslom: účet aj dáta prídu zo servera.
+5. **Neodoslané zmeny** zo starého trezoru alebo zálohy: `sezam import --format older-sezam <súbor>` (pýta heslo starého trezoru, potom dnešného). Prenesie zmeny, ktoré starý trezor neodoslal; `--everything` prenesie všetko (napr. trezor, ktorý nikdy nebol na serveri). Ďalší `sezam push` ich odošle. Zmazania a presuny len vypíše, neprenesie ich. Lokálna história záznamov, audit a položky tímových priečinkov, ktoré heslo samo neotvorí, sa neprenesú; vypíšu sa.
+6. **Novou verziou vytvorte novú zálohu** a starú si nechajte, kým ju nepotrebujete.
+
+Ak inštalácia spadla počas prvého vytvárania trezoru, `sezam init` (alebo sprievodca v aplikácii) nedokončený trezor odloží ako `sezam.db.unfinished-<čas>` a vytvorí nový. Server, ktorý spadol počas prvého vytvárania databázy, ju pri ďalšom štarte dokončí.
+
+---
+
 ## Často kladené otázky
 
 ### Moje dáta sú naozaj bezpečné?
@@ -200,7 +215,9 @@ Ak máte firemný vault: Existuje núdzový mechanizmus, ale vyžaduje, aby sa s
 
 ### Môžem zmeniť heslo?
 
-Áno. V nastaveniach zvoľte „Zmena hesla". Budete potrebovať staré heslo a zadáte nové. Všetky dáta zostanú dostupné — len sa prešifrujú novým heslom.
+Áno, na ktoromkoľvek zariadení: v počítači v nastaveniach „Zmena hesla", na webe tlačidlom **Heslo** hore vedľa odhlásenia, v telefóne v Nastaveniach **Zmeniť heslo účtu**. Zadáte staré heslo a nové. Treba byť pripojený k serveru. Všetky dáta zostanú dostupné.
+
+Nové heslo platí všade, až keď ho má server. Ak sa zmena nepodarí, nič sa nestalo a platí staré. Na ostatných zariadeniach sa potom prihlásite novým heslom. Ak máte vytlačené diely obnovy, Sezam vám povie, že ich treba vytlačiť znova.
 
 ### Čo ak stratím telefón/notebook?
 
@@ -218,6 +235,10 @@ Je to zámerne bezpečnostné opatrenie. Proces premeny vášho hesla na šifrov
 
 - **Desktop a mobilná appka:** Áno, vaše dáta sú uložené lokálne na zariadení. Môžete ich používať bez internetu. Synchronizácia so serverom prebehne, keď sa pripojíte.
 - **Webový prehliadač:** Nie, webové rozhranie vyžaduje pripojenie na server.
+
+### Pri priečinku je napísané „(neotvára sa)“. Prišiel som o heslá?
+
+Nie. Vaše heslo je správne a všetko ostatné funguje. Len kľúč tohto jedného priečinka sa na tomto zariadení nedá otvoriť. Nič sa nezmazalo. Keď máte iné zariadenie, na ktorom sa priečinok otvára, zmeňte na ňom heslo; ak je to tímový priečinok, požiadajte správcu, nech vám ho sprístupní znova. Po najbližšej synchronizácii sa otvorí. Keď také zariadenie nemáte, pomôže uložená kópia trezoru na počítači (`sezam snapshot list` ich vypíše, `sezam snapshot restore NÁZOV` jednu vráti).
 
 ### Ako funguje zdieľanie hesiel v tíme?
 

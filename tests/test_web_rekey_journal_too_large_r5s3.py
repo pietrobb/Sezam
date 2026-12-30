@@ -13,14 +13,13 @@ told that the member was NOT removed. Retry goes on with the rest.
 from __future__ import annotations
 
 from tests.test_review_web import pytestmark  # noqa: F401
-from tests.test_web_push_limits import STUBS, _run
+from tests.test_web_push_limits import SEND, STUBS, _run
 
 FUNCTIONS = [
     "syncPayloadBytes", "assertSyncObjectFits", "assertSyncUnitFits", "splitForPush",
     "postAtomicSyncBatch", "pushWebRekeyBatch", "sendWebTeamRecords", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "prepareWebRekeyJournal",
-    "finishWebRevocation", "retryAllWebDirtyObjects", "oversizedQueuedObjects",
-    "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase", "isSameSyncVersion",
-]
+    "finishWebRevocation", "retryAllWebDirtyObjects",
+] + [name for name in SEND if name not in ("syncPayloadBytes", "assertSyncObjectFits")]
 
 SETUP = STUBS + """
 const calls = [];
@@ -31,7 +30,6 @@ globalThis.pendingWebRevocations = async () => (journal ? ['BOB'] : []);
 globalThis.loadWebRekeyJournal = async () => (journal ? JSON.parse(JSON.stringify(journal)) : null);
 globalThis.saveWebRekeyJournal = async (value) => { journal = JSON.parse(JSON.stringify(value)); };
 globalThis.clearWebRekeyJournal = async () => { calls.push('clear'); journal = null; };
-globalThis.pullAndBuildTree = async () => {};
 globalThis.resealUnderFolderSuccessor = async (o) => o;
 globalThis.generateULID = () => 'B1';
 globalThis.apiFetch = async (path, opts) => {
@@ -49,6 +47,7 @@ def test_a_journal_that_never_fits_is_dropped_and_the_retry_goes_on():
         globalThis.buildWebRekeyBatch = async () => ({ objects: [obj('NEW', 1100 * 1024)],
                                                       folders_rekeyed: 1 });
         state.outbox = { U1: { ...obj('U1', 10), version: 2 } };
+        pulled = () => { if (calls.includes('sync U1')) delete state.outbox.U1; };  // it has arrived
         const err = await attempt(() => retryAllWebDirtyObjects());
         return { err, calls, journal, left: Object.keys(state.outbox) };
         """,

@@ -7,6 +7,7 @@ import '../theme/sezam_theme.dart';
 import '../widgets/entry_card.dart';
 import '../widgets/folder_chip.dart';
 import '../widgets/password_prompt.dart';
+import '../widgets/push_told.dart';
 import '../widgets/search_bar.dart';
 import '../widgets/team_log_errors.dart';
 import '../widgets/unsent_changes_dialog.dart';
@@ -145,8 +146,8 @@ class _VaultScreenState extends State<VaultScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${cycle.push.errors.length} change(s) were not accepted by '
-              'the server',
+              '${cycle.push.errors.length} change(s) stay on this phone for '
+              'now: ${cycle.push.errors.join('; ')}',
             ),
             duration: const Duration(seconds: 3),
           ),
@@ -282,7 +283,21 @@ class _VaultScreenState extends State<VaultScreen>
               (conflict) =>
                   '${conflict.objectType} ${conflict.id}: '
                   'local v${conflict.localVersion} / '
-                  'server v${conflict.serverVersion}',
+                  'server v${conflict.serverVersion}'
+                  '${conflict.belowRefusedFolder == null ? '' : '\n'
+                            'The server holds a copy of folder '
+                            '${conflict.belowRefusedFolder} the team log '
+                            'refused. Keep my changes puts that folder back '
+                            'where this phone holds it.'}'
+                  '${!conflict.serverCopyRefused ? '' : '\n'
+                            "The server's copy of it is one the team log "
+                            'refused. Keep my changes replaces it with '
+                            'yours.'}'
+                  // web-p7 review 7 B1: what 'Use server versions' does here.
+                  '${conflict.belowRefusedFolder == null && !conflict.serverCopyRefused ? '' : '\n'
+                            'Use server versions drops your change (saved to '
+                            'a file first); this phone keeps the copy it held, '
+                            "not the server's refused one."}',
             ),
           ].join('\n\n'),
         ),
@@ -301,21 +316,26 @@ class _VaultScreenState extends State<VaultScreen>
     if (useServer == null || !mounted) return;
 
     var unresolved = 0;
+    _vault.lastDropExport = null;
     for (final conflict in conflicts) {
       final resolved = useServer
           ? await _vault.takeServerVersion(conflict.id)
           : await _vault.keepLocalChange(conflict.id, conflict.serverVersion);
       if (!resolved) unresolved++;
     }
-    if (!useServer) {
-      try {
-        await _sync.push();
-      } catch (_) {
-        // Stays dirty on top of the server version; the next sync pushes it.
-      }
-    }
+    if (!useServer) await pushAndTell(mounted ? context : null, _sync);
     if (!mounted) return;
     setState(() {});
+    final dropped = _vault.lastDropExport;
+    if (dropped != null) {
+      // web-p7 review 7 B1: a change below a refused copy was dropped.
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Your change was dropped; it is saved in $dropped.'),
+          duration: const Duration(seconds: 8),
+        ),
+      );
+    }
     if (unresolved == 0) return;
     if (useServer) {
       // Shadows from before the per-object copy was stored: only a full
@@ -446,7 +466,9 @@ class _VaultScreenState extends State<VaultScreen>
     if (!mounted) return;
     void refused(String error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
     }
 
     try {
@@ -581,7 +603,13 @@ class _VaultScreenState extends State<VaultScreen>
     }
 
     final nameCtrl = TextEditingController();
-    String? parentId = _selectedFolderId ?? _vault.allNodes.first.id;
+    final folders = [
+      for (final n in _vault.allNodes)
+        if (!_vault.doesNotOpen(n.id)) n,
+    ];
+    String? parentId = folders.any((n) => n.id == _selectedFolderId)
+        ? _selectedFolderId
+        : folders.firstOrNull?.id;
     bool shared = false;
     final fields = <Map<String, TextEditingController>>[
       {
@@ -612,7 +640,7 @@ class _VaultScreenState extends State<VaultScreen>
                 DropdownButtonFormField<String>(
                   value: parentId,
                   decoration: const InputDecoration(labelText: 'Folder'),
-                  items: _vault.allNodes
+                  items: folders
                       .map(
                         (n) =>
                             DropdownMenuItem(value: n.id, child: Text(n.name)),
@@ -975,7 +1003,9 @@ class _VaultScreenState extends State<VaultScreen>
           return Padding(
             padding: const EdgeInsets.only(right: 8),
             child: FolderChip(
-              label: folder.name,
+              label: _vault.doesNotOpen(folder.id)
+                  ? '${folder.name} (does not open)'
+                  : folder.name,
               icon: _iconForFolder(folder.icon),
               count: _entryCountForFolder(folder.id),
               selected: _selectedFolderId == folder.id,
@@ -995,6 +1025,7 @@ class _VaultScreenState extends State<VaultScreen>
     final entries = _filteredEntries;
 
     if (entries.isEmpty) {
+      final closed = _vault.doesNotOpen(_selectedFolderId);
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1007,11 +1038,19 @@ class _VaultScreenState extends State<VaultScreen>
               color: SezamColors.textMuted,
             ),
             const SizedBox(height: 12),
-            Text(
-              _searchQuery.isNotEmpty ? 'No entries found' : 'Vault is empty',
-              style: Theme.of(context).textTheme.bodyMedium,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                _searchQuery.isNotEmpty
+                    ? 'No entries found'
+                    : closed
+                    ? VaultService.folderDoesNotOpen
+                    : 'Vault is empty',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
             ),
-            if (_searchQuery.isEmpty) ...[
+            if (_searchQuery.isEmpty && !closed) ...[
               const SizedBox(height: 8),
               Text(
                 'Tap + to create your first entry',

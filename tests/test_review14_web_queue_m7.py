@@ -5,7 +5,7 @@
   moved on. The pull then took the landed push as the edit's base
   (adopt_as_base), but the edit kept its number, so the server refused it as
   not newer on every Retry, and it never went out.
-* A full pull (Use the server's version, a 410, the team log served again)
+* A full pull (Use the server's version, the team log served again)
   started from nothing, so it took an older version of an item this browser
   held, as a delta pull never does (webPulledIsStale).
 * Two saves in one tab: the queue record written by the first was put back
@@ -28,7 +28,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 )
 from tests.test_review_web import WEB_DIRTY_SAVE, pytestmark  # noqa: F401
 from tests.test_web_old_kek_records import FAKE_IDB
-from tests.test_web_push_limits import _run
+from tests.test_web_push_limits import SEND, _run
 from tests.web_tab import WebTab
 
 LOST = {"method": "POST", "path": "/api/sync", "mode": "after"}
@@ -133,12 +133,10 @@ def test_a_sign_in_keeps_a_newer_version_than_the_server_serves(server, tmp_path
     laptop.lock()
 
 
-PUSH = [
-    "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
-    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase",
-    "withWebBase", "isSameSyncVersion", "webDirtyStateRecordId", "webDirtyStateAAD", "loadWebDirtyState",
-    "saveWebDirtyState", "validWebOutboxOps", "idbKeysRequest", "hexToBytes", "bytesToHex",
-] + WEB_DIRTY_SAVE
+PUSH = list(dict.fromkeys(SEND + [
+    "webDirtyStateRecordId", "webDirtyStateAAD", "loadWebDirtyState", "saveWebDirtyState", "validWebOutboxOps",
+    "idbKeysRequest", "hexToBytes", "bytesToHex",
+] + WEB_DIRTY_SAVE))
 
 
 def test_a_change_queued_while_the_tab_writes_its_queue_stays_queued():
@@ -172,12 +170,17 @@ def test_a_change_queued_while_the_tab_writes_its_queue_stays_queued():
             });
             return tx;
         };
+        pullAndBuildTree = async () => {};
+        alert = () => {};
+        showQueuedWebChange = () => {};
+        webOutgoing = async row => row;  // as it lies
+        const pushes = async o => { await queueWebChangeLocked(o); await sendWebUnsent([o.id]); };
         const entry = id => ({ id, object_type: 'entry', version: 2, is_deleted: false,
                                payload: Buffer.from(id).toString('base64') });
         const outcome = push => push.then(() => null, err => err.message);
-        const x = outcome(pushEncryptedVaultObject(entry('X')));
+        const x = outcome(pushes(entry('X')));
         await atWrite;
-        const y = outcome(pushEncryptedVaultObject(entry('Y')));
+        const y = outcome(pushes(entry('Y')));
         await new Promise(resolve => setTimeout(resolve, 20));  // Y queued; its write waits
         release();
         const errors = [await x, await y];

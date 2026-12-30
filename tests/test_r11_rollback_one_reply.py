@@ -92,7 +92,7 @@ def test_a_consistent_reply_clears_the_flag_and_the_push_goes_out(server, tmp_pa
     assert "b" in _names(phone)
 
 
-def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
+def test_a_server_that_went_back_gets_no_push(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
@@ -109,9 +109,12 @@ def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
     assert client.pull().get("rollback_warning")
     assert laptop.db.get_meta(SERVER_ROLLBACK_META) is not None
     _add(laptop, "x")
+    sent, send = [], SyncClient._send_push
+    monkeypatch.setattr(SyncClient, "_send_push", lambda *args: sent.append(1) or send(*args))
     pushed = client.push()
 
     assert pushed.get("rollback_warning") and not pushed["accepted"], pushed
+    assert not sent  # nor does it only rely on the server's refusal
     phone_client.pull()
     assert "x" not in _names(phone)
 
@@ -154,55 +157,6 @@ def test_the_copy_from_before_the_full_resync_restores_and_its_writes_go_out(ser
     phone_client.pull()
     assert {"x", "lost"} <= _names(phone)
     restored.lock()
-
-
-def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_path):  # noqa: F811
-    """A device away longer than tombstones are kept got a 410, and the only
-    way on was a full resync that set its unsent work aside, though the
-    server never went back. The pull takes the server's state now, keeps the
-    queue and sends it. What was deleted meanwhile stays and is named (R12-N1:
-    the unsigned list from 0 proves no delete); deleted here too, it goes."""
-    from sezam.vault import pending_states
-    from tests.test_full_resync_unsent_r5v6 import _assert_all_there
-    from tests.test_integration_client_server import _gc_tombstones
-
-    url, db = server
-    laptop = _vault(tmp_path / "laptop", "admin")
-    folder = laptop.create_node("Servers")
-    db01 = laptop.create_entry(folder, "db01", [{"key": "password", "value": "old", "sensitive": True}])
-    gone = laptop.create_entry(folder, "gone", [{"key": "k", "value": "v"}])
-    cli._server_connect_flow(url, laptop, PASSWORD)
-    client = _client(laptop, url)
-    client.pull()
-    phone = _vault(tmp_path / "phone", "admin")
-    cli._server_connect_flow(url, phone, PASSWORD)
-    phone.delete_entry(gone)
-    assert _client(phone, url).push()["conflicts"] == []
-    phone.lock()
-    _gc_tombstones(db)
-    laptop.create_entry(folder, "db02", [{"key": "password", "value": "new", "sensitive": True}])
-    other = laptop.create_node("Offline")
-    laptop.create_entry(other, "vpn", [{"key": "password", "value": "vpn", "sensitive": True}])
-    laptop.update_entry(db01, fields=[{"key": "password", "value": "edited", "sensitive": True}])
-    floor = db._storage["commit_counter"][0]["gc_floor_seq"]
-    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor
-
-    pulled = client.pull()
-
-    assert not pulled.get("rollback_warning"), pulled
-    assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
-    assert client.push()["accepted"]
-    _assert_all_there(laptop)
-    assert pending_states.still_not_served(laptop.db) == [gone]
-    laptop.delete_entry(gone)
-    assert client.push()["conflicts"] == []
-    assert pending_states.still_not_served(laptop.db) == []
-    assert "gone" not in {e["name"] for n in laptop.list_nodes() for e in laptop.list_entries(n["id"])}
-    laptop.lock()
-    tablet = _vault(tmp_path / "tablet", "admin")
-    cli._server_connect_flow(url, tablet, PASSWORD)
-    _assert_all_there(tablet)
-    tablet.lock()
 
 
 def test_the_cli_fails_on_a_rollback_and_a_full_resync_needs_the_password(

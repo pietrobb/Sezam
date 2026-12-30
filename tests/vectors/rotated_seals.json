@@ -38,6 +38,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "8a9a5db5333adc30d03dbca525a41ed8de22501b00a2587867244e51c93322d1",
     "head_seq": 7,
@@ -133,6 +134,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "8a9a5db5333adc30d03dbca525a41ed8de22501b00a2587867244e51c93322d1",
     "head_seq": 7,
@@ -228,6 +230,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "027a8afaaa14afc3bdcd681cffc0803aad86cbb2f122c5633bc43d62098f3dc4",
     "head_seq": 8,
@@ -334,6 +337,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "027a8afaaa14afc3bdcd681cffc0803aad86cbb2f122c5633bc43d62098f3dc4",
     "head_seq": 8,
@@ -448,6 +452,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "4ab08cf9334ee725f3c5b379c558919001d70741a480827986ccc1689a4dd3be",
     "head_seq": 9,
@@ -547,6 +552,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "328509f4025a71857006f08e4a674cc2d2e93480071eb17be7fb45f650761b9f",
     "head_seq": 8,
@@ -645,6 +651,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "3ad08779eccc8d77f64da40a7be398235ce5a071c2dad4af088c57abfa1c57ce",
     "head_seq": 9,
@@ -776,6 +783,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "4ab08cf9334ee725f3c5b379c558919001d70741a480827986ccc1689a4dd3be",
     "head_seq": 9,
@@ -883,6 +891,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "4ab08cf9334ee725f3c5b379c558919001d70741a480827986ccc1689a4dd3be",
     "head_seq": 9,
@@ -990,6 +999,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "4ab08cf9334ee725f3c5b379c558919001d70741a480827986ccc1689a4dd3be",
     "head_seq": 9,
@@ -1097,6 +1107,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "4ab08cf9334ee725f3c5b379c558919001d70741a480827986ccc1689a4dd3be",
     "head_seq": 9,
@@ -1196,6 +1207,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "3ad08779eccc8d77f64da40a7be398235ce5a071c2dad4af088c57abfa1c57ce",
     "head_seq": 9,
@@ -1307,6 +1319,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "3ad08779eccc8d77f64da40a7be398235ce5a071c2dad4af088c57abfa1c57ce",
     "head_seq": 9,
@@ -1399,6 +1412,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "3ad08779eccc8d77f64da40a7be398235ce5a071c2dad4af088c57abfa1c57ce",
     "head_seq": 9,
@@ -1489,6 +1503,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "3ad08779eccc8d77f64da40a7be398235ce5a071c2dad4af088c57abfa1c57ce",
     "head_seq": 9,
@@ -1582,6 +1597,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "3ad08779eccc8d77f64da40a7be398235ce5a071c2dad4af088c57abfa1c57ce",
     "head_seq": 9,
@@ -1684,6 +1700,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "a764f02b4882d2b1719b4fd373121d35c08b915c105caab6d0d4a79c48c8f51d",
     "head_seq": 9,
@@ -1795,6 +1812,7 @@
      ]
     },
     "former_admins": {},
+    "former_writers": {},
     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
     "head_hash": "efb731341a979f82c665d237d6844926bfc882591bc056e6fa439ed00aab5730",
     "head_seq": 10,

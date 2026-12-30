@@ -12,6 +12,23 @@ from __future__ import annotations
 
 from tests.test_review_web import APP, VENDOR, _function, _run_source, pytestmark  # noqa: F401
 
+# Package 3.2: a change is queued (queueWebChangeLocked), then the sender takes
+# it from the queue (sendWebUnsent), in rounds that each end with a pull.
+SEND = [
+    "queueWebChangeLocked", "withWebBase", "webBase", "assertNotStackedOnConflict", "webAsks", "webQuestionText",
+    "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits", "payloadDekId",
+    "showQueuedWebChange", "sendWebUnsent", "sendWebRound", "sendWebChangeLocked", "webSendsWith", "webOutgoing",
+    "webServerCopyOf", "webMadeFrom", "webCarriedByDelete", "webChangeBaseCopy", "webSignedRow", "postWebObjects", "webStays", "webRefusal", "webOfferWaysOut", "isSameSyncVersion",
+    "oversizedQueuedObjects", "isEncryptedEnvelope",
+]
+# `pulled`: what the next pulls do to the queue (none here: they bring nothing).
+PUSH = """
+let pulls = 0;
+let pulled = () => {};
+globalThis.pullAndBuildTree = async () => { pulls += 1; await pulled(); };
+const push = async o => { await queueWebChangeLocked(o); await sendWebUnsent([o.id]); };
+"""
+
 LIMITS = APP[APP.index("const MAX_OBJECT_PAYLOAD_BYTES"):APP.index("function syncPayloadBytes")]
 
 
@@ -33,21 +50,21 @@ globalThis.saveWebDirtyState = async () => { queued += 1; };
 globalThis.renderWebSyncConflicts = () => {};
 globalThis.state.outbox = {};
 globalThis.state.syncConflicts = {};
-const obj = (id, bytes) => ({ id, payload: Buffer.alloc(bytes).toString('base64') });
+globalThis.alert = () => {};
+const obj = (id, bytes) => ({ id, version: 1, payload: Buffer.alloc(bytes).toString('base64') });
 async function attempt(fn) {
     try { await fn(); return null; } catch (err) { return err.message; }
 }
-"""
+""" + PUSH
 
 
 def test_an_item_over_1_mib_is_never_queued():
     result = _run(
-        ["assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
-         "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase", "isSameSyncVersion"],
+        SEND,
         STUBS + """
-        const big = await attempt(() => pushEncryptedVaultObject(obj('B', 1100 * 1024)));
+        const big = await attempt(() => push(obj('B', 1100 * 1024)));
         const bigQueued = Object.keys(state.outbox).length;
-        const fits = await attempt(() => pushEncryptedVaultObject(obj('S', 1024 * 1024)));
+        const fits = await attempt(() => push(obj('S', 1024 * 1024)));
         return { big, bigQueued, fits, sent };
         """,
     )
@@ -115,9 +132,8 @@ def test_an_atomic_batch_over_one_request_is_staged_and_applied_at_once():
 def test_journals_are_checked_before_they_are_written():
     prepare = _function("prepareWebRekeyJournal")
     assert prepare.index("assertSyncUnitFits(batch.objects)") < prepare.index("saveWebRekeyJournal")
-    assert APP.index("assertSyncUnitFits(rewrappedDeks)") < APP.index(
-        "await saveKekRotationJournal(rotationJournal)"
-    )
+    send = _function("sendWebKeyRequest")
+    assert send.index("assertSyncUnitFits(built.objects)") < send.index("deliverWebKeyRequest(")
     i18n = (VENDOR.parent / "i18n.js").read_text(encoding="utf-8")
     assert i18n.count("'sync.object_too_large':") == 2
     assert i18n.count("'sync.unit_too_large':") == 2

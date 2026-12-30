@@ -208,6 +208,16 @@ def test_desktop_cached_team_key_requires_live_authority(team, server, case):  #
             receiver._store_team_log(records, teamlog.replay(records, old))
         else:
             receiver.pull()
+    if case in ("withdrawn", "level", "box"):
+        # R1 (plan WP2, D3): the envelope opens nothing any more and the cached
+        # copy is gone, but the log still lets Bob hold the key his device
+        # opened and kept: it reads from key_store, never through the envelope.
+        assert bob.get_field_value(item, "password") == "actual-secret"
+        assert not any(cached)
+        assert bob.dek_mgr.opened_by(key) is None and key not in bob.dek_mgr._dek_cache
+        with pytest.raises(CryptoError):
+            bob.dek_mgr._open_team_envelope(key, receiver.team_state())
+        return
     with pytest.raises(CryptoError):
         bob.get_field_value(item, "password")
     assert not any(cached)
@@ -417,6 +427,9 @@ def test_a_key_the_log_does_not_know_never_becomes_the_folders_key(shared, serve
     phone_client.pull()
     _lying_server(monkeypatch)
     monkeypatch.setattr("sezam.vault.sync_push.rekey_changes", lambda *_a: [])
+    # Nor does it come later (R13 d15-sa: an admin device puts back its own
+    # re-key the log lacks; here the record never reaches the log).
+    monkeypatch.setattr("sezam.vault.sync_push.put_back_lost_own_rekeys", lambda _client: 0)
     assert phone.rekey_after_revocation(bob_id) == 1
     phone_client.push()
     unlogged = phone.dek_mgr.get_dek_for_node(ops)[0]

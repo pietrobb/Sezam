@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from sezam import cli
 from sezam.vault.crud import Vault
 from sezam.vault.snapshots import list_snapshots, take_snapshot
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import MASTER, _cli_env, _make_vault
 
 NEW = "after-upgrade-master-pw"
@@ -27,7 +28,7 @@ def _vault_changed_by_an_old_release(path, tmp_path):
     vault = _make_vault(path)
     kept = take_snapshot(vault.db, "import")
     shutil.copy2(kept, tmp_path / kept.name)
-    vault.change_password(MASTER, NEW)  # this release deletes it ...
+    change_keys(vault, MASTER, NEW)  # this release deletes it ...
     vault.lock()
     reopened = Vault(path)
     reopened.unlock(NEW)  # ... and the change's own spare at the first unlock

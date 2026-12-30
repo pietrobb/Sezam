@@ -40,7 +40,8 @@ from nacl.signing import SigningKey, VerifyKey
 
 # NOT NULL DEFAULT columns from server/app/database.py that some INSERTs omit.
 _COLUMN_DEFAULTS = {
-    "sync_state": {"last_push_seq": 0, "last_pull_seq": 0, "key_epoch": 0},
+    "sync_state": {"key_epoch": 0},
+    "commit_counter": {"log_seq": -1, "log_hash": ""},
 }
 
 class MockCursor:
@@ -327,7 +328,6 @@ class MockCursor:
             "recovery_probe_slots": "slot_key",
             "recovery_name_rations": "limit_id",
             "vault_objects": "id",
-            "collected_objects": "id",
             "shared_links": "id",
             "share_views": "id",
             "share_pin_rate_limits": "ip_hmac",
@@ -335,7 +335,6 @@ class MockCursor:
             "provisioning_tokens": "token_hash",
             "invitation_tokens": "token_hash",
             "spent_challenges": "challenge_hash",
-            "auth_challenge_limits": "user_id",
             "sync_push_claims": "user_id",
             "sync_staged_gate": "id",
             "sync_staged_queue": "user_id",
@@ -526,11 +525,30 @@ class MockConnection:
             self._snapshot = None
 
 
+class _Storage(dict):
+    """A test that sets ``storage["team_log"]`` stands for a server that lies:
+    it would say the same everywhere, so the end of the log recorded in
+    commit_counter (server/app/whole.py) goes with it. A real server that lost
+    only the log does not serve (tests/test_s1_whole_database.py)."""
+
+    def __setitem__(self, table, rows):
+        super().__setitem__(table, rows)
+        if table == "team_log" and self.get("commit_counter"):
+            last = max(rows, key=lambda row: row["seq"], default=None)
+            self["commit_counter"][0].update(
+                log_seq=last["seq"] if last else -1, log_hash=last["hash"] if last else "")
+
+    def __deepcopy__(self, memo):
+        return type(self)({table: copy.deepcopy(rows, memo) for table, rows in self.items()})
+
+
 class MockDatabase:
     """In-memory Database replacement with dict-based storage."""
 
+    last_backup = keeper = None  # Database: the background task that sets them does not run here
+
     def __init__(self):
-        self._storage: dict[str, list[dict]] = {}
+        self._storage: dict[str, list[dict]] = _Storage()
 
     async def connect(self):
         pass
@@ -544,7 +562,7 @@ class MockDatabase:
             "users", "user_key_archives", "user_key_material_archive", "vault_objects",
             "shared_links", "share_views",
             "share_pin_rate_limits", "server_audit", "provisioning_tokens", "invitation_tokens",
-            "spent_challenges", "auth_challenge_limits", "org_recovery_rate_limits",
+            "spent_challenges", "org_recovery_rate_limits",
             "recovery_ip_limits", "recovery_probe_slots", "recovery_name_rations", "revoked_tokens", "write_acl", "commit_counter", "sync_state",
             "org_recovery_blobs", "key_vouchers",
         ]
@@ -554,8 +572,11 @@ class MockDatabase:
         # Init commit_counter
         if not self._storage["commit_counter"]:
             self._storage["commit_counter"].append({
-                "id": 1, "next_seq": 1, "gc_floor_seq": 0,
+                "id": 1, "next_seq": 1, "log_seq": -1, "log_hash": "",
             })
+
+    def require_whole(self) -> None:
+        pass
 
     @asynccontextmanager
     async def acquire(self):
@@ -942,7 +963,6 @@ class TestAuthChallenge:
             )
             assert response.status_code == 200
         assert mock_db._storage["spent_challenges"] == []
-        assert mock_db._storage["auth_challenge_limits"] == []
 
         token = await _do_challenge_verify(app_client, mock_db._storage, sk, "admin")
         assert token
@@ -978,10 +998,6 @@ class TestAuthChallenge:
             {"challenge_hash": "old", "used_at": now_ms - 301_000},
             {"challenge_hash": "new", "used_at": now_ms},
         ])
-        mock_db._storage["auth_challenge_limits"].extend([
-            {"user_id": "old", "window_started_at": now_ms - 301_000, "issue_count": 10},
-            {"user_id": "new", "window_started_at": now_ms, "issue_count": 1},
-        ])
         mock_db._storage["org_recovery_rate_limits"].extend([
             {"ip_hmac": "old", "window_started_at": now_ms - 3_601_000, "attempt_count": 5},
             {"ip_hmac": "new", "window_started_at": now_ms, "attempt_count": 1},
@@ -990,7 +1006,6 @@ class TestAuthChallenge:
         await _cleanup_spent_challenges(mock_db, 300)
 
         assert [row["challenge_hash"] for row in mock_db._storage["spent_challenges"]] == ["new"]
-        assert [row["user_id"] for row in mock_db._storage["auth_challenge_limits"]] == ["new"]
         assert [row["ip_hmac"] for row in mock_db._storage["org_recovery_rate_limits"]] == ["new"]
 
 
@@ -1270,12 +1285,13 @@ class TestScopedJWT:
             scope="keypair_upload",
         )
 
-        response = await app_client.post("/api/org-recovery/store", json={
+        response = await app_client.post("/api/sync", json={"objects": [], "org_recovery": {
             "wrapped_kek": os.urandom(72).hex(),
             "recovery_signing_pk": os.urandom(32).hex(),
             "threshold": 3,
             "total_shares": 5,
-        }, headers={"Authorization": f"Bearer {scoped_token}"})
+            "key_epoch": 0,
+        }}, headers={"Authorization": f"Bearer {scoped_token}"})
 
         assert response.status_code == 403
         assert mock_db._storage["org_recovery_blobs"] == []
@@ -1610,6 +1626,8 @@ class TestOrgRecoveryProof:
             "total_shares": 5,
             "created_by": "ADMIN000000000000000000001",
             "created_at": int(time.time() * 1000),
+            "key_epoch": 0,
+            "log_seq": -1,
         })
 
     @pytest.mark.asyncio
@@ -2099,40 +2117,8 @@ class TestApproval:
         assert user["status"] == "active"
 
 
-class TestRotateKeys:
-    """PATCH /api/users/:id/rotate-keys is disabled; archived keys stay readable."""
-
-    @pytest.mark.asyncio
-    async def test_rotate_keys_is_disabled(self, app_client, mock_db):
-        """Lockout review #11: it swapped the public keys while encrypted_keypair
-        kept the old private keys, so the next device opened keys the server no
-        longer vouched for. Now 410 with nothing changed."""
-        from server.app.auth import key_rotation_message
-
-        sk, pk = _create_admin_user(mock_db._storage)
-        old_enc_pk = mock_db._storage["users"][0]["encryption_pk"]
-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        new_sk, new_pk = _make_ed25519_keypair()
-        _, new_enc_pk = _make_ed25519_keypair()
-        certificate = new_sk.sign(key_rotation_message(
-            "ADMIN000000000000000000001", pk, old_enc_pk, new_pk, new_enc_pk,
-        )).signature
-
-        resp = await app_client.patch(
-            "/api/users/ADMIN000000000000000000001/rotate-keys",
-            json={
-                "new_signing_pk": new_pk.hex(),
-                "new_encryption_pk": new_enc_pk.hex(),
-                **(await _signed_challenge_fields(app_client, sk, "admin")),
-                "rotation_signature": certificate.hex(),
-            },
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 410
-        user = mock_db._storage["users"][0]
-        assert user["signing_pk"] == pk
-        assert user.get("token_epoch", 0) == 0
-        assert not mock_db._storage.get("user_key_archives")
+class TestArchivedKeys:
+    """The keys an account had before stay readable."""
 
     @pytest.mark.asyncio
     async def test_certified_archives_are_served(self, app_client, mock_db):
@@ -2140,18 +2126,17 @@ class TestRotateKeys:
 
         sk, pk = _create_admin_user(mock_db._storage)
         enc_pk = mock_db._storage["users"][0]["encryption_pk"]
-        _, old_pk = _make_ed25519_keypair()
+        old_sk, old_pk = _make_ed25519_keypair()
         _, old_enc_pk = _make_ed25519_keypair()
-        certificate = sk.sign(key_rotation_message(
-            "ADMIN000000000000000000001", old_pk, old_enc_pk, pk, enc_pk,
-        )).signature
+        message = key_rotation_message("ADMIN000000000000000000001", old_pk, old_enc_pk, pk, enc_pk)
+        certificate, consent = sk.sign(message).signature, old_sk.sign(message).signature
         fingerprint = hashlib.sha256(old_pk + old_enc_pk).hexdigest()
         mock_db._storage.setdefault("user_key_archives", []).append({
             "id": "ARCHIVE0000000000000000002", "user_id": "ADMIN000000000000000000001",
             "signing_pk": old_pk, "encryption_pk": old_enc_pk,
             "key_fingerprint": fingerprint, "archived_at": 5,
             "successor_signing_pk": pk, "rotation_signature": certificate,
-            "authorization_signature": None, "retired_seq": 7,
+            "authorization_signature": consent, "retired_seq": 7,
         })
         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
         keys = await app_client.get(
@@ -2163,26 +2148,8 @@ class TestRotateKeys:
             "signing_pk": old_pk.hex(), "encryption_pk": old_enc_pk.hex(),
             "key_fingerprint": fingerprint, "archived_at": 5,
             "successor_signing_pk": pk.hex(), "rotation_signature": certificate.hex(),
-            "authorization_signature": None, "retired_seq": 7,
+            "authorization_signature": consent.hex(), "retired_seq": 7,
         }]
-
-    @pytest.mark.asyncio
-    async def test_uncertified_legacy_archives_are_not_served(self, app_client, mock_db):
-        _create_admin_user(mock_db._storage)
-        _, legacy_pk = _make_ed25519_keypair()
-        mock_db._storage.setdefault("user_key_archives", []).append({
-            "id": "ARCHIVE0000000000000000001", "user_id": "ADMIN000000000000000000001",
-            "signing_pk": legacy_pk, "encryption_pk": legacy_pk,
-            "key_fingerprint": hashlib.sha256(legacy_pk + legacy_pk).hexdigest(),
-            "archived_at": 1, "successor_signing_pk": None, "rotation_signature": None,
-        })
-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        keys = await app_client.get(
-            "/api/users/ADMIN000000000000000000001/keys",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert keys.status_code == 200
-        assert keys.json()["archived_keys"] == []
 
 
 @pytest.mark.usefixtures("team_log_exists")
@@ -2328,7 +2295,6 @@ class TestServerAudit:
         row = mock_db._storage["server_audit"][0]
         assert row["id"] == audit_id
         assert row["request_hash"] == request_hash
-        assert row["commit_seq_range"] is None
         VerifyKey(pk).verify(
             audit_id.encode("ascii")
             + user_id.encode("ascii")
@@ -2407,6 +2373,7 @@ class TestSyncPush:
             "access_level": None, "target_user_id": None, "parent_ref": node_id,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(payload).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
 
@@ -2786,6 +2753,7 @@ class TestSyncPush:
             "owner_id": "ADMIN000000000000000000001",
             "target_user_id": None, "parent_ref": None,
             "version": 2, "commit_seq": 1, "is_deleted": 0,
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "payload_hash": p_hash, "client_signature": bytes.fromhex(sig),
             "modified_at": int(time.time() * 1000),
         })
@@ -2907,6 +2875,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 2, "commit_seq": 2, "is_deleted": 1,
             "payload_hash": hashlib.sha256(b"deleted").hexdigest(),
+            "signature_user_id": user_id,
             "client_signature": b"x" * 64, "modified_at": 2,
         })
         mock_db._storage["write_acl"].append({
@@ -3000,6 +2969,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(original).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         replacement = b"spoofed payload"
@@ -3037,6 +3007,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": old_parent, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(original).hexdigest(),
+            "signature_user_id": user_id,
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         mock_db._storage["write_acl"].append({
@@ -3076,6 +3047,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": old_parent, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(original).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         # Review d150605 K1: a live object needs a live parent on the server.
@@ -3085,6 +3057,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 2, "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"folder").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         replacement = b"moved"
@@ -3171,6 +3144,7 @@ class TestSyncPush:
             "target_user_id": None, "parent_ref": None,
             "version": 2, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(payload1).hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3254,6 +3228,7 @@ class TestSyncPull:
             "commit_seq": 5,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"data1").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3268,6 +3243,7 @@ class TestSyncPull:
             "commit_seq": 10,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"data2").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3302,6 +3278,7 @@ class TestSyncPull:
             "commit_seq": 42,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"data").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3318,28 +3295,12 @@ class TestSyncPull:
         assert [o["id"] for o in resp.json()["objects"]] == ["ETAG0000000000000000000001"]
 
     @pytest.mark.asyncio
-    async def test_pull_below_gc_floor_returns_410(self, app_client, mock_db):
-        """since_commit_seq < gc_floor should return 410 Gone."""
-        _create_admin_user(mock_db._storage)
-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        # Set gc_floor_seq to 100
-        mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 100
-
-        resp = await app_client.get(
-            "/api/sync?since_commit_seq=50",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert resp.status_code == 410
-
-    @pytest.mark.asyncio
-    async def test_explicit_full_resync_bypasses_gc_floor_and_returns_snapshot(
+    async def test_explicit_full_resync_returns_a_snapshot(
         self, app_client, mock_db
     ):
-        """H1: an explicit confirmed full resync must work after tombstone GC."""
+        """H1: an explicit confirmed full resync brings everything there is."""
         _create_admin_user(mock_db._storage)
         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        mock_db._storage["commit_counter"][0]["gc_floor_seq"] = 100
         mock_db._storage["vault_objects"].append({
             "id": "FULL0000000000000000000001",
             "object_type": "dek",
@@ -3351,6 +3312,7 @@ class TestSyncPull:
             "commit_seq": 120,
             "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"snapshot").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
             "client_signature": b"\x00" * 64,
             "modified_at": int(time.time() * 1000),
         })
@@ -3384,6 +3346,7 @@ class TestSyncPull:
                 "commit_seq": seq,
                 "is_deleted": 0,
                 "payload_hash": hashlib.sha256(payload).hexdigest(),
+                "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
                 "client_signature": b"\x00" * 64,
                 "modified_at": now_ms,
             })
@@ -3428,6 +3391,7 @@ class TestSyncPull:
                 "commit_seq": seq,
                 "is_deleted": 0,
                 "payload_hash": hashlib.sha256(payload).hexdigest(),
+                "signature_user_id": "ADMIN000000000000000000001", "write_policy": "owner_only",
                 "client_signature": b"\x00" * 64,
                 "modified_at": int(time.time() * 1000),
             })
@@ -3995,7 +3959,7 @@ class TestShareConsume:
 
 @pytest.mark.usefixtures("team_log_exists")
 class TestShareAdmin:
-    """Tests for PATCH /api/share/:id and DELETE /api/share/:id."""
+    """Tests for DELETE /api/share/:id."""
 
     def _insert_share(self, storage, share_id, user_id="ADMIN000000000000000000001",
                       is_locked=False):
@@ -4012,47 +3976,6 @@ class TestShareAdmin:
             "pin_attempts": 5,
             "is_locked": 1 if is_locked else 0,
         })
-
-    @pytest.mark.asyncio
-    async def test_admin_unlock_share(self, app_client, mock_db):
-        """Admin should be able to unlock a locked share."""
-        _create_admin_user(mock_db._storage)
-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        share_id = "ADMSH000000000000000000001"
-        self._insert_share(mock_db._storage, share_id, is_locked=True)
-
-        resp = await app_client.patch(
-            f"/api/share/{share_id}",
-            json={"action": "unlock"},
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
-
-        share = [s for s in mock_db._storage["shared_links"] if s["id"] == share_id][0]
-        assert share["is_locked"] == 0
-        assert share["pin_attempts"] == 0
-
-    @pytest.mark.asyncio
-    async def test_admin_deactivate_share(self, app_client, mock_db):
-        """Admin should be able to deactivate a share (set expires_at to now)."""
-        _create_admin_user(mock_db._storage)
-        admin_token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        share_id = "ADMSH000000000000000000002"
-        self._insert_share(mock_db._storage, share_id)
-
-        resp = await app_client.patch(
-            f"/api/share/{share_id}",
-            json={"action": "deactivate"},
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
-
-        share = [s for s in mock_db._storage["shared_links"] if s["id"] == share_id][0]
-        now_ms = int(time.time() * 1000)
-        # expires_at should be approximately now
-        assert abs(share["expires_at"] - now_ms) < 5000
 
     @pytest.mark.asyncio
     async def test_owner_can_delete_share(self, app_client, mock_db):
@@ -4422,19 +4345,6 @@ class TestSecurityNegative:
         assert resp.status_code == 401
 
     @pytest.mark.asyncio
-    async def test_non_admin_cannot_patch_share(self, app_client, mock_db):
-        """Non-admin users should not be able to unlock/deactivate shares."""
-        _create_regular_user(mock_db._storage)
-        user_token = _create_jwt("USER0000000000000000000001", "alice", False)
-
-        resp = await app_client.patch(
-            "/api/share/someid",
-            json={"action": "unlock"},
-            headers={"Authorization": f"Bearer {user_token}"},
-        )
-        assert resp.status_code == 403
-
-    @pytest.mark.asyncio
     async def test_non_admin_top_level_node_push_denied(self, app_client, mock_db):
         """Non-admin pushing top-level node (no parent_ref) should be denied."""
         sk, pk = _create_regular_user(mock_db._storage)
@@ -4474,6 +4384,7 @@ class TestSecurityNegative:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"parent").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000001",
             "client_signature": b"x" * 64, "modified_at": 1,
         })
         # Grant write_acl
@@ -4525,6 +4436,7 @@ class TestOwnershipACL:
             "target_user_id": None, "parent_ref": None, "access_level": None,
             "version": 1, "commit_seq": 1, "is_deleted": 0,
             "payload_hash": hashlib.sha256(b"folder").hexdigest(),
+            "signature_user_id": "ADMIN000000000000000000002",
             "client_signature": b"x" * 64, "modified_at": now_ms,
         })
         for uid in ("USER0000000000000000000001", "USER0000000000000000000002"):

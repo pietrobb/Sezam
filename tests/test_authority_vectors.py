@@ -36,7 +36,7 @@ def test_the_web_gives_the_vectors_answers():
              for c in VECTORS["cases"]]
     result = _run_source(
         TEAMLOG_JS + "\n" + "\n".join(_function(n) for n in (
-            "sealingDekId", "authorityObjects", "unauthorizedWrites", "webLogAdmins")),
+            "webOneKeyPayload", "sealingDekId", "authorityObjects", "unauthorizedWrites", "webLogAdmins")),
         f"""(() => {{
           const teams = {json.dumps(_records())}.map(records => ({{ records, team: SezamTeamLog.replay(records, sodium) }}));
           const map = list => list === null ? null : Object.fromEntries(list.map(o => [o.id, o]));

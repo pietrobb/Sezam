@@ -12,7 +12,8 @@ from __future__ import annotations
 import pytest
 
 from sezam import cli
-from sezam.vault.team_migration import found_team_log
+from tests.a_team import starts_the_log_alone
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -41,8 +42,7 @@ def test_offline_edit_syncs_after_the_phone_takes_over_an_identity_rotation(serv
     laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
     if with_team_log:
-        client = _client(laptop, url)
-        found_team_log(laptop, client)
+        client = starts_the_log_alone(laptop, url)
         client.append_team_log([("folder.key", {
             "folder": folder, "dek_id": laptop.dek_mgr.get_dek_for_node(folder)[0], "prev_dek_id": None,
         })])
@@ -62,8 +62,7 @@ def test_offline_edit_syncs_after_the_phone_takes_over_an_identity_rotation(serv
 
     def rotated():
         _client(laptop, url).prepare_key_change()
-        proof = laptop.change_password(PASSWORD, current_password, rotate_identity=not reconnect)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, current_password, rotate_identity=not reconnect)
         laptop.unlock(current_password)
         _client(laptop, url).push()
         assert (laptop.keypair.signing_pk == old_pk) == reconnect

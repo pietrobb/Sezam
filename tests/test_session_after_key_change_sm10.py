@@ -14,6 +14,7 @@ import pytest
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -34,7 +35,7 @@ def test_open_session_learns_of_a_password_change_elsewhere(server, tmp_path):  
     phone_client = _client(phone, url)
     phone_client.pull()
 
-    laptop.change_password(PASSWORD, NEW)
+    change_keys(laptop, PASSWORD, NEW)
     assert not _client(laptop, url).push()["conflicts"]
 
     with pytest.raises(KeyEpochStale):

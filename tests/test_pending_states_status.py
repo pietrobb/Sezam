@@ -1,9 +1,9 @@
 """Review 526419e SYS: every pending state is listed and has a way out.
 
 Each review round found another state a vault kept waiting for the server -
-a password change, a member re-key, the revocation queue, edits held by a
-re-key, conflicts, a recovery key the server lacks - and some had no visible
-or no usable way out. 'sezam status' lists them all with the command that
+a member re-key, the revocation queue, edits held by a re-key, conflicts - and
+some had no visible or no usable way out (a change of the password or of the
+printed shares waits no more: step 3.1). 'sezam status' lists them all with the command that
 drops each one without a forgotten secret. Every combination that can arise
 is built here; taking the listed ways out leaves nothing waiting and a clean
 push.
@@ -30,20 +30,13 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 
-NEW = "a-new-password-1!"
-STATES = ("conflicts", "key_change", "org_recovery_registration", "rekey", "queued_revocations")
+STATES = ("conflicts", "rekey", "queued_revocations")
 SUMMARIES = {
-    "key_change": "password or key change has not reached the server",
     "rekey": "re-key after removing member",
     "queued_revocations": "removed member(s) wait",
     "conflicts": "conflict(s) with the server's copies",
-    "org_recovery_registration": "has not registered this vault's org recovery",
 }
-# A password change and a member re-key never wait together (review 526419e V4).
-COMBOS = [
-    combo for n in range(1, len(STATES) + 1) for combo in itertools.combinations(STATES, n)
-    if not {"key_change", "rekey"} <= set(combo)
-]
+COMBOS = [combo for n in range(1, len(STATES) + 1) for combo in itertools.combinations(STATES, n)]
 
 
 def _member_on(url, tmp_path, vault, folder: str, name: str) -> str:
@@ -80,11 +73,6 @@ def _build(url, db, tmp_path, combo) -> str:
         client.push()
         client.pull()
         assert laptop.db.fetchall("SELECT object_id FROM sync_conflicts")
-    if "key_change" in combo:
-        laptop.change_password(PASSWORD, NEW)
-        password = NEW
-    if "org_recovery_registration" in combo:
-        laptop.setup_org_recovery(threshold=2, shares=3, replace=True)  # never sent to the server
     if "rekey" in combo:
         assert laptop.rekey_after_revocation(first) == 1
     if "queued_revocations" in combo:
@@ -107,9 +95,6 @@ def _waiting(password) -> list[str]:
 
 def _drop(state: str, password: str) -> str:
     """Take the 'drop' way out of ``state``; returns the vault password after."""
-    if state == "key_change":
-        _run(["abandon-pending-change", "--yes"], password, f"{PASSWORD}\n")
-        return PASSWORD
     if state == "rekey":
         _run(["abandon-rekey", "--yes"], password)
     elif state == "queued_revocations":
@@ -121,8 +106,6 @@ def _drop(state: str, password: str) -> str:
                 cli.main, ["conflicts", "resolve", object_id, "--keep", "server"],
                 input=f"{password}\n",
             )
-    elif state == "org_recovery_registration":
-        _run(["org-recovery-setup", "-t", "2", "-n", "3", "--replace"], password)
     return password
 
 

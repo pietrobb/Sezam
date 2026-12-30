@@ -1,6 +1,7 @@
 """Review 8595ec1 (R10-F): phone findings #6, #7 and the phone's medium/low ones."""
 from __future__ import annotations
 
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import server  # noqa: F401
 from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
 
@@ -52,7 +53,7 @@ def test_phone_with_the_anchor_takes_over_a_change_made_without_it(team, server,
     from click.testing import CliRunner
     from sezam import cli
     from sezam.crypto import aead
-    from sezam.vault import crud
+    from sezam.vault import key_change
     from tests.test_cross_client_password_change import _phone
     from tests.test_integration_client_server import PASSWORD, _client
     from tests.test_team_log_desktop_changes import _ops
@@ -98,13 +99,12 @@ def test_phone_with_the_anchor_takes_over_a_change_made_without_it(team, server,
         held = admin.keypair.confirmed_genesis
         assert held is not None
         with monkeypatch.context() as m:
-            m.setattr(crud, "publishable_anchor", lambda *_a, **_k: None)
+            m.setattr(key_change, "publishable_anchor", lambda *_a, **_k: None)
             admin.keypair.confirmed_genesis = None
             try:
-                proof = admin.change_password(new_password, third_password)
+                change_keys(admin, new_password, third_password)
             finally:
                 admin.keypair.confirmed_genesis = held
-            proof[:] = bytes(len(proof))
         assert _client(admin, url).push()["conflicts"] == []
         user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
         assert aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek,

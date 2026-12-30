@@ -21,6 +21,26 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 final env = Platform.environment;
 
+/// The app is killed at the [n]-th step of a kind from now: a 'request' that
+/// never leaves, a 'reply' that never comes, a Keychain 'write' that never
+/// lands. What waited for it waits for ever; [done] tells the test.
+class AppKill {
+  AppKill(this.at, this.n);
+
+  final String at;
+  int n;
+  final done = Completer<void>();
+}
+
+AppKill? appKill;
+
+bool _killedAt(String at) {
+  final kill = appKill;
+  if (kill == null || kill.at != at || --kill.n != 0) return false;
+  kill.done.complete();
+  return true;
+}
+
 /// Real HTTP to the test server, counting requests in flight (background
 /// syncs settle before the next step) and failing a chosen path once.
 class Net extends http.BaseClient {
@@ -37,6 +57,9 @@ class Net extends http.BaseClient {
 
   /// The next POST to this path reaches the server, its answer never comes.
   String? dropResponsePath;
+
+  /// How many pulls asked for everything from 0.
+  int fromZero = 0;
 
   /// Called with each request's path as it is sent (e.g. to lock the app
   /// while a flow waits on the network).
@@ -55,13 +78,34 @@ class Net extends http.BaseClient {
   /// (a service down until the set is emptied).
   final downPaths = <String>{};
 
+  /// The body of each POST /api/sync, also of one whose answer is lost.
+  final pushed = <String>[];
+
   /// The next GET to this path answers with these fields over the server's.
   ({String path, Map<String, Object?> fields})? patchGet;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (_killedAt('request')) {
+      return Completer<http.StreamedResponse>().future;
+    }
+    final response = await _send(request);
+    if (_killedAt('reply')) {
+      await response.stream.drain<void>();
+      return Completer<http.StreamedResponse>().future;
+    }
+    return response;
+  }
+
+  Future<http.StreamedResponse> _send(http.BaseRequest request) async {
     paths.add(request.url.path);
+    if (request.url.queryParameters['full_resync'] == 'true') fromZero++;
     onSend?.call(request.url.path);
+    if (request is http.Request &&
+        request.method == 'POST' &&
+        request.url.path == '/api/sync') {
+      pushed.add(request.body);
+    }
     if (refusePath != null &&
         request.url.path == refusePath &&
         (refuseMethod == null || request.method == refuseMethod)) {
@@ -167,6 +211,7 @@ void _mockPlugins(String dir) {
         case 'read':
           return secure[key];
         case 'write':
+          if (_killedAt('write')) return Completer<Object?>().future;
           if (key == secureWriteKillsApp) {
             // The app is killed before this Keychain write lands.
             secureWriteKillsApp = null;

@@ -15,6 +15,7 @@ import pytest
 from sezam import cli
 from sezam.crypto.kdf import Argon2Params
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 
 FAST = Argon2Params(time_cost=1, memory_cost=8 * 1024, parallelism=1)
 
@@ -47,7 +48,7 @@ def test_new_password_with_a_control_character_is_refused(tmp_path, bad):
     vault = Vault.create(tmp_path / "ok", "good password", FAST)
     try:
         with pytest.raises(ValueError, match="control character"):
-            vault.change_password("good password", bad, FAST)
+            change_keys(vault, "good password", bad, new_params=FAST)
     finally:
         vault.lock()
     reopened = Vault(tmp_path / "ok")

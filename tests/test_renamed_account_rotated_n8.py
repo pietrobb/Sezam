@@ -31,7 +31,7 @@ def _archive(storage, user_id: str, retired_pk: bytes) -> None:
         "signing_pk": retired_pk, "encryption_pk": retired_pk,
         "key_fingerprint": "f" * 64, "archived_at": 5,
         "successor_signing_pk": b"s" * 32, "rotation_signature": b"c" * 64,
-        "authorization_signature": None, "retired_seq": 1,
+        "authorization_signature": b"a" * 64, "retired_seq": 1,
     })
 
 
@@ -70,7 +70,7 @@ def test_desktop_takes_over_under_the_current_name():
     client._db = db
     client._keypair = generate_keypair()
     client._token = None
-    client._pending_old_keypair = lambda: None
+    client._linked_to = None
     challenge, _ = generate_challenge()
     body = json.dumps({
         "detail": {"error": "Identity key rotated", "username": "carol-2"},

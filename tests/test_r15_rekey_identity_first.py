@@ -21,6 +21,7 @@ from sezam.models import new_ulid
 from sezam.vault.audit import AuditLog
 from sezam.vault.db import VaultChangedElsewhere, VaultDB
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import MASTER, _make_vault
 
 TABLES = (
@@ -113,7 +114,7 @@ def test_no_audit_record_under_another_identity(tmp_path):
 def test_no_rekey_after_the_password_changed_elsewhere(tmp_path):
     _path, cli_process, gui, member = _member_folder(tmp_path)
     try:
-        cli_process.change_password(MASTER, MASTER + "-new")
+        change_keys(cli_process, MASTER, MASTER + "-new")
         before = _snapshot(cli_process)
         with pytest.raises(VaultChangedElsewhere):
             gui.rekey_after_revocation(member)

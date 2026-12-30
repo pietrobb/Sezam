@@ -6,9 +6,8 @@ batches over each other; the folder stayed on a key the log does not know and
 every push conflicted.
 
 INV-6 (docs/ROOT_CAUSE_PLAN.md): the account-level state another process
-reads and rewrites - a re-key batch, a key change journal, the revocation
-queue, an org recovery body, the last key epoch the server took - is written
-only under the vault lock. The first fix scanned the source for callers of a
+reads and rewrites - a re-key batch, the revocation queue, the last key epoch the
+server took - is written only under the vault lock. The first fix scanned the source for callers of a
 hand-kept list of writer names; the list missed ``set_revocation_queue``, and
 every removal (revoke_member, the queued re-keys of a push, 'sezam
 abandon-rekey --queued') rewrote the queue unlocked. The rule is now checked
@@ -32,11 +31,8 @@ from tests.test_review6_vault_oplock import PASSWORD, _hold_in_another_process, 
 WRITES = {
     "rekey batch": lambda db: pending_states.set_rekey_batch(db, {"object_ids": ["x"]}),
     "rekey batch cleared": pending_states.clear_rekey_batch,
-    "key change journal": lambda db: pending_states.set_key_change_journal(db, {"epoch": 2}),
-    "key change journal cleared": pending_states.clear_key_change_journal,
+    "older version's change dropped": pending_states.drop_old_change,
     "revocation queue": lambda db: pending_states.set_revocation_queue(db, ["M"]),
-    "org recovery registration": lambda db: pending_states.set_org_recovery_registration(db, {}),
-    "org recovery rewrap": lambda db: pending_states.set_org_recovery_rewrap(db, {}),
     "last pushed key epoch": lambda db: pending_states.set_last_pushed_key_epoch(db, 3),
     **{
         f"outbox.{name}({kind})": (lambda name, kind: lambda db: getattr(outbox, name)(db, kind, "o"))(

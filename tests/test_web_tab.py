@@ -8,7 +8,12 @@ profile opens the same vault.
 
 from __future__ import annotations
 
+import base64
+import json
+import subprocess
+
 from sezam import cli
+from tests.node_support import node_cmd
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -17,6 +22,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 from tests.test_review_web import pytestmark  # noqa: F401
+from tests.web_browser import BROWSER_PRELUDE
 from tests.web_tab import WebTab
 
 
@@ -94,3 +100,35 @@ def test_web_tab_writes_both_ways_and_settles_lost_requests(server, tmp_path):  
     finally:
         again.kill()
     laptop.lock()
+
+
+def test_only_what_a_new_folder_key_seals_counts_as_a_rekey():
+    """The state machine asks what a step wrote into a folder that waits for a
+    re-key (call.objects): the page's own re-key is told apart (call.rekeyed),
+    an item under any other key in the same push is not."""
+    old, new = "01OLDKEY000000000000000000", "01NEWKEY000000000000000000"
+
+    def part(key: str) -> bytes:
+        return b"\1\1\1" + key.encode() + b"\0" * 24
+
+    def item(name: str, *keys: str) -> dict:
+        parts = [part(key) for key in keys]
+        payload = parts[0] if len(parts) == 1 else len(parts[0]).to_bytes(4, "big") + parts[0] + parts[1]
+        return {"id": name, "object_type": "node" if len(parts) == 1 else "entry",
+                "payload": base64.b64encode(payload).decode()}
+
+    objects = [{"id": new, "object_type": "dek"}, {"id": "envelope", "object_type": "envelope"},
+               item("folder", new), item("entry", new, new), item("old folder", old),
+               item("old meta", old, new), item("old data", new, old)]
+
+    def push(prev, made=new) -> dict:
+        return {"objects": objects, "team_log": [
+            {"body": json.dumps({"type": "folder.key", "data": {"dek_id": made, "prev_dek_id": prev}})}]}
+
+    start = BROWSER_PRELUDE.index("function rekeyedIn(")
+    source = BROWSER_PRELUDE[start:BROWSER_PRELUDE.index("\n}\n", start) + 3]
+    pushes = [push(old), push(None), push(old, "01OTHER"), {"objects": objects}]
+    out = subprocess.run([node_cmd(), "-e", source + "\nconsole.log(JSON.stringify(JSON.parse(process.argv[1])"
+                          ".map(sent => [...rekeyedIn(sent)])))", json.dumps(pushes)],
+                         capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [[new, "envelope", "folder", "entry"], [], [], []]

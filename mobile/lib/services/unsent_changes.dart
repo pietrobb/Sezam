@@ -160,10 +160,10 @@ Map<String, EntryBase?> liveEntryConfirmedBases(
 /// a push against), with [liveEntryBases] from [liveEntryConfirmedBases]:
 /// - the live entry is still that version: the edit overwrites it;
 /// - the server holds another version since (another device's edit, or a
-///   write the server took after tombstone GC under the same number): the
-///   edit is kept on its own base, and the next push is the conflict the
-///   desktop and the web page report too (stateful seed run 44260509986:
-///   commit_seq could not tell that copy from the one the edit was made on);
+///   write a restored server took under the same number): the edit is kept
+///   on its own base, and the next push is the conflict the desktop and the
+///   web page report too (stateful seed run 44260509986: commit_seq could not
+///   tell that copy from the one the edit was made on);
 /// - the live entry has unsent edits of its own, or the export has no base:
 ///   the export becomes a separate copy so neither edit is lost.
 ///

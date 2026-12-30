@@ -125,6 +125,7 @@ fn every_fork_case_gives_its_hand_written_answer() {
             json!({
                 "lost": case["lost"], "theirs": case["theirs"], "user_id": case["user_id"],
                 "held_keys": case["held_keys"], "withdrawn": case["withdrawn"],
+                "given_up": case.get("given_up").cloned().unwrap_or(json!([])),
             }),
         );
         let fork = &out["fork"];

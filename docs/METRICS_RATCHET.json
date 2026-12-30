@@ -1,12 +1,12 @@
 {
   "except_exception": {
     "what": "Python handlers for every exception (except Exception / BaseException)",
-    "baseline": 190,
+    "baseline": 185,
     "exceptions": []
   },
   "swallowing_catch_js": {
     "what": "JS catches that swallow the error (empty, comment only, or return a constant)",
-    "baseline": 31,
+    "baseline": 29,
     "exceptions": [
       {
         "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
@@ -16,7 +16,7 @@
   },
   "swallowing_catch_dart": {
     "what": "Dart catches that swallow the error",
-    "baseline": 43,
+    "baseline": 40,
     "exceptions": [
       {
         "where": "mobile/lib/services/vault_service.dart _openThroughOwnArchive: open (R19 #523, capability run 823)",
@@ -36,7 +36,22 @@
   },
   "team_log_replays_outside_core": {
     "what": "team log replay functions outside core/ (INV-9: one implementation)",
-    "baseline": 20,
+    "baseline": 19,
+    "exceptions": []
+  },
+  "stored_side_notes": {
+    "what": "names the desktop keeps notes under in vault_meta (*_META constants and every other key it writes)",
+    "baseline": 105,
+    "exceptions": []
+  },
+  "stored_operations": {
+    "what": "operations the desktop stores: the outbox kinds (journals, batches, queues) and the tables",
+    "baseline": 32,
+    "exceptions": []
+  },
+  "waiting_states": {
+    "what": "states of the desktop that wait for a later step ('sezam status')",
+    "baseline": 24,
     "exceptions": []
   }
 }

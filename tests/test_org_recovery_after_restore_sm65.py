@@ -1,12 +1,11 @@
-"""Stateful test finding SM65: an org recovery on a restored server names the full resync.
+"""Stateful test finding SM65: a reset with shares on a restored server.
 
 The server was restored from a backup that predates the laptop's last push,
 and the phone then added a folder (a folder key the laptop never saw). The
-laptop's password was reset with an org recovery; its change misses that
-folder key, and the pull meant to bring it saw the restore and applied
-nothing. The refusal then named 'sezam abandon-pending-change', which needs
-the password the user forgot, so the laptop had no way out. It now asks for
-the full resync, which brings the folder key into the change.
+laptop's password was reset with the shares; that change misses the folder
+key, and the pull meant to bring it saw the restore and applied nothing. The
+way out once named needed the password the user forgot. The reset now asks
+for the full resync, makes it when the user agrees, and then goes out.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ import copy
 import pytest
 
 from sezam.vault import org_recovery_server
+from sezam.vault.key_change import ServerWentBack
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _add, _restore, _two_devices
 
@@ -38,16 +38,9 @@ def test_org_recovery_on_a_restored_server_asks_for_the_full_resync(server, tmp_
     assert phone_client.push()["accepted"]
 
     laptop.lock()
-    laptop.org_recovery(shares[:2], RECOVERED)
-    laptop_client = _client(laptop, url)
-    with pytest.raises(RuntimeError) as refused:
-        laptop_client.push()
-    assert "--full-resync" in str(refused.value)
-    assert "abandon-pending-change" not in str(refused.value)
-
-    assert laptop_client.full_resync(confirmed=True)["full_resync"]
-    laptop_client.push()
-    assert not laptop_client.has_pending_key_change()
+    with pytest.raises(ServerWentBack, match="--full-resync"):
+        laptop.org_recovery(shares[:2], RECOVERED)
+    org_recovery_server.reset_with_shares(laptop, shares[:2], RECOVERED, take_server_state=True)
     phone_client.adopt_rotated_key_material(phone, RECOVERED)
     phone_client.pull()
     # RC1 #528 rule (b): what the restored server lost is not sent again.

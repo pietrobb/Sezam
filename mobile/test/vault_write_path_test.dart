@@ -114,8 +114,9 @@ void main() {
 
     test('VaultService create/update paths use the resolver', () {
       final source = File('lib/services/vault_service.dart').readAsStringSync();
-      // definition + create node/entry, update entry, carried entry (join)
-      expect(RegExp(r'_writeDekId\(').allMatches(source).length, 5);
+      // definition + create node/entry, update entry, carried entry (join),
+      // and what goes out sealed with no key at all (rowsToSend)
+      expect(RegExp(r'_writeDekId\(').allMatches(source).length, 6);
       // Only the root folder itself is encrypted with the root DEK directly.
       expect(
         RegExp(r'final dekId = _rootDekId!;').allMatches(source).length,
@@ -158,7 +159,7 @@ void main() {
       final update = source
           .split('Future<VaultEntry> updateEntry(')[1]
           .split('Future<void> _softDeleteObject(')[0];
-      expect(update, contains("commitSeq: storedRow?['commit_seq']"));
+      expect(update, contains("commitSeq: storedRow['commit_seq']"));
     });
   });
 }

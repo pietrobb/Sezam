@@ -392,7 +392,7 @@ class EntryDetailWidget(QWidget):
         self._header.setVisible(True)
         self._scroll.setVisible(True)
 
-        entries = vault.list_entries(node_id)
+        entries = vault.list_entries(node_id, closed=True)
         children = vault.list_nodes(node_id)
 
         # Get folder name from tree
@@ -411,8 +411,10 @@ class EntryDetailWidget(QWidget):
             row.setStyleSheet(f"color: {COLORS['text']}; font-size: 13px; padding: 8px 16px; background: {COLORS['bg_card']}; border-radius: 6px;")
             self._fields_layout.addWidget(row)
 
-        if not entries and not children:
-            empty = QLabel("Empty folder. Right-click to add entries.")
+        closed = vault.why_closed(node_id)
+        if closed or not entries and not children:
+            empty = QLabel(closed or "Empty folder. Right-click to add entries.")
+            empty.setWordWrap(True)
             empty.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; padding: 16px;")
             self._fields_layout.addWidget(empty)
 

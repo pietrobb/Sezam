@@ -63,18 +63,21 @@ def _steal_then_restore(team, server, tmp_path, who: str):  # noqa: F811
     if who == "member":
         other_client.pull()  # puts member.keys back; no key change to confirm
     else:
-        # Review c78fd19 #2: only the admin puts back a lost key rotation,
-        # here the rotated admin's own device; it stops before the rotation goes out.
+        # Review c78fd19 #2: only the admin puts back a lost key rotation, here the
+        # rotated admin's own device; the network is gone before the rotation goes out.
+        from sezam.vault import key_change
         from sezam.vault.sync_client import KeyEpochStale
+
+        def gone(*_args, **_kw):
+            raise key_change.Offline()
 
         rotated = SyncClient(vault.db, url, vault.keypair, uid)
         rotated.set_dek_manager(vault.dek_mgr)
         with pytest.raises(KeyEpochStale):
             rotated.authenticate()
-        rotated.adopt_rotated_key_material(vault, PASSWORD)
-        rotated = SyncClient(vault.db, url, vault.keypair, uid)
-        rotated.set_dek_manager(vault.dek_mgr)
-        rotated._put_back_lost_team_log(rotated._request("GET", "/api/team-log?since=999999", auth=True)["head"])
+        with pytest.MonkeyPatch.context() as cut, pytest.raises(key_change.Offline):
+            cut.setattr(key_change, "send", gone)
+            rotated.adopt_rotated_key_material(vault, PASSWORD)
         other_client.pull()
     assert db._storage["team_log"][-1]["seq"] == other_client.team_state().head_seq
     thief = Vault(tmp_path / "stolen")

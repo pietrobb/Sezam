@@ -9,9 +9,6 @@ key and that id, so a new database refuses every token of the old one.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-from unittest.mock import MagicMock
-
 import jwt
 import pytest
 from nacl.signing import SigningKey
@@ -21,65 +18,17 @@ from server.app.auth import create_jwt, verify_jwt
 from server.app.config import JWTKeyManager, ServerConfig
 from server.app.database import Database
 from server.app.dependencies import get_jwt_manager
-
-
-class _Cursor:
-    def __init__(self, storage: dict):
-        self._storage = storage
-        self._row = None
-        self._rows: list = []
-
-    async def execute(self, query, args=()):
-        q = " ".join(query.split())
-        self._row, self._rows = None, []
-        if q.startswith(("SELECT GET_LOCK", "SELECT RELEASE_LOCK", "SELECT COUNT(*) FROM information_schema")):
-            self._row = (1,)
-        elif q.startswith("INSERT IGNORE INTO server_instance"):
-            self._storage.setdefault("instance_id", args[0])
-        elif q.startswith("SELECT instance_id FROM server_instance"):
-            self._row = (self._storage["instance_id"],)
-        elif q.startswith("SHOW COLLATION LIKE"):
-            self._rows = [(args[0],)]  # a fresh database on a server that has it (R11 #1)
-
-    async def fetchone(self):
-        return self._row
-
-    async def fetchall(self):
-        return self._rows
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-
-def _database(storage: dict) -> Database:
-    db = Database(MagicMock())
-
-    @asynccontextmanager
-    async def acquire():
-        conn = MagicMock()
-        conn.cursor = lambda: _Cursor(storage)
-
-        async def commit():
-            return None
-
-        conn.begin = conn.commit = commit  # the start rebuilds write_acl in a transaction
-        yield conn
-
-    db.acquire = acquire
-    return db
+from tests.schema_double import Maria
 
 
 @pytest.mark.asyncio
 async def test_each_database_keeps_one_random_id():
-    kept, wiped = {}, {}
-    first = _database(kept)
+    kept, wiped = Maria(), Maria()
+    first = kept.server()
     await first.create_schema()
-    again = _database(kept)
+    again = kept.server()
     await again.create_schema()
-    fresh = _database(wiped)
+    fresh = wiped.server()
     await fresh.create_schema()
     assert first.instance_id == again.instance_id and len(first.instance_id) == 32
     assert fresh.instance_id != first.instance_id
@@ -117,21 +66,21 @@ async def test_the_server_signs_with_the_key_of_its_database(tmp_path, monkeypat
     monkeypatch.setattr(main, "_periodic_cleanup", _idle)
     monkeypatch.setattr(main, "_db_watchdog", _idle)
 
-    async def _token_of(storage: dict) -> tuple[str, bytes]:
+    async def _token_of(maria: Maria) -> tuple[str, bytes]:
         async def connect(self):
             return None
 
         async def close(self):
             return None
 
-        monkeypatch.setattr(main, "Database", lambda config: _database(storage))
+        monkeypatch.setattr(main, "Database", lambda config: maria.server())
         monkeypatch.setattr(Database, "connect", connect)
         monkeypatch.setattr(Database, "close", close)
         async with main.lifespan(main.app):
             mgr = get_jwt_manager()
             return create_jwt(mgr.signing_key, "USER0000000000000000000001", "alice", False), mgr.verify_key_bytes
 
-    token, _ = await _token_of({})
-    _, wiped_key = await _token_of({})  # same jwt_key.bin, a new database
+    token, _ = await _token_of(Maria())
+    _, wiped_key = await _token_of(Maria())  # same jwt_key.bin, a new database
     with pytest.raises(jwt.InvalidTokenError):
         verify_jwt(token, wiped_key)

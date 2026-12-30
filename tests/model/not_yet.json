@@ -1,0 +1,178 @@
+[
+ {
+  "package": "3.3a",
+  "kind": "later",
+  "why": "A removal is several requests: the name in the log, the new folder key, the edits. When the line breaks between them the rest waits in a queue, and until it has gone out the removed person's old key opens the items. An open conflict of the admin holds up the new key.",
+  "stories": {
+   "remove somebody while the admin has an open conflict": "step 5: on the server the shared item opens for"
+  },
+  "cuts": {
+   "remove": [
+    "on the server the item opens for",
+    "the device waits for",
+    "the server has the item"
+   ]
+  }
+ },
+ {
+  "package": "3.3b",
+  "kind": "later",
+  "why": "A right can be lowered to reading only: it cannot be taken away, and no command makes a new folder key. Lowering leaves the folder waiting for a new key, and until that has gone out the right cannot be raised again. A lost request waits in the queue of team changes.",
+  "stories": {
+   "lower right; mistake=queue of team changes": "step 2: a right can be lowered to reading, not taken away",
+   "two folders; mistake=the tree decides; the harm": "step 5: a right can be lowered to reading, not taken away",
+   "lower right; rights_shown=no": "step 1: a right can be lowered to reading, not taken away",
+   "reading only, then writing again": "step 3: Boris in the team",
+   "take a right away": "step 1: a right can be lowered to reading, not taken away",
+   "new folder key": "step 1: no command gives a folder a new key"
+  },
+  "cuts": {
+   "read only": [
+    "the device waits for"
+   ]
+  }
+ },
+ {
+  "package": "3.4",
+  "kind": "later",
+  "why": "Handing over the role takes away the old admin's own right to the shared folders. An invitation or a share whose request was lost waits in the queue of team changes.",
+  "stories": {
+   "handover, private folder; mistake=the shared folder hangs in the founder's folder": "step 1: Anna in the team",
+   "former admin forges a right; start_rights=handed-in logs": "step 2: Anna in the team",
+   "former admin starts; base=own only": "step 1: Anna in the team",
+   "any ticks; own_copy=by the new log": "step 1: Anna in the team",
+   "hand over": "step 1: Anna in the team",
+   "hand over, then the new admin removes somebody": "step 1: Anna in the team"
+  },
+  "cuts": {
+   "invite": [
+    "the device waits for"
+   ],
+   "admit": [
+    "on the server the item opens for"
+   ]
+  }
+ },
+ {
+  "package": "4.1",
+  "kind": "later",
+  "why": "Numbers count upwards and are not times, so a wrong clock of the server changes nothing yet.",
+  "stories": {
+   "clock, edits; late_numbers=refused": "step 2: numbers are not times",
+   "clock, two starts; late_numbers=refused": "step 1: numbers are not times",
+   "clock, password; late_numbers=refused": "step 1: numbers are not times",
+   "clock, private edits; late_ticks=like others": "step 2: numbers are not times"
+  },
+  "cuts": {}
+ },
+ {
+  "package": "4.1b",
+  "kind": "later",
+  "why": "After new keys the person's other device asks for the password even though it is the same.",
+  "stories": {
+   "new keys of the admin": "step 2: Anna's desktop says"
+  },
+  "cuts": {}
+ },
+ {
+  "package": "4.2a",
+  "kind": "defect",
+  "why": "One damaged row on the server stops the whole pull of every device that does not have it yet: nothing else arrives either. By the rules (G4) the row is named and left.",
+  "stories": {
+   "an item is damaged on the server's disk, another one is edited": "step 6: Anna's laptop says"
+  },
+  "cuts": {
+   "push": [
+    "for good: edits; unreadable=silent, step 5: Anna's laptop says"
+   ]
+  }
+ },
+ {
+  "package": "4.2b",
+  "kind": "later",
+  "why": "A private folder is shared as it is, with the rows in it, so the item leaves the private place before the device has heard the answer. By the rules the shared folder gets new rows.",
+  "stories": {},
+  "cuts": {
+   "share private": [
+    "the device shows the item"
+   ]
+  }
+ },
+ {
+  "package": "4.3",
+  "kind": "later",
+  "why": "The replay's server does not lie. What a device finds out about a liar changes with this package; until then the tests of a lying server (tests/test_sync_state_machine.py) judge it.",
+  "stories": {
+   "liar, edits; mistake=missing means deleted": "step 1: the server of the replay does not lie; what a device finds out about a liar changes with this package"
+  },
+  "cuts": {}
+ },
+ {
+  "package": "4.4",
+  "kind": "later",
+  "why": "After a loss the server goes on as if nothing had happened: it does not wait for a start, and the operator has no command for one. A device that knows more shows this under another name, as a waiting state (server_rollback).",
+  "stories": {
+   "two losses, removal; mistake=no start number": "step 2: the server waits for a start",
+   "keys; mistake=old own key deleted": "step 4: the server waits for a start",
+   "edits; mistake=no token check": "step 6: Anna's laptop waits for",
+   "tiny; mistake=writes while waiting": "step 3: the server waits for a start",
+   "removal; mistake=newer information ignored": "step 4: the server waits for a start",
+   "tiny; mistake=no file": "step 3: the server waits for a start",
+   "removal; mistake=no R8": "step 4: the server waits for a start",
+   "password; mistake=old login wins": "step 2: the server waits for a start",
+   "password; mistake=login record alone": "step 1: the server waits for a start",
+   "private edits; numbers=one more": "step 2: the server waits for a start",
+   "taken out, then shared; start_rows=server": "step 6: the server waits for a start",
+   "a member seizes the role; ask_whom=the maker": "step 1: the server waits for a start",
+   "password; file_logins=not taken": "step 3: the server waits for a start",
+   "forgotten password; shares=on the server": "step 2: the server waits for a start",
+   "private edits; pretick=own": "step 2: the server waits for a start",
+   "private edits; pretick=lacking": "step 3: the server waits for a start",
+   "items with a creator; keep_creator=no": "step 1: the server waits for a start",
+   "edits; list_rows=unsent only": "step 2: the server waits for a start",
+   "two losses, edits; old_copies=one": "step 2: the server waits for a start",
+   "edits; save=before download": "step 2: the server waits for a start",
+   "removal; download_older=yes": "step 7: the server waits for a start",
+   "lower right; team_change_on=server's rows": "step 6: the server waits for a start",
+   "lost device, admin; no_admin_left=stuck": "step 3: the server waits for a start",
+   "removal; loss_proof=any record": "step 4: the server waits for a start",
+   "new folder, admin; folder_keys=as the record has them, more_keys=same record": "step 5: the server waits for a start",
+   "new folder, two devices, one lost; folder_keys=as the record has them": "step 6: Boris's laptop waits for",
+   "new folder, two losses; more_keys=same record": "step 4: the server waits for a start",
+   "new folder, two backups; more_keys=new number": "step 6: Boris's laptop waits for"
+  },
+  "cuts": {}
+ },
+ {
+  "package": "4.5",
+  "kind": "later",
+  "why": "New keys of a person wait on every other device until its owner has confirmed the fingerprint. No program can make a start or accept one.",
+  "stories": {
+   "keys and password; mistake=the request stays": "step 2: Anna's laptop waits for",
+   "keys; mistake=changed keys are not ticked": "step 2: Anna's laptop waits for",
+   "liar, forged row; writers=server": "step 4: no program can make a new start",
+   "new keys": "step 2: Anna's laptop waits for"
+  },
+  "cuts": {}
+ },
+ {
+  "package": "4.5b",
+  "kind": "defect",
+  "why": "Joining is two requests. When the reply to the first or the whole second one is lost, the invitation is used up and the account has no keys: a second try says \"Invitation already used\", the admin cannot approve, and the name stays taken for a while.",
+  "stories": {},
+  "cuts": {
+   "join": [
+    "for good: invite, join, admit, step 2: Carol asks to be admitted"
+   ]
+  }
+ },
+ {
+  "package": "4.8",
+  "kind": "later",
+  "why": "The page keeps no rows, and the replay moves desktops.",
+  "stories": {
+   "browser; mistake=login record alone": "step 0: the page keeps no rows; the replay moves desktops"
+  },
+  "cuts": {}
+ }
+]

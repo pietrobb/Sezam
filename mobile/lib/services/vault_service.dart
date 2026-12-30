@@ -14,14 +14,20 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException, DatabaseExecutor;
 
 import '../models/vault_models.dart';
+import 'below_refused.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
+import 'key_store.dart';
+import 'queued_base.dart';
 import 'sync_checkpoint.dart';
 import 'sync_core.dart';
 import 'sync_limits.dart';
+import 'sync_service.dart' show SyncService, countedState;
 import 'team_log.dart';
 import 'team_log_client.dart';
 import 'unsent_changes.dart';
@@ -179,6 +185,24 @@ Map<String, String> folderDekIdsFrom({
   return result;
 }
 
+/// R13 r2-launder: whether sealing what key [dekId] seals with the key of team
+/// folder [target] lets a member read it who may not read it now: a folder an
+/// admin's new device signed where a member's forged move put it still holds
+/// items sealed for their real folder. A key the log does not name is this
+/// account's alone. As the desktop's vault/misplaced.py widens.
+bool keyWidens(TeamState team, String dekId, String target) {
+  final folder = team.dekIndex[dekId]?.first as String?;
+  if (folder == null) return true;
+  if (folder == target) return false;
+  final mayRead = {
+    for (final row in TeamLog.keyRecipients(team, folder)) row.first,
+  };
+  return TeamLog.keyRecipients(
+    team,
+    target,
+  ).any((row) => !mayRead.contains(row.first));
+}
+
 /// DEK for (re-)encrypting an object under [parentRef] (parity with web
 /// resolveWriteDekId). A personal subtree always uses its private DEK, so the
 /// admin's root DEK can never read it. An existing object that stays in its
@@ -204,7 +228,11 @@ String resolveWriteDekId({
       throw StateError('Folder hierarchy contains a cycle');
     }
     final node = nodes[nodeId];
-    if (node == null) throw StateError('Parent folder is unavailable');
+    if (node == null) {
+      // Above a shared folder lies the owner's tree: no member reads it.
+      if (teamFolder != null) break;
+      throw StateError('Parent folder is unavailable');
+    }
     if (node.personal) {
       final dekId = node.dekId;
       if (dekId == null || !heldDekIds.contains(dekId)) {
@@ -226,6 +254,14 @@ String resolveWriteDekId({
   if (teamFolder != null) {
     // TL5 (§4.3.2): in a team folder the key is the log's current generation
     // only, never one the rules below pick.
+    if (existingDekId != null &&
+        existingParentRef == parentRef &&
+        keyWidens(team!, existingDekId, teamFolder)) {
+      throw TeamLogRefused(
+        'it is sealed for another folder than the one it is in; '
+        'move it into a folder first',
+      );
+    }
     final current = TeamLog.currentKey(team!, teamFolder)!;
     if (!heldDekIds.contains(current)) {
       throw TeamLogRefused(
@@ -242,6 +278,20 @@ String resolveWriteDekId({
   return nearestFolderDekId ?? rootDekId;
 }
 
+/// What one pass over the mirror opened ([VaultService._openMirrorKeys]).
+class _KeyLoad {
+  final deks = <String, Uint8List>{};
+
+  /// How each key of [deks] was opened: kek, envelope or archive.
+  final openedBy = <String, String>{};
+  final contested = <String>{};
+  String? firstKek;
+  bool trusted = false;
+
+  /// The log is refused (INV-7): its team keys open nothing.
+  bool refused = false;
+}
+
 /// Every client refuses a folder or item with this many folders above it, or
 /// more (core authority.rs MAX_DEPTH).
 const maxFoldersAbove = 64;
@@ -249,7 +299,9 @@ const maxFoldersAbove = 64;
 class VaultService {
   static final VaultService _instance = VaultService._();
   factory VaultService() => _instance;
-  VaultService._();
+  VaultService._() {
+    _db.keepKeyOfText = _keepKeyOfText;
+  }
 
   final _crypto = CryptoService();
   final _db = DatabaseService();
@@ -261,6 +313,8 @@ class VaultService {
   Uint8List? _kek;
   final Map<String, Uint8List> _deks = {};
   final Map<String, String> _folderDekIds = {};
+  final Set<String> _closedFolders = {};
+  final Set<String> _deadOwnKeys = {};
   String? _rootDekId;
   String? _kekDekId;
   Uint8List? _signingSecretKey;
@@ -282,6 +336,20 @@ class VaultService {
   Map<String, VaultNode> get nodes => Map.unmodifiable(_nodes);
   Map<String, VaultEntry> get entries => Map.unmodifiable(_entries);
   String? get rootNodeId => _rootNodeId;
+
+  /// SPEC G4: a folder whose key is this account's own and opens with nothing
+  /// this phone has, or one below it without a key of its own. It is named
+  /// and stops nothing.
+  bool doesNotOpen(String? folderId) => _closedFolders.contains(folderId);
+  static const folderDoesNotOpen =
+      'This folder does not open on this phone: its key does not open with '
+      'your password. Nothing was deleted and everything else works. It opens '
+      'again as soon as a sync brings a copy of the key that opens: from '
+      'another device of yours (change the password on it), or from the admin '
+      '(who shares the folder with you again).';
+
+  /// An own key is dead here: the next pull asks for the server's copy of it.
+  bool get hasDeadOwnKeys => _deadOwnKeys.isNotEmpty;
   String? get kekDekId => _kekDekId;
   String? get userId => _userId;
 
@@ -364,7 +432,6 @@ class VaultService {
     if (unlessLockedSince != null && unlessLockedSince != _lockGeneration) {
       throw const VaultLockedMeanwhile();
     }
-    _kekMatchesServer = false;
     _kek = kek;
     _signingSecretKey = signingSecretKey;
     _signingPublicKey = signingPublicKey;
@@ -391,6 +458,7 @@ class VaultService {
       // Unwrap all DEKs from local DB
       await _loadTeamLogOrRefusal();
       await _loadDEKs();
+      await _settleQuestions();
 
       // Decrypt all nodes and entries into memory
       await _loadDecryptedData();
@@ -411,6 +479,10 @@ class VaultService {
   /// Lock the vault — zeroize all keys and clear decrypted data.
   void lock() {
     _lockGeneration++;
+    _forgetAll();
+  }
+
+  void _forgetAll() {
     if (_kek != null) _crypto.zeroize(_kek!);
     if (_signingSecretKey != null) _crypto.zeroize(_signingSecretKey!);
     if (_encryptionSecretKey != null) _crypto.zeroize(_encryptionSecretKey!);
@@ -428,24 +500,17 @@ class VaultService {
     _userId = null;
     _serverAdmin = false;
     _rootNodeId = null;
-    _kekMatchesServer = false;
     teamLog = null;
     teamLogRefusal = null;
     noTeamLogNotice = const [];
     unopenedDeletedFolders = const [];
     _deks.clear();
     _folderDekIds.clear();
+    _closedFolders.clear();
+    _deadOwnKeys.clear();
     _nodes.clear();
     _entries.clear();
   }
-
-  bool _kekMatchesServer = false;
-
-  /// True when the KEK was derived from the server's current salt/params in
-  /// this session, so a newer server key_epoch can be adopted on pull.
-  bool get kekMatchesServer => _kekMatchesServer;
-
-  void markKekMatchesServer() => _kekMatchesServer = true;
 
   // Registration keeps this device's keys; pulls must use the canonical
   // account's trust and envelope recipient, not the temporary 'local' identity.
@@ -464,14 +529,37 @@ class VaultService {
 
   // ── Load encrypted data ──
 
-  /// Load and unwrap all DEK objects from local DB.
+  /// Load and unwrap all DEK objects from local DB: what the mirror opens,
+  /// then (R1, review C11) what the key store holds and the mirror no longer
+  /// opens.
   Future<void> _loadDEKs() async {
     if (_kek == null) return;
+    for (final key in _deks.values) {
+      _crypto.zeroize(key);
+    }
+    _deks.clear();
+    _openedBy.clear();
+    _fromKeyStore.clear();
+
+    final load = await _openMirrorKeys(teamLog, teamLogRefusal != null);
+    _deks.addAll(load.deks);
+    _openedBy.addAll(load.openedBy);
+    _rootDekId ??= load.firstKek;
+    if (load.contested.contains(_rootDekId)) _rootDekId = null;
+    await _keepKeysOfUnsent(load);
+    await _openFromKeyStore(load);
+  }
+
+  /// What the mirror (key rows, envelopes, own archives) opens under [log] ([refused]: the log is refused, INV-7),
+  /// into a load of its own: [_loadDEKs] takes it as the phone's keys,
+  /// [keepAllOpenable] keeps it.
+  Future<_KeyLoad> _openMirrorKeys(LocalTeamLog? log, bool refused) async {
+    final load = _KeyLoad()..refused = refused;
     // No log (or a refused one, INV-7): no pin is read, an unreadable one is the refusal.
-    final trusted =
-        teamLog != null &&
+    load.trusted =
+        log != null &&
         localTeamLogTrusted(
-          teamLog,
+          log,
           await readConfirmedTeamGenesis(_userId!),
           _userId!,
           _signingPublicKey == null ? null : bytesToHex(_signingPublicKey!),
@@ -479,30 +567,22 @@ class VaultService {
               ? null
               : bytesToHex(_encryptionPublicKey!),
         );
-    for (final key in _deks.values) {
-      _crypto.zeroize(key);
-    }
-    _deks.clear();
-    _keptOnly.clear();
+    final trusted = load.trusted;
 
     final dekRows = await _db.getObjectsByType('dek');
-    final unreadableOwn = <String>[];
     final kekOpened = <String>{};
-    final contested = <String>{};
-    final refusedKeys = teamLogRefusal == null
-        ? const <String>{}
-        : await _teamKeyIds();
+    final contested = load.contested;
+    final refusedKeys = !refused ? const <String>{} : await _teamKeyIds();
     for (final row in dekRows) {
       final payload = row['payload'] as Uint8List;
       final dekId = row['id'] as String;
       if (refusedKeys.contains(dekId)) continue;
-      final team = teamLog?.team;
+      final team = log?.team;
       if (team != null &&
           team.dekIndex.containsKey(dekId) &&
           (!trusted || !TeamLog.mayHoldKey(team, _userId ?? '', dekId))) {
         continue;
       }
-      final ownerId = row['owner_id'] as String?;
       if (!_crypto.isEncryptedEnvelope(payload)) continue;
       try {
         final dekBytes = _crypto.unwrapDEK(
@@ -511,22 +591,23 @@ class VaultService {
           dekId,
           version: row['version'] as int? ?? 1,
         );
-        _deks[dekId] = dekBytes;
+        load.deks[dekId] = dekBytes;
+        load.openedBy[dekId] = 'kek';
         kekOpened.add(dekId);
-        _rootDekId ??= dekId;
-      } catch (e) {
-        // Other users' DEKs are wrapped with their KEK and stay opaque; an
-        // own DEK that cannot be opened means a stale KEK — never hide it.
-        if (ownerId == null || ownerId == _userId || _userId == 'local') {
-          unreadableOwn.add(dekId);
-        }
+        load.firstKek ??= dekId;
+      } catch (_) {
+        // Another user's, under his KEK, or an own one no password opens (the
+        // KEK opened the account's keypair): what it seals is shown as locked
+        // and the rest opens. It kept the whole vault shut (SPEC G4).
       }
     }
-    final team = teamLog?.team;
+    final team = log?.team;
+    // Not the confirmed genesis: a founder confirms none, his own keys are the
+    // trust. His phone opened no key another admin had sealed for him.
     if (team != null &&
+        trusted &&
         _encryptionSecretKey != null &&
-        _encryptionPublicKey != null &&
-        await readConfirmedTeamGenesis(_userId!) == team.genesisHash) {
+        _encryptionPublicKey != null) {
       // Review 9 Q3: a box that names another key than the one this phone
       // holds for the same folder key locked the whole vault. Neither copy is
       // trusted: that key is held back (its folder stays unreadable and is
@@ -570,7 +651,7 @@ class VaultService {
             _encryptionSecretKey!,
             hexToBytes(sender.encryptionPk),
           );
-          final held = _deks[dekId];
+          final held = load.deks[dekId];
           if (held != null) {
             var difference = 0;
             for (var i = 0; i < held.length; i++) {
@@ -578,60 +659,40 @@ class VaultService {
             }
             _crypto.zeroize(key);
             if (difference != 0) {
-              _crypto.zeroize(_deks.remove(dekId)!);
+              _crypto.zeroize(load.deks.remove(dekId)!);
+              load.openedBy.remove(dekId);
               contested.add(dekId);
-              if (_rootDekId == dekId) _rootDekId = null;
+            } else {
+              // The log's envelope gives the same key: kept bound to the
+              // log's record, not as an own key of another author (C5a).
+              load.openedBy[dekId] = 'envelope';
             }
           } else {
-            _deks[dekId] = key;
+            load.deks[dekId] = key;
+            load.openedBy[dekId] = 'envelope';
           }
         } catch (_) {
           // A damaged or old-identity envelope supplies no key.
         }
       }
     }
-    if (team != null && trusted && teamLogRefusal == null) {
-      await _openThroughOwnArchive(team, kekOpened, contested);
-      await _openKeptKeys(team, contested);
+    if (team != null && trusted && !refused) {
+      await _openThroughOwnArchive(team, kekOpened, contested, load);
     }
-    if (unreadableOwn.isNotEmpty) {
-      throw StateError(
-        'Cannot unwrap ${unreadableOwn.length} own key(s); the password was '
-        'probably changed on another device. Sign in again with the current '
-        'password.',
-      );
-    }
+    return load;
   }
 
-  /// Team keys held only through [unsentKeysSetting] (no key row or envelope
-  /// gave them this load). [keepKeysOfUnsent] keeps them until one does.
-  final Set<String> _keptOnly = {};
+  /// How each key of [_deks] was opened ([_KeyLoad.openedBy]), or 'created'
+  /// here; none for one the key store itself gave ([_fromKeyStore]).
+  final Map<String, String> _openedBy = {};
 
-  /// R11-P0-3 (review 11 of de4a8891): a team key the restored server lost
-  /// (row and envelope) that an imported file brought back sealed the items
-  /// sent with it; dropped from the phone at the next load, they were sent
-  /// but unreadable here. A kept key opens only as an envelope would: the
-  /// trusted log names it and lets this account hold it, and no other copy
-  /// of it disagrees.
-  Future<void> _openKeptKeys(TeamState team, Set<String> contested) async {
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    if (raw == null) return;
-    for (final MapEntry(key: dekId, value: wrapped)
-        in (jsonDecode(raw) as Map<String, dynamic>).entries) {
-      if (wrapped is! String ||
-          _deks.containsKey(dekId) ||
-          contested.contains(dekId) ||
-          !team.dekIndex.containsKey(dekId) ||
-          !TeamLog.mayHoldKey(team, _userId!, dekId)) {
-        continue;
-      }
-      // Null: wrapped under a KEK before a password change this phone missed.
-      final dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
-      if (dek == null) continue;
-      _deks[dekId] = dek;
-      _keptOnly.add(dekId);
-    }
-  }
+  /// R1 (review C11): keys of [_deks] the key store gave this load (the
+  /// mirror no longer opens them).
+  final Set<String> _fromKeyStore = {};
+
+  /// The keys this load took from the key store, not from the mirror.
+  @visibleForTesting
+  Set<String> get keysFromKeyStore => Set.unmodifiable(_fromKeyStore);
 
   /// R19 #523 (capability run 823), as the desktop's _open_through_own_archive
   /// and the web's Step 1c: this account's re-key withdrew the envelope
@@ -645,6 +706,7 @@ class VaultService {
     TeamState team,
     Set<String> kekOpened,
     Set<String> contested,
+    _KeyLoad load,
   ) async {
     final archives = [
       for (final row in await _db.getObjectsByType('dek_archive'))
@@ -686,7 +748,7 @@ class VaultService {
         });
 
     for (final MapEntry(key: dekId, value: index) in team.dekIndex.entries) {
-      if (_deks.containsKey(dekId) ||
+      if (load.deks.containsKey(dekId) ||
           contested.contains(dekId) ||
           TeamLog.currentKey(team, index[0] as String) != dekId ||
           !TeamLog.mayHoldKey(team, _userId!, dekId)) {
@@ -695,7 +757,7 @@ class VaultService {
       final opened = <Uint8List>[];
       for (final row in archives) {
         final own = row['parent_ref'] as String;
-        final wrapping = _deks[own];
+        final wrapping = load.deks[own];
         if (wrapping == null ||
             !kekOpened.contains(own) ||
             team.dekIndex.containsKey(own)) {
@@ -712,12 +774,231 @@ class VaultService {
         }
       }
       if (opened.length == 1) {
-        _deks[dekId] = opened.single;
+        load.deks[dekId] = opened.single;
+        load.openedBy[dekId] = 'archive';
       } else {
         opened.forEach(_crypto.zeroize);
       }
     }
   }
+
+  /// The confirmed log's record of [dekId] (genesis, folder, author), or
+  /// null when [team] does not name it.
+  static KeyBinding? _namedRecord(TeamState? team, String dekId) {
+    final at = team?.dekIndex[dekId];
+    if (team == null || at == null) return null;
+    final folder = at[0] as String;
+    for (final gen in team.folders[folder] ?? const <List<String>>[]) {
+      if (gen[0] == dekId) {
+        return (genesis: team.genesisHash, folder: folder, author: gen[1]);
+      }
+    }
+    return null;
+  }
+
+  /// R1 (plan 3.7, review C11): after the mirror, a key this phone kept and
+  /// the mirror no longer opens (a full resync took the server's rows, the
+  /// server lost an envelope or an archive). The core decides each use
+  /// (held_key_use, INV-9): against the trusted log, whether it lets this
+  /// account hold the key now, and the record the key was kept under. A
+  /// contested key (two copies disagree, review 9 Q3) is not taken from the
+  /// store either.
+  Future<void> _openFromKeyStore(_KeyLoad load) async {
+    // INV-7: while the log is refused the store gives nothing. Without the
+    // log the core opens every unbound row, and an unbound row may be a team
+    // key: an own key kept before the log named it, or an own-KEK copy of
+    // another author's key (review C5a). The mirror's list of a refused
+    // log's keys (_teamKeyIds) is built from rows the server may have lost
+    // and from a copy that may not parse (local_damaged), so it cannot tell
+    // them apart. Personal keys still open from the mirror; the store is used
+    // again once the refusal ends (the copy fetched again, or forget-pin).
+    if (load.refused) return;
+    final db = await _db.database;
+    final team = teamLog?.team;
+    for (final dekId in await keptIds(db)) {
+      if (_deks.containsKey(dekId) || load.contested.contains(dekId)) {
+        continue;
+      }
+      final record = _namedRecord(team, dekId);
+      final named = record == null
+          ? null
+          : {
+              'genesis': record.genesis,
+              'folder': record.folder,
+              'author': record.author,
+              'may_use':
+                  load.trusted && TeamLog.mayHoldKey(team!, _userId!, dekId),
+            };
+      final Uint8List? key;
+      try {
+        key = await openHeldKey(
+          db,
+          crypto: _crypto,
+          kek: _kek!,
+          dekId: dekId,
+          named: named,
+          user: _userId!,
+        );
+      } on SyncCoreRefusal {
+        continue; // An unknown source or state is refused, not used.
+      }
+      if (key == null) continue;
+      _deks[dekId] = key;
+      _fromKeyStore.add(dekId);
+    }
+  }
+
+  /// R1 (plan 3.7, review C11): keeps every key the mirror opens now in the
+  /// append-only key store, before anything prunes what opens it. Run on
+  /// write paths only: at the end of every pull, before a full resync
+  /// replaces the mirror, and before the KEK or the identity changes (never
+  /// on unlock or a read). Returns how many keys were added.
+  Future<int> keepAllOpenable() => whileKekFixed(() async {
+    if (!isUnlocked || _userId == null || _kekDekId == null) return 0;
+    LocalTeamLog? log;
+    var refused = false;
+    try {
+      log = await _loadTeamLog();
+    } on TeamLogMismatch {
+      refused = true;
+    }
+    final load = await _openMirrorKeys(log, refused);
+    try {
+      return await _keep(load, log?.team);
+    } finally {
+      load.deks.values.forEach(_crypto.zeroize);
+    }
+  });
+
+  Future<int> _keep(_KeyLoad load, TeamState? team) async {
+    var added = 0;
+    await (await _db.database).transaction((txn) async {
+      for (final MapEntry(key: dekId, value: source) in load.openedBy.entries) {
+        final raw = load.deks[dekId];
+        if (raw == null) continue;
+        final outcome = await _keepKey(txn, dekId, raw, source, team);
+        if (outcome == 'kept' || outcome == 'conflict') added++;
+      }
+    });
+    return added;
+  }
+
+  /// Keeps [raw], opened by way of [source], under the record [team] has of
+  /// it ([keepKey]).
+  Future<String> _keepKey(
+    DatabaseExecutor txn,
+    String dekId,
+    Uint8List raw,
+    String source,
+    TeamState? team,
+  ) {
+    final user = _userId!;
+    // Only a trusted log's record: under an untrusted log no key it names is
+    // opened (the key rows it names are skipped, the envelopes need the
+    // pinned genesis, which the core's trust rule takes as trust
+    // (core/src/trust.rs log_trusted), and the archive and import paths need
+    // a trusted log), so the record is null there.
+    final record = _namedRecord(team, dekId);
+    // Review C5a: an own key (its KEK opened it) is bound only to a record of
+    // this account.
+    final binding =
+        record != null &&
+            (source == 'kek' || source == 'created') &&
+            record.author != user
+        ? null
+        : record;
+    final named = record == null
+        ? null
+        : {
+            'genesis': record.genesis,
+            'folder': record.folder,
+            'author': record.author,
+            'may_use': true,
+          };
+    return keepKey(
+      txn,
+      crypto: _crypto,
+      kek: _kek!,
+      kekId: keyStoreKekId(_kekDekId!, _kek!),
+      dekId: dekId,
+      raw: raw,
+      source: source,
+      binding: binding,
+      matchesLog: (entry) => heldKeyUse(entry, named, user)['use'] == 'open',
+    );
+  }
+
+  /// The key a text typed here is sealed under is kept in the transaction
+  /// that stores the text ([DatabaseService.keepKeyOfText]). Whatever a pull
+  /// brings later (another key for the folder, a right taken away, a full
+  /// resync), the text opens on this phone.
+  Future<void> _keepKeyOfText(
+    DatabaseExecutor txn,
+    String objectType,
+    Uint8List payload,
+  ) async {
+    final dekId = _sealedUnder(objectType, payload);
+    final raw = _deks[dekId];
+    final source = _openedBy[dekId];
+    // The store gave it (kept already), or the vault was locked meanwhile:
+    // the next unlock keeps it ([_keepKeysOfUnsent]).
+    if (dekId == null || raw == null || source == null) return;
+    await _keepKey(txn, dekId, raw, source, teamLog?.team);
+  }
+
+  /// A key made here, usable from now on.
+  void _holdNewKey(String dekId, Uint8List dek) {
+    _deks[dekId] = dek;
+    _openedBy[dekId] = 'created';
+  }
+
+  /// A phone that locks itself between the typing and the storing stores the
+  /// text without its key ([_keepKeyOfText]): the next unlock keeps it. Not
+  /// while the log is refused or not trusted yet: a key kept without the
+  /// record the log has of it would not open again as the folder's key.
+  Future<void> _keepKeysOfUnsent(_KeyLoad load) async {
+    final log = teamLog;
+    if (load.refused || (log != null && !load.trusted)) return;
+    final db = await _db.database;
+    final kept = await keptIds(db);
+    final keys = <(String, Uint8List, String)>[];
+    for (final row in await _db.getDirtyObjects()) {
+      final dekId = _sealedUnder(
+        row['object_type'] as String,
+        row['payload'] as Uint8List,
+      );
+      if (dekId == null || !kept.add(dekId)) continue;
+      final held = _deks[dekId];
+      final raw = held == null
+          ? await _ownWrappedDek(dekId)
+          : Uint8List.fromList(held);
+      if (raw != null) keys.add((dekId, raw, _openedBy[dekId] ?? 'kek'));
+    }
+    if (keys.isEmpty) return;
+    try {
+      await db.transaction((txn) async {
+        for (final (dekId, raw, source) in keys) {
+          await _keepKey(txn, dekId, raw, source, log?.team);
+        }
+      });
+    } on DatabaseException catch (e) {
+      // A full disk keeps nobody out of his vault (INV-7).
+      debugPrint('Keys of unsent text not kept yet: ${e.runtimeType}');
+    } finally {
+      for (final (_, raw, _) in keys) {
+        _crypto.zeroize(raw);
+      }
+    }
+  }
+
+  /// Every key this phone kept as [dekId], whatever the log says of it today:
+  /// only to read this phone's own unsent text and the copy it was made on.
+  /// What leaves the phone is sealed with a key of [_deks].
+  Future<List<Uint8List>> _keptKeys(String dekId) async => [
+    if (_kek != null)
+      for (final row in await keptRows(await _db.database, dekId))
+        ?openKept(_crypto, _kek!, row),
+  ];
 
   /// Review f474fc4 R18-M2: an organisation an older server made has members
   /// and no team log. The phone keeps the folders other accounts shared with
@@ -783,8 +1064,9 @@ class VaultService {
 
   /// Load and decrypt all nodes and entries from local DB into memory.
   Future<void> _loadDecryptedData() async {
-    _nodes.clear();
-    _entries.clear();
+    // The screens show what was there until all of it is read again.
+    final nodes = <String, VaultNode>{};
+    final entries = <String, VaultEntry>{};
 
     final allObjects = await _db.getAllObjects();
     final folderAccessLevels = deriveFolderAccessLevels(
@@ -803,53 +1085,34 @@ class VaultService {
     );
     noTeamLogNotice = _noTeamLogNotice(allObjects, unauthorized);
 
-    // Decrypt nodes
+    // Decrypt nodes. A queued copy is this phone's own change, whoever made
+    // the object: a removal of its author hid it, and nothing could settle or
+    // drop it.
     final nodeRows = await _db.getObjectsByType('node');
     for (final row in nodeRows) {
-      if (unauthorized.contains(row['id'])) continue;
+      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;
       try {
-        final payload = row['payload'] as Uint8List;
         final id = row['id'] as String;
         final parentRef = row['parent_ref'] as String?;
-        final version = row['version'] as int;
-        final commitSeq = row['commit_seq'] as int?;
-
-        if (_crypto.isEncryptedEnvelope(payload)) {
-          // Review 18c300f R16-H2: the personal mark is what the sealed meta
-          // says; it counts on a folder this account signed (a teammate
-          // holding a team key could seal one that says it), as the web's.
-          final json = _crypto.decryptEnvelope(
-            payload,
-            id,
-            version,
-            _deks,
-            expectedBlobKind: BlobKind.nodeMeta,
-          );
-          json['personal'] = json['personal'] == true && isOwnRow(row, _userId);
-          _nodes[id] = VaultNode.fromJson(
-            id,
-            json,
-            parentRef: parentRef,
-            version: version,
-            commitSeq: commitSeq,
-            dekId: _crypto.envelopeDekId(payload),
-          );
-        } else {
-          // Legacy plaintext
-          final json = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>
-            ..remove('personal');
-          _nodes[id] = VaultNode.fromJson(
-            id,
-            json,
-            parentRef: parentRef,
-            version: version,
-            commitSeq: commitSeq,
-          );
-        }
+        final dekId = _sealedUnder('node', row['payload'] as Uint8List);
+        final (json, _) = await _openedHere(row);
+        // Review 18c300f R16-H2: the personal mark is what the sealed meta
+        // says; it counts on a folder this account signed (a teammate
+        // holding a team key could seal one that says it), as the web's.
+        json['personal'] =
+            dekId != null && json['personal'] == true && isOwnRow(row, _userId);
+        nodes[id] = VaultNode.fromJson(
+          id,
+          json,
+          parentRef: parentRef,
+          version: row['version'] as int,
+          commitSeq: row['commit_seq'] as int?,
+          dekId: dekId,
+        );
 
         // Find root node (no parent). TL7: a personal root is top-level
         // too but never the root.
-        if ((parentRef == null || parentRef.isEmpty) && !_nodes[id]!.personal) {
+        if ((parentRef == null || parentRef.isEmpty) && !nodes[id]!.personal) {
           _rootNodeId = id;
         }
       } catch (e) {
@@ -859,7 +1122,7 @@ class VaultService {
 
     // The root DEK is the one the root folder is encrypted with — not merely
     // the first DEK that unwraps (that could be a personal DEK).
-    final rootNodeDekId = _nodes[_rootNodeId]?.dekId;
+    final rootNodeDekId = nodes[_rootNodeId]?.dekId;
     if (rootNodeDekId != null && _deks.containsKey(rootNodeDekId)) {
       _rootDekId = rootNodeDekId;
     }
@@ -867,70 +1130,22 @@ class VaultService {
     // Decrypt entries
     final entryRows = await _db.getObjectsByType('entry');
     for (final row in entryRows) {
-      if (unauthorized.contains(row['id'])) continue;
+      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;
       try {
-        final payload = row['payload'] as Uint8List;
         final id = row['id'] as String;
         final parentRef = row['parent_ref'] as String?;
-        final version = row['version'] as int;
-        final commitSeq = row['commit_seq'] as int?;
-        final ownerId = row['owner_id'] as String?;
-        final writePolicy = row['write_policy'] as String? ?? 'owner_only';
-
-        if (_crypto.isCanonicalEntryPayload(payload)) {
-          // Canonical two-envelope framing: u32be(meta_len) || meta_env || data_env
-          final json = _crypto.decryptEntryPayload(payload, id, version, _deks);
-          _entries[id] = VaultEntry.fromJson(
-            id,
-            json,
-            parentRef: parentRef,
-            version: version,
-            commitSeq: commitSeq,
-            ownerId: ownerId,
-            dekId: _crypto.entryPayloadDekId(payload),
-            writePolicy: writePolicy,
-            accessLevel: parentRef == null
-                ? null
-                : folderAccessLevels[parentRef],
-          );
-        } else if (_crypto.isEncryptedEnvelope(payload)) {
-          // Legacy single-envelope entry (pre-C6 mobile format)
-          final json = _crypto.decryptEnvelope(
-            payload,
-            id,
-            version,
-            _deks,
-            expectedBlobKind: BlobKind.entryData,
-          );
-          _entries[id] = VaultEntry.fromJson(
-            id,
-            json,
-            parentRef: parentRef,
-            version: version,
-            commitSeq: commitSeq,
-            ownerId: ownerId,
-            dekId: _crypto.envelopeDekId(payload),
-            writePolicy: writePolicy,
-            accessLevel: parentRef == null
-                ? null
-                : folderAccessLevels[parentRef],
-          );
-        } else {
-          // Legacy plaintext
-          final json = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
-          _entries[id] = VaultEntry.fromJson(
-            id,
-            json,
-            parentRef: parentRef,
-            version: version,
-            commitSeq: commitSeq,
-            ownerId: ownerId,
-            writePolicy: writePolicy,
-            accessLevel: parentRef == null
-                ? null
-                : folderAccessLevels[parentRef],
-          );
-        }
+        final (meta, data) = await _openedHere(row);
+        entries[id] = VaultEntry.fromJson(
+          id,
+          {...meta, ...data},
+          parentRef: parentRef,
+          version: row['version'] as int,
+          commitSeq: row['commit_seq'] as int?,
+          ownerId: row['owner_id'] as String?,
+          dekId: _sealedUnder('entry', row['payload'] as Uint8List),
+          writePolicy: row['write_policy'] as String? ?? 'owner_only',
+          accessLevel: parentRef == null ? null : folderAccessLevels[parentRef],
+        );
       } catch (e) {
         // Skip entries that fail to decrypt
       }
@@ -944,38 +1159,132 @@ class VaultService {
         allObjects,
         _userId,
         personalNodes: {
-          for (final n in _nodes.values)
+          for (final n in nodes.values)
             if (n.personal) n.id,
         },
         dekIds: {
-          for (final n in _nodes.values) n.id: n.dekId,
-          for (final e in _entries.values) e.id: e.dekId,
+          for (final n in nodes.values) n.id: n.dekId,
+          for (final e in entries.values) e.id: e.dekId,
         },
         heldDekIds: _deks.keys.toSet(),
         tier2Entries: {
-          for (final e in _entries.values)
+          for (final e in entries.values)
             if (e.tier == 2) e.id,
         },
       );
-      _nodes.removeWhere((id, _) => !shown.contains(id));
-      _entries.removeWhere((id, _) => !shown.contains(id));
-      if (!_nodes.containsKey(_rootNodeId)) _rootNodeId = null;
+      // What was typed here and is not sent stays in sight whatever the log.
+      final unsent = {
+        for (final row in allObjects)
+          if (row['queued'] == 1) row['id'],
+      };
+      bool hidden(String id) => !shown.contains(id) && !unsent.contains(id);
+      nodes.removeWhere((id, _) => hidden(id));
+      entries.removeWhere((id, _) => hidden(id));
+      if (!nodes.containsKey(_rootNodeId)) _rootNodeId = null;
     }
 
+    final dekRows = await _db.getObjectsByType('dek');
+    // Locked meanwhile: what was read since goes too, the keys as well.
+    if (!isUnlocked) return _forgetAll();
+    _nodes
+      ..clear()
+      ..addAll(nodes);
+    _entries
+      ..clear()
+      ..addAll(entries);
     _folderDekIds
       ..clear()
       ..addAll(
         folderDekIdsFrom(
-          dekRows: await _db.getObjectsByType('dek'),
+          dekRows: dekRows,
           heldDekIds: _deks.keys.toSet(),
           team: teamLog?.team,
           userId: _userId,
           tier2DekIds: {
-            for (final entry in _entries.values)
+            for (final entry in entries.values)
               if (entry.tier == 2 && entry.dekId != null) entry.dekId!,
           },
         ),
       );
+
+    // R13 phone-check: a folder shared from another account's tree, its name
+    // sealed under a parent's key this account lacks, is shown under the
+    // desktop's placeholder (crud.py _sealed_folder_name): without it a
+    // member could neither see the folder nor write in it.
+    // SPEC G4: so is an own one whose name is sealed under a dead key. The
+    // oldest such at the top is the root when none opened.
+    final team = teamLog?.team;
+    _closedFolders.clear();
+    _deadOwnKeys
+      ..clear()
+      ..addAll([
+        // A refused log names itself and its own way out.
+        if (teamLogRefusal == null)
+          for (final row in dekRows)
+            if (!_deks.containsKey(row['id']) &&
+                isOwnRow(row, _userId) &&
+                (team == null ||
+                    !team.dekIndex.containsKey(row['id']) ||
+                    TeamLog.mayHoldKey(team, _userId!, row['id'] as String)))
+              row['id'] as String,
+      ]);
+    for (final row in [
+      ...nodeRows,
+    ]..sort((a, b) => (a['id'] as String).compareTo(b['id'] as String))) {
+      final id = row['id'] as String;
+      final payload = row['payload'] as Uint8List;
+      final own =
+          isOwnRow(row, _userId) &&
+          _crypto.isEncryptedEnvelope(payload) &&
+          _deadOwnKeys.contains(_crypto.envelopeDekId(payload));
+      if (_nodes.containsKey(id) ||
+          unauthorized.contains(id) ||
+          !own && !_folderDekIds.containsKey(id)) {
+        continue;
+      }
+      final parentRef = row['parent_ref'] as String?;
+      final top = parentRef == null || parentRef.isEmpty;
+      _nodes[id] = VaultNode(
+        id: id,
+        name: '(${own ? '' : 'shared '}folder ${id.substring(id.length - 8)})',
+        parentRef: parentRef,
+        version: row['version'] as int,
+        personal: own && top && _rootNodeId != null && _rootNodeId != id,
+      );
+      if (!own || !top) continue;
+      _rootNodeId ??= id;
+      _closedFolders.add(id); // what is in it is sealed with the same key
+    }
+    _findClosedFolders(dekRows);
+  }
+
+  void _findClosedFolders(List<Map<String, dynamic>> dekRows) {
+    if (_deadOwnKeys.isEmpty) return;
+    final dead = {
+      for (final row in dekRows)
+        if (_deadOwnKeys.contains(row['id'])) row['parent_ref'] as String?,
+    };
+    // A key that names a folder may be a tier-2 item's in it: then what else
+    // is in the folder opens.
+    final open = {
+      ..._folderDekIds.keys,
+      for (final e in _entries.values)
+        if (e.tier != 2) e.parentRef,
+      for (final n in _nodes.values)
+        if (n.dekId != null) n.parentRef,
+    };
+    for (final node in _nodes.values) {
+      final seen = <String>{};
+      for (VaultNode? at = node; at != null && seen.add(at.id);) {
+        final closed = _closedFolders.contains(at.id);
+        if (!closed && open.contains(at.id)) break;
+        if (closed || dead.contains(at.id)) {
+          _closedFolders.add(node.id);
+          break;
+        }
+        at = _nodes[at.parentRef];
+      }
+    }
   }
 
   // ── CRUD Operations ──
@@ -1010,13 +1319,13 @@ class VaultService {
   /// [maxFoldersAbove] folders or more above it (core authority.rs,
   /// R11-P1-1). One put in [folderId] must stay within that, or this phone
   /// keeps what the other devices refuse.
-  void _requireWithinDepth(String folderId) {
+  Future<void> _requireWithinDepth(String folderId) async {
     var above = 0;
     final seen = <String>{};
     String? current = folderId;
     while (current != null && seen.add(current) && above < maxFoldersAbove) {
       above++;
-      current = _nodes[current]?.parentRef;
+      current = (await _db.getObject(current))?['parent_ref'] as String?;
     }
     if (above >= maxFoldersAbove) {
       throw StateError(
@@ -1030,16 +1339,24 @@ class VaultService {
     String? parentRef, {
     String? existingDekId,
     String? existingParentRef,
-  }) => resolveWriteDekId(
-    parentRef: parentRef,
-    nodes: _nodes,
-    heldDekIds: _deks.keys.toSet(),
-    rootDekId: _rootDekId!,
-    folderDekIds: _folderDekIds,
-    existingDekId: existingDekId,
-    existingParentRef: existingParentRef,
-    team: teamLog?.team,
-  );
+  }) {
+    if (doesNotOpen(parentRef)) {
+      // What is in there under another key, that opens, keeps it, as on the
+      // desktop (in a team folder _assertTeamLogAllows has the last word).
+      if (_deks.containsKey(existingDekId)) return existingDekId!;
+      throw StateError(folderDoesNotOpen);
+    }
+    return resolveWriteDekId(
+      parentRef: parentRef,
+      nodes: _nodes,
+      heldDekIds: _deks.keys.toSet(),
+      rootDekId: _rootDekId!,
+      folderDekIds: _folderDekIds,
+      existingDekId: existingDekId,
+      existingParentRef: existingParentRef,
+      team: teamLog?.team,
+    );
+  }
 
   /// Verify cached signatures and continuity before any local key is used.
   /// Corruption must not downgrade the vault to the rules of a vault without one.
@@ -1406,7 +1723,7 @@ class VaultService {
     String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
-    if (keepId == null) _requireWithinDepth(parentRef);
+    if (keepId == null) await _requireWithinDepth(parentRef);
 
     final id = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
@@ -1489,9 +1806,13 @@ class VaultService {
 
   /// A new key for folder [folderId], wrapped under the KEK and queued (the
   /// push sends keys first); what is made in the folder is sealed under it.
+  /// R13 i9: a folder an import puts back keeps the key the team log names for
+  /// it. The server took no other, and no other device got the named one.
   Future<void> _queueFolderKey(String folderId) async {
-    final dek = _crypto.generateDEK();
-    final dekId = _generateId();
+    final team = teamLog?.team;
+    final named = team == null ? null : TeamLog.currentKey(team, folderId);
+    final dek = _deks[named] ?? _crypto.generateDEK();
+    final dekId = _deks.containsKey(named) ? named! : _generateId();
     final wrapped = _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!);
     final payloadHash = _crypto.sha256Hex(wrapped);
     await _db.upsertObject(
@@ -1514,7 +1835,7 @@ class VaultService {
       ),
       queued: true,
     );
-    _deks[dekId] = dek;
+    if (dekId != named) _holdNewKey(dekId, dek);
     _folderDekIds[folderId] = dekId;
   }
 
@@ -1561,7 +1882,7 @@ class VaultService {
       queued: true,
     );
 
-    _deks[personalDekId] = personalDekBytes;
+    _holdNewKey(personalDekId, personalDekBytes);
 
     // 2. Create the personal folder node, encrypted with the personal DEK
     final id = _generateId();
@@ -1631,7 +1952,7 @@ class VaultService {
     String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
-    if (keepId == null) _requireWithinDepth(parentRef);
+    if (keepId == null) await _requireWithinDepth(parentRef);
 
     final entryId = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
@@ -1706,7 +2027,9 @@ class VaultService {
     return _entries[entryId];
   }
 
-  /// Update an existing entry.
+  /// Update an existing entry. [openedOn]: the item the editor opened with
+  /// [expectedVersion]; one that says the same under another number (the
+  /// sender gave it one) is still that item.
   Future<VaultEntry> updateEntry({
     required String entryId,
     String? name,
@@ -1715,6 +2038,7 @@ class VaultService {
     String? notes,
     String? writePolicy,
     int? expectedVersion,
+    VaultEntry? openedOn,
     ({int version, String? hash})? rebaseOn,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
@@ -1724,33 +2048,45 @@ class VaultService {
     if (!existing.canEdit(_userId, isAdmin)) {
       throw StateError('Entry is read-only');
     }
-    ensureEditBase(existing, expectedVersion);
+    if (openedOn == null || !sameEntryContent(existing, openedOn)) {
+      ensureEditBase(existing, expectedVersion);
+    }
 
     final updatedName = name ?? existing.name;
     final updatedFields = fields ?? existing.fields;
     final updatedTags = tags ?? existing.tags;
     final updatedNotes = notes ?? existing.notes;
     final updatedPolicy = writePolicy ?? existing.writePolicy;
-    // [rebaseOn]: keep a conflicting local change on top of the server's.
+    // [rebaseOn]: a change out of the file of unsent changes, on the base it had.
     final newVersion = (rebaseOn?.version ?? existing.version) + 1;
 
-    final dekId = _writeDekId(
-      existing.parentRef,
-      existingDekId: existing.dekId,
-      existingParentRef: existing.parentRef,
-    );
-    final dek = _deks[dekId]!;
+    final storedRow = await _db.getObject(entryId);
+    // R16-M1: a sync awaited above stored another version: not replaced.
+    if (rebaseOn == null && storedRow?['version'] != existing.version) {
+      throw StaleEntryEditException(
+        entryId,
+        expectedVersion: existing.version,
+        currentVersion: storedRow?['version'] as int? ?? existing.version,
+      );
+    }
 
-    // Keep the desktop tier: it marks a tier-2 entry DEK, never a folder DEK.
-    final metaJson = <String, dynamic>{
-      'name': updatedName,
-      'tags': updatedTags,
-      if (existing.tier != null) 'tier': existing.tier,
-    };
-    final dataJson = {
-      'fields': updatedFields.map((f) => f.toJson()).toList(),
-      if (updatedNotes != null) 'notes': updatedNotes,
-    };
+    final (:dekId, :dek, :held) = await _keyToTypeUnder(existing, storedRow!);
+
+    // The change starts from the item as it lies here, opened whole: what
+    // another program wrote into it and the phone has no name for (the
+    // desktop's AI settings and tier, its time of creation, a field's type)
+    // stays.
+    final (metaJson, dataJson) = await _openedHere(storedRow);
+    metaJson
+      ..['name'] = updatedName
+      ..['tags'] = updatedTags;
+    if (metaJson.containsKey('modified_at')) {
+      metaJson['modified_at'] = DateTime.now().millisecondsSinceEpoch;
+    }
+    if (updatedNotes != null) dataJson['notes'] = updatedNotes;
+    if (fields != null) {
+      dataJson['fields'] = _changedFields(fields, dataJson['fields']);
+    }
 
     final payload = _crypto.encryptEntryPayload(
       metaJson,
@@ -1761,12 +2097,14 @@ class VaultService {
       newVersion,
     );
     requireSyncablePayload(payload);
-    await _assertTeamLogAllows(
-      id: entryId,
-      objectType: 'entry',
-      parentRef: existing.parentRef,
-      payload: payload,
-    );
+    if (!held) {
+      await _assertTeamLogAllows(
+        id: entryId,
+        objectType: 'entry',
+        parentRef: existing.parentRef,
+        payload: payload,
+      );
+    }
     final payloadHash = _crypto.sha256Hex(payload);
 
     final signature = _crypto.signSyncObject(
@@ -1780,7 +2118,6 @@ class VaultService {
       signingSecretKey: _signingSecretKey!,
     );
 
-    final storedRow = await _db.getObject(entryId);
     try {
       await _db.upsertObject(
         id: entryId,
@@ -1791,15 +2128,20 @@ class VaultService {
         version: newVersion,
         // Keep the last server-confirmed sequence: a local edit is not a new
         // never-synced object (see SyncService._computeStateHash).
-        commitSeq: storedRow?['commit_seq'] as int?,
+        commitSeq: storedRow['commit_seq'] as int?,
         payloadHash: payloadHash,
         clientSignature: signature,
         queued: true,
         writePolicy: updatedPolicy,
-        accessLevel: storedRow?['access_level'] as String?,
+        accessLevel: storedRow['access_level'] as String?,
         rebaseOn: rebaseOn,
-        // R16-M1: a sync awaited above stored another version: not replaced.
-        replacesVersion: rebaseOn == null ? existing.version : null,
+        // R16-M1, for a sync that came in since the row was read above.
+        replaces: rebaseOn != null
+            ? null
+            : (
+                version: existing.version,
+                hash: storedRow['payload_hash'] as String?,
+              ),
       );
     } on StaleRowException catch (e) {
       throw StaleEntryEditException(
@@ -1827,81 +2169,434 @@ class VaultService {
     return updated;
   });
 
-  /// Conflict "keep mine": put this device's change on top of the server
-  /// version (version = server + 1, re-encrypted and re-signed, still dirty),
-  /// so the next push is accepted. The conflict shadow stays until then.
-  /// False for a change that cannot be rebased here (keep it held aside).
+  /// The key a change of [existing] is sealed under: the folder's as ever.
+  /// While that one is not here, or the team log is refused, what is typed on
+  /// goes under the key the unsent change ([row]) already lies under
+  /// ([held]): typing waits for nobody's key, and the sender gives it the
+  /// right one. Not where others read it now.
+  Future<({String dekId, Uint8List dek, bool held})> _keyToTypeUnder(
+    VaultEntry existing,
+    Map<String, dynamic> row,
+  ) async {
+    final lies = row['queued'] == 1 ? existing.dekId : null;
+    if (lies != null &&
+        teamLogRefusal != null &&
+        !_personalTree().contains(existing.parentRef)) {
+      return _openedWith(row, (_, key) => (dekId: lies, dek: key, held: true));
+    }
+    try {
+      final dekId = _writeDekId(
+        existing.parentRef,
+        existingDekId: existing.dekId,
+        existingParentRef: existing.parentRef,
+      );
+      return (dekId: dekId, dek: _deks[dekId]!, held: false);
+    } catch (_) {
+      // (Its folder may not open now, so the rows say where it lies.)
+      final team = teamLog?.team;
+      final folder = team == null
+          ? null
+          : teamFolderAbove(
+              {
+                for (final row in await _db.getObjectsByType('node'))
+                  row['id'] as String: row,
+              },
+              team,
+              existing.parentRef,
+            );
+      if (lies == null || folder == null || keyWidens(team!, lies, folder)) {
+        rethrow;
+      }
+      return _openedWith(row, (_, key) => (dekId: lies, dek: key, held: true));
+    }
+  }
+
+  /// What the folder or item [row] says, opened with [keys]: its meta and, of
+  /// an item, the data (older rows are one part). A delete only raises a
+  /// row's number: its payload is sealed below it.
+  (Map<String, dynamic>, Map<String, dynamic>) _opened(
+    Map<String, dynamic> row,
+    Map<String, Uint8List> keys,
+  ) {
+    final payload = row['payload'] as Uint8List;
+    final id = row['id'] as String;
+    final isEntry = row['object_type'] == 'entry';
+    (Map<String, dynamic>, Map<String, dynamic>) at(int version) {
+      if (isEntry && _crypto.isCanonicalEntryPayload(payload)) {
+        return _crypto.decryptEntryParts(payload, id, version, keys);
+      }
+      final whole = _crypto.isEncryptedEnvelope(payload)
+          ? _crypto.decryptEnvelope(
+              payload,
+              id,
+              version,
+              keys,
+              expectedBlobKind: isEntry
+                  ? BlobKind.entryData
+                  : BlobKind.nodeMeta,
+            )
+          : jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
+      return (
+        whole,
+        {
+          if (isEntry)
+            for (final part in const ['fields', 'notes'])
+              if (whole.containsKey(part)) part: whole.remove(part),
+        },
+      );
+    }
+
+    final version = row['version'] as int;
+    if (row['is_deleted'] != 1) return at(version);
+    return _crypto.openTombstone(version, at) ??
+        (throw StateError('$id opens at no version up to $version'));
+  }
+
+  /// [_opened] with the keys in use and, of a change typed here and not sent,
+  /// with each key kept under the name it carries, whatever the log says of
+  /// that key today. Kept keys only read: what leaves is sealed with [_deks].
+  Future<(Map<String, dynamic>, Map<String, dynamic>)> _openedHere(
+    Map<String, dynamic> row,
+  ) async => row['queued'] == 1
+      ? _openedWith(row, (said, _) => said)
+      : _opened(row, _deks);
+
+  /// What this phone's own [row] (an unsent change, the copy it was made on,
+  /// a folder it brings back) says, and the key that opened it.
+  Future<T> _openedWith<T>(
+    Map<String, dynamic> row,
+    T Function((Map<String, dynamic>, Map<String, dynamic>) said, Uint8List key)
+    use,
+  ) async {
+    final dekId = _sealedUnder(
+      row['object_type'] as String,
+      row['payload'] as Uint8List,
+    );
+    if (dekId == null) return use(_opened(row, const {}), Uint8List(0));
+    Object? why;
+    for (final key in [?_deks[dekId], ...await _keptKeys(dekId)]) {
+      try {
+        return use(_opened(row, {dekId: key}), key);
+      } catch (e) {
+        why = e;
+      }
+    }
+    throw why ?? StateError('The key of ${row['id']} is not on this phone');
+  }
+
+  /// The fields as the user left them. A field that was there under the same
+  /// key keeps what the phone has no name for (that it is a TOTP seed).
+  static List<Map<String, dynamic>> _changedFields(
+    List<EntryField> typed,
+    Object? held,
+  ) {
+    final left = [
+      for (final f in held is List ? held : const [])
+        if (f is Map<String, dynamic>) f,
+    ];
+    return [
+      for (final field in typed)
+        {...?_takeFirst(left, (f) => f['key'] == field.key), ...field.toJson()},
+    ];
+  }
+
+  static T? _takeFirst<T>(List<T> from, bool Function(T) fits) {
+    final at = from.indexWhere(fits);
+    return at < 0 ? null : from.removeAt(at);
+  }
+
+  /// Conflict "keep mine": this device's change builds on the server version
+  /// the dialog named, and the sender puts it on top. Nothing is opened or
+  /// sealed here, so it needs no key. False when that is not the version held
+  /// aside: the user chose about a copy that is not here.
   Future<bool> keepLocalChange(String objectId, int serverVersion) =>
       whileKekFixed(() async {
         _ensureUnlocked();
         final row = await _db.getObject(objectId);
         if (row == null || row['queued'] != 1) return false;
-        // S1: rebased on the server copy held aside, as (version, hash). With
-        // no such copy the hash is unknown and the server answers a conflict.
-        final shadow = await _db.getSyncConflict(objectId);
-        final serverHash = shadow?['server_version'] == serverVersion
-            ? shadow!['server_payload_hash'] as String?
-            : null;
-        final version = serverVersion + 1;
-        if ((row['is_deleted'] as int? ?? 0) == 1) {
-          final payload = row['payload'] as Uint8List;
-          final payloadHash = _crypto.sha256Hex(payload);
-          // Capability run 567: the phone moves nothing, so a delete kept on
-          // top of the server copy stays where that copy is. Its own older
-          // parent read as a move; with that parent moved below the folder
-          // meanwhile, the server refused it (folder_move_cycle) every push.
-          final serverRow = serverHash == null ? null : shadow!['server_row'];
-          final String? parentRef = serverRow is String
-              ? (jsonDecode(serverRow) as Map)['parent_ref'] as String?
-              : row['parent_ref'] as String?;
-          await assertTrustedTeamWrites([
-            {...row, 'parent_ref': parentRef},
-          ]);
-          await _db.upsertObject(
-            id: objectId,
-            objectType: row['object_type'] as String,
-            payload: payload,
-            ownerId: row['owner_id'] as String?,
-            parentRef: parentRef,
-            targetUserId: row['target_user_id'] as String?,
-            version: version,
-            commitSeq: row['commit_seq'] as int?,
-            isDeleted: 1,
-            payloadHash: payloadHash,
-            clientSignature: _crypto.signSyncObject(
-              id: objectId,
-              objectType: row['object_type'] as String,
-              parentRef: parentRef,
-              targetUserId: row['target_user_id'] as String?,
-              isDeleted: 1,
-              version: version,
-              payloadHashHex: payloadHash,
-              signingSecretKey: _signingSecretKey!,
-            ),
-            queued: true,
-            writePolicy: row['write_policy'] as String?,
-            accessLevel: row['access_level'] as String?,
-            rebaseOn: (version: serverVersion, hash: serverHash),
-          );
-          return true;
-        }
-        if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
-          await updateEntry(
-            entryId: objectId,
-            rebaseOn: (version: serverVersion, hash: serverHash),
-          );
-          return true;
-        }
-        return false;
+        // web-p7 review 2 B1: below a folder the pulls refused, or (review 3
+        // B3) over a copy of its own they refused, while that record stands
+        // (review 3 B1: also once another conflict's Keep put the folder
+        // back, which only skips that folder).
+        final plan = await keepBelowRefusedPlan(await _db.database, objectId);
+        if (plan == null) return _keepOverServerCopy(objectId, serverVersion);
+        return _keepBelowRefused(objectId, serverVersion, plan);
       });
+
+  Future<bool> _keepOverServerCopy(String objectId, int serverVersion) async =>
+      (await _db.getSyncConflict(objectId))?['server_version'] ==
+          serverVersion &&
+      await _db.buildOnServerConflictCopy(objectId);
+
+  /// web-p7 review 7 B1: set by SyncService: writes the rows 'Use the
+  /// server's version' drops below a refused copy to an export file first
+  /// (as the full resync does); the file, or null.
+  Future<String?> Function(List<Map<String, dynamic>> rows)? exportBeforeDrop;
+
+  /// The export file of the change 'Use the server's version' dropped last.
+  String? lastDropExport;
 
   /// Conflict "use server version": the verified server copy replaces this
   /// device's change of that one object. False when only a full resync can.
   Future<bool> takeServerVersion(String objectId) async {
     _ensureUnlocked();
+    final db = await _db.database;
+    // web-p7 review 7 B1: resolved meanwhile (a folder Keep put back, dropped
+    // with the change below it that the dialog listed first).
+    final current = await _db.getObject(objectId);
+    if (current?['queued'] != 1 &&
+        await _db.getSyncConflict(objectId) == null) {
+      return true;
+    }
+    // web-p7 review 3 B4: a server copy the pull took and held aside (judged
+    // against the copies this phone took, teamLogRefusedPulls) is taken as
+    // any, below a refused folder too (an honest edit by another device).
+    final held = await _db.getSyncConflict(objectId) == null
+        ? await belowRefusedConflict(db, objectId)
+        : null;
+    if (held != null) {
+      // web-p7 review 2 B1: no copy held aside. A new folder or item goes.
+      final row = (await _db.getObject(objectId))!;
+      if (row['base_version'] == null) {
+        await _db.dropNewBelowRefused(objectId);
+        await reloadData();
+        return true;
+      }
+      // Review 7 B1, B3: an edit or delete is dropped (the user's choice),
+      // exported first, and so is every folder 'Keep my changes' put back
+      // for it. The server's copy is one the pulls refused, or below one:
+      // it is not taken. Before, this raised KeepMineRequired, and for a
+      // member who may not write the tree the server's copy is in (the
+      // server refuses Keep for good), or one the log refuses Keep, no way
+      // ended synced.
+      return _dropBelowRefused(objectId);
+    }
     if (!await _db.takeServerConflictCopy(objectId)) return false;
+    await dropBelowRefusedConflict(db, objectId);
     await reloadData();
     return true;
+  }
+
+  /// web-p7 review 7 B1, B3: [objectId]'s change below a copy the pulls
+  /// refused, and the folders Keep put back above it, go back to the copy
+  /// held when each was queued (queued_base.dart). False (nothing changed,
+  /// the app offers the full resync) when one has none held (queued by an
+  /// older Sezam): dropped as it is, it changed the state this phone's
+  /// checkpoint counts at the same seq (STATE MISMATCH on the next pull).
+  Future<bool> _dropBelowRefused(String objectId) async {
+    final db = await _db.database;
+    final targets = [...await foldersPutBackAbove(db, objectId), objectId];
+    final held = {for (final id in targets) id: await queuedBaseOf(db, id)};
+    final export = exportBeforeDrop;
+    if (export == null || targets.any((id) => held[id] == null)) return false;
+    lastDropExport = await export([
+      for (final id in targets) (await _db.getObject(id))!,
+    ]);
+    for (final id in targets) {
+      await _db.dropChangeBelowRefused(id, held[id]!);
+    }
+    await reloadData();
+    return true;
+  }
+
+  /// web-p7 review 2 B1, 'Keep mine' of a change below folders the pulls
+  /// refused ([plan]: those not put back yet, topmost first, and the copy of
+  /// the change itself the pulls refused; the user's choice, never
+  /// automatic: a log tail the server held back can make a member's real
+  /// move look refused). Each folder goes out again as this phone took it:
+  /// the same plaintext, parent and key, one version above the refused copy
+  /// and on its (version, hash), only where the log lets this account write
+  /// it. (A folder queued here is a delete: the phone moves and renames
+  /// nothing, and a folder it made or brought back has no refused copy; the
+  /// delete goes on top.) The change goes out behind them, on the refused
+  /// copy of itself, if the pulls refused one, else on the copy the pull
+  /// held aside, else on its own base (the server's copy is the one it was
+  /// made on: only a folder above was forged).
+  /// Review 3 B5: every folder it puts back is judged first; one the log
+  /// refuses refuses the Keep (TeamLogRefused, named) and nothing is queued.
+  /// (The change is judged when it is sent, as any edit.)
+  Future<bool> _keepBelowRefused(
+    String objectId,
+    int serverVersion,
+    ({
+      List<({String id, int version, String hash})> folders,
+      ({int version, String hash})? own,
+    })
+    plan,
+  ) async {
+    final db = await _db.database;
+    final folders = await _keepWrites(plan);
+    for (final (row, over, write) in folders) {
+      await noteStateBeforeKeep(
+        db,
+        row['id'] as String,
+        over,
+        await _counted(row),
+      );
+      await write();
+    }
+    final own = plan.own;
+    var kept = true;
+    if (own != null) {
+      final row = (await _db.getObject(objectId))!;
+      await noteStateBeforeKeep(db, objectId, own, await _counted(row));
+      await _db.buildOnNamedCopy(objectId, own);
+    } else if (await _db.getSyncConflict(objectId) != null) {
+      // A server copy the pull took and held aside: kept on top of it.
+      kept = await _keepOverServerCopy(objectId, serverVersion);
+    }
+    await _db.requeueBehind(objectId);
+    await dropBelowRefusedConflict(db, objectId);
+    return kept;
+  }
+
+  /// The folders 'Keep my changes' puts back for [plan] ((its row, the
+  /// refused copy, the write) each), each judged by the log first; nothing
+  /// written.
+  Future<
+    List<
+      (
+        Map<String, dynamic>,
+        ({int version, String hash}),
+        Future<void> Function(),
+      )
+    >
+  >
+  _keepWrites(
+    ({
+      List<({String id, int version, String hash})> folders,
+      ({int version, String hash})? own,
+    })
+    plan,
+  ) async {
+    final out =
+        <
+          (
+            Map<String, dynamic>,
+            ({int version, String hash}),
+            Future<void> Function(),
+          )
+        >[];
+    for (final folder in plan.folders) {
+      // (Held here: refusedFoldersAbove walks this phone's rows.)
+      final row = (await _db.getObject(folder.id))!;
+      final over = (version: folder.version, hash: folder.hash);
+      out.add((row, over, await _resealOver(row, over)));
+    }
+    return out;
+  }
+
+  /// What the state hash counts for [row] now (review 3 B2), to keep before
+  /// it is built on a copy the pulls refused.
+  Future<Map<String, Object?>> _counted(Map<String, dynamic> row) async {
+    final db = await _db.database;
+    final kept = (await statesBeforeKeep(db))[row['id']];
+    final state = kept ?? await countedState(db, row);
+    return {
+      for (final MapEntry(:key, :value) in state.entries)
+        if (key != 'id' && key != 'payload') key: value,
+      if (state['payload'] is Uint8List)
+        'state_payload_hash': _crypto.sha256Hex(state['payload'] as Uint8List),
+    };
+  }
+
+  /// [row] (a folder, or a tombstone) sealed and signed again by this
+  /// account one version above [over] and on it, as this phone holds it:
+  /// judged by the log here, written by the returned call.
+  Future<Future<void> Function()> _resealOver(
+    Map<String, dynamic> row,
+    ({int version, String hash}) over,
+  ) async {
+    final id = row['id'] as String;
+    final type = row['object_type'] as String;
+    final parentRef = row['parent_ref'] as String?;
+    final deleted = row['is_deleted'] as int? ?? 0;
+    final version = over.version + 1;
+    var payload = row['payload'] as Uint8List;
+    if (deleted == 0) {
+      if (type != 'node') throw StateError('Cannot keep $id here');
+      final meta = _crypto.decryptEnvelope(
+        payload,
+        id,
+        row['version'] as int,
+        _deks,
+        expectedBlobKind: BlobKind.nodeMeta,
+      );
+      // The key it is sealed with here (one a re-key replaced goes out
+      // under its successor: rowsToSend).
+      final dekId = _crypto.envelopeDekId(payload);
+      final dek = _deks[dekId];
+      if (dek == null) throw StateError('Cannot keep $id here');
+      payload = _crypto.encryptEnvelope(
+        meta,
+        dek,
+        dekId,
+        id,
+        version,
+        BlobKind.nodeMeta,
+      );
+    }
+    await _assertTeamLogAllows(
+      id: id,
+      objectType: type,
+      parentRef: parentRef,
+      payload: payload,
+      isDeleted: deleted,
+    );
+    final payloadHash = _crypto.sha256Hex(payload);
+    return () => _db.upsertObject(
+      id: id,
+      objectType: type,
+      payload: payload,
+      ownerId: row['owner_id'] as String?,
+      parentRef: parentRef,
+      targetUserId: row['target_user_id'] as String?,
+      version: version,
+      commitSeq: row['commit_seq'] as int?,
+      isDeleted: deleted,
+      payloadHash: payloadHash,
+      clientSignature: _crypto.signSyncObject(
+        id: id,
+        objectType: type,
+        parentRef: parentRef,
+        targetUserId: row['target_user_id'] as String?,
+        isDeleted: deleted,
+        version: version,
+        payloadHashHex: payloadHash,
+        signingSecretKey: _signingSecretKey!,
+      ),
+      queued: true,
+      writePolicy: row['write_policy'] as String?,
+      accessLevel: row['access_level'] as String?,
+      rebaseOn: over,
+    );
+  }
+
+  /// This account's signing keys: today's, each the trusted team log names
+  /// for it, and [accountKeyRing] (the rotation chain
+  /// [SyncService.ownSigningKeyRing] verified). Review 13 of 06c2adf (4).
+  Future<List<Uint8List>> accountSigningKeys({
+    List<Uint8List> accountKeyRing = const [],
+  }) async {
+    final userId = _userId;
+    final logTrusted =
+        userId != null &&
+        teamLog != null &&
+        teamLogRefusal == null &&
+        localTeamLogTrusted(
+          teamLog,
+          await readConfirmedTeamGenesis(userId),
+          userId,
+          _signingPublicKey == null ? null : bytesToHex(_signingPublicKey!),
+          _encryptionPublicKey == null
+              ? null
+              : bytesToHex(_encryptionPublicKey!),
+        );
+    return [
+      ?_signingPublicKey,
+      if (logTrusted) ...SyncService.logMemberSigningKeys(teamLog!, userId),
+      ...accountKeyRing,
+    ];
   }
 
   /// Re-apply exported unsent changes on top of the current vault (lockout
@@ -1913,47 +2608,48 @@ class VaultService {
   /// the same export can be imported again. All of it stays dirty for the
   /// next push. Keys created in the export (e.g. a new personal folder's
   /// DEK) are only used to read it.
+  ///
+  /// Review 13 of 06c2adf (4): a file saved before the account rotated its
+  /// identity is signed by an earlier key. Such a key counts when the trusted
+  /// team log names it for this account, or [accountKeyRing] does (the
+  /// rotation chain [SyncService.ownSigningKeyRing] verified). What comes
+  /// back is written again here, so it is signed with today's key.
   Future<UnsentReapplyResult> reapplyUnsentChanges(
     List<Map<String, dynamic>> objects, {
     Map<String, String> keys = const {},
+    List<Uint8List> accountKeyRing = const [],
   }) async {
     _ensureUnlocked();
+    final accountKeys = await accountSigningKeys(
+      accountKeyRing: accountKeyRing,
+    );
     final readDeks = Map<String, Uint8List>.of(_deks);
     // R11-P0-3: the keys the file carries ([keysForExport]), under the KEK.
     // A team key the verified log lets this account hold is held again (the
     // restored server lost its envelope, a full resync put the log's record
     // back): the item is written under the folder's current key, which the
-    // file alone still has. It is kept until no unsent row needs it.
+    // file alone still has. It goes among the kept keys.
     final team = teamLog?.team;
-    final adopted = <String, String>{};
     // R12-N7: a file saved before a password change is sealed under a
     // former KEK; what it opens is kept under the current one.
     final former = await _formerKeks();
     try {
       for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
         if (readDeks.containsKey(dekId)) continue;
-        var current = wrapped;
         var dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
         for (final kek in former) {
-          if (dek != null) break;
-          dek = _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
-          if (dek != null) {
-            current = base64Encode(
-              _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!),
-            );
-          }
+          dek ??= _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
         }
         if (dek == null) continue; // another account's file
         readDeks[dekId] = dek;
         if (team != null &&
             teamLogRefusal == null &&
             TeamLog.mayHoldKey(team, _userId!, dekId)) {
-          _deks[dekId] = readDeks[dekId]!;
-          _keptOnly.add(dekId);
-          adopted[dekId] = current;
+          _deks[dekId] = dek;
+          _openedBy[dekId] = 'import';
+          await _keepKey(await _db.database, dekId, dek, 'import', team);
         }
       }
-      if (adopted.isNotEmpty) await _keepAdoptedKeys(adopted);
       for (final object in objects) {
         if (object['object_type'] != 'dek' ||
             readDeks.containsKey(object['id'])) {
@@ -1980,7 +2676,7 @@ class VaultService {
       }
     }
     // A key the resync no longer holds (a retired one the server lost),
-    // kept for the unsent rows by keepKeysOfUnsent.
+    // kept with the text.
     for (final object in objects) {
       final type = object['object_type'];
       if ((type != 'node' && type != 'entry') || object['is_deleted'] == 1) {
@@ -1996,7 +2692,7 @@ class VaultService {
         continue;
       }
       if (readDeks.containsKey(dekId)) continue;
-      final kept = await _keptUnsentDek(dekId);
+      final kept = (await _keptKeys(dekId)).firstOrNull;
       if (kept != null) readDeks[dekId] = kept;
     }
 
@@ -2016,7 +2712,7 @@ class VaultService {
         for (final e in _entries.values)
           if (!e.isDeleted && rows[e.id] != null) rows[e.id]!,
       ]),
-      signed: _signedByThisAccount,
+      signed: (object) => _signedByThisAccount(object, accountKeys),
     );
     final newIds = <String, String>{};
     String parentFor(String? exported) {
@@ -2178,23 +2874,25 @@ class VaultService {
     );
   }
 
-  /// R11-P1-3 (review 11 of de4a8891): an exported row this account's
-  /// current key signed over the fields the core's signed message covers
-  /// (parent_ref among them), its payload matching the signed hash. An
+  /// R11-P1-3 (review 11 of de4a8891): an exported row one of this account's
+  /// keys [accountKeys] signed over the fields the core's signed message
+  /// covers (parent_ref among them), its payload matching the signed hash. An
   /// edited file moved an item to another folder, sealed again under that
   /// folder's key.
   ///
   /// A row of the wrong shape is not one; base64 or hex that does not decode
   /// fails the import with a [FormatException] before anything is written.
-  bool _signedByThisAccount(Map<String, dynamic> object) {
-    final pk = _signingPublicKey;
+  bool _signedByThisAccount(
+    Map<String, dynamic> object,
+    List<Uint8List> accountKeys,
+  ) {
     final signature = object['client_signature'];
     final payload = object['payload'];
     final hash = object['payload_hash'];
     final parentRef = object['parent_ref'];
     final target = object['target_user_id'];
     final deleted = object['is_deleted'] ?? 0;
-    if (pk == null ||
+    if (accountKeys.isEmpty ||
         signature is! String ||
         signature.length != 128 ||
         payload is! String ||
@@ -2207,19 +2905,106 @@ class VaultService {
     if (_crypto.sha256Hex(base64Decode(payload)) != hash.toLowerCase()) {
       return false;
     }
-    return _crypto.verifyDetached(
-      signature: hexToBytes(signature),
-      message: _crypto.buildSyncSignatureData(
-        id: object['id'] as String,
-        objectType: object['object_type'] as String,
-        parentRef: parentRef,
-        targetUserId: target,
-        isDeleted: deleted,
-        version: object['version'] as int,
-        payloadHashHex: hash,
-      ),
-      publicKey: pk,
+    final message = _crypto.buildSyncSignatureData(
+      id: object['id'] as String,
+      objectType: object['object_type'] as String,
+      parentRef: parentRef,
+      targetUserId: target,
+      isDeleted: deleted,
+      version: object['version'] as int,
+      payloadHashHex: hash,
     );
+    final sig = hexToBytes(signature);
+    return accountKeys.any(
+      (pk) => _crypto.verifyDetached(
+        signature: sig,
+        message: message,
+        publicKey: pk,
+      ),
+    );
+  }
+
+  bool get _isMember => teamLog != null && !isAdmin;
+
+  /// R13 phone-check: a member who registered on the page has no root (the
+  /// page makes one only in a vault without any folder, and a member is sent
+  /// the organisation's): their phone could never join. They get the one a
+  /// member who registers on a phone or desktop has.
+  Future<void> _makeRoot() async {
+    await createRootDEK();
+    await _createRootNode();
+  }
+
+  /// This account's roots here; more than one only until [settleRoot].
+  Future<List<Map<String, dynamic>>> _ownRoots() async => [
+    for (final row in await _db.getObjectsByType('node'))
+      if (_nodes[row['id']] case VaultNode(parentRef: null, personal: false))
+        if (isOwnRow(row, _userId)) row,
+  ];
+
+  /// A full resync ran on this phone: a root missing here since was lost in it.
+  static const fullResyncSetting = 'full_resync_ran';
+
+  /// R13 phone-check, one root per account: does the server lack this
+  /// member's root as far as this phone knows (made on joining, put back by a
+  /// full resync, or gone in one the app was killed in)? SyncService then
+  /// pulls before it sends anything, and [settleRoot] decides. A phone that
+  /// never held a root makes one on joining only ([addCarriedItems]).
+  Future<bool> rootIsUnsent() async {
+    if (!_isMember) return false;
+    final roots = await _ownRoots();
+    if (roots.isEmpty) return await _db.getSetting(fullResyncSetting) != null;
+    return roots.any((r) => r['base_version'] == null);
+  }
+
+  /// After that pull: another device of theirs may have made the account's
+  /// root first. This phone's then gives way, as on the desktop (sync_pull.py
+  /// _adopt_server_root): it goes when nothing is in it, else it becomes the
+  /// personal folder 'Personal' with all it holds. Sent beside the other, it
+  /// was a second root for good and neither device showed the other's folders.
+  Future<void> settleRoot() async {
+    final roots = await _ownRoots();
+    if (roots.isEmpty) return _makeRoot();
+    if (roots.every((r) => r['base_version'] == null)) return;
+    final held = await _db.getAllObjects();
+    for (final row in roots.where((r) => r['base_version'] == null)) {
+      final id = row['id'] as String;
+      final dekId = _nodes[id]!.dekId!;
+      if (held.every((r) => r['parent_ref'] != id)) {
+        await _db.dropUnsent([id, dekId]);
+        continue;
+      }
+      final version = (row['version'] as int) + 1;
+      final payload = _crypto.encryptEnvelope(
+        {'name': 'Personal', 'personal': true},
+        _deks[dekId]!,
+        dekId,
+        id,
+        version,
+        BlobKind.nodeMeta,
+      );
+      final payloadHash = _crypto.sha256Hex(payload);
+      await _db.upsertObject(
+        id: id,
+        objectType: 'node',
+        payload: payload,
+        ownerId: _userId,
+        version: version,
+        payloadHash: payloadHash,
+        clientSignature: _crypto.signSyncObject(
+          id: id,
+          objectType: 'node',
+          parentRef: null,
+          targetUserId: null,
+          isDeleted: 0,
+          version: version,
+          payloadHashHex: payloadHash,
+          signingSecretKey: _signingSecretKey!,
+        ),
+        queued: true,
+      );
+    }
+    await reloadData();
   }
 
   /// Add the folders and entries of another vault (this device's own vault
@@ -2233,6 +3018,7 @@ class VaultService {
     required List<CarriedEntry> entries,
   }) async {
     _ensureUnlocked();
+    if (_isMember && _rootNodeId == null) await _makeRoot();
     final root = _rootNodeId;
     if (root == null) throw StateError('The vault has no root folder');
     final newIds = <String, String>{?fromRootId: root};
@@ -2380,7 +3166,7 @@ class VaultService {
           ),
           queued: true,
         );
-        _deks[ownKeyId] = ownKey;
+        _holdNewKey(ownKeyId, ownKey);
       };
     } else {
       dekId = _writeDekId(parentRef);
@@ -2487,7 +3273,6 @@ class VaultService {
         final id = row['id'] as String;
         final payload = row['payload'] as Uint8List;
         final parentRef = row['parent_ref'] as String?;
-        final tombstone = row['version'] as int;
         // Review c78fd19 (medium): runs after the pull's checkpoint is
         // stored, so a folder this phone could not open threw on every later
         // pull too. It stays deleted now; the push reports the item.
@@ -2497,20 +3282,18 @@ class VaultService {
           continue;
         }
         final sealedWith = _crypto.envelopeDekId(payload);
-        // A tombstone sealed with a key a re-key replaced since (kept for
-        // the unsent work below it, as in _resealUnsent): the folder comes
-        // back under the folder's current key.
+        // A tombstone sealed with a key a re-key replaced since (it is among
+        // the kept keys, as the unsent work below it needed it): the folder
+        // comes back under the folder's current key.
         final team = teamLog?.team;
-        final replaced = _deks[sealedWith] == null
-            ? await _ownWrappedDek(sealedWith) ??
-                  await _keptUnsentDek(sealedWith) ??
-                  (team == null
-                      ? null
-                      : await _ownEnvelopeDek(sealedWith, team))
-            : null;
-        final opening = replaced ?? _deks[sealedWith];
+        Map<String, dynamic>? meta;
+        try {
+          meta = await _openedWith(row, (said, _) => said.$1);
+        } catch (_) {
+          meta = null; // named below
+        }
         var dekId = sealedWith;
-        if (opening != null && team != null) {
+        if (meta != null && team != null) {
           final to =
               (syncCore('reseal_targets', {
                             'team': syncCoreTeam(
@@ -2527,25 +3310,6 @@ class VaultService {
           if (to['send'] == 'reseal') dekId = to['key'] as String;
         }
         final dek = _deks[dekId];
-        Map<String, dynamic>? meta;
-        for (
-          var sealedAt = tombstone;
-          opening != null &&
-              dek != null &&
-              sealedAt >= 0 &&
-              sealedAt > tombstone - 256;
-          sealedAt--
-        ) {
-          try {
-            meta = _crypto.decryptEnvelope(payload, id, sealedAt, {
-              sealedWith: opening,
-            }, expectedBlobKind: BlobKind.nodeMeta);
-            break;
-          } catch (_) {
-            continue;
-          }
-        }
-        if (replaced != null) _crypto.zeroize(replaced);
         if (meta == null || dek == null) {
           refused.add(id);
           unopened.add(id);
@@ -2615,36 +3379,86 @@ class VaultService {
     final row = await _db.getObject(id);
     if (row == null || (row['is_deleted'] as int? ?? 0) == 1) return;
 
-    final payload = row['payload'] as Uint8List;
+    if (await _dropNeverSent(row)) return;
+    final db = await _db.database;
+    // The bytes and the folder of the copy it was made on (also when it goes
+    // above one that is only named here): what was typed since and not sent
+    // leaves nowhere with a delete.
+    final last = await queuedBaseOf(db, id) ?? row;
+    final payload = last['payload']! as Uint8List;
+    final parentRef = last['parent_ref'] as String?;
     if (row['object_type'] == 'node' || row['object_type'] == 'entry') {
       await _assertTeamLogAllows(
         id: id,
         objectType: row['object_type'] as String,
-        parentRef: row['parent_ref'] as String?,
+        parentRef: parentRef,
         payload: payload,
         isDeleted: 1,
       );
     }
-    final payloadHash = _crypto.sha256Hex(payload);
-    final version = (row['version'] as int) + 1;
-    final signature = _crypto.signSyncObject(
-      id: id,
-      objectType: row['object_type'] as String,
-      parentRef: row['parent_ref'] as String?,
-      targetUserId: row['target_user_id'] as String?,
-      isDeleted: 1,
-      version: version,
-      payloadHashHex: payloadHash,
-      signingSecretKey: _signingSecretKey!,
-    );
-
+    final gone = _signed({
+      ...row,
+      'payload': payload,
+      'parent_ref': parentRef,
+      'is_deleted': 1,
+      'version': (row['version'] as int) + 1,
+    });
     await _db.softDelete(
       id,
-      version: version,
-      payloadHash: payloadHash,
-      clientSignature: signature,
+      payload: payload,
+      parentRef: parentRef,
+      version: gone['version'] as int,
+      payloadHash: gone['payload_hash'] as String,
+      clientSignature: gone['client_signature'] as Uint8List,
     );
   });
+
+  /// The deleted [row] goes from here if it never left this phone: nothing to
+  /// tell the server. Not while something lies in it.
+  Future<bool> _dropNeverSent(Map<String, dynamic> row) async {
+    final id = row['id'] as String;
+    if (row['queued'] != 1 ||
+        row['base_version'] != null ||
+        row['commit_seq'] != null ||
+        (await _db.sentVersions(id)).isNotEmpty) {
+      return false;
+    }
+    final all = await _db.getAllObjects();
+    if (all.any((r) => r['parent_ref'] == id && r['object_type'] != 'dek')) {
+      return false;
+    }
+    await _db.dropUnsent([
+      id,
+      for (final key in all)
+        if (key['object_type'] == 'dek' &&
+            key['queued'] == 1 &&
+            key['base_version'] == null &&
+            (key['parent_ref'] == id ||
+                (_nodes[id]?.personal == true &&
+                    key['id'] == _nodes[id]!.dekId)))
+          key['id'] as String,
+    ]);
+    return true;
+  }
+
+  /// [row] with the hash of its payload, signed by this account today.
+  Map<String, dynamic> _signed(Map<String, dynamic> row) {
+    final payloadHash = _crypto.sha256Hex(row['payload'] as Uint8List);
+    return {
+      ...row,
+      'payload_hash': payloadHash,
+      'client_signature': _crypto.signSyncObject(
+        id: row['id'] as String,
+        objectType: row['object_type'] as String,
+        parentRef: row['parent_ref'] as String?,
+        targetUserId: row['target_user_id'] as String?,
+        isDeleted: row['is_deleted'] as int? ?? 0,
+        version: row['version'] as int,
+        payloadHashHex: payloadHash,
+        signingSecretKey: _signingSecretKey!,
+      ),
+    };
+  }
 
   /// Soft-delete an entry (tombstone).
   Future<void> deleteEntry(String entryId) async {
@@ -2663,6 +3477,8 @@ class VaultService {
   /// Soft-delete a node (folder) and all its children.
   Future<void> deleteNode(String nodeId) async {
     _ensureUnlocked();
+    // What is in it does not show: the user would delete it unseen.
+    if (doesNotOpen(nodeId)) throw StateError(folderDoesNotOpen);
 
     // Delete all entries in this folder
     final childEntries = _entries.values
@@ -2687,7 +3503,8 @@ class VaultService {
   // ── Query ──
 
   /// List all nodes under a parent. TL7: personal roots are listed among
-  /// the root's folders.
+  /// the root's folders, and so are folders below one this account cannot
+  /// open (shared from another account's tree), as on the desktop.
   List<VaultNode> listNodes(String? parentId) {
     _ensureUnlocked();
     final atRoot = parentId != null && parentId == _rootNodeId;
@@ -2696,7 +3513,10 @@ class VaultService {
           (n) =>
               !n.isDeleted &&
               (n.parentRef == parentId ||
-                  (atRoot && n.parentRef == null && n.personal)),
+                  (atRoot &&
+                      (n.parentRef == null
+                          ? n.personal
+                          : !_nodes.containsKey(n.parentRef)))),
         )
         .toList();
   }
@@ -2771,7 +3591,7 @@ class VaultService {
       queued: true,
     );
 
-    _deks[dekId] = dekBytes;
+    _holdNewKey(dekId, dekBytes);
     _rootDekId = dekId;
   }
 
@@ -2807,7 +3627,9 @@ class VaultService {
     try {
       await _loadTeamLogOrRefusal();
       await _loadDEKs();
-      await _resealUnsent();
+      await _settleQuestions();
+      await _aboveStrangersCopies();
+      await _resealOwnSent();
       await _loadDecryptedData();
     } catch (_) {
       lock();
@@ -2815,16 +3637,422 @@ class VaultService {
     }
   });
 
-  /// Review 1141a20 (R9-G): this phone's unsent folders and items sealed with
-  /// a team folder's key the log has since replaced (the folder was re-keyed
-  /// meanwhile) are sealed again with its current key, at their version: the
-  /// log refuses an old generation, so they were hidden and refused on every
-  /// push, for good. As the desktop does after a re-key. A row whose keys
-  /// this phone does not hold stays as it is.
-  Future<void> resealUnsentOnCurrentKeys() => whileKekFixed(() async {
+  /// Where the pulls refused somebody else's copy with the bytes this phone's
+  /// goes out with (a delete carries what the server had, and so does his),
+  /// this phone's goes above it, and nobody is asked: the server took it for
+  /// that one ("already there"), and it stayed unsent. An open question is
+  /// about another copy, and the user's.
+  Future<void> _aboveStrangersCopies() async {
+    final db = await _db.database;
+    for (final row in await _db.getDirtyObjects()) {
+      final id = row['id'] as String;
+      final theirs = await refusedCopyOf(db, id);
+      if (theirs == null ||
+          theirs.version == row['base_version'] ||
+          theirs.hash != row['payload_hash'] ||
+          await _db.getSyncConflict(id) != null) {
+        continue;
+      }
+      await noteStateBeforeKeep(db, id, theirs, await _counted(row));
+      await _db.buildOnNamedCopy(id, theirs);
+    }
+  }
+
+  // ── Sending what was typed here ──
+
+  static bool _isText(Map<String, dynamic> row) =>
+      row['object_type'] == 'node' || row['object_type'] == 'entry';
+
+  /// What goes out of the queue now ([going]: each row as it was read, and as
+  /// it goes) and why each of the others stays. Only here a folder or item
+  /// gets the number, the key and the signature it leaves with. [refusal]:
+  /// why this phone does not follow the server's team log; the team's rows
+  /// wait then (INV-7).
+  Future<
+    ({
+      List<(Map<String, dynamic>, Map<String, dynamic>)> going,
+      Map<String, String> stays,
+    })
+  >
+  rowsToSend({Object? refusal}) => whileKekFixed(() async {
     _ensureUnlocked();
-    await _resealUnsent();
+    // (Killed before the reload after a pull: no later one may come.)
+    if (await _resealOwnSent()) await _loadDecryptedData();
+    await _aboveStrangersCopies();
+    final why = refusal ?? teamLogRefusal;
+    final sendable = why == null ? null : await sendableWhileRefused();
+    final db = await _db.database;
+    // (An older version queued these too; what lies in a folder goes first.)
+    for (final row in (await _db.getDirtyObjects()).reversed) {
+      if (row['is_deleted'] == 1 && _isText(row)) await _dropNeverSent(row);
+    }
+    final queue = await _db.getDirtyObjects();
+    final rows = {
+      for (final row in await _db.getAllObjects()) row['id'] as String: row,
+    };
+    final asked = {
+      for (final c in await _db.getSyncConflictShadows()) c['object_id'],
+    };
+    final going = <String, (Map<String, dynamic>, Map<String, dynamic>)>{};
+    final stays = <String, String>{};
+    // Folders the server has not, or not any more, that stay here.
+    final missing = <String>{};
+    for (final row in queue) {
+      final id = row['id'] as String;
+      final String? reason;
+      if (asked.contains(id)) {
+        reason = 'changed on another device too; the user chooses';
+      } else if (sendable != null && !sendable(row)) {
+        reason = '$why';
+      } else {
+        try {
+          going[id] = (row, await _asItGoes(row, rows));
+          continue;
+        } on TeamLogRefused catch (e) {
+          reason = '$e';
+        } on StateError catch (e) {
+          reason = e.message;
+        }
+      }
+      stays[id] = reason;
+      if (row['object_type'] == 'node' &&
+          (row['base_version'] == null ||
+              (await madeFrom(db, row))?['is_deleted'] == 1)) {
+        missing.add(id);
+      }
+    }
+    // What lies in such a folder waits for it, and so does its key.
+    for (var before = -1; before != missing.length;) {
+      before = missing.length;
+      for (final (row, _) in [...going.values]) {
+        if (!missing.contains(row['parent_ref'])) continue;
+        final id = row['id'] as String;
+        going.remove(id);
+        stays[id] = 'goes with its folder ${row['parent_ref']}, which stays';
+        if (row['object_type'] == 'node') missing.add(id);
+      }
+    }
+    return (going: going.values.toList(), stays: stays);
   });
+
+  /// The queued [row] as it goes out: as it lies while its key is the one of
+  /// its place, its number is free and today's key signed it; else sealed
+  /// again whole, under the next free number. Throws why it cannot go
+  /// ([TeamLogRefused], [StateError]).
+  Future<Map<String, dynamic>> _asItGoes(
+    Map<String, dynamic> row,
+    Map<String, Map<String, dynamic>> rows,
+  ) async {
+    final id = row['id'] as String;
+    var form = row;
+    if (_isText(row)) {
+      final db = await _db.database;
+      final version = row['version'] as int;
+      final base = row['base_version'] as int? ?? 0;
+      final sent = await _db.sentVersions(id);
+      final top = [base, for (final s in sent) s.version].reduce(max);
+      // A delete carries what the server has, never what was typed: nothing
+      // is opened or sealed, and it waits for no key.
+      final from = row['is_deleted'] == 1 ? await queuedBaseOf(db, id) : null;
+      if (from != null) {
+        form = {
+          ...row,
+          for (final column in const ['payload', 'payload_hash', 'parent_ref'])
+            column: from[column],
+        };
+      }
+      if (teamLogRefusal == null) {
+        await assertTrustedTeamWrites([form], heldRows: rows);
+      }
+      final String? key;
+      final (Map<String, dynamic>, Map<String, dynamic>)? said;
+      if (from != null) {
+        (key, said) = (null, null);
+      } else {
+        (Map<String, dynamic>, Map<String, dynamic>)? text;
+        try {
+          text = await _openedHere(row);
+        } catch (_) {} // named below
+        key = _keyOfItsPlace(row, rows, ownKey: text?.$1['tier'] == 2);
+        said = text ?? (throw StateError('does not open on this phone'));
+      }
+      final numbered =
+          version > top ||
+          (version > base &&
+              sent.any(
+                (s) => s.version == version && s.hash == form['payload_hash'],
+              ));
+      // (A delete has the bytes of what it was made on, and what is typed has
+      // those of a stranger's copy it goes above: no mark of that.)
+      final atBase =
+          row['is_deleted'] != 1 &&
+          version == base &&
+          row['payload_hash'] == row['base_hash'] &&
+          (await refusedCopyOf(db, id))?.version != base;
+      final sealed = _sealedUnder(
+        row['object_type'] as String,
+        form['payload'] as Uint8List,
+      );
+      if (!atBase &&
+          (!numbered || (key != null && key != sealed) || !_mySeal(form))) {
+        final number = version > top ? version : top + 1;
+        if (number > maxObjectVersion) throw StateError('has no next number');
+        form = _signed({
+          ...form,
+          'version': number,
+          if (said != null && (key != sealed || number != version))
+            'payload': _sealed(row, said, key!, _deks[key]!, number),
+        });
+      }
+      final team = teamLog?.team;
+      final refused = team == null
+          ? null
+          : teamLogWriteRefusal(team, _userId!, {
+              ...form,
+              'signer_id': _userId,
+            }, rows);
+      if (refused != null) throw TeamLogRefused(refused);
+    } else if (teamLogRefusal == null) {
+      await assertTrustedTeamWrites([row], heldRows: rows);
+    }
+    if ((form['payload'] as Uint8List).length > maxObjectPayloadBytes) {
+      throw StateError("exceeds the server's 1 MiB limit per object");
+    }
+    return form;
+  }
+
+  /// The key [row] goes out under: the one the folder it lies in has now, in
+  /// the shared folder it was typed for as in the private area. Any other case
+  /// waits, and the text stays here. (A shared folder's name is under its own
+  /// key or the one of the folder above it. [ownKey]: a tier-2 item, under a
+  /// key of its own nobody else has, wherever it lies.)
+  String _keyOfItsPlace(
+    Map<String, dynamic> row,
+    Map<String, Map<String, dynamic>> rows, {
+    required bool ownKey,
+  }) {
+    final sealed = _sealedUnder(
+      row['object_type'] as String,
+      row['payload'] as Uint8List,
+    );
+    final team = teamLog?.team;
+    final home = team?.dekIndex[sealed]?.first as String?;
+    final place = team == null || home == null && ownKey
+        ? null
+        : home == row['id']
+        ? home
+        : teamFolderAbove(rows, team, row['parent_ref'] as String?);
+    if (home != place) {
+      throw StateError(
+        'has no place: it was typed for another folder than the one it is in '
+        'now, and other people read there',
+      );
+    }
+    final above = row['parent_ref'] as String?;
+    final key = home != null
+        ? TeamLog.currentKey(team!, home)!
+        : sealed != null && (ownKey || above == null)
+        ? sealed
+        : _writeDekId(above);
+    if (_deks.containsKey(key)) return key;
+    // Who made it, then who else may have it.
+    final others = home == null
+        ? const <String>{}
+        : {
+            team!.folders[home]!.last[1],
+            for (final MapEntry(key: id, value: member) in team.members.entries)
+              if (member.active && TeamLog.mayHoldKey(team, id, key)) id,
+          }.difference({_userId});
+    throw StateError(
+      'waits for the key of ${_nodes[home]?.name ?? 'its folder'}'
+      '${others.isEmpty ? '' : '; ${others.join(', ')} may have it'}',
+    );
+  }
+
+  /// Whether today's key of this account signed [row] as it is.
+  bool _mySeal(Map<String, dynamic> row) {
+    final signature = row['client_signature'];
+    return signature is Uint8List &&
+        _crypto.verifyDetached(
+          signature: signature,
+          message: _crypto.buildSyncSignatureData(
+            id: row['id'] as String,
+            objectType: row['object_type'] as String,
+            parentRef: row['parent_ref'] as String?,
+            targetUserId: row['target_user_id'] as String?,
+            isDeleted: row['is_deleted'] as int,
+            version: row['version'] as int,
+            payloadHashHex: row['payload_hash'] as String? ?? '',
+          ),
+          publicKey: _signingPublicKey!,
+        );
+  }
+
+  /// [rows] of [rowsToSend], right before their request: each stored as it
+  /// goes with its number as sent, unless it was typed on meanwhile. The ids
+  /// that may go.
+  Future<Set<Object?>> readyToSend(
+    List<(Map<String, dynamic>, Map<String, dynamic>)> rows,
+  ) => whileKekFixed(() async {
+    final ready = <Object?>{};
+    var renewed = false;
+    for (final (row, form) in rows) {
+      if (_isText(row) && !await _db.readyToSend(row, form)) continue;
+      ready.add(row['id']);
+      renewed = renewed || !identical(row, form);
+    }
+    if (renewed && isUnlocked) await _loadDecryptedData();
+    return ready;
+  });
+
+  /// The queued keys a queued folder or item is sealed under or brings along:
+  /// they are sent with it until a pull has brought it.
+  Future<Set<Object?>> keysOfUnsent() async {
+    final queue = await _db.getDirtyObjects();
+    final needing = {
+      for (final row in queue)
+        if (_isText(row)) ...[
+          row['id'],
+          _sealedUnder(
+            row['object_type'] as String,
+            row['payload'] as Uint8List,
+          ),
+        ],
+    };
+    return {
+      for (final row in queue)
+        if (row['object_type'] == 'dek' &&
+            (needing.contains(row['id']) ||
+                needing.contains(row['parent_ref'])))
+          row['id'],
+    };
+  }
+
+  /// The second pass of a pull: a question about nothing the user typed ends
+  /// here, once both copies open. Their copy says the same as mine: it is
+  /// taken, mine has arrived. It says the same as the copy mine was made on
+  /// (a colleague's new key, a new number): mine builds on it and goes out.
+  /// It only ends questions, and never one
+  /// * whose copy is not the newest one seen ([serverHoldsIt]), or is the one
+  ///   the change builds on already (the core: my base says nothing new);
+  /// * whose writer may not write there by today's log;
+  /// * where the old and the new key are not of one shared folder, or both of
+  ///   this account alone.
+  /// Whatever fails leaves the question to the user.
+  Future<void> _settleQuestions() async {
+    if (teamLogRefusal != null) return;
+    final questions = await _db.getSyncConflictShadows();
+    if (questions.isEmpty) return;
+    final db = await _db.database;
+    final newest = await serverHoldsIt(db);
+    final rows = {
+      for (final row in await _db.getAllObjects()) row['id'] as String: row,
+    };
+    for (final question in questions) {
+      final theirs = questionCopy(question);
+      final mine = rows[question['object_id']];
+      if (theirs == null ||
+          mine == null ||
+          mine['queued'] != 1 ||
+          !newest(theirs) ||
+          !_mayWriteThere(theirs, rows)) {
+        continue;
+      }
+      try {
+        final from = await madeFrom(db, mine);
+        final said = _opened(theirs, _deks);
+        final decision = pulledDecision(
+          mine,
+          from,
+          theirs,
+          saysMine: _saysTheSame(
+            theirs,
+            said,
+            mine,
+            await _openedWith(mine, (said, _) => said),
+          ),
+          saysBase:
+              from != null &&
+              _sameReaders(theirs, from) &&
+              _saysTheSame(
+                theirs,
+                said,
+                from,
+                await _openedWith(from, (said, _) => said),
+              ),
+        );
+        final id = mine['id'] as String;
+        if (decision == 'sent') await _db.takeServerConflictCopy(id);
+        if (decision == 'adopt_as_base') {
+          await _db.buildOnServerConflictCopy(id);
+        }
+      } catch (e) {
+        debugPrint('Question of ${mine['id']} stays: ${e.runtimeType}');
+      }
+    }
+  }
+
+  /// Whether who signed [theirs] may write there by today's log; in the
+  /// private area only this account may. (The pull also takes what somebody
+  /// wrote before he lost the right.)
+  bool _mayWriteThere(
+    Map<String, Object?> theirs,
+    Map<String, Map<String, dynamic>> rows,
+  ) {
+    final team = teamLog?.team;
+    final signer = theirs['signer_id'] as String?;
+    final id = theirs['id']! as String;
+    final folder = team == null
+        ? null
+        : TeamLog.isTeamFolder(team, id)
+        ? id
+        : teamFolderAbove(rows, team, theirs['parent_ref'] as String?);
+    return folder == null
+        ? signer == _userId
+        : signer != null && TeamLog.mayWrite(team!, folder, signer);
+  }
+
+  /// Whether the same people read both: the keys are of one shared folder in
+  /// the log, or both of this account alone.
+  bool _sameReaders(Map<String, Object?> a, Map<String, Object?> b) {
+    Object? folder(Map<String, Object?> row) {
+      final key = _sealedUnder(
+        row['object_type']! as String,
+        row['payload']! as Uint8List,
+      );
+      return teamLog?.team.dekIndex[key]?.first;
+    }
+
+    return folder(a) == folder(b);
+  }
+
+  /// Whether two copies of an object say the same: all their content (also
+  /// what this phone has no name for, and the time of the change), the
+  /// folder, the delete mark and who else may edit it.
+  static bool _saysTheSame(
+    Map<String, Object?> a,
+    (Map<String, dynamic>, Map<String, dynamic>) saysA,
+    Map<String, Object?> b,
+    (Map<String, dynamic>, Map<String, dynamic>) saysB,
+  ) {
+    bool same(Object? x, Object? y) => switch ((x, y)) {
+      (final Map x, final Map y) =>
+        x.length == y.length &&
+            x.keys.every((k) => y.containsKey(k) && same(x[k], y[k])),
+      (final List x, final List y) =>
+        x.length == y.length &&
+            [
+              for (var i = 0; i < x.length; i++) i,
+            ].every((i) => same(x[i], y[i])),
+      _ => x == y,
+    };
+    return a['parent_ref'] == b['parent_ref'] &&
+        a['is_deleted'] == b['is_deleted'] &&
+        (a['write_policy'] ?? 'owner_only') ==
+            (b['write_policy'] ?? 'owner_only') &&
+        same(saysA.$1, saysB.$1) &&
+        same(saysA.$2, saysB.$2);
+  }
 
   /// [dekId] unwrapped from its key row under this account's KEK, or null.
   Future<Uint8List?> _ownWrappedDek(String dekId) async {
@@ -2843,10 +4071,6 @@ class VaultService {
       return null;
     }
   }
-
-  /// Keys kept for unsent rows ([keepKeysOfUnsent]); a KEK move re-wraps them.
-  static const unsentKeysSetting = 'unsent_team_keys';
-  static const _unsentKeysSetting = unsentKeysSetting;
 
   /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
   /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
@@ -2880,6 +4104,17 @@ class VaultService {
     return null;
   }
 
+  /// R13 i9: [row] is a folder or item of a team folder this account writes.
+  bool inTeamFolderIWrite(Map<String, dynamic> row) {
+    final team = teamLog?.team;
+    final dekId = _sealedUnder(
+      row['object_type'] as String,
+      row['payload'] as Uint8List,
+    );
+    final folder = team?.dekIndex[dekId]?.first as String?;
+    return folder != null && TeamLog.mayWrite(team!, folder, _userId!);
+  }
+
   /// R11-P0-3 (review 11 of de4a8891): each key a folder or item of [rows]
   /// is sealed under that this phone holds, wrapped under the KEK, for an
   /// export file (dek id -> base64). [reapplyUnsentChanges] opens them again.
@@ -2893,7 +4128,9 @@ class VaultService {
       final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
       final dekId = _sealedUnder(row['object_type'] as String, payload);
       if (dekId == null || keys.containsKey(dekId)) continue;
-      final kept = _deks[dekId] == null ? await _keptUnsentDek(dekId) : null;
+      final kept = _deks[dekId] == null
+          ? (await _keptKeys(dekId)).firstOrNull
+          : null;
       final key = _deks[dekId] ?? kept;
       if (key == null) continue;
       keys[dekId] = base64Encode(
@@ -2904,243 +4141,218 @@ class VaultService {
     return keys;
   });
 
-  /// Review c78fd19 (medium): a member holds a team folder's key only through
-  /// the admin's access envelope, never under its own KEK (the admin's case),
-  /// and the pull that brings a re-key drops that envelope. Its unsent rows
-  /// under the replaced key could then not be sealed again and stayed on the
-  /// phone for good. So each key sealing an unsent row that this account does
-  /// not wrap itself is kept here, under the KEK, until no unsent row needs it.
-  ///
-  /// Manual stateful-phone 46855934415 (R19): [evenOwn] before a full resync.
-  /// The resync takes the server's key rows; a key of this account a
-  /// handover re-key retired and the restored server lost went with them,
-  /// and the unsent folder sealed with it could not be put back (the export
-  /// had no key to read it): lost on every device.
-  Future<void> keepKeysOfUnsent({bool evenOwn = false}) =>
-      whileKekFixed(() async {
-        if (!isUnlocked || _kekDekId == null) return;
-        final needed = <String>{};
-        for (final row in await _db.getDirtyObjects()) {
-          final type = row['object_type'] as String;
-          if ((type != 'node' && type != 'entry') || row['is_deleted'] == 1) {
-            continue;
-          }
-          final payload = row['payload'] as Uint8List;
-          if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
-            needed.add(_crypto.entryPayloadDekId(payload));
-          } else if (type == 'node' && _crypto.isEncryptedEnvelope(payload)) {
-            needed.add(_crypto.envelopeDekId(payload));
-          }
+  /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
+  /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
+  /// team folder and the server took, live, on a key of that folder a re-key
+  /// replaced, goes out again one version up under the folder's current key.
+  /// The device that made that key did not hold the one before it (a restored
+  /// server lost it) and left the item on it: no device showed the item any
+  /// more, this phone neither, and nobody was told. Not:
+  /// * a row another account signed, or one whose server copy is another one
+  ///   ([serverHoldsIt], a conflict held aside, below a folder the pulls
+  ///   refused): the reseal would go over it or be refused on every push;
+  /// * what the server's push rule refuses this account there now (lowered to
+  ///   read, the folder waits for a re-key): it stays as it is;
+  /// * under any key but the one the trusted log names current and this phone
+  ///   holds.
+  /// The write changes the key alone (queued_base.dart): it gives way to any
+  /// copy another device sent meanwhile, and one that waits here is taken back
+  /// once the same conditions no longer hold. Whether a row changed.
+  Future<bool> _resealOwnSent() async {
+    final team = teamLog?.team;
+    if (team == null || _signingSecretKey == null) return false;
+    final db = await _db.database;
+    final rows = {
+      for (final row in await _db.getAllObjects()) row['id'] as String: row,
+    };
+    final serverHolds = await serverHoldsIt(db);
+    var changed = false;
+    final due = <String, String>{}; // id -> the team key it is under
+    final sent = <String, int>{}; // numbers used already
+    for (var MapEntry(key: id, value: row) in rows.entries) {
+      if (row['is_deleted'] == 1) continue;
+      if (row['queued'] == 1) {
+        if (!await isKeyOnly(db, row)) continue;
+        if (serverHolds((await queuedBaseOf(db, id))!) &&
+            teamLogWriteRefusal(team, _userId!, row, rows) == null) {
+          continue;
         }
-        final raw = await _db.getSetting(_unsentKeysSetting);
-        final kept = raw == null
-            ? <String, dynamic>{}
-            : jsonDecode(raw) as Map<String, dynamic>;
-        final before = jsonEncode(kept);
-        kept.removeWhere(
-          (dekId, _) => !needed.contains(dekId) && !_keptOnly.contains(dekId),
+        sent[id] = await _db.highestSentVersion(id) ?? 0;
+        await _db.withdrawKeyOnly(id);
+        changed = true;
+        row = rows[id] = (await _db.getObject(id))!; // judged again
+      }
+      final sealed = _sealedUnder(
+        row['object_type'] as String,
+        row['payload'] as Uint8List,
+      );
+      if (team.dekIndex.containsKey(sealed)) due[id] = sealed!;
+    }
+    if (due.isEmpty) return changed;
+    final keys = due.values.toSet().toList();
+    final targets =
+        syncCore('reseal_targets', {
+              'team': syncCoreTeam(team, _userId ?? '', keys: keys),
+              'held': _deks.keys.toList(),
+              'keys': keys,
+            })
+            as List;
+    final to = {for (var i = 0; i < keys.length; i++) keys[i]: targets[i]};
+    final conflicts = {
+      for (final c in await _db.getSyncConflictShadows()) c['object_id'],
+    };
+    for (final MapEntry(key: id, value: sealed) in due.entries) {
+      final row = rows[id]!;
+      final target = to[sealed] as Map;
+      if (target['send'] != 'reseal' ||
+          conflicts.contains(id) ||
+          !serverHolds(row) ||
+          !_accountSigned(row)) {
+        continue;
+      }
+      final parentRef = row['parent_ref'] as String?;
+      if ((await refusedFoldersAbove(
+        db,
+        id,
+      )).any((f) => !serverHolds(rows[f.id]!))) {
+        continue;
+      }
+      final version = max(row['version'] as int, sent[id] ?? 0) + 1;
+      if (version > maxObjectVersion) continue;
+      final old = await _replacedDek(sealed, team);
+      if (old == null) continue;
+      final keyId = target['key'] as String;
+      final payload = _sealAgain(
+        row,
+        {sealed: old},
+        keyId,
+        _deks[keyId]!,
+        version,
+      );
+      _crypto.zeroize(old);
+      if (payload == null) continue;
+      final type = row['object_type'] as String;
+      if (payload.length > maxObjectPayloadBytes ||
+          teamLogWriteRefusal(team, _userId!, {
+                'id': id,
+                'object_type': type,
+                'parent_ref': parentRef,
+                'payload': payload,
+                'is_deleted': 0,
+                'signer_id': _userId,
+              }, rows) !=
+              null) {
+        continue;
+      }
+      final payloadHash = _crypto.sha256Hex(payload);
+      try {
+        await _db.upsertObject(
+          id: id,
+          objectType: type,
+          payload: payload,
+          ownerId: row['owner_id'] as String?,
+          parentRef: parentRef,
+          version: version,
+          commitSeq: row['commit_seq'] as int?,
+          payloadHash: payloadHash,
+          clientSignature: _crypto.signSyncObject(
+            id: id,
+            objectType: type,
+            parentRef: parentRef,
+            targetUserId: null,
+            isDeleted: 0,
+            version: version,
+            payloadHashHex: payloadHash,
+            signingSecretKey: _signingSecretKey!,
+          ),
+          queued: true,
+          writePolicy: row['write_policy'] as String?,
+          accessLevel: row['access_level'] as String?,
+          replaces: (
+            version: row['version'] as int,
+            hash: row['payload_hash'] as String?,
+          ),
+          keyOnly: true,
         );
-        for (final dekId in needed) {
-          final key = _deks[dekId];
-          if (key == null || kept.containsKey(dekId)) continue;
-          // The key row of the folder is its admin's: this account's KEK opens
-          // it only when this account is that admin.
-          final own = evenOwn ? null : await _ownWrappedDek(dekId);
-          if (own != null) {
-            _crypto.zeroize(own);
-            continue;
-          }
-          kept[dekId] = base64Encode(
-            _crypto.wrapDEK(key, dekId, _kek!, _kekDekId!),
-          );
-        }
-        final after = jsonEncode(kept);
-        if (after != before) await _db.setSetting(_unsentKeysSetting, after);
-      });
-
-  /// R11-P0-3: team keys an imported file brought back ([adopted], dek id ->
-  /// wrap under the current KEK), kept like [keepKeysOfUnsent]'s until no
-  /// unsent row needs them.
-  Future<void> _keepAdoptedKeys(Map<String, String> adopted) async {
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    final kept = raw == null
-        ? <String, dynamic>{}
-        : jsonDecode(raw) as Map<String, dynamic>;
-    kept.addAll(adopted);
-    await _db.setSetting(_unsentKeysSetting, jsonEncode(kept));
+        changed = true;
+      } on StaleRowException {
+        continue; // Edited or pulled meanwhile: judged again next time.
+      }
+    }
+    return changed;
   }
 
-  /// [dekId] kept by [keepKeysOfUnsent], or null (a KEK changed since).
-  Future<Uint8List?> _keptUnsentDek(String dekId) async {
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    final wrapped = raw == null ? null : (jsonDecode(raw) as Map)[dekId];
-    if (wrapped is! String || _kek == null) return null;
+  /// Whether this account signed [row]: the account its pull verified, for a
+  /// row written here and not pulled since its signature, never `owner_id`
+  /// (the server's word).
+  bool _accountSigned(Map<String, dynamic> row) {
+    final signer = row['signer_id'] as String?;
+    return signer == null ? _mySeal(row) : signer == _userId;
+  }
+
+  /// [dekId], a replaced key of a team folder, from the key store: kept under
+  /// the very record the trusted log has of it. The log lets nobody hold it
+  /// any more, so it is never in [_deks]; the caller opens with it what this
+  /// account wrote, nothing else.
+  Future<Uint8List?> _replacedDek(String dekId, TeamState team) async {
+    final record = _namedRecord(team, dekId)!;
     try {
-      return _crypto.unwrapDEK(base64Decode(wrapped), _kek!, dekId);
+      return await openHeldKey(
+        await _db.database,
+        crypto: _crypto,
+        kek: _kek!,
+        dekId: dekId,
+        named: {
+          'genesis': record.genesis,
+          'folder': record.folder,
+          'author': record.author,
+          'may_use': true,
+        },
+        user: _userId!,
+      );
+    } on SyncCoreRefusal {
+      return null; // An unknown source or state is refused, not used.
+    }
+  }
+
+  /// The folder or item [row], sealed with a key in [keys], as it is under
+  /// [dekId] ([dek]) at [version]. Null when it is not this account's
+  /// ciphertext under that key: left as it is.
+  Uint8List? _sealAgain(
+    Map<String, dynamic> row,
+    Map<String, Uint8List> keys,
+    String dekId,
+    Uint8List dek,
+    int version,
+  ) {
+    try {
+      return _sealed(row, _opened(row, keys), dekId, dek, version);
     } catch (_) {
       return null;
     }
   }
 
-  /// [dekId] opened from an access envelope addressed to this account, while
-  /// the phone still holds it (the log moved on before the objects were
-  /// pulled), or null. Only for this account's own unsent ciphertext: the
-  /// caller decrypts with it, which fails for any other key.
-  Future<Uint8List?> _ownEnvelopeDek(String dekId, TeamState team) async {
-    final sk = _encryptionSecretKey;
-    if (sk == null || _userId == null) return null;
-    for (final row in await _db.getObjectsByType('envelope')) {
-      if (row['parent_ref'] != dekId || row['target_user_id'] != _userId)
-        continue;
-      final sender = team.members[row['signer_id'] as String? ?? ''];
-      if (sender == null) continue;
-      final payload = row['payload'] as Uint8List;
-      try {
-        if (!_crypto.verifyDetached(
-          signature: row['client_signature'] as Uint8List,
-          message: _crypto.buildSyncSignatureData(
-            id: row['id'] as String,
-            objectType: 'envelope',
-            parentRef: dekId,
-            targetUserId: _userId,
-            isDeleted: 0,
-            version: row['version'] as int,
-            payloadHashHex: _crypto.sha256Hex(payload),
-          ),
-          publicKey: hexToBytes(sender.signingPk),
-        )) {
-          continue;
-        }
-        return _crypto.openAccessEnvelope(
-          payload,
-          sk,
-          hexToBytes(sender.encryptionPk),
-        );
-      } catch (_) {
-        continue; // A damaged or old-identity envelope supplies no key.
-      }
-    }
-    return null;
-  }
-
-  Future<void> _resealUnsent() async {
-    final team = teamLog?.team;
-    if (team == null || _signingSecretKey == null) return;
-    // Review 8bc70f7 M8: the held keys and the whole team went to the core
-    // again for each unsent write. Opening a replaced key adds none to _deks.
-    final held = _deks.keys.toList();
-    for (final row in await _db.getDirtyObjects()) {
-      final type = row['object_type'] as String;
-      if ((type != 'node' && type != 'entry') || row['is_deleted'] == 1)
-        continue;
-      final payload = row['payload'] as Uint8List;
-      final isEntry = type == 'entry';
-      if (isEntry
-          ? !_crypto.isCanonicalEntryPayload(payload)
-          : !_crypto.isEncryptedEnvelope(payload)) {
-        continue;
-      }
-      final sealed = isEntry
-          ? _crypto.entryPayloadDekId(payload)
-          : _crypto.envelopeDekId(payload);
-      // The shared core decides (capability review run 365), as on the
-      // desktop and web: the folder's current key, only if the log lets this
-      // account hold it and it is held (only once the log is trusted,
-      // _loadDEKs). A revoked account opens no replaced key.
-      final to =
-          (syncCore('reseal_targets', {
-                        'team': syncCoreTeam(
-                          team,
-                          _userId ?? '',
-                          keys: [sealed],
-                        ),
-                        'held': held,
-                        'keys': [sealed],
-                      })
-                      as List)
-                  .first
-              as Map;
-      // 'wait': the folder's new key is not here; the push refuses the row
-      // under the replaced key (assertTrustedTeamWrites) and it stays queued.
-      if (to['send'] != 'reseal') continue;
-      final current = to['key'] as String;
-      // The log lets no one hold a replaced generation, so it is not in
-      // _deks: opened here, from this account's own wrap (the admin) or the
-      // envelope it was given (a member), for its own unsent ciphertext only.
-      final old = _deks[sealed] == null
-          ? await _ownWrappedDek(sealed) ??
-                await _keptUnsentDek(sealed) ??
-                await _ownEnvelopeDek(sealed, team)
-          : null;
-      final key = old ?? _deks[sealed];
-      if (key == null) continue;
-      final keys = {sealed: key};
-      final id = row['id'] as String;
-      final version = row['version'] as int;
-      final Uint8List resealed;
-      try {
-        if (isEntry) {
-          final (meta, data) = _crypto.decryptEntryParts(
-            payload,
-            id,
-            version,
-            keys,
-          );
-          resealed = _crypto.encryptEntryPayload(
+  /// [said] (all that [row] says, also what this phone has no name for) as
+  /// the payload of [row] under [dekId] ([dek]) at [version].
+  Uint8List _sealed(
+    Map<String, dynamic> row,
+    (Map<String, dynamic>, Map<String, dynamic>) said,
+    String dekId,
+    Uint8List dek,
+    int version,
+  ) {
+    final id = row['id'] as String;
+    final (meta, data) = said;
+    return row['object_type'] == 'entry'
+        ? _crypto.encryptEntryPayload(meta, data, dek, dekId, id, version)
+        : _crypto.encryptEnvelope(
             meta,
-            data,
-            _deks[current]!,
-            current,
-            id,
-            version,
-          );
-        } else {
-          resealed = _crypto.encryptEnvelope(
-            _crypto.decryptEnvelope(
-              payload,
-              id,
-              version,
-              keys,
-              expectedBlobKind: BlobKind.nodeMeta,
-            ),
-            _deks[current]!,
-            current,
+            dek,
+            dekId,
             id,
             version,
             BlobKind.nodeMeta,
           );
-        }
-      } catch (_) {
-        continue; // Not this account's ciphertext under that key: left as it is.
-      } finally {
-        if (old != null) _crypto.zeroize(old);
-      }
-      final payloadHash = _crypto.sha256Hex(resealed);
-      await _db.upsertObject(
-        id: id,
-        objectType: type,
-        payload: resealed,
-        ownerId: row['owner_id'] as String?,
-        parentRef: row['parent_ref'] as String?,
-        targetUserId: row['target_user_id'] as String?,
-        version: version,
-        commitSeq: row['commit_seq'] as int?,
-        payloadHash: payloadHash,
-        clientSignature: _crypto.signSyncObject(
-          id: id,
-          objectType: type,
-          parentRef: row['parent_ref'] as String?,
-          targetUserId: row['target_user_id'] as String?,
-          isDeleted: 0,
-          version: version,
-          payloadHashHex: payloadHash,
-          signingSecretKey: _signingSecretKey!,
-        ),
-        queued: true,
-        writePolicy: row['write_policy'] as String?,
-        accessLevel: row['access_level'] as String?,
-      );
-    }
   }
 
   void _ensureUnlocked() {
@@ -3287,7 +4499,7 @@ class VaultService {
       queued: true,
     );
 
-    _deks[dekId] = dekBytes;
+    _holdNewKey(dekId, dekBytes);
   }
 
   /// Create the root node (top-level folder that contains all other folders).

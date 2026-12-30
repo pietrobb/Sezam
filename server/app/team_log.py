@@ -22,7 +22,7 @@ from typing import Optional
 
 import sezam_sync_core
 
-from . import authority
+from . import authority, whole
 from .errors import TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_UNREADABLE, ApiError
 
 try:
@@ -36,6 +36,10 @@ TeamLogError = core.TeamLogError
 logger = logging.getLogger(__name__)
 
 MAX_RECORDS_PER_APPEND = 1000
+# R13 i10: the admin may put a log back onto none at all in one request, so that
+# _refuse_restored_founder sees the admin it ends with (a first part of it ends
+# before the handover). The request body's limit holds as well.
+MAX_RECORDS_PER_WHOLE_RESTORE = 20_000
 # Review 8bc70f7 M6: a member signs nothing but its own member.keys, yet it
 # could make every push wait on the replay of 1000 records under the lock.
 MAX_RECORDS_FROM_MEMBER = 4
@@ -173,18 +177,14 @@ async def load_recovery_seqs(cur) -> tuple[Optional[TeamState], dict]:
 async def rebuild_write_acl(cur) -> None:
     """write_acl again from the log's access.set records, before serving.
 
-    Review 12 of d70aba5 (capability finding 864): d70aba5 wrote write_acl
-    from an envelope on a key outside the log and took it away only when the
-    envelope was withdrawn. The push no longer does either, so such a row
-    would outlive its withdrawal. Only the log vouches for write access: no
-    log, no row; a log that does not replay, no row (every push refuses then).
+    A log put back after a loss may give write access to an account that is
+    not in ``users`` yet: ``_apply_to_users`` cannot write its row (INSERT
+    IGNORE, foreign key), and the member comes back later (POST /auth/rejoin).
+    Only the log vouches for write access: no log, no row (one that does not
+    replay is not served at all, whole.py).
     """
     await cur.execute("DELETE FROM write_acl")
-    try:
-        state = await load_state(cur)
-    except ApiError as exc:
-        logger.error("write_acl left empty, the team log does not replay: %s", exc)
-        return
+    state = await load_state(cur)
     if state is None:
         return
     now = int(time.time() * 1000)
@@ -262,9 +262,11 @@ async def _is_admin_here(cur, state: TeamState, user_id: str) -> bool:
 async def _prepare(cur, records: list, user_id: str, *, restore: bool) -> Prepared:
     if not records:
         raise ApiError(400, TEAM_LOG_REFUSED, {"message": "no team log records"})
-    if len(records) > MAX_RECORDS_PER_APPEND:
-        raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
     state = await load_state(cur) or TeamState()
+    whole = (restore and state.head_seq < 0 and len(records) > MAX_RECORDS_PER_APPEND
+             and await _is_admin_here(cur, state, user_id))
+    if len(records) > (MAX_RECORDS_PER_WHOLE_RESTORE if whole else MAX_RECORDS_PER_APPEND):
+        raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
     # Review R17-R9s: a member's oversized batch is refused before its bodies
     # are parsed (all of them were, up to MAX_RECORDS_PER_APPEND of 4 KiB).
     if not restore and len(records) > MAX_RECORDS_FROM_MEMBER and not await _is_admin_here(cur, state, user_id):
@@ -443,19 +445,20 @@ async def _check_against_users(
     ``_refuse_restored_keys`` links them) and admin rights of a genesis
     (handed over since: ``_refuse_restored_founder``). An account with no
     row (a backup older than its registration, review 8595ec1 #1) comes back
-    through POST /auth/rejoin; only the founder, registered before anyone
-    else, has one always."""
+    through POST /auth/rejoin, the founder too (R13 i10: they handed the role
+    over and left, the database was lost, and the admin's reseed was refused
+    for good)."""
     kind, data = body["type"], body["data"]
     # The seq tells the client which queued change it was (review 8595ec1 #2).
     refuse = lambda message: ApiError(400, TEAM_LOG_REFUSED, {  # noqa: E731
         "message": message, "seq": body.get("seq"),
     })
+    if kind in ("member.add", "member.keys") and not history and not core.takes_a_key(data["encryption_pk"]):
+        # The replay takes it (a log that holds one must open for the team), a new record does not.
+        raise refuse(f"{kind}: this public key cannot be used, nothing can be sealed to it; invite the account again")
     if kind == "genesis":
         row = await _user_row(cur, data["user_id"])
-        if history:
-            if row is None:
-                raise refuse("a restored genesis names a founder with no account here")
-        elif row is None or row[0] != "active" or not row[1] or not _keys_match(row, data):
+        if not history and (row is None or row[0] != "active" or not row[1] or not _keys_match(row, data)):
             raise refuse("genesis must be signed by an active admin with the keys the server holds")
     elif kind == "member.add":
         row = await _user_row(cur, data["user_id"])
@@ -463,7 +466,7 @@ async def _check_against_users(
             return
         if row is not None and row[0] == "revoked":
             # Review 1141a20 (R9-F): a removed member comes back only through
-            # the log (reactivate refuses them); the signed re-add reactivates.
+            # the log: the signed re-add makes the account active.
             await cur.execute("SELECT encrypted_keypair FROM users WHERE id = %s", (data["user_id"],))
             material = await cur.fetchone()
             if not (material and material[0]):
@@ -548,11 +551,41 @@ async def _apply_to_users(cur, body: dict, step: dict) -> None:
             )
 
 
+def _removals_of_unnamed(bodies: list[dict], before: TeamState, *, restore: bool) -> set[int]:
+    """The indexes of each member.add that the next record, a member.remove,
+    undoes, on keys that are no news: the ones the log names for that
+    account, or core.removal_keys (R13 lost grant A: an admin removes a member
+    whose records this log lost, or never had). The two give nobody anything,
+    so what the users table says of the account, its keys first, is not asked:
+    a wrong answer kept the removal out of the log. Alone the add is judged as
+    any other; only a restore sent in parts may end on one whose keys nobody
+    holds, and the next part removes the member."""
+    named = {uid: (m.signing_pk, m.encryption_pk) for uid, m in before.members.items()}
+    found = set()
+    for index, body in enumerate(bodies):
+        data = body["data"]
+        if "signing_pk" not in data:
+            continue
+        member_id, keys = data["user_id"], (data["signing_pk"], data["encryption_pk"])
+        nobodys = keys == tuple(core.removal_keys(member_id).values())
+        after = bodies[index + 1] if index + 1 < len(bodies) else None
+        undone = nobodys and restore if after is None else (
+            after["type"] == "member.remove" and after["data"]["user_id"] == member_id)
+        if body["type"] == "member.add" and undone and (nobodys or keys == named.get(member_id)):
+            found.add(index)
+        else:
+            named[member_id] = keys
+    return found
+
+
 async def append(
     cur, records: list, user_id: str, *, pending_identity: Optional[tuple[str, str]] = None,
-    prepared: Optional[Prepared] = None,
+    prepared: Optional[Prepared] = None, stores_recovery_pk: Optional[str] = None,
 ) -> TeamState:
     """Append ``records`` (all by ``user_id``) onto the current head.
+
+    ``stores_recovery_pk``: the recovery key whose blob the same request
+    stores, already let through (recovery.check_recovery_blob).
 
     Must run in the caller's transaction after ``commit_counter`` is locked;
     ``prepared``: ``prepare_append`` of the same records before the lock.
@@ -562,10 +595,12 @@ async def append(
     """
     prepared = await _under_lock(cur, records, user_id, prepared, restore=False)
     bodies, current, steps = prepared.bodies, prepared.current, prepared.steps
-    await _refuse_superseded_recovery(cur, bodies, restored=current)
+    await _refuse_superseded_recovery(cur, bodies, restored=current, stores=stores_recovery_pk)
     now_ms = int(time.time() * 1000)
-    for record, body, step in zip(records, bodies, steps):
-        await _check_against_users(cur, body, pending_identity, step)
+    unnamed = _removals_of_unnamed(bodies, prepared.before, restore=False)
+    for index, (record, body, step) in enumerate(zip(records, bodies, steps)):
+        if index not in unnamed:
+            await _check_against_users(cur, body, pending_identity, step)
         await cur.execute(
             "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -579,12 +614,13 @@ async def append(
             "message": "one admin per organisation for now: hand the role over in the same "
                        "append (member.role) instead of adding a second admin",
         })
+    await whole.log_grew(cur, prepared.before, current)
     return current
 
 
 async def _refuse_superseded_recovery(
     cur, bodies: list[dict], *, restored: Optional[TeamState] = None, uploader: Optional[str] = None,
-    before: Optional[TeamState] = None,
+    before: Optional[TeamState] = None, stores: Optional[str] = None,
 ) -> None:
     """Review c78fd19 R13-10 (operator 2026-11-20): an org.recovery record
     naming a key other than the one its admin's stored blob holds is older
@@ -626,6 +662,8 @@ async def _refuse_superseded_recovery(
         return
     if restored is not None and core.recovery_key(restored, user_id) != pk:
         return
+    if pk == stores:
+        return  # the same request stores this key's blob
     blob_pk = bytes(row[1]).hex()
     if user_id == uploader and (
         (before is not None and core.recovery_key(before, user_id) == blob_pk)
@@ -765,6 +803,9 @@ async def _refuse_restored_keys(
     # than this registration) is no refusal; the account comes back under
     # this id with exactly these keys (POST /auth/rejoin). The rule is the
     # core's (core/src/server.rs restored_keys_refusal, R11-P2-1c).
+    # A removal of a member the log did not name gives them no keys.
+    unnamed = _removals_of_unnamed(bodies, before, restore=True)
+    bodies, steps = ([v for i, v in enumerate(values) if i not in unnamed] for values in (bodies, steps))
     own: dict[str, tuple[list[dict], list[dict]]] = {}
     for body, step in zip(bodies, steps):
         data = body.get("data")
@@ -843,7 +884,9 @@ async def _refuse_restored_founder(
     """A restored genesis needs its founder to be an admin here, else the
     uploader must be an admin here and the restored log's last admin (the
     genesis check of an append). The founder's genesis keys are checked with
-    every other key the upload gives a member (``_refuse_restored_keys``)."""
+    every other key the upload gives a member (``_refuse_restored_keys``).
+    A founder without an account is no way in for anyone (R13 i10): only that
+    admin of the restored log, here on their own keys, puts it back."""
     genesis = next((b for b in bodies if b["type"] == "genesis"), None)
     if genesis is None:
         return
@@ -922,8 +965,10 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
     await _refuse_restored_founder(cur, bodies, prepared.before, current, uploader, user_id, lock=True)
     await _refuse_superseded_recovery(cur, bodies, restored=current, uploader=user_id, before=prepared.before)
     now_ms = int(time.time() * 1000)
+    unnamed = _removals_of_unnamed(bodies, prepared.before, restore=True)
     for index, (record, body, step) in enumerate(zip(records, bodies, steps)):
-        await _check_against_users(cur, body, None, step, history=True)
+        if index not in unnamed:
+            await _check_against_users(cur, body, None, step, history=True)
         await _refuse_restored_admin_off_keys(cur, body, step, bodies[index + 1:], steps[index + 1:], user_id)
         await cur.execute(
             "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
@@ -933,6 +978,7 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
         )
         await _apply_to_users(cur, body, step)
     await _refuse_restored_keys(cur, prepared.before, bodies, steps, current, uploader_team_admin, lock=True)
+    await whole.log_grew(cur, prepared.before, current)
     return current  # one admin at the end: _refuse_rules_beyond_appends
 
 
@@ -962,16 +1008,22 @@ def envelope_refusal(
             return "envelope for a key the team log does not know"
         if target_id != user_id:
             return ANOTHER_ACCOUNT_NEEDS_ACCESS_SET
+        if not core.is_admin(state, user_id):
+            return "envelope for a key the team log does not know"
         return None
     key_folder, _ = found
     # Review 8bc70f7 M1: a handover sends the former admin's envelopes for the
     # new admin in the request of its member.role records, so the log already
     # names the sender a former admin of that key (core.envelope_valid).
     handed_over = user_id in state.former_admins.get(key_folder, ()) and core.is_admin(state, target_id)
-    if not core.is_admin(state, user_id) and not handed_over:
-        return "team log: only an admin seals a team key"
-    if not core.may_seal(state, key_folder):
-        return "folder waits for a re-key"
+    # A person with new keys seals to them what he may hold (Q8); so also in
+    # a folder that waits for its next key, which only somebody else's removal
+    # made old: he learns nothing by it, and it lets nobody else in.
+    if user_id != target_id:
+        if not core.is_admin(state, user_id) and not handed_over:
+            return "team log: only an admin seals a team key"
+        if not core.may_seal(state, key_folder):
+            return "folder waits for a re-key"
     if not core.may_hold_key(state, target_id, dek_id):
         return "team log gives this account no access to the key"
     granted = state.access.get(key_folder, {}).get(target_id)

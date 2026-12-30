@@ -11,9 +11,29 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Version;
+
+/// The server copy an unsent change was made on. A client that keeps that
+/// copy also names its folder and its delete mark: number and hash alone do
+/// not tell a copy from the same bytes moved or deleted by somebody else. A
+/// client that names neither gets the answers from before they were asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Base {
+    pub version: i64,
+    pub hash: String,
+    /// Left out: not known. null: the top of the tree.
+    #[serde(default, deserialize_with = "named")]
+    pub parent_ref: Option<Option<String>>,
+    #[serde(default)]
+    pub is_deleted: Option<bool>,
+}
+
+fn named<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
 
 /// A folder or entry row with a queued write.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,9 +45,9 @@ pub struct Unsent {
     #[serde(default)]
     pub parent_ref: Option<String>,
     pub is_deleted: bool,
-    /// The server version the change was made on (none: never on the server).
+    /// The server copy the change was made on (none: never on the server).
     #[serde(default)]
-    pub base: Option<Version>,
+    pub base: Option<Base>,
 }
 
 /// A verified object of a pull reply.
@@ -43,6 +63,13 @@ pub struct Pulled {
     /// very version earlier (a push whose reply was lost). Crypto stays with
     /// the client; only the answer comes here. Always named (review c78fd19).
     pub own_earlier_push: bool,
+    /// The client opened both: the same content, folder and delete mark as
+    /// the unsent change; or as the copy it was made on. Only the key or the
+    /// number is new.
+    #[serde(default)]
+    pub says_mine: bool,
+    #[serde(default)]
+    pub says_base: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +77,8 @@ pub struct Pulled {
 pub enum Decision {
     /// No unsent change: store the server copy.
     Apply,
-    /// The server holds exactly the unsent change (its push landed): store
+    /// The unsent change has ended: the server holds exactly it (its push
+    /// landed), another copy that says the same, or both are deletes. Store
     /// the copy and drop the queued write.
     Sent,
     /// The copy is the change's base or older: the change builds on it.
@@ -62,17 +90,16 @@ pub enum Decision {
     Conflict,
 }
 
+/// The first line that fits (tests/vectors/decide_pulled.json).
 pub fn decide(unsent: Option<&Unsent>, pulled: &Pulled) -> Decision {
     let Some(unsent) = unsent else {
         return Decision::Apply;
     };
+    let base = unsent.base.as_ref();
     // A row still at its base is queued for another reason (a re-key batch
     // sends it sealed again at push time): the copy is its base, not its
     // landed push, and dropping it left the batch short ("missing").
-    let at_base = unsent
-        .base
-        .as_ref()
-        .is_some_and(|base| base.version == unsent.version && base.hash == unsent.hash);
+    let at_base = base.is_some_and(|b| b.version == unsent.version && b.hash == unsent.hash);
     if !at_base
         && unsent.version == pulled.version
         && unsent.hash == pulled.hash
@@ -81,17 +108,38 @@ pub fn decide(unsent: Option<&Unsent>, pulled: &Pulled) -> Decision {
     {
         return Decision::Sent;
     }
-    if let Some(base) = &unsent.base {
-        // Stateful test SM56: tombstone GC let another device write the
-        // collected version's number again; the same number with another
-        // hash is another version, not the base.
+    let base_folder = base.and_then(|b| b.parent_ref.as_ref());
+    let base_deleted = base.and_then(|b| b.is_deleted);
+    if let Some(base) = base {
+        // Stateful test SM56: the same number with another hash is another
+        // version, not the base.
         if pulled.version < base.version
-            || (pulled.version == base.version && pulled.hash == base.hash)
+            || (pulled.version == base.version
+                && pulled.hash == base.hash
+                && base_folder.is_none_or(|folder| *folder == pulled.parent_ref)
+                && base_deleted.is_none_or(|deleted| deleted == pulled.is_deleted))
         {
             return Decision::KeepUnsent;
         }
     }
-    if pulled.own_earlier_push && unsent.version >= pulled.version {
+    if pulled.is_deleted && unsent.is_deleted && base_deleted.is_some() {
+        return Decision::Sent;
+    }
+    let follows = match base_deleted {
+        None => unsent.version >= pulled.version,
+        Some(_) => {
+            !pulled.is_deleted
+                && (pulled.parent_ref == unsent.parent_ref
+                    || base_folder.is_none_or(|folder| *folder == pulled.parent_ref))
+        }
+    };
+    if pulled.own_earlier_push && follows {
+        return Decision::AdoptAsBase;
+    }
+    if pulled.says_mine {
+        return Decision::Sent;
+    }
+    if pulled.says_base {
         return Decision::AdoptAsBase;
     }
     Decision::Conflict
@@ -108,12 +156,6 @@ pub struct Held {
     /// tombstone flag, payload hash), not the payload alone, so the version
     /// held served with other signed fields is an equivocation.
     pub hash: String,
-    pub is_deleted: bool,
-    /// The row has a queued write.
-    pub queued: bool,
-    /// The commit the held copy came with, when known.
-    #[serde(default)]
-    pub commit_seq: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,13 +176,10 @@ pub enum HeldDecision {
 /// What a pulled copy does to the copy held (review c78fd19: the web and the
 /// phone took a folder or entry back to an older version, so a server could
 /// serve an old, validly signed password again; the desktop kept its copy).
-/// A newer version is stored; so is another copy of the version of a
-/// tombstone the server collected below its GC floor (stateful tests SM8,
-/// SM21: that version number may then come back), unless a write of it waits
-/// here. An older version never is: the floor is unsigned, and a server
-/// serving an old, validly signed copy again over a tombstone brought a
-/// deleted password back (INV-3, tests/test_inv3_replay_over_tombstone.py).
-pub fn against_held(held: Option<&Held>, pulled: &Version, gc_floor_seq: i64) -> HeldDecision {
+/// Only a newer version is stored, over a delete too: a server serving an
+/// old, validly signed copy again over one brought a deleted password back
+/// (INV-3, tests/test_inv3_replay_over_tombstone.py).
+pub fn against_held(held: Option<&Held>, pulled: &Version) -> HeldDecision {
     let Some(held) = held else {
         return HeldDecision::Apply;
     };
@@ -149,14 +188,6 @@ pub fn against_held(held: Option<&Held>, pulled: &Version, gc_floor_seq: i64) ->
     }
     if pulled.version < held.version {
         return HeldDecision::KeepHeld;
-    }
-    let collected = held.is_deleted
-        && !held.queued
-        && held
-            .commit_seq
-            .is_some_and(|seq| seq > 0 && seq <= gc_floor_seq);
-    if collected && pulled.hash != held.hash {
-        return HeldDecision::Apply;
     }
     // Review 11 R11-P2-6b: an empty hash is "not known", not the copy held
     // (the page and the phone store the pulled copy again on Same); it
@@ -275,12 +306,12 @@ pub struct HeldRow {
     pub confirmed: bool,
 }
 
-/// R12-N1 (review 12 of d70aba5): after a 410, the folders and items the
-/// server held once and left out of its list from 0. That list is unsigned
+/// R12-N1 (review 12 of d70aba5): the folders and items the server held once
+/// and left out of its list from 0. That list is unsigned
 /// and proves no delete: a server left items out and the desktop and the
 /// phone deleted them, history and folders too. What this names is kept and
 /// shown to the user; there is no answer that deletes. An unsent write goes
-/// out as it is, a tombstone is already gone, and what the server never
+/// out as it is, a deleted item needs no word, and what the server never
 /// confirmed it cannot have left out. In the order held.
 pub fn not_served(held: &[HeldRow], served: &[String]) -> Vec<String> {
     let served: HashSet<&str> = served.iter().map(String::as_str).collect();
@@ -321,7 +352,16 @@ mod tests {
         }
     }
 
-    fn unsent(version: i64, hash: &str, base: Option<Version>) -> Unsent {
+    fn on(version: i64, hash: &str) -> Option<Base> {
+        Some(Base {
+            version,
+            hash: hash.into(),
+            parent_ref: None,
+            is_deleted: None,
+        })
+    }
+
+    fn unsent(version: i64, hash: &str, base: Option<Base>) -> Unsent {
         Unsent {
             version,
             hash: hash.into(),
@@ -338,6 +378,8 @@ mod tests {
             parent_ref: Some("F".into()),
             is_deleted: false,
             own_earlier_push: false,
+            says_mine: false,
+            says_base: false,
         }
     }
 
@@ -349,7 +391,7 @@ mod tests {
     #[test]
     fn the_unsent_change_itself_is_sent() {
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &pulled(4, "b")),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &pulled(4, "b")),
             Decision::Sent
         );
         // Moved or deleted differently: not the same object.
@@ -358,19 +400,19 @@ mod tests {
             ..pulled(4, "b")
         };
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &moved),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &moved),
             Decision::Conflict
         );
     }
 
     #[test]
     fn the_base_or_an_older_copy_keeps_the_change() {
-        let change = unsent(4, "b", Some(v(3, "a")));
+        let change = unsent(4, "b", on(3, "a"));
         assert_eq!(decide(Some(&change), &pulled(3, "a")), Decision::KeepUnsent);
         // A full pull of a restored server sent an older copy.
         assert_eq!(decide(Some(&change), &pulled(2, "z")), Decision::KeepUnsent);
         // A row queued unchanged on its base (re-key batch, review 8): kept.
-        let at_base = unsent(3, "a", Some(v(3, "a")));
+        let at_base = unsent(3, "a", on(3, "a"));
         assert_eq!(
             decide(Some(&at_base), &pulled(3, "a")),
             Decision::KeepUnsent
@@ -381,7 +423,7 @@ mod tests {
     fn the_same_number_with_other_content_is_a_conflict() {
         // SM56 and stateful seed run 44260509986.
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &pulled(3, "other")),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &pulled(3, "other")),
             Decision::Conflict
         );
     }
@@ -389,11 +431,11 @@ mod tests {
     #[test]
     fn a_newer_copy_is_a_conflict() {
         assert_eq!(
-            decide(Some(&unsent(4, "b", Some(v(3, "a")))), &pulled(4, "c")),
+            decide(Some(&unsent(4, "b", on(3, "a"))), &pulled(4, "c")),
             Decision::Conflict
         );
         assert_eq!(
-            decide(Some(&unsent(5, "b", Some(v(3, "a")))), &pulled(4, "c")),
+            decide(Some(&unsent(5, "b", on(3, "a"))), &pulled(4, "c")),
             Decision::Conflict
         );
     }
@@ -414,7 +456,7 @@ mod tests {
             ..pulled(4, "b")
         };
         assert_eq!(
-            decide(Some(&unsent(5, "c", Some(v(3, "a")))), &own),
+            decide(Some(&unsent(5, "c", on(3, "a"))), &own),
             Decision::AdoptAsBase
         );
         // Not when the server is ahead of this row.
@@ -423,41 +465,35 @@ mod tests {
             ..pulled(6, "d")
         };
         assert_eq!(
-            decide(Some(&unsent(5, "c", Some(v(3, "a")))), &ahead),
+            decide(Some(&unsent(5, "c", on(3, "a"))), &ahead),
             Decision::Conflict
         );
     }
 
-    fn held(version: i64, hash: &str, is_deleted: bool, commit_seq: Option<i64>) -> Held {
+    fn held(version: i64, hash: &str) -> Held {
         Held {
             version,
             hash: hash.into(),
-            is_deleted,
-            queued: false,
-            commit_seq,
         }
     }
 
     #[test]
     fn a_pull_never_takes_a_held_copy_back() {
-        let h = held(3, "c", false, Some(9));
-        assert_eq!(against_held(None, &v(1, "a"), 0), HeldDecision::Apply);
-        assert_eq!(against_held(Some(&h), &v(4, "d"), 0), HeldDecision::Apply);
-        assert_eq!(against_held(Some(&h), &v(3, "c"), 0), HeldDecision::Same);
+        let h = held(3, "c");
+        assert_eq!(against_held(None, &v(1, "a")), HeldDecision::Apply);
+        assert_eq!(against_held(Some(&h), &v(4, "d")), HeldDecision::Apply);
+        assert_eq!(against_held(Some(&h), &v(3, "c")), HeldDecision::Same);
         // R11-P2-6b: a hash not known is not the copy held.
-        assert_eq!(against_held(Some(&h), &v(3, ""), 0), HeldDecision::KeepHeld);
-        let unknown = held(3, "", false, Some(9));
+        assert_eq!(against_held(Some(&h), &v(3, "")), HeldDecision::KeepHeld);
+        let unknown = held(3, "");
         assert_eq!(
-            against_held(Some(&unknown), &v(3, "c"), 0),
+            against_held(Some(&unknown), &v(3, "c")),
             HeldDecision::KeepHeld
         );
         // An older, validly signed copy served again (review c78fd19).
+        assert_eq!(against_held(Some(&h), &v(2, "b")), HeldDecision::KeepHeld);
         assert_eq!(
-            against_held(Some(&h), &v(2, "b"), 0),
-            HeldDecision::KeepHeld
-        );
-        assert_eq!(
-            against_held(Some(&h), &v(3, "x"), 0),
+            against_held(Some(&h), &v(3, "x")),
             HeldDecision::Equivocation
         );
     }
@@ -470,40 +506,6 @@ mod tests {
             "EQUIVOCATION: the server served 2 item(s) at a version this device holds, \
              signed with other content; the copy held was kept. The server is not to be \
              trusted: A, B"
-        );
-    }
-
-    #[test]
-    fn a_collected_tombstone_may_come_back_unless_a_write_waits() {
-        // SM8: the server collected the tombstone at seq 5, floor 7.
-        let tomb = held(4, "t", true, Some(5));
-        assert_eq!(
-            against_held(Some(&tomb), &v(4, "x"), 7),
-            HeldDecision::Apply
-        );
-        assert_eq!(against_held(Some(&tomb), &v(4, "t"), 7), HeldDecision::Same);
-        // INV-3: an older version is a replay whatever the unsigned floor says.
-        assert_eq!(
-            against_held(Some(&tomb), &v(2, "b"), 7),
-            HeldDecision::KeepHeld
-        );
-        // Above the floor, or a write of it waits, or the seq is not known.
-        assert_eq!(
-            against_held(Some(&tomb), &v(4, "x"), 4),
-            HeldDecision::Equivocation
-        );
-        let queued = Held {
-            queued: true,
-            ..tomb.clone()
-        };
-        assert_eq!(
-            against_held(Some(&queued), &v(4, "x"), 7),
-            HeldDecision::Equivocation
-        );
-        let unknown = held(4, "t", true, None);
-        assert_eq!(
-            against_held(Some(&unknown), &v(4, "x"), 7),
-            HeldDecision::Equivocation
         );
     }
 

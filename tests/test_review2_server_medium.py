@@ -113,8 +113,8 @@ async def test_audit_csv_export_survives_an_extreme_timestamp(app_client, mock_d
     for i, ts in enumerate((1_700_000_000_000, 10**15)):
         audit.append({
             "id": f"AUD0000000000000000000000{i}", "user_id": admin_id,
-            "action": "push", "timestamp": ts, "request_hash": None,
-            "commit_seq_range": None, "client_signature": b"\x00" * 64, "client_ip": None,
+            "action": "push", "timestamp": ts, "request_hash": "ab" * 32,
+            "client_signature": b"\x00" * 64, "client_ip": None,
         })
     original = MockCursor.execute
 
@@ -123,7 +123,7 @@ async def test_audit_csv_export_survives_an_extreme_timestamp(app_client, mock_d
         if "FROM server_audit sa" in query:  # the mock has no JOIN
             self._results = [
                 (r["id"], r["user_id"], "admin", r["action"], r["timestamp"],
-                 r["request_hash"], r["commit_seq_range"], r["client_ip"])
+                 r["request_hash"], r["client_ip"])
                 for r in audit
             ]
 
@@ -132,7 +132,9 @@ async def test_audit_csv_export_survives_an_extreme_timestamp(app_client, mock_d
         "/api/audit/csv", headers={"Authorization": f"Bearer {token}"}
     )
     assert resp.status_code == 200
-    assert "2023-11-14 22:13:20" in resp.text
+    head, first, *_ = resp.text.splitlines()
+    assert head == "Timestamp,Action,Username,IP,Request Hash"
+    assert first == "2023-11-14 22:13:20,push,admin,," + "ab" * 32
     assert f"{10**15} ms" in resp.text
 
 

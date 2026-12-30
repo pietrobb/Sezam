@@ -19,6 +19,7 @@ import copy
 import pytest
 
 from sezam import cli
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -56,8 +57,7 @@ def test_web_notices_a_restore_after_a_password_change_elsewhere(server, tmp_pat
         db._storage.clear()
         db._storage.update(copy.deepcopy(backup))
 
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD, rotate_identity=rotate)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD, rotate_identity=rotate)
         client = _client(laptop, url)
         assert client.push()["conflicts"] == []
 

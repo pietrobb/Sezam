@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from tests.test_onboarding_atomic_review10 import HOUR_MS, _age, _keys
-from tests.test_recover_lockout_dos import _client_from
+from tests.test_recover_lockout_dos import _client_from, one_network_seen_today
 from tests.test_server_spec import app_client, mock_db  # noqa: F401  (fixtures)
 
 OPERATOR = "198.51.100.20"
@@ -38,6 +38,7 @@ async def test_only_the_first_setups_network_may_redo_it(app_client, mock_db, ca
     async with _client_from(OPERATOR) as operator, _client_from(STRANGER) as stranger:
         first = await _bootstrap(operator, "lost-admin")
         assert first.status_code == 200, first.text
+        one_network_seen_today(mock_db._storage["users"][0])
         _age(mock_db, first.json()["user_id"], HOUR_MS + 1000)
 
         assert not await _needs_setup(stranger)
@@ -59,7 +60,7 @@ async def test_operator_can_allow_any_network(app_client, mock_db):
     async with _client_from(OPERATOR) as operator, _client_from(STRANGER) as elsewhere:
         first = await _bootstrap(operator, "lost-admin")
         _age(mock_db, first.json()["user_id"], HOUR_MS + 1000)
-        # A setup from before this fix recorded no network.
+        # A setup without a known network.
         mock_db._storage["users"][0]["recovery_trusted_nets"] = None
         assert (await _bootstrap(operator, "admin")).status_code == 403
 

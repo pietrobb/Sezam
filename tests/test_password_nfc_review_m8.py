@@ -22,6 +22,7 @@ import pytest
 from sezam.crypto import kdf
 from sezam.crypto.kdf import Argon2Params, _derive_material
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.node_support import node_cmd, requires_node, with_sync_core
 
 FAST = Argon2Params(time_cost=1, memory_cost=8192, parallelism=1)
@@ -65,7 +66,7 @@ def test_a_vault_from_before_normalization_still_opens(legacy_vault):
         vault.lock()
     vault = Vault(legacy_vault)
     vault.unlock(NFC)
-    vault.change_password(NFC, "nove heslo")
+    change_keys(vault, NFC, "nove heslo")
     vault.lock()
     vault = Vault(legacy_vault)
     vault.unlock("nove heslo")

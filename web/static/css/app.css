@@ -52,10 +52,30 @@ body {
     background-position: center;
     background-attachment: fixed;
     color: var(--text-primary);
-    min-height: 100vh;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
     -webkit-text-size-adjust: 100%;
     overflow: hidden;
 }
+
+/* The page and the bars (unsent changes, set-aside work, the team) share the
+   window's height: nothing scrolls the window, so a bar below it was unseen. */
+#app, #share-screen { flex: 1 1 0; min-height: 0; }
+
+.sync-conflict-banner {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    max-height: 30vh;
+    overflow-y: auto;
+    padding: 0.6rem 1rem;
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--border-brass);
+}
+.sync-conflict-banner button { padding: 0.4rem 0.8rem; }
 
 /* ── Screens ── */
 
@@ -86,7 +106,7 @@ body {
 
 .screen {
     display: none;
-    height: 100vh;
+    height: 100%;
     position: relative;
     z-index: 1;
 }
@@ -1048,6 +1068,8 @@ body.resizing-tree-panel {
     background: rgba(184,134,11,0.2);
     border-left: 2px solid var(--brass);
 }
+
+.tree-note { padding: 0 0.5rem 0.5rem 2.2rem; font-size: 0.8rem; font-style: italic; color: var(--text-muted); }
 
 .tree-node .icon { margin-right: 0.5rem; width: 1.2em; color: var(--gold-muted); }
 .tree-children { padding-left: 1.2rem; }

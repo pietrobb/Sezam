@@ -12,6 +12,9 @@ import pytest
 
 
 class _Meta:
+    def get_meta(self, key):
+        return {"user_id": "01THISADMIN000000000000000"}[key]
+
     def get_meta_json(self, _key):
         return None
 
@@ -20,7 +23,6 @@ RESULT = {
     "accepted": [], "conflicts": [], "rekeyed": {}, "blocked": {}, "too_large": {},
     "handover_rekeyed": {"01FORMERADMIN0000000000000": 2},
     "rekey_waits": {"message": "the re-key waits for the password change to land"},
-    "rekey_too_large": "the re-key is over the server's limit ('sezam abandon-rekey')",
     "org_recovery_rewrap_pending": True,
 }
 

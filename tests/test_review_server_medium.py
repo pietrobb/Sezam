@@ -57,6 +57,7 @@ async def test_pull_loads_only_payloads_that_fit(app_client, mock_db, monkeypatc
             "owner_id": ADMIN_ID, "parent_ref": None, "target_user_id": None,
             "version": 1, "commit_seq": seq, "is_deleted": 0,
             "payload_hash": hashlib.sha256(payload).hexdigest(),
+            "signature_user_id": ADMIN_ID, "write_policy": "owner_only",
             "client_signature": b"\x00" * 64, "modified_at": int(time.time() * 1000),
         })
     loaded_payload_bytes = []
@@ -84,6 +85,7 @@ async def test_org_recovery_challenge_is_rate_limited(app_client, mock_db):
     mock_db._storage.setdefault("org_recovery_blobs", []).append({
         "id": 1, "wrapped_kek": b"\x01" * 80, "recovery_signing_pk": b"\x02" * 32,
         "threshold": 3, "total_shares": 5, "created_by": ADMIN_ID, "created_at": 1,
+        "key_epoch": 0, "log_seq": -1,
     })
     statuses = [
         (await app_client.post("/api/org-recovery/challenge")).status_code
@@ -173,7 +175,7 @@ async def test_audit_csv_export_escapes_usernames(app_client, mock_db):
     mock_db._storage.setdefault("server_audit", []).append({
         "id": "AUD00000000000000000000001", "user_id": ADMIN_ID,
         "action": "@SUM(1)", "timestamp": 1_700_000_000_000,
-        "request_hash": None, "commit_seq_range": None,
+        "request_hash": "ab" * 32,
         "client_signature": b"\x00" * 64, "client_ip": None,
     })
     original = MockCursor.execute
@@ -184,7 +186,7 @@ async def test_audit_csv_export_escapes_usernames(app_client, mock_db):
             # The mock has no JOIN; emulate the username column.
             self._results = [
                 (r["id"], r["user_id"], "=cmd|'/c calc'!A1", r["action"], r["timestamp"],
-                 r["request_hash"], r["commit_seq_range"], r["client_ip"])
+                 r["request_hash"], r["client_ip"])
                 for r in mock_db._storage["server_audit"]
             ]
 
@@ -252,7 +254,8 @@ async def test_periodic_cleanup_skips_without_maintenance_lock(monkeypatch):
 
     calls = []
     for name in ("_cleanup_spent_challenges", "_cleanup_revoked_tokens",
-                 "_cleanup_expired_shares", "_cleanup_tombstones"):
+                 "_cleanup_expired_shares", "_cleanup_recovery_name_limits",
+                 "_cleanup_key_material_archive"):
         async def record(*_args, _name=name):
             calls.append(_name)
         monkeypatch.setattr(main, name, record)
@@ -276,7 +279,7 @@ async def test_periodic_cleanup_skips_without_maintenance_lock(monkeypatch):
 
     with pytest.raises(asyncio.CancelledError):
         await main._periodic_cleanup(FakeDb(leader=True), config)
-    assert len(calls) == 4
+    assert len(calls) == 5
 
 
 class _FakeCursor:

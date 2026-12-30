@@ -23,14 +23,22 @@ let state = {
     allNodes: [],     // flat list of all nodes
     invitation: null,       // {token, fragment} taken out of the address by init (R11-P2-6k)
     selectedEntry: null,    // currently displayed entry
+    editing: null,          // the item as the open form shows it
     selectedFolderId: null, // currently selected folder in tree
     rootNodeId: null,       // id of the root "Vault" folder
+    ownRootMade: false,     // bringWebFoldersOfRemovedHome made this account's own root
     keyEpoch: 0,            // highest server-confirmed KEK/password epoch
     keyMaterialHash: null,  // server's key_material_hash at that epoch (SM80)
     syncCheckpoint: null,   // authenticated rollback checkpoint loaded from IndexedDB
     syncCheckpointLoaded: false,
     syncObjects: null,      // raw ciphertext objects keyed by id; null until a full snapshot exists
+    // web-p7: {id: {copy, byTeamLog}}, the server's folder and item copies the
+    // authority rule refused (state.syncObjects keeps the copy taken before).
+    refusedCopies: {},
+    teamKeysSent: new Set(), // "key encryption_pk level": folder keys sealToRotatedMembers sent in this session
     serverTakeover: null,   // {held}: copies kept aside while a taken server state is pulled (R11-P0-1)
+    pinBeforeTakeover: null,  // the team log this browser held then (a pull the log refuses keeps it)
+    serverWentBack: null,   // the sentence: the server lost data, so nothing is sent until a pull fits
     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
     equivocationWarning: null,  // the EQUIVOCATION last told (webEquivocationWarning)
@@ -39,7 +47,7 @@ let state = {
     teamTrustReview: null,      // account/session/genesis displayed by the confirmation form
     // docs/SYNC_SINGLE_SOURCE.md point 3: what waits for the server, by id in
     // send order - each the complete encrypted write with its base. A change
-    // queued again replaces its write in place; an accepted one leaves.
+    // queued again replaces its write in place; only a pull ends one.
     outbox: {},
     // The operations waiting in the same queue record, in send order: a
     // revocation's re-key ({kind: 'rekey', revoked_user_id, phase, objects}).
@@ -49,9 +57,15 @@ let state = {
     // The queue record as this tab last read or wrote it ({objects,
     // conflicts, ops, sent}): what differs from it is this tab's change.
     outboxBaseline: null,
+    // id → my change another tab ended, still shown here: the next pull shows the server's copy.
+    outboxEnded: {},
     outboxLoaded: false,
-    acceptedBases: {},      // node/entry id → {version, payload_hash} the server took, until a pull brings it
     syncConflicts: {},      // object_id → encrypted local/server conflict shadow
+    // Plan WP8 (R4): a queued write the server refused, by id: the named
+    // pending state the banner shows ({state, reason}), never "[object
+    // Object]" or "Atomic batch conflict".
+    webPendingWrites: {},
+    webKeyStoreKept: {},    // R1: dek id → the KEK id this session already kept it under
     sodium: null,     // libsodium instance
     userKeys: {},     // user_id → Uint8Array[] current + archived signing keys
     userEncryptionKeys: {},  // user_id → Uint8Array[] X25519 keys paired with userKeys
@@ -925,10 +939,11 @@ function isEncryptedEnvelope(bytes) {
  * Both envelopes share the same dek, dek_id, object_id (= entry id) and version.
  */
 function encryptEntryPayload(entryObj, dekId, objectId, version, dek, _sodium) {
-    // Every meta key the entry carries (desktop tier / AI-broker settings too).
-    const { fields, tags, ...metaObj } = entryObj;
+    // Every meta key the entry carries (desktop tier / AI-broker settings too),
+    // and what the data holds beside the fields (the phone's notes).
+    const { fields, tags, otherData, ...metaObj } = entryObj;
     if (tags && tags.length) metaObj.tags = tags;
-    const dataObj = { fields: fields || [] };
+    const dataObj = { ...otherData, fields: fields || [] };
     const metaEnv = encryptEnvelope(metaObj, BLOB_KIND.ENTRY_META, dekId, objectId, version, dek, _sodium);
     const dataEnv = encryptEnvelope(dataObj, BLOB_KIND.ENTRY_DATA, dekId, objectId, version, dek, _sodium);
     const payload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
@@ -940,7 +955,7 @@ function encryptEntryPayload(entryObj, dekId, objectId, version, dek, _sodium) {
 
 /**
  * Parse the canonical two-envelope entry payload and return the merged object
- * {name, tags, fields}. Mirrors desktop _apply_entry framing.
+ * {name, tags, fields, otherData}. Mirrors desktop _apply_entry framing.
  */
 function decryptEntryPayload(payloadBytes, objectId, version, dekMap, _sodium) {
     if (payloadBytes.length < 4) throw new Error('Entry payload too short');
@@ -954,7 +969,8 @@ function decryptEntryPayload(payloadBytes, objectId, version, dekMap, _sodium) {
     const dataEnv = payloadBytes.slice(4 + metaLen);
     const meta = decryptEnvelope(metaEnv, objectId, version, dekMap, _sodium, BLOB_KIND.ENTRY_META);
     const data = decryptEnvelope(dataEnv, objectId, version, dekMap, _sodium, BLOB_KIND.ENTRY_DATA);
-    return { ...meta, tags: meta.tags || [], fields: (data && data.fields) || [] };
+    const { fields, ...otherData } = data || {};
+    return { ...meta, tags: meta.tags || [], fields: fields || [], otherData };
 }
 
 /**
@@ -1224,10 +1240,14 @@ function setupEventListeners() {
     });
     document.getElementById('bootstrap-confirm')?.addEventListener('input', validateBootstrapConfirmPassword);
     document.getElementById('lock-btn')?.addEventListener('click', handleLock);
+    document.getElementById('password-btn')?.addEventListener('click', openPasswordChangeModal);
+    document.getElementById('password-change-form')?.addEventListener('submit', handlePasswordChange);
+    document.getElementById('password-change-cancel')?.addEventListener('click', closePasswordChangeModal);
     document.getElementById('team-trust-btn')?.addEventListener('click', openTeamTrustModal);
     document.getElementById('team-trust-form')?.addEventListener('submit', handleConfirmTeamFounder);
     document.getElementById('team-trust-cancel')?.addEventListener('click', closeTeamTrustModal);
     document.getElementById('team-forget-form')?.addEventListener('submit', handleForgetTeamPin);
+    document.getElementById('team-follow-server-form')?.addEventListener('submit', handleFollowServerTeamLog);
     document.getElementById('import-unsent-file')?.addEventListener('change', handleImportUnsentFile);
     document.getElementById('org-recovery-btn')?.addEventListener('click', openOrgRecoveryModal);
     document.getElementById('audit-btn')?.addEventListener('click', openAuditPanel);
@@ -1246,10 +1266,12 @@ function setupEventListeners() {
 
     // Entry detail action buttons
     document.getElementById('edit-entry-btn')?.addEventListener('click', () => {
-        if (state.selectedEntry && canEditObject(state.selectedEntry)) openEntryModal(state.selectedEntry);
+        const entry = state.entries[state.selectedEntry?.id];  // as it is now: a pull may have brought another text
+        if (entry && canEditObject(entry) && !entry._undecryptable) openEntryModal(entry);
     });
     document.getElementById('delete-entry-btn')?.addEventListener('click', () => {
-        if (state.selectedEntry && canEditObject(state.selectedEntry)) openDeleteModal(state.selectedEntry);
+        const entry = state.entries[state.selectedEntry?.id];
+        if (entry && canEditObject(entry)) openDeleteModal(entry);
     });
 
     // Modal buttons
@@ -1278,6 +1300,8 @@ function setupEventListeners() {
             if (orgRecovery) { closeOrgRecoveryModal(); return; }
             if (!document.getElementById('team-trust-modal')?.classList.contains('hidden')) {
                 closeTeamTrustModal();
+            } else if (!document.getElementById('password-change-modal')?.classList.contains('hidden')) {
+                closePasswordChangeModal();
             } else if (!document.getElementById('audit-panel')?.classList.contains('hidden')) {
                 closeAuditPanel();
             } else if (!document.getElementById('delete-modal')?.classList.contains('hidden')) {
@@ -1690,28 +1714,13 @@ async function handleLogin(e) {
     resetSession();  // never merge a new login into leftovers of a previous one
     const loginSession = state.sessionSerial;
     let loginDerivedKey = null;
+    let meta = null;
 
     try {
         const _sodium = await ensureSodium();
 
-        // 0. Finish an interrupted org-recovery KEK rotation, if any. One that
-        // cannot finish must not lock the account out of this browser (review
-        // 2052248): the normal login below decides whether the password works.
-        let unfinishedRotation = null;
-        let resumedRecoveryStore = null;
-        try {
-            const resumed = await resumeKekRotation(username, password, _sodium);
-            if (resumed && resumed.recovery_signing_pk) resumedRecoveryStore = resumed;
-        } catch (resumeErr) {
-            if (resumeErr instanceof KeyEpochChangedError ||
-                    resumeErr instanceof KekRotationRefusedError ||
-                    resumeErr instanceof TofuKeyChangeError) throw resumeErr;
-            console.warn('Interrupted password change could not be finished:', resumeErr.message || resumeErr);
-            unfinishedRotation = await loadKekRotationJournal(username);
-        }
-
         // 1. Get meta (argon2 params + salts)
-        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(username)}`);
+        meta = await apiFetch(`/api/meta?username=${encodeURIComponent(username)}`);
 
         if (!meta.argon2_salt) {
             throw new Error(t('error.user_not_found'));
@@ -1796,15 +1805,17 @@ async function handleLogin(e) {
         // The password just opened the keypair and signed in: it authorizes
         // leaving the pinned team log before the pull that would refuse it.
         if (forgetTyped) await forgetTeamLogPinAtLogin(forgetTyped, password, loginSession, _sodium);
+        // D2 (review C10): keys kept under a KEK a password change elsewhere
+        // replaced: the previous password seals them again, before the pull
+        // that reads them; declined, they go. Never fails the sign-in.
+        try {
+            await idbKeysRequest('readwrite', store => store.delete(`pending_kek_rotation:${username}`));
+            await offerWebKeysOfOldKek(_sodium);
+        } catch (keyStoreErr) {
+            console.warn('Keys kept under the previous password not offered:', keyStoreErr.message || keyStoreErr);
+        }
         // 8. Pull vault and build tree
         await pullAndBuildTree();
-        await settleUnfinishedKekRotation(unfinishedRotation, meta);
-        if (resumedRecoveryStore) {
-            // A recovery finished only now: its wrap goes to the log too (R11, low).
-            const unanchored = await anchorWebOrgRecovery(
-                resumedRecoveryStore.recovery_signing_pk, resumedRecoveryStore, _sodium);
-            if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
-        }
 
         // What a password change set aside, in this login or an earlier one:
         // revocations are finished, unsent changes offered back (review
@@ -1842,6 +1853,9 @@ async function handleLogin(e) {
             error.textContent = t('error.tofu_key_changed');
         } else {
             error.textContent = err.message || t('error.login_failed');
+            if (err.wrongPassword && await unfinishedOldPasswordChange(username, meta)) {
+                error.textContent = t('key_change.old_unfinished');
+            }
         }
         error.classList.remove('hidden');
         // Without this the browser stayed at TEAM LOG MISMATCH for good: the
@@ -2405,17 +2419,20 @@ function clearSensitiveDom() {
     _totpTimers = [];
 
     state.teamTrustReview = null;
+    document.getElementById('password-change-form')?.reset();
     document.getElementById('team-trust-form')?.reset();
     document.getElementById('team-trust-details')?.replaceChildren();
     document.getElementById('team-trust-error')?.replaceChildren();
     // The password dialog is in the page once: removed, the next takeover
     // or import could not ask.
-    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-confirm-modal']);
+    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-change-modal',
+        'password-confirm-modal']);
     document.querySelectorAll('.modal-overlay').forEach(el => {
         if (staticModals.has(el.id)) el.classList.add('hidden');
         else el.remove();
     });
-    document.getElementById('set-aside-banner')?.remove();  // holds a password field
+    // The bars are about this session's work; the set-aside one holds a password field.
+    document.querySelectorAll('.sync-conflict-banner').forEach(bar => bar.remove());
     document.getElementById('entry-form')?.reset();
     for (const id of ['modal-fields-list', 'entry-tags', 'entry-fields', 'tree-container',
         'search-list', 'audit-table-body']) {
@@ -2441,16 +2458,21 @@ class KeyEpochChangedError extends Error {
     }
 }
 
-/** The server refused an interrupted org-recovery password change for good. */
-class KekRotationRefusedError extends Error {
-    constructor() {
-        super(t('recovery.rotation_refused'));
-        this.name = 'KekRotationRefusedError';
-    }
-}
-
 function endSessionForKeyEpochChange() {
     endSessionWithMessage('error.key_epoch_changed');
+}
+
+// R13 d13-tle1: the server refused a /api/sync POST that carries this
+// session's key_epoch as stale (409 stale_key_epoch): another device changed
+// the account's key material while this session's token stayed valid (a
+// server restored or reseeded under it). The session ends as the pull's does
+// when it sees the newer epoch (error.key_epoch_changed: sign in again; what
+// was queued is in IndexedDB, set aside under the old password if the
+// password changed). Shown raw, every Retry repeated the same 409.
+function endSessionIfKeyEpochStale(err) {
+    if (!err || err.status !== 409 || err.code !== 'stale_key_epoch') return;
+    endSessionForKeyEpochChange();
+    throw new KeyEpochChangedError();
 }
 
 function endSessionWithMessage(messageKey) {
@@ -2503,15 +2525,21 @@ function resetSession() {
     state.nodes = {};
     state.allNodes = [];
     state.selectedEntry = null;
+    state.editing = null;
     state.selectedFolderId = null;
     state.rootNodeId = null;
+    state.ownRootMade = false;
     state.keyEpoch = 0;
     state.keyMaterialHash = null;
     state.syncCheckpoint = null;
     state.syncCheckpointLoaded = false;
     state.syncObjects = null;
+    state.refusedCopies = {};
+    state.teamKeysSent = new Set();
     state.fullPullHeld = null;
     state.serverTakeover = null;
+    state.pinBeforeTakeover = null;
+    state.serverWentBack = null;
     state.teamLog = null;
     state.teamLogRefusal = null;
     state.equivocationWarning = null;
@@ -2522,8 +2550,8 @@ function resetSession() {
     state.outboxOps = [];
     state.outboxSent = {};
     state.outboxBaseline = null;
+    state.outboxEnded = {};
     state.outboxLoaded = false;
-    state.acceptedBases = {};
     state.syncConflicts = {};
     state.userKeys = {};
     state.userEncryptionKeys = {};
@@ -2537,6 +2565,8 @@ function resetSession() {
     state.noTeamLog = [];
     document.getElementById('team-no-log-banner')?.remove();
     state.heldForRetiredKey = {};
+    state.webPendingWrites = {};
+    state.webKeyStoreKept = {};
     document.getElementById('retired-key-held-banner')?.remove();
 
     // Remove admin user list if present
@@ -2594,10 +2624,9 @@ function heldCopyKey(obj) {
 // version than this browser held (or another copy of the version it held), so
 // a server could serve an old, validly signed password again. The held copy
 // stays, as on the desktop and the phone: the shared core decides
-// (core/src/pull.rs against_held); only a tombstone the server collected
-// below its GC floor may come back (stateful test SM8).
-function webPulledIsStale(held, pulled, gcFloorSeq) {
-    return ['keep_held', 'equivocation'].includes(webHeldDecision(held, pulled, gcFloorSeq));
+// (core/src/pull.rs against_held).
+function webPulledIsStale(held, pulled) {
+    return ['keep_held', 'equivocation'].includes(webHeldDecision(held, pulled));
 }
 
 // Review c02cc47 R17-R9s: told to the user as on the desktop
@@ -2608,21 +2637,17 @@ function webEquivocationWarning(ids) {
 
 // The shared core's decision on a pulled copy against the one held:
 // 'apply', 'keep_held' or 'equivocation' (another copy of the version held).
-function webHeldDecision(held, pulled, gcFloorSeq) {
+function webHeldDecision(held, pulled) {
     if (!held || !['node', 'entry'].includes(pulled.object_type)) return 'apply';
-    const seq = Number(held.commit_seq);
+    // R13 restore-2: the server's state the user took (with the password)
+    // counts for this one too, though it was refused then (a log refused at
+    // the time): judged as held, the new copy was an equivocation for good.
+    if (held.before_restore) return 'apply';
     const [decision] = globalThis.SezamSyncCore.call('against_held', {
         items: [{
-            held: {
-                version: Number(held.version),
-                hash: heldCopyKey(held),
-                is_deleted: !!held.is_deleted,
-                queued: false,  // a queued write meets the copy in decide_pulled_batch
-                commit_seq: Number.isSafeInteger(seq) ? seq : null,
-            },
+            held: { version: Number(held.version), hash: heldCopyKey(held) },
             pulled: { version: Number(pulled.version), hash: heldCopyKey(pulled) },
         }],
-        gc_floor_seq: gcFloorSeq,
     });
     return decision;
 }
@@ -2630,8 +2655,8 @@ function webHeldDecision(held, pulled, gcFloorSeq) {
 // What this browser sent of an object while it waited in the queue (version,
 // payload hash), as the desktop's object_sent_version: a pulled copy that is
 // one of them is this browser's own earlier push whose reply was lost
-// (review c78fd19, web: the edit after it was a conflict with itself). The
-// last 8 per object.
+// (review c78fd19, web: the edit after it was a conflict with itself), when
+// this account signed it. The last 8 per object.
 function rememberWebSent(sent, obj) {
     if (!['node', 'entry'].includes(obj.object_type) || !obj.payload_hash) return sent;
     const mine = (sent[obj.id] || []).filter(([v, h]) => !(v === Number(obj.version) && h === obj.payload_hash));
@@ -2639,67 +2664,164 @@ function rememberWebSent(sent, obj) {
 }
 
 function webOwnEarlierPush(sent, pulled) {
-    return (sent?.[pulled.id] || []).some(([v, h]) => v === Number(pulled.version) && h === pulled.payload_hash);
+    return webSignedByMe(pulled) &&
+        (sent?.[pulled.id] || []).some(([v, h]) => v === Number(pulled.version) && h === pulled.payload_hash);
+}
+
+/** Whether this account signed `obj`, a copy its pull verified. */
+function webSignedByMe(obj) {
+    return (obj.signer || obj.signature_user_id || obj.owner_id) === state.userId;
 }
 
 /**
- * A queued folder or entry an older version saved without its base (review
- * c78fd19, web): sent as a new object, the server refused it on every Retry.
- * The edit was made one version above the copy it changed, so the server's
- * copy one below it is that base.
+ * N4 review 6 B1: the top object version the server takes (server/app/models/
+ * schemas.py SyncObject.version and .base_version: le=2**31-1). A write above
+ * it, or on a base outside [0, it], is refused (HTTP 422) on every Retry.
  */
-function withLegacyWebBase(localObject, serverObject) {
-    if (localObject.base_version != null || !['node', 'entry'].includes(localObject.object_type) ||
-            !serverObject.payload_hash || Number(serverObject.version) !== Number(localObject.version) - 1) {
-        return localObject;
+const WEB_MAX_OBJECT_VERSION = 2147483647;
+
+/** `value` as an object version the server can hold ([0, WEB_MAX_OBJECT_VERSION]), or null. */
+function webObjectVersion(value) {
+    if (value == null || value === '') return null;
+    const version = Number(value);
+    return Number.isSafeInteger(version) && version >= 0 && version <= WEB_MAX_OBJECT_VERSION ? version : null;
+}
+
+/**
+ * N4 review 1 B1: the newest server copy this page has seen of a conflicted
+ * id, carried with the conflict across pulls and refused pushes: `version`
+ * the highest version any copy or a refusal named, `copy` the newest signed
+ * copy pulled (what identifies it: heldCopyKey's fields), `split` when two
+ * signed copies of that version differ (the core's against_held:
+ * equivocation). A queued id takes every pulled copy (the core decides it
+ * against the queued write, not the held copy), so a server that rolls the
+ * id back to an older copy reaches the conflict; the second pass
+ * (settleWebQuestions) ends a question only over the newest copy seen,
+ * never over an older one.
+ */
+function webNewestSeen(prior, copies) {
+    const seen = {
+        version: webObjectVersion(prior?.version),
+        copy: prior?.copy || null,
+        split: !!prior?.split,
+    };
+    for (const copy of copies) {
+        // N4 review 6 B1: a version the server cannot hold (a refusal's
+        // unsigned server_version lied) is no version: it raises no floor.
+        const version = webObjectVersion(copy?.version);
+        if (version === null) continue;
+        if (seen.version === null || version > seen.version) seen.version = version;
+        // A refusal's reply names a version only: it raises the floor.
+        if (!copy.payload_hash || !['node', 'entry'].includes(copy.object_type)) continue;
+        const summary = {
+            id: copy.id, object_type: copy.object_type, version, parent_ref: copy.parent_ref || null,
+            target_user_id: copy.target_user_id || null, is_deleted: copy.is_deleted ? 1 : 0,
+            payload_hash: copy.payload_hash,
+        };
+        const decision = seen.copy ? webHeldDecision(seen.copy, summary) : 'apply';
+        if (decision === 'apply') {
+            seen.copy = summary;
+            seen.split = false;
+        } else if (decision === 'equivocation') {
+            seen.split = true;
+        }
     }
+    return seen;
+}
+
+/**
+ * Whether `server` is the newest copy this page has seen of its id (`seen`,
+ * webNewestSeen): no version above it was named, and the newest signed copy
+ * seen is this very copy (the core's against_held: same), not another copy of
+ * its version.
+ */
+function webIsNewestSeen(seen, server) {
+    if (!seen?.copy || seen.split || Number(server.version) !== seen.version) return false;
+    return webHeldDecision(seen.copy, server) === 'same';
+}
+
+/**
+ * N4 (sadk2 reviews): of `copies`, the one the queued change `localObject`
+ * was made on (its own base: version and hash), or null.
+ */
+function webChangeBaseCopy(localObject, copies) {
+    if (localObject.base_version == null) return null;
+    return copies.find(copy =>
+        copy?.payload && copy.id === localObject.id &&
+        Number(copy.version) === Number(localObject.base_version) &&
+        copy.payload_hash === localObject.base_payload_hash) || null;
+}
+
+/** `local` with the server copy `server` as the copy it is made on: its text, number and key stay. */
+function webOnBase(local, server) {
+    return { ...local, base_version: Number(server.version), base_payload_hash: server.payload_hash };
+}
+
+/**
+ * What the core's decide asks of a queued change that meets the server copy
+ * `server`. `base`: the copy the change was made on, when this page holds it:
+ * its folder and delete mark count too. `says`: what only opened texts tell
+ * ({says_mine, says_base}, settleWebQuestions).
+ */
+function webDecideItem(local, base, server, sent, says) {
     return {
-        ...localObject,
-        base_version: Number(serverObject.version), base_payload_hash: serverObject.payload_hash,
+        unsent: {
+            ...syncCoreVersion(local),
+            base: local.base_version == null ? null : {
+                version: Number(local.base_version), hash: local.base_payload_hash || '',
+                ...(base ? { parent_ref: base.parent_ref || null, is_deleted: !!base.is_deleted }
+                    : local.is_deleted ? { is_deleted: false } : {}),  // a delete was made on a living copy
+            },
+        },
+        pulled: { ...syncCoreVersion(server), own_earlier_push: webOwnEarlierPush(sent, server), ...says },
     };
 }
 
-function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent) {
+/**
+ * Only a pull ends or moves a queued change: what each copy it brings does to
+ * the one that waits here. A question keeps its first copy when an older one
+ * comes, or another one of the same number (`twoVersions`: the server showed
+ * two). A key this account signed replaces its queued one, never a question.
+ */
+function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, held = null) {
     const nextDirtyObjects = { ...(outbox || {}) };
     const nextConflicts = { ...(priorConflicts || {}) };
     const visibleObjects = new Map(serverObjects.map(obj => [obj.id, obj]));
+    const twoVersions = [];
 
-    const met = serverObjects.filter(obj => nextDirtyObjects[obj.id]);
-    for (const serverObject of met) {
-        nextDirtyObjects[serverObject.id] = withLegacyWebBase(nextDirtyObjects[serverObject.id], serverObject);
-    }
+    // N4 (sadk2 reviews): the copy each queued change was made on, as this
+    // page holds it (verified when pulled, or kept by the question before).
+    // Only the copy of the change's own base (version and hash).
+    const met = serverObjects.filter(obj => nextDirtyObjects[obj.id]).map(server => {
+        const local = nextDirtyObjects[server.id];
+        return { server, local, base: webChangeBaseCopy(local, [priorConflicts?.[server.id]?.base_object,
+            held?.[server.id], state.refusedCopies?.[server.id]?.copy]) };
+    });
     const decisions = met.length ? globalThis.SezamSyncCore.call('decide_pulled_batch', {
-        items: met.map(serverObject => {
-            const localObject = nextDirtyObjects[serverObject.id];
-            return {
-                unsent: {
-                    ...syncCoreVersion(localObject),
-                    base: localObject.base_version == null ? null : {
-                        version: Number(localObject.base_version),
-                        hash: localObject.base_payload_hash || '',
-                    },
-                },
-                pulled: { ...syncCoreVersion(serverObject), own_earlier_push: webOwnEarlierPush(sent, serverObject) },
-            };
-        }),
+        items: met.map(({ local, base, server }) => webDecideItem(local, base, server, sent)),
     }) : [];
-    met.forEach((serverObject, i) => {
-        if (decisions[i] === 'adopt_as_base') {
-            // Its push landed and the reply was lost: the edit after it is a
-            // change of that copy, and leaves with it as its base.
-            nextDirtyObjects[serverObject.id] = {
-                ...nextDirtyObjects[serverObject.id],
-                base_version: Number(serverObject.version), base_payload_hash: serverObject.payload_hash,
-            };
-            delete nextConflicts[serverObject.id];
-        } else if (decisions[i] === 'sent') {
-            delete nextDirtyObjects[serverObject.id];
-            delete nextConflicts[serverObject.id];
-        } else if (decisions[i] === 'conflict') {
-            nextConflicts[serverObject.id] = {
-                local_object: nextDirtyObjects[serverObject.id],
-                server_object: serverObject,
+    met.forEach(({ local, base, server }, i) => {
+        // An open question is about the newest copy seen: an older one, or another one
+        // of that number, changes nothing in it, whatever that copy is to my change.
+        const prior = nextConflicts[server.id];
+        const against = prior?.server_object?.payload ? webHeldDecision(prior.server_object, server) : 'apply';
+        if (against === 'equivocation') twoVersions.push(server.id);
+        const stands = ['keep_held', 'equivocation'].includes(against);
+        const decision = stands ? 'conflict' : decisions[i];
+        if (decision === 'sent' || (local.object_type === 'dek' && webSignedByMe(server))) {
+            delete nextDirtyObjects[server.id];
+            delete nextConflicts[server.id];
+        } else if (decision === 'adopt_as_base') {
+            nextDirtyObjects[server.id] = webOnBase(local, server);
+            delete nextConflicts[server.id];
+        } else if (decision === 'conflict') {
+            nextConflicts[server.id] = {
+                local_object: local,
+                server_object: stands ? prior.server_object : server,
                 detected_at: Date.now(),
+                ...(base ? { base_object: base } : {}),
+                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[server.id], server,
+                    state.webPendingWrites?.[server.id]]),
             };
         }
         // keep_unsent: the change builds on this copy (or a newer one).
@@ -2711,10 +2833,30 @@ function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent) {
         outbox: nextDirtyObjects,
         conflicts: nextConflicts,
         visibleObjects: [...visibleObjects.values()],
+        twoVersions,
     };
 }
 
-function exportWebDirtyObjects(outbox) {
+/**
+ * The keys the folders and items `rows` lie under, wrapped with this
+ * account's KEK ({dek id: base64}, the field and form of the phone's file):
+ * without them the file's texts open in no other browser.
+ */
+async function webKeysForExport(rows, _sodium) {
+    const written = rows.filter(row => ['node', 'entry'].includes(row?.object_type));
+    const kept = await webKeptKeysFor(written, _sodium);
+    const keys = {};
+    for (const row of written) {
+        const own = openOwnWebText(row, { ...(state.supersededDeks || {}), ...state.deks }, kept, _sodium);
+        for (const [id, raw] of Object.entries(own?.keys || {})) {
+            keys[id] = bytesToBase64(wrapDEK(raw, id, 1, state.kek, _sodium));
+        }
+    }
+    Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+    return keys;
+}
+
+async function exportWebDirtyObjects(outbox) {
     const backup = {
         exported_at: new Date().toISOString(),
         reason: 'full_resync',
@@ -2722,6 +2864,7 @@ function exportWebDirtyObjects(outbox) {
         // import after a password change can ask for that day's password.
         kdf: state.kdf ? { argon2_salt: state.kdf.argon2_salt, argon2_params: state.kdf.argon2_params } : null,
         objects: outbox,
+        keys: await webKeysForExport(outbox, await ensureSodium()),
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const link = document.createElement('a');
@@ -2763,6 +2906,12 @@ function unsentSignedFields(raw) {
         : null;
 }
 
+/** The keys a file carries for its texts (webKeysForExport), as kekOpensKey reads one. */
+function unsentFileKeys(backup) {
+    return Object.entries(backup.keys && typeof backup.keys === 'object' ? backup.keys : {})
+        .filter(([, payload]) => typeof payload === 'string').map(([id, payload]) => ({ id, payload, version: 1 }));
+}
+
 /**
  * R12-N4 (review 12 of d70aba5): a folder key in the file the current KEK does
  * not open was sealed before a password change. The file names the KDF of that
@@ -2774,7 +2923,7 @@ async function formerKeksForUnsentFile(backup, _sodium) {
     const sealedElsewhere = backup.objects.some(raw => {
         const object = unsentSignedFields(raw);
         return object?.object_type === 'dek' && typeof object.payload === 'string' && !kekOpensKey(object, state.kek, _sodium);
-    });
+    }) || unsentFileKeys(backup).some(key => !kekOpensKey(key, state.kek, _sodium));
     const kdf = backup.kdf;
     if (!sealedElsewhere || typeof kdf?.argon2_salt !== 'string' || !kdf.argon2_params) return [];
     const password = await askWebPassword(t('sync.import_unsent_former_password'));
@@ -2788,6 +2937,21 @@ async function formerKeksForUnsentFile(backup, _sodium) {
     return keks;
 }
 
+// Review 13 of 06c2adf (4): a file saved before an identity rotation holds
+// what this account signed with its earlier key, and the import skipped all of
+// it ("queued 0"). An earlier key counts when the trusted team log or the
+// account's verified key ring (getUserSigningPks) names it for this account;
+// such an object is signed again with today's key before it is queued.
+async function unsentSignedByAccount(object, _sodium) {
+    if (!state.keypair?.signingPk || !state.userId) return null;
+    if (verifyObjectSignature(object, state.keypair.signingPk, _sodium)) return 'current';
+    const earlier = [
+        ...(webLogMemberSigningPks(webTeamLogTrusted(_sodium) ? state.teamLog : null, state.userId) || []),
+        ...((await getUserSigningPks(state.userId)) || []),
+    ];
+    return earlier.some(pk => verifyObjectSignature(object, pk, _sodium)) ? 'earlier' : null;
+}
+
 async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     const backup = parseWebUnsentFile(text);
     const outbox = { ...state.outbox }, conflicts = { ...state.syncConflicts };
@@ -2796,12 +2960,16 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     // KEK of the day it was saved; one neither opens stays out, and so does
     // everything sealed under it and the folder it is the key of (R12-N4).
     const keys = {}, keysLeft = new Set(), keyFolders = new Set();
+    // The keys the texts lie under: one no password opened and this browser lacks is named too.
+    const texts = unsentFileKeys(backup).map(key =>
+        ({ ...key, kek: [state.kek, ...formerKeks].find(kek => kekOpensKey(key, kek, _sodium)) }));
+    for (const { id, kek } of texts) if (!kek && !state.deks?.[id] && !state.supersededDeks?.[id]) keysLeft.add(id);
     for (const raw of backup.objects) {
         const object = unsentSignedFields(raw);
         if (object?.object_type !== 'dek' || typeof object.payload !== 'string' || object.is_deleted) continue;
         if (kekOpensKey(object, state.kek, _sodium)) continue;
         const former = formerKeks.find(kek => kekOpensKey(object, kek, _sodium));
-        if (!former || !state.keypair?.signingPk || !verifyObjectSignature(object, state.keypair.signingPk, _sodium)) {
+        if (!former || !(await unsentSignedByAccount(object, _sodium))) {
             keysLeft.add(object.id);
             if (object.parent_ref) keyFolders.add(object.parent_ref);
             continue;
@@ -2816,7 +2984,7 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     }
     for (const raw of backup.objects) {
         const filed = unsentSignedFields(raw);
-        const object = filed && (keys[filed.id] || filed);
+        let object = filed && (keys[filed.id] || filed);
         const held = object && state.syncObjects?.[object.id];
         if (!object || !['node', 'entry', 'dek'].includes(object.object_type) || object.is_deleted ||
                 keysLeft.has(object.id) || keyFolders.has(object.id) ||
@@ -2824,15 +2992,22 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
                 (object.object_type === 'dek' && !webKekOpensKey(object, _sodium)) ||
                 typeof object.payload !== 'string' || outbox[object.id] || conflicts[object.id] ||
                 held?.payload_hash === filed.payload_hash || held?.payload_hash === object.payload_hash ||
-                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash ||
-                !state.keypair?.signingPk || !verifyObjectSignature(filed, state.keypair.signingPk, _sodium)) {
+                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash) {
             skipped++;
             continue;
+        }
+        const signer = await unsentSignedByAccount(filed, _sodium);
+        if (!signer) {
+            skipped++;
+            continue;
+        }
+        if (signer === 'earlier' && object === filed) {
+            object = unsentSignedFields(await buildSignedSyncObject(_sodium, filed, base64ToBytes(filed.payload)));
         }
         const base = held && !held.is_deleted ? { version: Number(held.version), payload_hash: held.payload_hash } : null;
         // Review 12 of d70aba5: base_* are not signed. A copy whose signed
         // version is not above the server's current one would be sealed one
-        // above it at the push (renumberedAboveBase) and put older content
+        // above it when sent (webOutgoing) and put older content
         // back: it is a conflict, whatever the file's base_* name.
         if (!base || (Number(object.version) > base.version &&
                 Number(raw.base_version) === base.version && raw.base_payload_hash === base.payload_hash)) {
@@ -2840,8 +3015,17 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
                 : object;
             queued++;
         } else {
+            // R13 i16: queued too, as every other conflict is. "Keep my
+            // changes" and Retry read the queue, and so does the set-aside
+            // record after a password change elsewhere: in the conflicts
+            // alone, Keep did nothing and the record counted as empty. The
+            // queue names no server copy as its base (its own payload hash,
+            // one version down), so only the user's Keep puts it over one.
+            const local = object.object_type === 'dek' ? object
+                : { ...object, base_version: Number(object.version) - 1, base_payload_hash: object.payload_hash };
+            if (local !== object) outbox[object.id] = local;
             conflicts[object.id] = {
-                local_object: object,
+                local_object: local,
                 server_object: { id: object.id, version: base.version, payload_hash: base.payload_hash },
                 detected_at: Date.now(),
             };
@@ -2849,7 +3033,22 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
         }
     }
     if (queued || conflicted) {
-        await saveWebDirtyState(outbox, conflicts, _sodium);
+        // What the queued texts lie under is kept with them, so they open here.
+        const added = Object.values(outbox).filter(object => !state.outbox[object.id]);
+        const under = new Set(added.map(payloadDekId));
+        const asked = new Set(Object.keys(conflicts));
+        const opened = texts.filter(({ id, kek }) => kek && under.has(id)).map(({ id, payload, kek }) =>
+            [id, unwrapDEK(base64ToBytes(payload), kek, id, 1, _sodium), 'archive']);
+        await saveWebDirtyState(outbox, conflicts, _sodium, state.outboxOps || [], {
+            keys: opened, team: state.teamLog?.team && webTeamLogTrusted(_sodium) ? state.teamLog.team : null,
+        });
+        opened.forEach(([, raw]) => _sodium.memzero(raw));
+        // Another window's text for the item stays: the file's one was not taken.
+        for (const row of added) {
+            if (outbox[row.id].payload_hash === row.payload_hash) continue;
+            skipped++;
+            if (asked.has(row.id)) conflicted--; else queued--;
+        }
         state.outbox = outbox;
         state.syncConflicts = conflicts;
     }
@@ -2917,8 +3116,9 @@ async function handleImportUnsentFile(event) {
  * controls the server can show an older state to undo a change made since
  * (a removed member, a new key); the account password confirms it.
  */
-async function confirmWebServerTakeover(detail) {
-    if (!window.confirm(t('sync.rollback_confirm', { detail }))) return false;
+async function confirmWebServerTakeover(detail, messageKey = 'sync.rollback_confirm') {
+    state.serverWentBack = `${detail}. ${t('sync.rollback_cancelled')}`;  // until a pull fits (apiFetch)
+    if (!window.confirm(t(messageKey, { detail }))) return false;
     const password = await askWebPassword(t('sync.rollback_password'));
     if (password === null) return false;
     if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);
@@ -2963,6 +3163,10 @@ function askWebPassword(message) {
  */
 function setAsideWebCopiesForServerState() {
     state.serverTakeover ??= { held: state.syncObjects || state.fullPullHeld || {} };
+    // R13 restore-2: the server's state is taken, its log is not. Without the
+    // pin, a pull whose repair of the log did not reach the server left none,
+    // and the next one followed the server's log as new: a removal undone.
+    state.pinBeforeTakeover = state.syncCheckpoint?.team_log || state.pinBeforeTakeover;
 }
 
 /**
@@ -2994,7 +3198,16 @@ async function saveWebServerTakeover(servedObjects) {
     // pull (syncObjectRecord) is this account, not its owner: an own edit of
     // a colleague's item counts, and so does a copy signed with a key this
     // account had before an identity rotation.
-    const lost = lostByServer(held, servedObjects, obj => obj.signer === state.userId);
+    // R13 i9: and what a colleague wrote in a team folder this account writes,
+    // unless the server holds other content of it: this browser may be the last
+    // to hold it.
+    const team = state.teamLog?.team, own = obj => obj.signer === state.userId;
+    const sharedWithMe = obj => {
+        const folder = team?.dekIndex[payloadDekId(obj)]?.[0];
+        return Boolean(folder) && globalThis.SezamTeamLog.mayWrite(team, folder, state.userId);
+    };
+    const lost = lostByServer(held, servedObjects, obj => own(obj) || sharedWithMe(obj))
+        .filter(({ id, conflict }) => !conflict || own(takeover.held[id]));
     const queued = Object.values(state.outbox || {});
     const conflicts = Object.values(state.syncConflicts || {});
     const objects = [...queued, ...conflicts.map(c => c.local_object)];
@@ -3003,20 +3216,24 @@ async function saveWebServerTakeover(servedObjects) {
         if (listed.has(id)) continue;
         const obj = takeover.held[id];
         // N5: signed again with the current key, the one the import asks for
-        // (the copy's signer was verified as this account at the pull).
+        // (the copy's signer was verified at the pull).
         const message = signedObjectMessage(obj);
         objects.push({
             ...Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(obj, k)).map(k => [k, obj[k]])),
             signature: message ? bytesToHex(_sodium.crypto_sign_detached(message, state.keypair.signingSk))
                 : obj.client_signature || obj.signature,
             write_policy: obj.write_policy,
-            ...(base ? { base_version: base.version, base_payload_hash: base.hash } : {}),
+            // Another's copy may have been typed there since the server went
+            // back: no base, so the import asks before mine goes over it.
+            ...(base && webSignedByMe(servedObjects.find(one => one.id === id))
+                ? { base_version: base.version, base_payload_hash: base.hash } : {}),
         });
     }
-    if (objects.length) exportWebDirtyObjects(objects);
-    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);
-    state.outbox = {};
-    state.syncConflicts = {};
+    const outbox = {}, asked = {};  // what another window typed joins these: it is in no file
+    if (objects.length) await exportWebDirtyObjects(objects);
+    if (queued.length || conflicts.length) await saveWebDirtyState(outbox, asked, _sodium);
+    state.outbox = outbox;
+    state.syncConflicts = asked;
     state.serverTakeover = null;
 }
 
@@ -3135,12 +3352,11 @@ function pullAndBuildTree() {
 // May a pull reply be applied: the shared sync core decides (core/src/gate.rs).
 // A rollback is asked about at once, never left pending in this browser.
 // tests/test_core_differential.py runs this on tests/vectors/rollback_gate.json.
-function webPullGate(checkSeq, checkToken, reply, recheck, gone) {
+function webPullGate(checkSeq, checkToken, reply, recheck) {
     const head = reply.head_commit_seq;
     return globalThis.SezamSyncCore.call('gate', {
         checkpoint: { seq: checkSeq, anchor_token: checkToken },
         reply: {
-            gone,
             head_commit_seq: Number.isSafeInteger(head) ? head : null,
             check_token: reply.check_token ?? null,
         },
@@ -3149,7 +3365,7 @@ function webPullGate(checkSeq, checkToken, reply, recheck, gone) {
     }).gate;
 }
 
-async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechecked = false) {
+async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechecked = false, homeLeft = null) {
     const _sodium = await ensureSodium();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (!state.syncCheckpointLoaded || !state.outboxLoaded) await loadWebLocalStateLocked(session, _sodium);
@@ -3159,7 +3375,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // The shared sync core (vendor/sezam-sync-core.js) makes the decisions below.
     await globalThis.SezamSyncCore.ready;
     const sinceSeq = state.syncObjects === null ? 0 : (state.syncCheckpoint?.last_sync_seq || 0);
-    let isFullPull = sinceSeq === 0;
+    const isFullPull = sinceSeq === 0;
 
     // SM71 (as the desktop's SM7): the token of the last commit this browser
     // saw tells whether a restored server handed that commit_seq out again.
@@ -3171,43 +3387,28 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         ? state.syncCheckpoint.commit_token || null : null;
     const checkQuery = checkToken ? `&check_seq=${checkSeq}&check_token=${checkToken}` : '';
 
-    let data;
-    try {
-        // No ETag (sync redesign S2): the checkpoint is the only pull state.
-        data = await apiFetch(`/api/sync?since_commit_seq=${sinceSeq}${checkQuery}`);
-    } catch (err) {
-        // The server collected tombstones past this browser's checkpoint (it
-        // was away longer than they are kept). R11-P0-4 (review 11 of
-        // de4a8891): only the status says so, never the text ("84102" did),
-        // and it is no rollback: the full pull is gated like any other, so
-        // only one that shows the server went back asks; the queue stays and
-        // is sent again.
-        if (err.status === 410 && webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {
-            console.warn('Server returned 410 Gone: a full pull follows');
-            isFullPull = true;
-            data = await apiFetch(`/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`);
-        } else {
-            throw err;
-        }
-    }
-
-    if (!data || !Array.isArray(data.objects)) {
-        throw new Error('Invalid sync response');
-    }
-    // A 410 was turned into a gated full pull above.
-    const gateOf = (reply, recheck) => webPullGate(checkSeq, checkToken, reply, recheck, false);
-    let gate = gateOf(data, false);
+    // No ETag (sync redesign S2): the checkpoint is the only pull state.
+    const pullUrl = `/api/sync?since_commit_seq=${sinceSeq}`;
+    // Asked for everything, a server that ever took something has something to
+    // send: it keeps the mark of every delete. One that sends nothing and does
+    // not say it is new is asked once more (another device's first push may
+    // have come in between), then nothing of its answer is taken.
+    const ask = async (askedBefore = false) => {
+        const reply = await apiFetch(`${pullUrl}${checkQuery}`);
+        if (!reply || !Array.isArray(reply.objects)) throw new Error('Invalid sync response');
+        if (!isFullPull || reply.objects.length || reply.head_commit_seq === 0) return reply;
+        if (askedBefore) throw new Error(t('sync.server_sent_nothing'));
+        return ask(true);
+    };
+    let data = await ask();
+    let gate = webPullGate(checkSeq, checkToken, data, false);
     if (gate === 'recheck') {
         // R11-P0-4 (review 11 of de4a8891): one unsigned reply does not make
         // the server one that went back; the same request is asked again.
-        const again = await apiFetch(isFullPull && sinceSeq !== 0
-            ? `/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`
-            : `/api/sync?since_commit_seq=${sinceSeq}${checkQuery}`);
-        if (!again || !Array.isArray(again.objects)) throw new Error('Invalid sync response');
-        data = again;
-        gate = gateOf(data, true);
+        data = await ask();
+        gate = webPullGate(checkSeq, checkToken, data, true);
     }
-    const replyHead = Number(data.head_commit_seq);
+    const replyHead = data.head_commit_seq;
     const restoredDetail = gate === 'reissued'
         ? `ROLLBACK DETECTED: the server no longer holds commit ${checkSeq} as this browser saw it`
         : gate === 'head_behind' ? `ROLLBACK DETECTED: server seq ${replyHead} < stored ${checkSeq}` : null;
@@ -3218,7 +3419,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // parent") before the rollback below was ever asked about.
         const detail = restoredDetail;
         if (!(await confirmWebServerTakeover(detail))) {
-            throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
+            throw new Error(state.serverWentBack);
         }
         setAsideWebCopiesForServerState();
         state.syncCheckpoint = null;
@@ -3228,7 +3429,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
 
     const pagedObjects = [...data.objects];
-    let previousCursor = isFullPull ? 0 : sinceSeq;
+    let previousCursor = sinceSeq;
     while (data.has_more === true) {
         const nextCursor = Number(data.next_cursor);
         const pageMax = Number(data.max_commit_seq);
@@ -3236,10 +3437,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             throw new Error('Invalid continuation cursor in sync response');
         }
         previousCursor = nextCursor;
-        const baseQuery = isFullPull
-            ? 'since_commit_seq=0&full_resync=true'
-            : `since_commit_seq=${sinceSeq}`;
-        data = await apiFetch(`/api/sync?${baseQuery}&cursor=${nextCursor}`);
+        data = await apiFetch(`${pullUrl}&cursor=${nextCursor}`);
         if (!data || !Array.isArray(data.objects)) {
             throw new Error('Invalid continuation page in sync response');
         }
@@ -3247,6 +3445,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     data.objects = pagedObjects;
     // R11-P0-1: the server's whole state is in: what it lost goes to a file.
+    // web-p7 review 1 B1: the copies set aside stay what authority is judged
+    // against (as the desktop's full resync judges against its rows).
+    let takeoverHeld = isFullPull ? state.serverTakeover?.held || null : null;
     if (isFullPull) await saveWebServerTakeover(data.objects);
     // Review 1141a20 (R9-G): the last page's head, as on the desktop. Objects
     // of a later page can need log records the first page's head has not
@@ -3471,7 +3672,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     state.teamLogRefusal = teamLogRefusal;
     const teamUsable = teamLogRefusal ? null : teamLog;
-    // Review 8bc70f7 M7: a full pull (Use the server's version, a 410, the
+    // Review 8bc70f7 M7: a full pull (Use the server's version, the
     // team log served again) took an older copy than the one held here: it
     // started from nothing. It meets what this page held as a delta pull
     // does; only a restore the user accepted takes the server's state.
@@ -3479,13 +3680,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     const keptHeld = {};
     const equivocated = [];
     if (heldCopies) {
-        const gcFloor = Number(data.gc_floor_seq);
-        const gcFloorSeq = Number.isSafeInteger(gcFloor) ? gcFloor : 0;
         for (let i = verifiedObjects.length - 1; i >= 0; i--) {
             const obj = verifiedObjects[i];
             const held = heldCopies[obj.id];
             // A queued change meets every copy in the shared core's decision.
-            const decision = state.outbox[obj.id] ? 'apply' : webHeldDecision(held, obj, gcFloorSeq);
+            const decision = state.outbox[obj.id] ? 'apply' : webHeldDecision(held, obj);
             if (decision === 'equivocation') equivocated.push(obj.id);
             if (decision === 'keep_held' || decision === 'equivocation') {
                 console.warn(`Kept ${obj.id} v${held.version}: the server sent v${obj.version}`);
@@ -3508,6 +3707,14 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             }
         }
     }
+    // A delta pull does not bring again what is held here: what waits meets that copy
+    // too (another window may have typed it, or sent it, since this one pulled it).
+    const brought = new Set(verifiedObjects.map(obj => obj.id));
+    const reconciledDirtyState = reconcileWebDirtyState(
+        [...verifiedObjects, ...Object.values(state.syncObjects || {}).filter(obj => state.outbox[obj.id] && !brought.has(obj.id))],
+        state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld
+    );
+    equivocated.push(...reconciledDirtyState.twoVersions);
     if (equivocated.length) {
         const warning = webEquivocationWarning(equivocated);
         console.error(warning);
@@ -3515,10 +3722,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         if (warning !== state.equivocationWarning) alert(warning);
         state.equivocationWarning = warning;
     }
-
-    const reconciledDirtyState = reconcileWebDirtyState(
-        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent
-    );
 
     // Re-separate verified objects by type
     nodeObjs.length = 0;
@@ -3537,20 +3740,19 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
 
     // Build the candidate ciphertext state without mutating the trusted snapshot.
     // Tombstones, DEKs, envelopes, archives and audit objects all remain covered.
-    const candidateSyncObjects = isFullPull ? {} : { ...(state.syncObjects || {}) };
+    // web-p7: the server's state, the copies refused earlier included (the
+    // hash is the server's); each is judged again below.
+    const candidateSyncObjects = isFullPull ? {} : { ...(state.syncObjects || {}),
+        ...Object.fromEntries(Object.entries(state.refusedCopies || {}).map(([id, refused]) => [id, refused.copy])) };
     for (const obj of verifiedObjects) {
         candidateSyncObjects[obj.id] = syncObjectRecord(obj);
     }
     Object.assign(candidateSyncObjects, keptHeld);  // the record as held (its verified signer)
     await verifyAuditGraph(candidateSyncObjects, _sodium, voucherTeam ? teamLog : null);
     const stateHash = await computeWebStateHash(candidateSyncObjects, _sodium);
-    const liveStateHash = await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium);
     const pulledSeqs = {
         responseSeq,
-        headSeq: Number(data.head_commit_seq),
-        gcFloor: Number(data.gc_floor_seq),
         stateHash,
-        liveStateHash,
         // Capability run 465: objects held back for a signer whose keys did
         // not come make this state differ from the server's without the
         // server changing anything; a lower seq is still a rollback.
@@ -3564,13 +3766,14 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // later sign-in in this browser failed here, with no way out. As
         // with 'sezam pull --full-resync', the user may accept the server's
         // state as it is now; the full pull below is verified as usual.
-        if (!/^(ROLLBACK DETECTED|STATE MISMATCH)/.test(err.message || '')) throw err;
+        if (!/^(ROLLBACK DETECTED|STATE MISMATCH|OLDER CHECKPOINT)/.test(err.message || '')) throw err;
+        const older = err.message.startsWith('OLDER CHECKPOINT');
         // R12 (review 12 of d70aba5): max_commit_seq is unsigned. One reply
         // with a low one passed the gate (its head was right) and asked here
         // at once; as at the gate, only a second reply showing it asks.
-        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);
-        if (!(await confirmWebServerTakeover(err.message))) {
-            throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
+        if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);
+        if (!(await confirmWebServerTakeover(err.message, older ? 'sync.older_checkpoint_confirm' : 'sync.rollback_confirm'))) {
+            throw new Error(state.serverWentBack);
         }
         setAsideWebCopiesForServerState();
         state.syncCheckpoint = null;
@@ -3579,9 +3782,102 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             state.syncObjects = null;
             return pullAndBuildTreeLocked(session);
         }
+        takeoverHeld = state.serverTakeover.held;
         await saveWebServerTakeover(data.objects);
     }
-    const syncPosition = syncPositionAfter(isFullPull ? 0 : sinceSeq, pulledSeqs);
+    const syncPosition = syncPositionAfter(sinceSeq, pulledSeqs);
+
+    // web-p7 (review 9 N1, P7): a folder or item copy the authority rule
+    // refuses is kept apart (refusedNow, then state.refusedCopies), as the
+    // desktop skips it: state.syncObjects keeps the copy taken before, and
+    // what a write takes - its folder's tree, its key, who may write it - is
+    // read from the copies taken. Before, the refused copy was stored: a read
+    // member of Fin who writes in Ops forged, with the server, a move of
+    // Fin/Sub into Ops; the next edit of an item in Sub was sealed under Ops's
+    // key (Ops's readers read it, Fin's writers lost it), and the next pull
+    // judged the stored copy against itself and took the move. Each copy is
+    // judged against the copies taken before (a full pull: those it held,
+    // unless the user took the server's state); a refused one is replaced by
+    // the copy taken before (or dropped) and the rest judged again in that tree.
+    // The server's state the user took at a restore is judged against the
+    // copies set aside (B1: with none, a forged move in the restored state
+    // was taken and the next edit sealed under the forged tree's key).
+    const acceptedBefore = takeoverHeld || heldCopies;
+    const teamAdmins = teamUsable?.team ? webLogAdmins(teamUsable) : null;
+    const refusedNow = {};
+    let blockedWrites = null;
+    // Until no fresh refusal is left (review 4 B1): each pass refuses at least
+    // one copy not refused before, so this ends within one pass per judged
+    // copy. Cut off after 64 passes it took what it had not judged yet: a
+    // forged chain of 64 refused folders took Sub below it, and the admin's
+    // edit went out under Ops's key.
+    const judgedCopies = Object.keys(candidateSyncObjects).length;
+    for (let pass = 0; pass <= judgedCopies; pass++) {
+        blockedWrites = unauthorizedWrites(
+            candidateSyncObjects, state.userId, teamUsable?.team || null, acceptedBefore, teamAdmins);
+        // (Review 1 B5: a copy refused that is the one taken - the log refuses
+        // its signer now - is kept apart too; it is replaced by itself. The
+        // core blocks folders and items only.)
+        const fresh = [...blockedWrites].filter(id => candidateSyncObjects[id] && !refusedNow[id]);
+        if (!fresh.length) break;
+        // The topmost first: what is below one the page took before may be
+        // refused only for the tree it moved, and is judged again in the tree
+        // taken (below one never taken, it stays refused with it).
+        const replaced = new Set(fresh.filter(id => acceptedBefore?.[id]));
+        const below = id => {
+            const seen = new Set();
+            for (let cur = candidateSyncObjects[id]?.parent_ref; cur && !seen.has(cur) && seen.size < 64;
+                cur = candidateSyncObjects[cur]?.parent_ref) {
+                if (replaced.has(cur)) return true;
+                seen.add(cur);
+            }
+            return false;
+        };
+        const top = fresh.filter(id => !below(id));
+        for (const id of top.length ? top : fresh) {  // a cycle: all of it
+            refusedNow[id] = { copy: candidateSyncObjects[id], byTeamLog: blockedWrites.byTeamLog.has(id) };
+            if (acceptedBefore?.[id]) candidateSyncObjects[id] = acceptedBefore[id];
+            else delete candidateSyncObjects[id];
+            // From before a restore the user took: not a version the server is
+            // held to (webHeldDecision).
+            if (takeoverHeld?.[id]) candidateSyncObjects[id] = { ...takeoverHeld[id], before_restore: true };
+        }
+    }
+    // A copy this page does not take ends no change of mine and no question, also with my
+    // very bytes and number: mine goes above it. My own copy ends mine all the same (the log
+    // may refuse it since), unless its folder waits here above such a copy.
+    for (const mine of webPushOrder(Object.values(state.outbox))) {
+        const { id } = mine;
+        const copy = refusedNow[id]?.copy;
+        const asked = state.syncConflicts[id];
+        const waits = above => refusedNow[above] && reconciledDirtyState.outbox[above];
+        if (!copy || (webSignedByMe(copy) && !waits(copy.parent_ref))) continue;
+        if (asked && !reconciledDirtyState.conflicts[id]) {
+            reconciledDirtyState.outbox[id] = mine;
+            reconciledDirtyState.conflicts[id] = asked;
+        } else if (!reconciledDirtyState.outbox[id]) {
+            reconciledDirtyState.outbox[id] = webOnBase(mine, copy);
+        }
+    }
+    // A refused copy is not decrypted for the view; the copy taken before is,
+    // once not shown (below: what no pulled copy shows comes from
+    // candidateSyncObjects, after a reload too). A change queued here shows as it is.
+    for (const list of [nodeObjs, entryObjs]) {
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (refusedNow[list[i].id] && !reconciledDirtyState.outbox[list[i].id]) list.splice(i, 1);
+        }
+    }
+    // A copy an earlier pull refused that this one takes (the log lets it in
+    // now) is shown, not the copy shown before it: nothing pulls it again.
+    // (A full pull holds none of those records: it starts from nothing. Not
+    // refused now, the candidate is that copy, or a copy this pull served,
+    // which is decrypted with the rest anyway.)
+    const takenNow = Object.keys(state.refusedCopies || {}).filter(id =>
+        !refusedNow[id] && candidateSyncObjects[id] && !reconciledDirtyState.outbox[id]);
+    for (const id of takenNow) {
+        const copy = candidateSyncObjects[id];
+        if (!copy.is_deleted) (copy.object_type === 'node' ? nodeObjs : entryObjs).push(copy);
+    }
 
     // Stage all decrypted state so a full snapshot replaces local state only
     // after every object and the authenticated checkpoint have been accepted.
@@ -3649,6 +3945,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         }
     }
 
+    const openedByEnvelope = new Set();  // R1: the source a kept key is recorded with
     // Step 1b: folder DEKs shared with this user arrive as authenticated
     // crypto_box envelopes from the (already signature-verified) envelope signer:
     // the folder tree's owner or this account only (review 7c10379 H3, #345).
@@ -3658,6 +3955,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         if (candidateDeks[envelope.parent_ref]) continue;
         try {
             candidateDeks[envelope.parent_ref] = openDekEnvelope(envelope, _sodium);
+            openedByEnvelope.add(envelope.parent_ref);
         } catch (err) {
             console.warn('Failed to open DEK envelope', envelope.id, err.message);
         }
@@ -3752,6 +4050,16 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         }
     }
 
+    // R1 (plan WP8; R13 sadk2, r12-tl): a key this browser opened before and
+    // the server no longer serves comes from the key store, a full pull's
+    // too: the shared core decides each against this pull's log
+    // (held_key_use), as the desktop's unlock_dek falls back to its store.
+    // What the server's copies opened above comes first. A key the log names
+    // but no longer lets this account hold is kept apart, only to seal again
+    // what was queued under it (resealUnderFolderSuccessor).
+    const fromStore = await webKeysFromStore(trustedTeam ? teamLog.team : null, _sodium);
+    takeKeptWebKeys(fromStore, refusedTeamKeys, supersededOk, candidateDeks, candidateSuperseded, _sodium);
+
     // A log-only regrant can open a cached envelope; its ciphertext need not
     // appear in the delta again. Keep dirty local versions selected above.
     // R19 #523: so can a log record that lets in a copy an earlier pull held
@@ -3771,6 +4079,22 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // still queued here; owner_id is the server's unsigned ACL owner.
     const verifiedSigner = obj => (reconciledDirtyState.outbox[obj.id]
         ? state.userId : candidateSyncObjects[obj.id]?.signer || null);
+    // Package 3.2: what this account typed and no pull has brought back stays
+    // readable, whatever the team log says of its key today (openOwnWebText).
+    // {id: the key that opens it}. A change that carries nothing typed (only
+    // sealed again here) stays as shut as the log says.
+    const ownText = {};
+    const typedHere = Object.values(reconciledDirtyState.outbox)
+        .filter(obj => ['node', 'entry'].includes(obj.object_type) && !obj.is_deleted)
+        .map(obj => [obj, webChangeBaseCopy(obj, [reconciledDirtyState.conflicts[obj.id]?.base_object,
+            (state.syncObjects || state.fullPullHeld)?.[obj.id], candidateSyncObjects[obj.id], refusedNow[obj.id]?.copy])]);
+    const myKeys = await webKeptKeysFor(typedHere.flat(), _sodium);
+    for (const [obj, base] of typedHere) {
+        const [mine, madeFrom] = [obj, base].map(copy => copy &&
+            openOwnWebText(copy, { ...candidateSuperseded, ...candidateDeks }, myKeys, _sodium));
+        if (mine && !webSayTheSame(obj, mine, base, madeFrom)) ownText[obj.id] = mine.keys;
+    }
+
     const decryptedNodes = [];
     const decryptedEntries = [];
     // Review 18c300f R16-H2: what the sealed content says comes first and the
@@ -3782,7 +4106,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         id: obj.id, parent_ref: obj.parent_ref, version: obj.version || 1, owner_id: obj.owner_id,
         signer: verifiedSigner(obj), write_policy: obj.write_policy || 'owner_only',
     });
-
     for (const obj of nodeObjs) {
         try {
             const payloadBytes = base64ToBytes(obj.payload);
@@ -3790,7 +4113,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             // plaintext one is content no key sealed.
             if (!isEncryptedEnvelope(payloadBytes)) throw new Error('Folder is not sealed');
             const nodeDekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
-            const meta = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium,
+            const meta = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, ownText[obj.id] || candidateDeks, _sodium,
                 BLOB_KIND.NODE_META);
             // A personal folder is this account's (signed by it, TL7) and
             // sealed with a key of its own (its KEK opens it), never one an
@@ -3816,7 +4139,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
                 throw new Error('Item is not in the two-envelope format');
             }
             const entryDekId = new TextDecoder().decode(payloadBytes.slice(7, 33)).replace(/\0/g, '');
-            const decrypted = decryptEntryPayload(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium);
+            const decrypted = decryptEntryPayload(payloadBytes, obj.id, obj.version || 1,
+                ownText[obj.id] || candidateDeks, _sodium);
             decryptedEntries.push({ ...decrypted, ...signedFields(obj), dekId: entryDekId });
         } catch (err) {
             console.warn('Failed to decrypt entry', obj.id, err.message);
@@ -3827,6 +4151,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             });
         }
     }
+
+    Object.values(myKeys).flat().forEach(raw => _sodium.memzero(raw));
 
     // Merge into candidate maps. Full pull starts empty; delta pull clones the
     // trusted maps. Nothing user-visible is mutated before checkpoint commit.
@@ -3845,10 +4171,28 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             delete candidateNodes[obj.id];
         }
     }
-    const blockedWrites = unauthorizedWrites(
-        candidateSyncObjects, state.userId, teamUsable?.team || null, state.syncObjects,
-        teamUsable?.team ? webLogAdmins(teamUsable) : null);
+    for (const id of takenNow) {
+        if (candidateSyncObjects[id].is_deleted) {
+            delete candidateEntries[id];
+            delete candidateNodes[id];
+        }
+    }
+    for (const id of Object.keys(refusedNow)) {
+        // Review 1 B5: whatever refused it, the copy shown is the change
+        // queued here (decrypted as it is, above), or the one taken (the one
+        // candidateSyncObjects holds now), or none.
+        delete candidateEntries[id];
+        delete candidateNodes[id];
+        if (reconciledDirtyState.outbox[id]?.is_deleted) continue;
+        const entry = decryptedEntries.find(e => e.id === id);
+        const node = entry ? null : decryptedNodes.find(n => n.id === id);
+        if (entry) candidateEntries[id] = entry;
+        else if (node) candidateNodes[id] = node;
+        else if (state.entries?.[id]) candidateEntries[id] = state.entries[id];
+        else if (state.nodes?.[id]) candidateNodes[id] = state.nodes[id];
+    }
     for (const id of blockedWrites) {
+        if (ownText[id]) continue;
         delete candidateEntries[id];
         delete candidateNodes[id];
         // A change the team log refuses is not applied: what this browser
@@ -3875,6 +4219,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // Do not retain plaintext from the preceding authorized view in that case.
     for (const [objects, kind] of [[candidateEntries, 'entry'], [candidateNodes, 'node']]) {
         for (const [id, obj] of Object.entries(objects)) {
+            if (ownText[id]) continue;
             if (!refusedTeamKeys.has(obj.dekId) && !(teamLogRefusal && !personalKeys.has(obj.dekId))) continue;
             objects[id] = { id, parent_ref: obj.parent_ref, version: obj.version,
                 dekId: obj.dekId, _undecryptable: true,
@@ -3893,28 +4238,37 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         last_sync_seq: syncPosition,
         state_hash: stateHash,
         state_v: 3,  // computeWebStateHash formula (sync_common.STATE_HASH_VERSION)
-        live_state_hash: liveStateHash,
         commit_token: syncPosition === responseSeq && typeof data.max_token === 'string'
             ? data.max_token : null,
         // A refused log keeps the pin it is held to: no log a refused pull
         // saw becomes this browser's pin (its seq floor does, below).
-        team_log: teamLogRefusal ? state.syncCheckpoint?.team_log || null : teamLogPin(teamLog?.team),
+        team_log: teamLogRefusal ? state.syncCheckpoint?.team_log || state.pinBeforeTakeover
+            : teamLogPin(teamLog?.team),
         // R17-R9c (review 9): the copies held here, as the desktop's
         // sync_objects table; a sign-in's full pull meets them (M7).
         held: candidateSyncObjects,
         timestamp: Date.now(),
     };
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    await saveWebDirtyState(
-        reconciledDirtyState.outbox, reconciledDirtyState.conflicts, _sodium
-    );
+    // R1: every key this pull opened under the log's authority is kept (not
+    // one the store gave: it is kept already), in the queue's transaction,
+    // which ends a tab whose KEK another tab replaced (D2: nothing kept under it).
+    const joined = await saveWebDirtyState(reconciledDirtyState.outbox, reconciledDirtyState.conflicts, _sodium, state.outboxOps || [], {
+        keys: [
+            ...Object.entries(candidateDeks).filter(([id]) => !fromStore[id]).map(([id, raw]) => [
+                id, raw, kekDekIds.has(id) ? 'kek' : openedByEnvelope.has(id) ? 'envelope' : 'archive']),
+            ...Object.entries(candidateSuperseded).filter(([id]) => !fromStore[id]).map(([id, raw]) => [
+                id, raw, kekDekIds.has(id) ? 'kek' : 'archive']),
+        ],
+        team: trustedTeam ? teamLog.team : null,
+    });
     // Review e443cbc (INV-2): a refused pull moves the rollback floor too, or
     // a server restored between the last clean pull and this one is taken at
     // the next sign-in. The log's pin stays (above). With a signer's objects
     // withheld the hashes are of no server state: only the seq and the
     // commit token are kept (core check_state compares a missing hash as equal).
     await saveSyncCheckpoint(withheld
-        ? { ...nextCheckpoint, state_hash: null, live_state_hash: null } : nextCheckpoint, _sodium);
+        ? { ...nextCheckpoint, state_hash: null } : nextCheckpoint, _sodium);
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     // R17-R9c (review 9): every key buffer this pull lets go of is wiped, not
     // only the team keys a refused log withdrew; a full pull opens all of
@@ -3929,7 +4283,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.kekDekIds = [...kekDekIds];
     state.entries = candidateEntries;
     state.nodes = candidateNodes;
-    if (refusedTeamKeys.has(state.selectedEntry?.dekId)) {
+    if (refusedTeamKeys.has(state.selectedEntry?.dekId) && !ownText[state.selectedEntry.id]) {
         renderEntry({ id: state.selectedEntry.id, name: '', fields: [] });
         state.selectedEntry = null;
         document.getElementById('entry-detail').classList.add('hidden');
@@ -3938,10 +4292,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.allEntries = candidateAllEntries;
     state.allNodes = candidateAllNodes;
     state.syncObjects = candidateSyncObjects;
+    state.serverWentBack = null;  // this pull fits what the browser knew, or she took the server's state
+    state.refusedCopies = refusedNow;
     state.fullPullHeld = null;
-    for (const [id, base] of Object.entries(state.acceptedBases)) {
-        if (Number(candidateSyncObjects[id]?.version) >= base.version) delete state.acceptedBases[id];
-    }
     state.teamLog = teamLogRefusal?.teamLogCause === 'local_damaged' ? teamLog : teamUsable;
     // Capability run 465: a state with a signer's objects held back is no
     // state of the server's; the next pull is checked against the last one that was.
@@ -3950,16 +4303,22 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     if (responseKeyHash) state.keyMaterialHash = responseKeyHash;
     state.outbox = reconciledDirtyState.outbox;
     state.syncConflicts = reconciledDirtyState.conflicts;
+    for (const row of Object.values(state.outboxEnded)) if (!state.outbox[row.id]) await showWebServerCopy(row, _sodium);
+    state.outboxEnded = {};
+    for (const row of joined) await showQueuedWebChange(row, _sodium);
+    for (const id of Object.keys(state.webPendingWrites || {})) {
+        if (!state.outbox[id]) delete state.webPendingWrites[id];
+    }
     renderWebSyncConflicts();
-    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
+    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal), teamLog?.team, _sodium);
     state.heldForRetiredKey = heldForRetiredKey;
     renderWebRetiredKeyHeld(heldForRetiredKey);
 
-    // Auto-create root folder if vault is empty (no nodes at all). Review 10
-    // section 7 point 4: not when this pull held objects back (a signer whose
-    // keys did not come): the server's vault is not empty, and a new root
-    // each pull would be a write nobody made, again on the next pull.
-    if (state.allNodes.length === 0 && !withheld) {
+    // Auto-create the top folder for an account that is really new: the server
+    // says that nobody ever put anything on it. Everywhere else there is one,
+    // shown or not, and a page that saw none made another. Nor while the team
+    // log is refused: nothing could go out.
+    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
         await createRootFolderLocked();
         return; // createRootFolderLocked pulls again
@@ -3983,12 +4342,34 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     await performTOFUChecks();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
 
+    // First: what the others send needs a key the server holds.
+    if (await rekeyWebOverLostKeys(_sodium)) {
+        await pullAndBuildTreeLocked(session);
+        return;
+    }
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
+    // In batches what the sweep after it would send one by one.
+    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut(_sodium))) {
+        await pullAndBuildTreeLocked(session);
+        return;
+    }
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
+    const left = homeLeft || { home: 100, refused: 10 };
+    if (await bringWebStraysHome(_sodium, left)) {
+        await pullAndBuildTreeLocked(session, false, left);
+        return;
+    }
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
+    const home = await bringWebFoldersOfRemovedHome(_sodium, left);
+    if (home) await pullAndBuildTreeLocked(session, false, left);
+    if (home !== 0) return;
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (await resealOwnWritesUnderSuccessors()) {
         await pullAndBuildTreeLocked(session);
         return;
     }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    if (await resealQueuedUnderSuccessors(_sodium)) {
+    if (await settleWebQuestions(_sodium)) {
         await pullAndBuildTreeLocked(session);
         return;
     }
@@ -4083,6 +4464,10 @@ async function loadWebLocalStateLocked(session, _sodium) {
  * (the signed record names it) at the log's level. The marker moves only
  * after the server took the envelopes; an envelope this account already
  * sealed to that key (a desktop of the same account, a lost answer) counts.
+ * No envelope needs another, so the server takes or refuses each on its own:
+ * in one atomic batch, a member whose account a restored server lacks (no
+ * 'sezam server rejoin' yet) kept everybody's key back.
+ * And to a member without any envelope at the log's level (webGrantsWithoutKey).
  * Returns true when it pushed envelopes (the caller pulls again).
  */
 async function sealToRotatedMembers(_sodium, session) {
@@ -4093,20 +4478,28 @@ async function sealToRotatedMembers(_sodium, session) {
     const markerId = `rotation_sealed:${state.userId}:${team.genesisHash}`;
     const marker = await idbKeysRequest('readonly', store => store.get(markerId));
     const done = Number.isInteger(marker?.seq) ? marker.seq : -1;
-    if (done >= team.headSeq) return false;
+    const lacking = webGrantsWithoutKey(teamLog, _sodium);
+    if (done >= team.headSeq && !lacking.length) return false;
     // docs/CORE_UNIFICATION.md U7e: who gets an envelope, and whether the
     // marker moves, is the core's (core/src/teamlog/rotated.rs). A pending
     // re-key or revocation seals to the log's recipients itself.
+    const blocked = (await pendingWebRevocations()).length > 0;
     const plan = TL.rotatedSeals(
         team, done, teamLog.records.map(record => record.body), state.userId,
-        webTeamLogTrusted(_sodium, teamLog), (await pendingWebRevocations()).length > 0, [], null,
+        webTeamLogTrusted(_sodium, teamLog), blocked, [], null,
     );
+    if (!blocked) plan.seal.push(...lacking);
     const objects = [];
     const writeIds = [];
-    for (const { dek_id: dekId, user_id: userId, encryption_pk: pkHex, level } of plan.seal) {
+    const sealKeys = new Map(); // envelope id -> its entry in state.teamKeysSent
+    for (const { folder, dek_id: dekId, user_id: userId, encryption_pk: pkHex, level } of plan.seal) {
         const dek = state.deks[dekId];
         if (!(dek instanceof Uint8Array) || dek.length !== 32) continue;  // another admin holds it
+        // Once in a session: a server that shows none of them is not sent another on every pull.
+        const sealKey = `${dekId} ${pkHex} ${level}`;
+        if (state.teamKeysSent.has(sealKey)) continue;
         const recipientPk = hexToBytes(pkHex);
+        if (!takesAKey(recipientPk, _sodium)) continue;
         const sealed = Object.values(state.syncObjects || {}).some(env => {
             if (env.object_type !== 'envelope' || env.is_deleted || env.parent_ref !== dekId ||
                     env.target_user_id !== userId || env.access_level !== level ||
@@ -4124,6 +4517,9 @@ async function sealToRotatedMembers(_sodium, session) {
             }
         });
         if (sealed) continue;
+        // I7: nor to one let in only by a log that lost their removal (rule P).
+        const lost = webLostSuccessors(dekId, dek, folder, team, state, _sodium);
+        if (webRemovedAndBack(dekId, lost, team, state, _sodium).includes(userId)) continue;
         const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
         const ciphertext = _sodium.crypto_box_easy(dek, nonce, recipientPk, state.keypair.encryptionSk);
         const encryptedDek = new Uint8Array(nonce.length + ciphertext.length);
@@ -4134,8 +4530,10 @@ async function sealToRotatedMembers(_sodium, session) {
             id: envelopeId, object_type: 'envelope', parent_ref: dekId,
             target_user_id: userId, access_level: level, version: 1,
         }, encryptedDek));
+        sealKeys.set(envelopeId, sealKey);
         if (level === 'write') writeIds.push(envelopeId);
     }
+    let taken = 0;
     if (objects.length) {
         if (writeIds.length) {
             // Recorded before the batch can land; an id that never does is unused.
@@ -4144,23 +4542,105 @@ async function sealToRotatedMembers(_sodium, session) {
             await saveWebWriteGrants(vouched, _sodium);
         }
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-        let response;
+        const accepted = new Set();
         try {
-            response = await postAtomicSyncBatch(objects, { key_epoch: state.keyEpoch });
+            for (const chunk of splitForPush(objects)) {
+                const response = await apiFetch('/api/sync', {
+                    method: 'POST', body: { objects: chunk, atomic_batch: false, key_epoch: state.keyEpoch },
+                });
+                (response?.accepted || []).forEach(item => accepted.add(item.id));
+            }
         } catch (err) {
-            console.warn('Sealing team keys to a rotated member failed; retried on the next sync', err.message);
-            return false;
+            console.warn('Sealing team keys to a member failed; retried on the next sync', err.message);
         }
-        const accepted = new Set((response?.accepted || []).map(item => item.id));
-        if ((response?.conflicts || []).length || objects.some(obj => !accepted.has(obj.id))) {
-            console.warn('The server refused envelopes for a rotated member; retried on the next sync');
-            return false;
-        }
+        const sent = [...sealKeys].filter(([id]) => accepted.has(id));
+        sent.forEach(([, sealKey]) => state.teamKeysSent.add(sealKey));
+        taken = sent.length;
+        if (taken < objects.length) console.warn('The server took no envelope for some members; retried on the next sync');
     }
-    if (plan.advance) {
+    if (plan.advance && taken === objects.length) {
         await idbKeysRequest('readwrite', store => store.put({ id: markerId, seq: team.headSeq }));
     }
-    return objects.length > 0;
+    return taken > 0;
+}
+
+/**
+ * R13 lost grant D (desktop: _seal_again_what_the_log_keys_do_not_open): the
+ * members the log lets read a folder and no envelope on its current key, at
+ * that level, was sent to - the server lost its database and the access.set
+ * was made again, or put back, without the envelope that went with it. As the
+ * core's plan.seal. Not a member a removal was ever made for: after such a
+ * loss a readmission made again can lie past a newer removal, so the admin
+ * shares the folder with them again on the desktop. The log records it, or an
+ * archive a re-key of the folder left carries their tag, also one the log does
+ * not name; a re-key it names whose archive (webArchiveOf) or key is
+ * not here may be one, but for a key passed over (webKeysPassedOver).
+ */
+function webGrantsWithoutKey(teamLog, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const { team, records } = teamLog;
+    if (!TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium, teamLog)) return [];
+    const objects = Object.values(state.syncObjects || {}).filter(obj => !obj.is_deleted);
+    const held = new Set(objects.filter(obj => obj.object_type === 'envelope')
+        .map(env => `${env.parent_ref} ${env.target_user_id} ${env.access_level}`));
+    const bodies = records.map(record => TL.parseBody(record.body, null));
+    const removed = new Set(bodies.filter(body => body.type === 'member.remove').map(body => body.data.user_id));
+    const archivesOf = key => objects.filter(obj => obj.object_type === 'dek_archive' && obj.parent_ref === key);
+    const keyOf = id => state.deks[id] || state.supersededDeks?.[id];
+    // I11: a replaced key sent again names no folder; the log does, or an archive of ours under it.
+    const everyKeyOf = folder => {
+        const logged = team.folders[folder].map(([key]) => key);
+        return new Set([...logged, ...objects.filter(obj => obj.object_type === 'dek' && obj.parent_ref === folder)
+            .map(dek => dek.id), ...logged.filter(keyOf).flatMap(key =>
+            [...webLostSuccessors(key, keyOf(key), folder, team, state, _sodium).keys()])]);
+    };
+    const tagged = (folder, userId) => team.folders[folder].slice(1).some(([key, author]) =>
+        (!keyOf(key) || !archivesOf(key).some(obj => webArchiveOf(obj, author))) &&
+            !webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)) ||
+        [...everyKeyOf(folder)].some(id =>
+            archivesOf(id).some(obj => removedByArchive(obj.id, id, keyOf(id), userId, _sodium)));
+    return Object.keys(team.folders).filter(folder => TL.maySeal(team, folder)).flatMap(folder => {
+        const dekId = TL.currentKey(team, folder);
+        return TL.keyRecipients(team, folder)
+            .filter(([userId, , level]) => userId !== state.userId && !held.has(`${dekId} ${userId} ${level}`) &&
+                !removed.has(userId) && !tagged(folder, userId))
+            .map(([userId, encryptionPk, level]) => ({ folder, dek_id: dekId, user_id: userId, encryption_pk: encryptionPk, level }));
+    });
+}
+
+/**
+ * Whether `archive` counts as that of the re-key `author` made: signed by them,
+ * or I15: by this account, whose desktop sent it again after a loss (a former
+ * admin may not).
+ */
+function webArchiveOf(archive, author) {
+    return [author, state.userId].includes(archive.signer || archive.owner_id);
+}
+
+/**
+ * The keys of a folder (`keys`: its generations, [[key, author], ...]) the
+ * server lost, so that the next was made from one before them (restore-2,
+ * rekeyWebOverLostKeys): that one's archive says so. Theirs never come, and
+ * held back every member's key for good.
+ */
+function webKeysPassedOver(keys, archivesOf, keyOf, _sodium) {
+    const passed = new Set();
+    for (const [at, [key, author]] of keys.entries()) {
+        for (const obj of keyOf(key) ? archivesOf(key).filter(one => webArchiveOf(one, author)) : []) {
+            let replaced;
+            try {
+                replaced = unwrapDEK(base64ToBytes(obj.payload), keyOf(key), obj.id, Number(obj.version) || 1, _sodium);
+            } catch (err) {
+                console.warn(`Archive ${obj.id} under ${key} does not open`, err);
+                continue;
+            }
+            const from = keys.slice(0, at).findIndex(([id]) =>
+                keyOf(id)?.length === replaced.length && _sodium.memcmp(keyOf(id), replaced));
+            _sodium.memzero(replaced);
+            if (from >= 0) keys.slice(from + 1, at).forEach(([id]) => passed.add(id));
+        }
+    }
+    return passed;
 }
 
 // Keys the web adds to a decrypted object; never part of its encrypted payload.
@@ -4210,6 +4690,11 @@ async function performTOFUChecks() {
             // out to show (INV-7), not its "Admin required". Nothing is sealed
             // to a member under a refused log, so no peer pin is needed now.
             if (err.status === 403 && state.teamLogRefusal) return;
+            // d14-tlb: nor once the log this browser holds names another
+            // admin (another device handed the role away after this sign-in):
+            // the list is that admin's, and this account seals nothing to a
+            // member. Every sync failed on its 403 until the next sign-in.
+            if (err.status === 403 && state.teamLog?.team && !webIsAdmin()) return;
             // R15-P4 rule 1: a list that did not come (no answer, a 5xx) never
             // keeps the vault shut; the next pull asks again, and every key
             // sealed to a member is checked against its pin where it is fetched
@@ -4408,8 +4893,25 @@ async function buildSignedSyncObject(_sodium, fields, payloadBytes) {
     };
 }
 
+/**
+ * R13 r2-launder: false for an item whose name and fields are sealed with two
+ * keys. Every client seals both with one, and the log judges an item by the
+ * key its name is sealed with (core sealing_dek_id). A member who writes in
+ * Ops, with the server, put the sealed fields of an item of a folder they
+ * never were in behind a name sealed with Ops's key; the page opened both and
+ * its next edit or re-key sealed the secret with Ops's key. Its key is none
+ * the log knows, so the page takes no such item (desktop: one_key_payload).
+ */
+function webOneKeyPayload(objectType, payload) {
+    if (objectType !== 'entry' || payload.length < 4) return true;
+    const cut = 4 + new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, false);
+    if (cut < 33 || payload.length < cut + 29) return true;  // no two sealed parts: nothing opens it
+    return payload.slice(7, 33).every((byte, i) => byte === payload[cut + 3 + i]);
+}
+
 function encryptedPayloadDekId(syncObj) {
     const payload = base64ToBytes(syncObj.payload || '');
+    if (!webOneKeyPayload(syncObj.object_type, payload)) return null;
     // An item: u32be(meta_len) || meta_env || data_env; anything else: one envelope.
     const offset = syncObj.object_type === 'entry' ? 4 : 0;
     if (payload.length < offset + 53 || payload[offset] !== ENVELOPE_ALG) return null;
@@ -4442,33 +4944,115 @@ async function getVerifiedEncryptionPkForRekey(userId, _sodium) {
     return encryptionPk;
 }
 
-async function buildWebRekeyBatch(revokedUserId, _sodium) {
-    if (!webIsAdmin() || !state.syncObjects || !state.keypair?.encryptionSk || !state.kek) {
+/**
+ * This account's own re-keys of `dek` (the key `oldDekId` of `folder`), and of
+ * what they made, that the team log does not name: key id -> its archive. Only
+ * an own key (this KEK opens it) that an archive this account signed under it
+ * proves replaced the one before.
+ */
+function webLostSuccessors(oldDekId, dek, folder, team, view, _sodium) {
+    const lostSuccessors = new Map();
+    const ownKeyIds = new Set(state.kekDekIds || []);
+    for (const replaced = [dek]; replaced.length;) {
+        const wrapped = replaced.shift();
+        for (const archive of Object.values(view.syncObjects)) {
+            const keyId = archive.parent_ref;
+            const key = view.deks[keyId];
+            if (archive.object_type !== 'dek_archive' || archive.is_deleted || archive.signer !== state.userId ||
+                    keyId === oldDekId || lostSuccessors.has(keyId) || !ownKeyIds.has(keyId) ||
+                    !(key instanceof Uint8Array) || (team && Object.hasOwn(team.dekIndex, keyId)) ||
+                    // I11: a replaced key sent again names none; the archive proves it.
+                    ![folder, null, undefined].includes(view.syncObjects[keyId]?.parent_ref)) continue;
+            let archived;
+            try {
+                archived = unwrapDEK(base64ToBytes(archive.payload), key, archive.id,
+                    Number(archive.version) || 1, _sodium);
+            } catch (err) {
+                console.warn(`Archive ${archive.id} under ${keyId} does not open`, err);
+                continue;
+            }
+            const same = archived.length === wrapped.length && _sodium.memcmp(archived, wrapped);
+            _sodium.memzero(archived);
+            if (same) {
+                lostSuccessors.set(keyId, archive);
+                replaced.push(key);
+            }
+        }
+    }
+    return lostSuccessors;
+}
+
+/**
+ * Rule P (D4 (2), leak L2; desktop: lost_rekey_record.removed_and_back): this
+ * account's own archive says whom its re-key removed. The server lost that
+ * record, so its log lets the member in, and the next re-key would seal to
+ * them what was written since. They have to be removed again first, unless
+ * this account let them in again: an envelope it signed to them after that
+ * re-key. So nothing seals them a key by itself: that envelope would be the
+ * proof (I7).
+ */
+function webRemovedAndBack(dekId, lostSuccessors, team, view, _sodium) {
+    const keyIds = [dekId, ...lostSuccessors.keys()];
+    return [...lostSuccessors.values()].flatMap(archive => Object.keys(team?.members || {}).filter(userId =>
+        team.members[userId].active &&
+        removalArchiveId(archive.parent_ref, view.deks[archive.parent_ref], userId, _sodium).slice(10) === archive.id.slice(10) &&
+        !Object.values(view.syncObjects).some(obj => !obj.is_deleted &&
+            obj.object_type === 'envelope' && keyIds.includes(obj.parent_ref) &&
+            obj.target_user_id === userId && obj.signer === state.userId &&
+            obj.id.slice(0, 10) > archive.id.slice(0, 10))));
+}
+
+/**
+ * `lost` ({folder, from}, rekeyWebOverLostKeys): the next key of that one
+ * folder and no change of who is in the team. `revokedUserId` is then null, or
+ * whom the log removed already: the archive and the audit record name them.
+ */
+async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
+    // These two say why, and a Retry then goes on to the texts behind a removal that waits (teamLogRefused).
+    if (state.teamLogRefusal) throw state.teamLogRefusal;
+    if (!webIsAdmin()) throw teamLogRefusedError('this account is not an admin in the team log');
+    if (!state.syncObjects || !state.keypair?.encryptionSk || !state.kek) {
         throw new Error('A complete unlocked admin snapshot is required for revocation');
     }
-    const activeObjects = Object.values(state.syncObjects).filter(obj => !obj.is_deleted);
-    const revokedEnvelopes = activeObjects.filter(obj =>
+    const view = lost?.view || state;  // state read anew each time: a pull may end meanwhile (R18-M6)
+    const activeObjects = Object.values(view.syncObjects).filter(obj => !obj.is_deleted);
+    const revokedEnvelopes = lost ? [] : activeObjects.filter(obj =>
         obj.object_type === 'envelope' && obj.target_user_id === revokedUserId
     );
     // TL5: once the organisation has a team log, its folders are re-keyed by
     // the log (webTeamRekeyPlan); the rules below stay for keys outside it.
     const team = state.teamLog?.team || null;
-    const plan = team ? webTeamRekeyPlan(team, revokedUserId, _sodium) : null;
+    let plan = team ? webTeamRekeyPlan(team, revokedUserId, _sodium) : null;
     const legacyKept = new Set();
     const affectedDekIds = [...new Set(revokedEnvelopes.map(obj => obj.parent_ref))].filter(dekId => {
         if (!team) return true;
-        const folder = state.syncObjects[dekId]?.parent_ref || null;
+        const folder = view.syncObjects[dekId]?.parent_ref || null;
         if (Object.hasOwn(team.dekIndex, dekId)) return false;
         // A key below a team folder the log does not know (from before the
         // log, a tier-2 key): the server takes no new key there without a
         // folder.key; it stays until that item gets a folder of its own (TL7).
-        if (webTeamFolderAbove(state.syncObjects, team, folder)) {
+        if (webTeamFolderAbove(view.syncObjects, team, folder)) {
             legacyKept.add(dekId);
             return false;
         }
         return true;
     });
     const users = await apiFetch('/api/users');
+    // R13 lost grant (A): a member the log does not hold as one (the server
+    // lost, or cut, the records that let them in) is signed out of it as an
+    // add and a removal in one (desktop: revocation._remove_unnamed). An
+    // invitation nobody approved is no member anywhere: the server alone
+    // forgets it; an account a key was sealed to is none, whatever the server
+    // calls it. One the log removed is not removed again when the server
+    // revoked it too, or knows no such account; one it calls active was let in
+    // again in the part the log lost.
+    const known = team?.members[revokedUserId];
+    const status = users.find(user => user.id === revokedUserId)?.status;
+    const gone = known ? (!status || status === 'revoked')
+        : (!status || status === 'pending') && !revokedEnvelopes.length;
+    if (!lost && plan && !known?.active && !gone) {
+        plan = webTeamRekeyPlan(team, revokedUserId, _sodium, true);
+    }
     const activeUserIds = new Set(users.filter(user => user.status === 'active').map(user => user.id));
     // Capability review run 141: the archive tag names only revokedUserId, and
     // another admin's device grants again to every member a tagged re-key
@@ -4487,8 +5071,31 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         );
     }
     const objects = [];
-    const notToSeal = writesNotToSeal(state.syncObjects, state.userId);
+    const notToSeal = lost?.notToSeal || writesNotToSeal(view.syncObjects, state.userId);
     const notResealed = new Set();
+    // rekey-net (D5 item 3): the items that stay on the replaced key, named
+    // to the admin: one item that does not open stopped every removal.
+    const leftOut = new Set();
+    const sealsAgain = (syncObj, version) => {
+        const payload = base64ToBytes(syncObj.payload);
+        const cut = syncObj.object_type !== 'entry' ? 0 : payload.length < 4 ? NaN : 4 + new DataView(
+            payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, false);
+        const parts = cut === 0 ? [[BLOB_KIND.NODE_META, payload]]
+            : [[BLOB_KIND.ENTRY_META, payload.slice(4, cut)], [BLOB_KIND.ENTRY_DATA, payload.slice(cut)]];
+        try {
+            if (!Number.isSafeInteger(version) || version > WEB_MAX_OBJECT_VERSION) throw new Error('last version');
+            const size = parts.reduce((sum, [kind, sealed]) => sum + encryptEnvelope(
+                decryptEnvelope(sealed, syncObj.id, syncObj.version, view.deks, _sodium, kind),
+                kind, syncObj.id, syncObj.id, version, new Uint8Array(32), _sodium).length, cut ? 4 : 0);
+            if (size > MAX_OBJECT_PAYLOAD_BYTES) throw new Error('over the size limit');
+            return true;
+        } catch (err) {
+            console.warn(`${syncObj.id} stays on its old key`, err);
+            leftOut.add(syncObj.id);
+            return false;
+        }
+    };
+    let strays = null;
     const downgraded = new Set();
     const vouchedWrites = await loadWebWriteGrants(_sodium);
     const writeGrantIds = [];
@@ -4498,8 +5105,8 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     // sealed again, the old key's envelopes withdrawn, and the new key sealed
     // to `recipients(oldEnvelopes)` ([[userId, encryptionPk, level]]).
     const rekeyOne = async (oldDekId, folder, recipients) => {
-        const heldDek = state.deks[oldDekId];
-        const oldDekObject = state.syncObjects[oldDekId];
+        const heldDek = view.deks[oldDekId];
+        const oldDekObject = view.syncObjects[oldDekId];
         if (!(heldDek instanceof Uint8Array) || heldDek.length !== 32 ||
                 !oldDekObject || oldDekObject.object_type !== 'dek' ||
                 !oldDekObject.parent_ref || oldDekObject.parent_ref !== folder) {
@@ -4509,6 +5116,19 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         // pull ending between its awaits wipes the key buffers it lets go of
         // (R17-R9c) - the archive then wrapped 32 zero bytes. Its own copy.
         const oldDek = Uint8Array.from(heldDek);
+        // R13 d15-sa review 5 B2: this account's own earlier re-key of the old
+        // key whose records the server's team log lost (the reply was lost,
+        // then the log): the server's copies are sealed with that newer key,
+        // which no log names. Re-keyed again from the old key (a new tab, a
+        // new browser), they stayed on it and nobody read them again. They
+        // are sealed again here too, only under an own key (this KEK opens
+        // it, the log does not know it, its signed key object names this
+        // folder or none) that an archive this account signed under it proves
+        // replaced the old key, and only copies this account signed.
+        const lostSuccessors = webLostSuccessors(oldDekId, oldDek, folder, team, view, _sodium);
+        const back = webRemovedAndBack(oldDekId, lostSuccessors, team, view, _sodium)
+            .find(userId => userId !== revokedUserId);
+        if (back) throw new Error(t('admin.rekey_removed_is_back', { user: back }));
 
         const newDekId = generateULID();
         const newDek = _sodium.randombytes_buf(32);
@@ -4522,7 +5142,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                 scope: oldDekObject.scope || null,
             }, wrappedNewDek));
 
-            const archiveId = removalArchiveId(newDekId, newDek, revokedUserId, _sodium);
+            const archiveId = revokedUserId ? removalArchiveId(newDekId, newDek, revokedUserId, _sodium) : generateULID();
             const archivedOldDek = wrapDEKWithKey(
                 oldDek, newDekId, archiveId, 1, newDek, _sodium
             );
@@ -4533,25 +5153,111 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                 version: 1,
             }, archivedOldDek));
 
-            for (const syncObj of activeObjects) {
+            // The authority check holds such a copy back for its key the
+            // log does not know; never one below a folder it holds back.
+            const isLostCopy = syncObj => {
+                const sealedWith = encryptedPayloadDekId(syncObj);
+                const lostCopy = lostSuccessors.has(sealedWith) && syncObj.signer === state.userId &&
+                    !notToSeal.has(syncObj.parent_ref);
+                return lostCopy;
+            };
+            // R13 int9-fix: web-p7 keeps the copy the log held back apart
+            // (state.refusedCopies; state.syncObjects keeps the copy taken
+            // before, or none, as for a new tab), so the re-key never saw it
+            // and the server's copy stayed on the lost key for good (Bob read
+            // nothing). An own lost copy the log refused is the server's copy
+            // sealed again here, in place of any copy taken of it (the same
+            // one, when the page took it before the log was lost: once in a
+            // batch, the server takes no id twice).
+            const lostRefused = new Map();
+            for (const [id, { copy, byTeamLog }] of Object.entries(view.refusedCopies || {})) {
+                if (!byTeamLog || copy.is_deleted) continue;
+                if (isLostCopy(copy)) lostRefused.set(id, copy);
+            }
+            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];
+            for (const syncObj of sealable) {
+                const sealedWith = encryptedPayloadDekId(syncObj);
+                const lostCopy = isLostCopy(syncObj);
                 if (!['node', 'entry'].includes(syncObj.object_type) ||
-                        encryptedPayloadDekId(syncObj) !== oldDekId || notToSeal.has(syncObj.id)) continue;
-                const oldPayload = base64ToBytes(syncObj.payload);
-                const version = syncObj.version + 1;
+                        (sealedWith === oldDekId ? notToSeal.has(syncObj.id) : !lostCopy)) continue;
+                // R13 int9-fix review 1 (B1, B2): the server's copy of one
+                // taken here can be a copy the pull refused and kept apart
+                // (web-p7; an own lost copy is that copy, sealed itself).
+                // Sealed again on the copy taken, the batch built on a version
+                // the server no longer holds: 'Atomic batch conflict' on every
+                // try, a reload too, and the member was never removed. It is
+                // never sealed on that stale base:
+                // - refused for good (review 2 B1: signed by the member
+                //   removed now, or by one the log holds as removed, as the
+                //   desktop's refused_for_good; review 1 B2's forged move into
+                //   another tree): the copy taken is written back one version
+                //   above it, on its base, under the new key, as
+                //   restoreRefusedFoldersAbove does. The refused copy gives
+                //   its version and hash only (the base the server checks),
+                //   never a key, a tree or a plaintext.
+                // - any other refused copy is left alone, as before web-p7 and
+                //   as a new tab does: a log the server lost or held back
+                //   refuses a member's real write too (review 1 B1: Bob's v3
+                //   under the lost key K2; review 2 B1: Dave's move of Sub into
+                //   Ops, where the lost log made him a writer). Written back,
+                //   it was lost on every device. So is a copy refused for
+                //   another reason than the log, or one with no version left.
+                //   Nothing is built on its stale base, so the batch goes
+                //   through. (Who signed it is the only test: its envelope's
+                //   key, which the signer names, steers nothing; review 2 N1.)
+                let base = syncObj;
+                let from = syncObj;  // whose contents go
+                const apart = view.refusedCopies?.[syncObj.id];  // an own lost copy: itself
+                if (apart && (Number(apart.copy.version) !== Number(syncObj.version) ||
+                        apart.copy.payload_hash !== syncObj.payload_hash)) {
+                    if (!apart.byTeamLog) continue;
+                    const refusedSigner = apart.copy.signer;  // verified at the pull
+                    const refusedForGood = refusedSigner === revokedUserId ||
+                        team?.members?.[refusedSigner]?.active === false;
+                    if (!refusedForGood) continue;
+                    // edit-vs-move: the contents its writer, removed now,
+                    // sent while another device moved the folder it was in go,
+                    // not the older ones above them; in this batch, as no
+                    // other device brings them home (review 1 B2). Not what
+                    // no client can seal again.
+                    strays ??= webStrayCopies(team, {});
+                    const [edit] = strays.get(syncObj.id) || [];
+                    if (edit && webOpensWhole(edit, _sodium) && sealsAgain(edit, Number(edit.version) + 1)) from = edit;
+                    leftOut.delete(syncObj.id);  // it, or the copy taken, goes below
+                    base = apart.copy;
+                }
+                const oldPayload = base64ToBytes(from.payload);
+                const version = base === syncObj ? syncObj.version + 1 : Math.max(Number(base.version),
+                    Number(syncObj.version), ...(state.outboxSent?.[syncObj.id] || []).map(([v]) => Number(v))) + 1;
+                // A folder is not left behind: on the old key every device that
+                // does not hold it yet refuses it with all that is in it. It
+                // goes along with its id for a name, and is still named.
+                const unnamed = !sealsAgain(from, version);
+                if (unnamed && (syncObj.object_type !== 'node' || version > WEB_MAX_OBJECT_VERSION)) continue;
                 let newPayload;
                 if (syncObj.object_type === 'node') {
-                    const plaintext = decryptEnvelope(
-                        oldPayload, syncObj.id, syncObj.version, state.deks, _sodium, BLOB_KIND.NODE_META
+                    const plaintext = unnamed ? { name: `(${syncObj.id})` } : decryptEnvelope(
+                        oldPayload, syncObj.id, from.version, view.deks, _sodium, BLOB_KIND.NODE_META
                     );
                     newPayload = encryptEnvelope(
                         plaintext, BLOB_KIND.NODE_META, newDekId, syncObj.id, version, newDek, _sodium
                     );
                 } else {
-                    const plaintext = decryptEntryPayload(oldPayload, syncObj.id, syncObj.version, state.deks,
-                        _sodium);
-                    newPayload = encryptEntryPayload(
-                        plaintext, newDekId, syncObj.id, version, newDek, _sodium
-                    );
+                    // N4 review 2 B1: both envelopes sealed again as they
+                    // are, every key kept: a re-key changes no content (the
+                    // phone's notes were lost on every one).
+                    // (A frame that does not fit leaves an envelope that does not open.)
+                    const metaLen = oldPayload.length < 4 ? 0 : new DataView(
+                        oldPayload.buffer, oldPayload.byteOffset, oldPayload.byteLength).getUint32(0, false);
+                    const sealedNow = [[BLOB_KIND.ENTRY_META, oldPayload.slice(4, 4 + metaLen)],
+                        [BLOB_KIND.ENTRY_DATA, oldPayload.slice(4 + metaLen)]];
+                    const [metaEnv, dataEnv] = sealedNow.map(([kind, sealed]) => encryptEnvelope(
+                        decryptEnvelope(sealed, syncObj.id, from.version, view.deks, _sodium, kind),
+                        kind, newDekId, syncObj.id, version, newDek, _sodium));
+                    newPayload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
+                    new DataView(newPayload.buffer).setUint32(0, metaEnv.length >>> 0, false);
+                    newPayload.set(metaEnv, 4);
+                    newPayload.set(dataEnv, 4 + metaEnv.length);
                 }
                 objects.push(await buildSignedSyncObject(_sodium, {
                     id: syncObj.id,
@@ -4559,8 +5265,8 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                     parent_ref: syncObj.parent_ref,
                     version,
                     write_policy: syncObj.write_policy,
-                    base_version: syncObj.version,
-                    base_payload_hash: syncObj.payload_hash,
+                    base_version: Number(base.version),
+                    base_payload_hash: base.payload_hash,
                 }, newPayload));
             }
 
@@ -4579,6 +5285,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                 }, base64ToBytes(envelope.payload)));
             }
             for (const [remainingUserId, recipientPk, accessLevel] of await recipients(oldEnvelopes)) {
+                if (!takesAKey(recipientPk, _sodium)) continue;
                 const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
                 const ciphertext = _sodium.crypto_box_easy(
                     newDek, nonce, recipientPk, state.keypair.encryptionSk
@@ -4605,7 +5312,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     };
 
     for (const oldDekId of affectedDekIds) {
-        await rekeyOne(oldDekId, state.syncObjects[oldDekId]?.parent_ref || null, async oldEnvelopes => {
+        await rekeyOne(oldDekId, view.syncObjects[oldDekId]?.parent_ref || null, async oldEnvelopes => {
             const remainingAccess = new Map();
             const foreignGrants = new Set();
             const claimedWrite = new Set();
@@ -4659,27 +5366,81 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     // member.remove marks nothing stale, and the member kept the current key.
     // Such a folder is re-keyed through the log too.
     const TL = globalThis.SezamTeamLog;
-    const logFolders = plan ? [...plan.folders] : [];
+    const logFolders = lost ? [lost.folder] : plan ? [...plan.folders] : [];
     for (const envelope of plan ? revokedEnvelopes : []) {
         const found = Object.hasOwn(team.dekIndex, envelope.parent_ref) ? team.dekIndex[envelope.parent_ref] : null;
         if (found && TL.currentKey(plan.after, found[0]) === envelope.parent_ref &&
                 !logFolders.includes(found[0])) logFolders.push(found[0]);
+        // R13 lost grant (A; desktop: unnamed_removal.note_key_behind): a later
+        // key of a team folder the log lost, whose archive opens the folder's
+        // current one, whoever sealed it. Another key this page opens itself.
+        const behind = found ? null : view.syncObjects[envelope.parent_ref]?.parent_ref;
+        if (behind && Object.hasOwn(team.folders, behind) && !logFolders.includes(behind) &&
+                view.deks[TL.currentKey(team, behind)]) logFolders.push(behind);
     }
     logFolders.sort();
     const teamLog = plan ? [...plan.records] : [];
     let after = plan ? plan.after : null;
     for (const folder of logFolders) {
-        const oldDekId = TL.currentKey(after, folder);
+        const current = TL.currentKey(after, folder);
         // R16-Z: exactly the log's recipients, this account too when the log
         // gives it access of its own (it lost the folder on handing back).
         const recipients = TL.keyRecipients(after, folder)
             .map(([userId, pkHex, level]) => [userId, hexToBytes(pkHex), level]);
-        const newDekId = await rekeyOne(oldDekId, folder, async () => recipients);
+        const newDekId = await rekeyOne(lost?.from || current, folder, async () => recipients);
         const record = TL.signRecord(TL.nextBody(after, 'folder.key', state.userId, {
-            folder, gen: after.folders[folder].length, dek_id: newDekId, prev_dek_id: oldDekId,
+            folder, gen: after.folders[folder].length, dek_id: newDekId, prev_dek_id: current,
         }), state.keypair.signingSk, _sodium);
         after = TL.applyRecord(after, record, _sodium);
         teamLog.push(record);
+    }
+
+    // R13 d15-sa review 5 B1: the desktop's re-key signs one 'rekey' audit
+    // record right after its keys (crud._rekey_rows): {"revoked_user": X,
+    // "folders_rekeyed": n} under the account's audit key, signed by its
+    // identity key. Only that record proves whom a re-key removed when the
+    // server took the batch, the reply was lost and the server then lost its
+    // team log: an admin desktop of the account puts the member.remove and
+    // the folder.key back from it (lost_rekey_record). The page signed none,
+    // so its removal was lost for good: the log kept the old key and the
+    // member, the new key and what is sealed with it stayed outside the log
+    // (a reader who had not pulled since the grant lost the folder, and once
+    // made admin could not sync at all). The same record, after the keys, in
+    // the same atomic batch (an empty rebuilt batch makes none).
+    // Review 6 B1: the key that seals the details only has to be this
+    // account's own (the record is proven by its signature; the reader opens
+    // the details with the key their envelope names). The server's 'audit'
+    // label is unsigned and missing on a server from before it (legacy rows
+    // carry no scope) and on an account made on the web (no audit key): the
+    // page then signed no record and the item the lost re-key sealed was
+    // lost after a handover. So: the labelled audit key when it is this
+    // KEK's, opened and names no folder (a folder's key is its members'),
+    // else the account's own root key (this KEK's, opened); neither: none.
+    const ownKekKeys = new Set(state.kekDekIds || []);
+    const heldOwnKey = id => ownKekKeys.has(id) && view.deks[id] instanceof Uint8Array && view.deks[id].length === 32;
+    const labelledAuditKey = Object.values(view.syncObjects).find(obj => obj.object_type === 'dek' &&
+        !obj.is_deleted && obj.scope === 'audit' && !obj.parent_ref && heldOwnKey(obj.id));
+    const auditKeyId = !objects.length ? null : labelledAuditKey ? labelledAuditKey.id :
+        heldOwnKey(state.rootDekId) ? state.rootDekId : null;
+    if (auditKeyId) {
+        const audits = activeObjects.filter(obj => obj.object_type === 'audit').map(parseCanonicalAuditRecord);
+        const children = new Set(audits.flatMap(audit => audit.parent_ids));
+        const rekeyRecord = {
+            id: generateULID(), actor_id: state.userId, action: 'rekey', timestamp: Date.now(),
+            parent_ids: audits.map(audit => audit.id).filter(id => !children.has(id)).sort(),
+        };
+        rekeyRecord.encrypted_details_bytes = encryptEnvelope(
+            { revoked_user: revokedUserId, folders_rekeyed: affectedDekIds.length + logFolders.length },
+            BLOB_KIND.AUDIT_DETAILS, auditKeyId, rekeyRecord.id, 1, view.deks[auditKeyId], _sodium);
+        const auditSignature = _sodium.crypto_sign_detached(buildAuditCanonical(rekeyRecord),
+            state.keypair.signingSk);
+        objects.push(await buildSignedSyncObject(_sodium, { id: rekeyRecord.id, object_type: 'audit', version: 2 },
+            new TextEncoder().encode(globalThis.SezamSyncCore.call('audit_payload', {
+                id: rekeyRecord.id, actor_id: rekeyRecord.actor_id, parent_ids: rekeyRecord.parent_ids,
+                action: rekeyRecord.action, timestamp: rekeyRecord.timestamp,
+                encrypted_details: bytesToHex(rekeyRecord.encrypted_details_bytes),
+                signature: bytesToHex(auditSignature),
+            }))));
     }
 
     if (writeGrantIds.length) {
@@ -4693,9 +5454,18 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         legacy_kept: [...legacyKept].sort(),
         folders_rekeyed: affectedDekIds.length + logFolders.length,
         not_resealed: [...notResealed].sort(),
+        left_out: [...leftOut].sort(),
         // Members whose 'write' this browser could not vouch for: read now.
         write_downgraded: [...downgraded].sort(),
     };
+}
+
+/** The accounts whose envelopes, and nothing else, made the server refuse the atomic batch. */
+function webAccountsTheServerLacks(objects, err) {
+    const target = new Map(objects.filter(obj => obj.object_type === 'envelope').map(obj => [obj.id, obj.target_user_id]));
+    const refused = err.detail?.conflicts || [];
+    return new Set(refused.every(({ id, error }) => error === 'unknown target user' && target.has(id))
+        ? refused.map(({ id }) => target.get(id)) : []);
 }
 
 async function pushWebRekeyBatch(journal, _sodium = state.sodium) {
@@ -4711,10 +5481,26 @@ async function pushWebRekeyBatch(journal, _sodium = state.sodium) {
         }
         return;
     }
-    const response = await sendWebTeamRecords(teamLog, () => postAtomicSyncBatch(journal.objects, {
-        key_epoch: state.keyEpoch, ...(teamLog.length ? { team_log: teamLog } : {}),
-        ...(journal.check_token ? { check_seq: journal.check_seq, check_token: journal.check_token } : {}),
-    }), _sodium);
+    const send = async () => {
+        try {
+            return await postAtomicSyncBatch(journal.objects, {
+                key_epoch: state.keyEpoch, ...(teamLog.length ? { team_log: teamLog } : {}),
+                ...(journal.check_token ? { check_seq: journal.check_seq, check_token: journal.check_token } : {}),
+            });
+        } catch (err) {
+            endSessionIfKeyEpochStale(err);  // R13 d13-tle1: the journal stays for the next sign-in
+            const absent = webAccountsTheServerLacks(journal.objects, err);
+            if (!absent.size) throw err;
+            // R13 restore-2 (desktop: rekey_absent_accounts): a server that
+            // lost its database has no account of a member who has not come
+            // back yet. The re-key goes without their envelopes, the old
+            // ones' withdrawals too: it held a removal back until they came.
+            journal.objects = journal.objects.filter(obj =>
+                obj.object_type !== 'envelope' || !absent.has(obj.target_user_id));
+            return send();
+        }
+    };
+    const response = await sendWebTeamRecords(teamLog, send, _sodium);
     const acceptedIds = new Set((response?.accepted || []).map(item => item.id));
     if ((response?.conflicts || []).length ||
             journal.objects.some(obj => !acceptedIds.has(obj.id))) {
@@ -4724,7 +5510,7 @@ async function pushWebRekeyBatch(journal, _sodium = state.sodium) {
     }
 }
 
-async function prepareWebRekeyJournal(revokedUserId, _sodium) {
+async function prepareWebRekeyJournal(revokedUserId, _sodium, before = null) {
     await pullAndBuildTree();
     const batch = await buildWebRekeyBatch(revokedUserId, _sodium);
     assertSyncUnitFits(batch.objects);  // never journalled if it cannot be sent
@@ -4732,11 +5518,16 @@ async function prepareWebRekeyJournal(revokedUserId, _sodium) {
         revoked_user_id: revokedUserId,
         folders_rekeyed: batch.folders_rekeyed,
         not_resealed: batch.not_resealed,
+        // Nothing left to seal: the batch `before` landed, and says what it left.
+        left_out: (batch.objects.length ? batch : before || batch).left_out,
         write_downgraded: batch.write_downgraded,
         legacy_kept: batch.legacy_kept,
         phase: 'prepared',
         objects: batch.objects,
         team_log: batch.team_log,
+        // rekey-net: the items sent without their keys (finishWebRevocation).
+        // Whether those keys landed only the server says, so they are kept.
+        alone: before?.alone || [],
     };
     // R16-Z SM16: the commit the batch was built on. A folder key another
     // device of this account committed after it makes the server refuse the
@@ -4744,6 +5535,7 @@ async function prepareWebRekeyJournal(revokedUserId, _sodium) {
     const checkSeq = state.syncCheckpoint?.last_sync_seq || 0;
     const checkToken = checkSeq > 0 ? state.syncCheckpoint.commit_token || null : null;
     if (checkToken) Object.assign(journal, { check_seq: checkSeq, check_token: checkToken });
+    if (batch.objects.length) await noteWebStrays(_sodium);
     await saveWebRekeyJournal(journal, _sodium);
     return journal;
 }
@@ -4755,18 +5547,42 @@ async function prepareWebRekeyJournal(revokedUserId, _sodium) {
  * went through. It is rebuilt from the server's current state instead, as on
  * desktop. Rebuilding is safe either way: the batch is atomic, so after one
  * that was accepted (lost response) the rebuilt one is empty.
+ * rekey-net: items that go after their keys (`journal.alone`) are nowhere
+ * else, so the queue keeps them (sendItemsAfterTheirKeys).
  */
 async function finishWebRevocation(revokedUserId, _sodium) {
-    let journal = await loadWebRekeyJournal(revokedUserId, _sodium) ||
-        await prepareWebRekeyJournal(revokedUserId, _sodium);
+    let journal = await loadWebRekeyJournal(revokedUserId, _sodium);
+    const rebuild = async () => {
+        journal = await prepareWebRekeyJournal(revokedUserId, _sodium, journal);
+    };
+    // Keys saved to go without their items: whether they landed, and what the
+    // items are by now, only a pull says.
+    if (!journal || (journal.phase === 'prepared' && journal.alone?.length)) await rebuild();
     if (journal.phase === 'prepared') {
         try {
             try {
                 if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
             } catch (err) {
-                if (!err.rekeyBatchRefused && err.status !== 409 && !err.syncUnitTooLarge) throw err;
-                journal = await prepareWebRekeyJournal(revokedUserId, _sodium);
-                if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
+                // webStays: not sent (apiFetch). The pull of the rebuild asks again, or says what is still wrong.
+                if (!err.rekeyBatchRefused && err.status !== 409 && !err.syncUnitTooLarge && !err.webStays) throw err;
+                await rebuild();
+                try {
+                    if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
+                } catch (again) {
+                    // rekey-net (D5 item 3): rebuilt and refused again, for
+                    // items alone: built once more, the keys and the log's
+                    // records go without them and they follow one by one.
+                    // Refused for anything else, it stops as before.
+                    const isItem = obj => ['node', 'entry'].includes(obj?.object_type);
+                    const refused = again.detail?.conflicts || [];
+                    if (!refused.length || !refused.every(({ id }) =>
+                        isItem(journal.objects.find(obj => obj.id === id)))) throw again;
+                    await rebuild();
+                    journal.alone.push(...journal.objects.filter(isItem));
+                    journal.objects = journal.objects.filter(obj => !isItem(obj));
+                    await saveWebRekeyJournal(journal, _sodium);
+                    await pushWebRekeyBatch(journal, _sodium);
+                }
             }
         } catch (err) {
             if (err.status === 400 && journal.team_log?.length) {
@@ -4800,7 +5616,22 @@ async function finishWebRevocation(revokedUserId, _sodium) {
     } catch (err) {
         if (err.status !== 404) throw err;  // already removed elsewhere
     }
+    // The removal is complete. Items whose keys went without them are work of
+    // the queue of their own (sendItemsAfterTheirKeys): no other removal waits
+    // for them, and sending them removes nobody a second time.
+    const alone = journal.alone || [];
+    if (alone.length) {
+        await changeWebOutboxOps(ops => ops.concat(alone.map(obj => ({ kind: 'item', objects: [obj] }))), _sodium);
+    }
     await clearWebRekeyJournal(revokedUserId, _sodium);
+    if (alone.length) await pullAndBuildTree();  // which sends them
+    const waiting = alone.length ? webOutboxOps().filter(op => op.kind === 'item').map(op => op.objects[0].id) : [];
+    const leftOut = [...new Set([...(journal.left_out || []), ...waiting])];
+    if (leftOut.length) {  // here: a Retry names them too
+        alert(t('admin.rekey_items_left', {
+            items: leftOut.map(id => `${(state.entries?.[id] || state.nodes?.[id])?.name || ''} (${id})`).join(', '),
+        }));
+    }
     return {
         notResealed: Array.isArray(journal.not_resealed) ? journal.not_resealed : [],
         writeDowngraded: Array.isArray(journal.write_downgraded) ? journal.write_downgraded : [],
@@ -4936,9 +5767,9 @@ function buildTree(nodes, entries) {
 
     // Assign entries to nodes
     for (const e of entries) {
-        if (e.parent_ref && nodeMap[e.parent_ref]) {
-            nodeMap[e.parent_ref].entries.push(e);
-        }
+        // What waits here in a folder that is gone lies at the top: it is never out of sight.
+        const at = nodeMap[e.parent_ref] || (state.outbox?.[e.id] ? nodeMap[state.rootNodeId] : null);
+        if (at) at.entries.push(e);
     }
 
     // Build parent-child relationships
@@ -4974,12 +5805,13 @@ function renderTree(tree) {
         return;
     }
     container.innerHTML = '';
+    const closed = webClosedFolders();
     for (const node of tree) {
-        container.appendChild(renderTreeNode(node, 0));
+        container.appendChild(renderTreeNode(node, 0, closed));
     }
 }
 
-function renderTreeNode(node, depth) {
+function renderTreeNode(node, depth, closed = webClosedFolders()) {
     const fragment = document.createDocumentFragment();
 
     // Render folder
@@ -4994,7 +5826,7 @@ function renderTreeNode(node, depth) {
     if (node._undecryptable) {
         // Node could not be decrypted — belongs to another user's personal vault
         folderIcon = '\uD83D\uDD12'; // lock emoji
-        displayName = escapeHtml(t('tree.other_personal'));
+        displayName = escapeHtml(webUnreadableFolderName(node));
         folderEl.style.opacity = '0.5';
         folderEl.style.fontStyle = 'italic';
     } else if (node.personal) {
@@ -5008,15 +5840,23 @@ function renderTreeNode(node, depth) {
             : (node.name || t('tree.folder'));
         displayName = escapeHtml(nodeName);
     }
+    if (closed.has(node.id)) displayName += ` ${escapeHtml(t('tree.does_not_open'))}`;
 
     folderEl.innerHTML = `<span class="icon">${folderIcon}</span>${displayName}`;
     folderEl.addEventListener('click', () => {
-        if (node._undecryptable) return; // Can't select undecryptable folders
+        // One whose name the page cannot read is selected only where an item can be made in it.
+        if (node._undecryptable && !webFolderTakesItems(node)) return;
         state.selectedFolderId = node.id;
         document.querySelectorAll('.tree-node.folder-selected').forEach(n => n.classList.remove('folder-selected'));
         folderEl.classList.add('folder-selected');
     });
     fragment.appendChild(folderEl);
+    if (closed.has(node.id) && !closed.has(node.parent_ref)) {
+        const why = document.createElement('p');
+        why.className = 'tree-note';
+        why.textContent = t('tree.why_closed');
+        fragment.appendChild(why);
+    }
 
     // Render entries under this node
     if (node.entries) {
@@ -5039,7 +5879,7 @@ function renderTreeNode(node, depth) {
     // Render child folders
     if (node.children) {
         for (const child of node.children) {
-            fragment.appendChild(renderTreeNode(child, depth + 1));
+            fragment.appendChild(renderTreeNode(child, depth + 1, closed));
         }
     }
 
@@ -5172,7 +6012,7 @@ function webLoneAccountWithoutLog() {
 
 function canEditObject(obj) {
     if (!obj) return false;
-    if (webIsAdmin()) return true;
+    if (webIsAdmin() || state.outbox?.[obj.id]) return true;  // typing on in my own unsent change
     if (!obj.owner_id) return false;
     if (obj.owner_id === state.userId) return true;
     if (obj.write_policy === 'shared') {
@@ -5189,7 +6029,7 @@ function renderEntry(entry) {
 
     // Ownership ACL: hide edit/delete for non-editable entries, show badge.
     const canEdit = canEditObject(entry);
-    document.getElementById('edit-entry-btn')?.classList.toggle('hidden', !canEdit);
+    document.getElementById('edit-entry-btn')?.classList.toggle('hidden', !canEdit || !!entry._undecryptable);
     document.getElementById('delete-entry-btn')?.classList.toggle('hidden', !canEdit);
     document.getElementById('entry-readonly-badge')?.classList.toggle('hidden', canEdit);
 
@@ -5724,13 +6564,16 @@ async function saveToIndexedDB(data) {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
     });
-    // Review 8595ec1 #5: a tab of this account with the old KEK locks now,
-    // before it seals anything under it (onWebKeypairChanged).
-    if (typeof BroadcastChannel === 'function' && data.encrypted_keypair) {
-        const channel = new BroadcastChannel('sezam-keypair');
-        channel.postMessage({ userId: data.user_id });
-        channel.close();
-    }
+    if (data.encrypted_keypair) announceWebKeypair(data.user_id);
+}
+
+/** Review 8595ec1 #5: a tab of this account with the old KEK locks now,
+ * before it seals anything under it (onWebKeypairChanged). */
+function announceWebKeypair(userId) {
+    if (typeof BroadcastChannel !== 'function') return;
+    const channel = new BroadcastChannel('sezam-keypair');
+    channel.postMessage({ userId });
+    channel.close();
 }
 
 async function loadFromIndexedDB() {
@@ -5805,8 +6648,6 @@ async function loadSyncCheckpoint(_sodium) {
         if (!Number.isSafeInteger(checkpoint.last_sync_seq) || checkpoint.last_sync_seq < 0 ||
                 // null: a pull with a signer's objects withheld (seq floor only).
                 (checkpoint.state_hash !== null && !/^[0-9a-f]{64}$/.test(checkpoint.state_hash || '')) ||
-                (checkpoint.live_state_hash != null &&
-                    !/^[0-9a-f]{64}$/.test(checkpoint.live_state_hash)) ||
                 (checkpoint.commit_token != null && !/^[0-9a-f]{1,64}$/.test(checkpoint.commit_token)) ||
                 (checkpoint.team_log != null && (
                     !Number.isSafeInteger(checkpoint.team_log.seq) || checkpoint.team_log.seq < 0 ||
@@ -5891,14 +6732,27 @@ function openWebDirtyState(stored, _sodium) {
     }
 }
 
-async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outboxOps || []) {
+/**
+ * The queue record, whole. `also`: `keys` ([dek id, raw, source], keepWebKeys' form,
+ * under the confirmed log `team`): kept in the same transaction, so what was
+ * typed is never here without the key it lies under. `typed`: what the user
+ * just wrote. What another tab typed since this one last read the record is
+ * never written over, also not by that: it joins this tab's queue, is shown at
+ * once and, over `typed`, said. Returns those rows. `chosen`: the ids whose text
+ * here the user just kept. What another tab ended (sent and read back, or
+ * dropped) ends here too, and the next pull shows the server's copy: only
+ * `typed` and `chosen` came after that, and stay.
+ */
+async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outboxOps || [], also = null) {
+    const { typed = null, chosen = [], keys = [], team = null } = also || {};
     // A queue this session never loaded is not the one in IndexedDB: saving
     // it would put an empty queue over the stored offline changes.
     if (!state.outboxLoaded) {
         throw new Error('The offline queue of this session is not loaded yet; nothing was saved');
     }
     const id = webDirtyStateRecordId();
-    await withWebDirtyStateLock(id, async () => {
+    return withWebDirtyStateLock(id, async () => {
+        if (typed) objects[typed.id] = typed;  // a save before this one may have put another tab's text there
         // Review 8595ec1 #5: a tab still open from before a password change
         // (in another tab, or a login that took a change from another device)
         // sealed the queue under the old KEK, and every later login failed on
@@ -5928,7 +6782,10 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
             state.outboxBaseline || openWebDirtyState(null, _sodium),
             written,
             opens ? openWebDirtyState(live, _sodium) : openWebDirtyState(null, _sodium),
+            typed ? [typed.id] : chosen,
         );
+        const kept = [];
+        if (keys.length) await keepWebKeys(keys, team, _sodium, async record => { kept.push(record); });
         const empty = !Object.keys(merged.objects).length && !Object.keys(merged.conflicts).length &&
             !merged.ops.length;
         const db = await openDB();
@@ -5942,20 +6799,37 @@ async function saveWebDirtyState(objects, conflicts, _sodium, ops = state.outbox
         } else {
             store.put({ id, ...sealWebDirtyState(merged.objects, merged.conflicts, _sodium, merged.ops, merged.sent) });
         }
+        kept.forEach(record => store.put(record));
         await new Promise((resolve, reject) => {
             tx.oncomplete = resolve;
             tx.onerror = () => reject(tx.error || new Error('Dirty state write failed'));
             tx.onabort = () => reject(tx.error || new Error('Dirty state write aborted'));
+        }).catch(err => {
+            state.webKeyStoreKept = {};  // none of `kept` was
+            throw err;
         });
         // The callers hold these very objects (or make them the session's).
         // Review 8bc70f7 M7: what this tab queued while the record was
         // written (another save, a Retry) stays over it; the next save writes it.
         const now = mergeWebDirtyState(written, { objects, conflicts, ops, sent: state.outboxSent || {} }, merged);
+        const joined = Object.values(now.objects).filter(row => JSON.stringify(row) !== JSON.stringify(objects[row.id]))
+            .sort((one, other) => (other.object_type === 'dek') - (one.object_type === 'dek'));  // keys first
+        const ended = Object.values(objects).filter(row => !now.objects[row.id]);
+        state.outboxEnded = { ...state.outboxEnded, ...Object.fromEntries(ended.map(row => [row.id, row])) };
         replaceWebKeyed(objects, now.objects);
         replaceWebKeyed(conflicts, now.conflicts);
         ops.splice(0, ops.length, ...now.ops);
         state.outboxSent = now.sent;
         state.outboxBaseline = JSON.parse(JSON.stringify(merged));
+        for (const row of joined) await showQueuedWebChange(row, _sodium);
+        // What another tab ended was sent, as far as known here, unless this one holds a newer
+        // copy: then that is shown at once, or the next edit would go over it unseen.
+        for (const row of ended) {
+            const held = (state.syncObjects || state.fullPullHeld)?.[row.id];
+            if (held && !webChangeBaseCopy(row, [held])) await showWebServerCopy(row, _sodium);
+        }
+        if (typed && joined.some(row => row.id === typed.id)) throw new Error(t('entry.changed_meanwhile'));
+        return joined;
     });
 }
 
@@ -5968,32 +6842,44 @@ function withWebDirtyStateLock(id, op) {
 /**
  * Each id as this tab has it if this tab changed it since `baseline`, else as
  * stored. What this tab took out (sent, settled) stays when another tab
- * changed it meanwhile: that is a newer write.
+ * changed it meanwhile: that is a newer write; so does what this tab changed,
+ * unless it `wins`.
  */
-function mergeWebKeyed(baseline, mine, stored) {
+function mergeWebKeyed(baseline, mine, stored, wins = true) {
     const has = (map, id) => Object.prototype.hasOwnProperty.call(map, id);
     const same = (a, b, id) => has(a, id) === has(b, id) && JSON.stringify(a[id]) === JSON.stringify(b[id]);
     const merged = { ...stored };
     for (const id of new Set([...Object.keys(baseline), ...Object.keys(mine)])) {
         if (same(baseline, mine, id)) continue;
-        if (has(mine, id)) merged[id] = mine[id];
-        else if (same(baseline, stored, id)) delete merged[id];
+        if (has(mine, id) && (wins || same(baseline, stored, id))) merged[id] = mine[id];
+        else if (!has(mine, id) && same(baseline, stored, id)) delete merged[id];
     }
     return merged;
 }
 
-function mergeWebDirtyState(baseline, mine, stored) {
-    const opKey = op => `${op.kind}:${op.revoked_user_id}`;
+/**
+ * `chosen`: the ids just typed, or kept by the user's answer. They go over a
+ * change which another tab only ended (that is no text), and over nothing else.
+ * A question goes with the change it is about.
+ */
+function mergeWebDirtyState(baseline, mine, stored, chosen = []) {
+    const opKey = op => `${op.kind}:${op.revoked_user_id ?? op.objects[0].id}`;
     const byKey = list => Object.fromEntries(list.map(op => [opKey(op), op]));
     const ops = mergeWebKeyed(byKey(baseline.ops), byKey(mine.ops), byKey(stored.ops));
     const order = [...new Set([...stored.ops, ...mine.ops].map(opKey))];
-    const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects);
-    // A record of what was sent lasts as long as its write waits.
-    const sent = Object.fromEntries(Object.entries(mergeWebKeyed(baseline.sent, mine.sent, stored.sent))
-        .filter(([id]) => objects[id]));
+    const objects = mergeWebKeyed(baseline.objects, mine.objects, stored.objects, false);
+    for (const id of chosen) if (mine.objects[id] && !stored.objects[id]) objects[id] = mine.objects[id];
+    const conflicts = mergeWebKeyed(baseline.conflicts, mine.conflicts, stored.conflicts);
+    for (const id of Object.keys(conflicts)) {
+        if (!objects[id] && [baseline, mine, stored].some(one => one.objects[id])) delete conflicts[id];
+    }
+    // What was sent, by either tab, is remembered as long as its write waits.
+    const sent = Object.fromEntries(Object.keys(objects).map(id => [id, [...new Map(
+        [...(stored.sent[id] || []), ...(mine.sent[id] || [])].map(one => [JSON.stringify(one), one])).values()].slice(-8)])
+        .filter(([, list]) => list.length));
     return {
         objects,
-        conflicts: mergeWebKeyed(baseline.conflicts, mine.conflicts, stored.conflicts),
+        conflicts,
         ops: order.filter(key => ops[key]).map(key => ops[key]),
         sent,
     };
@@ -6024,14 +6910,14 @@ function sealWebDirtyState(objects, conflicts, _sodium, ops = [], sent = null) {
     return {
         encrypted_dirty_state: bytesToHex(packed), kdf: state.kdf || null,
         revocations: ops.filter(op => op.kind === 'rekey').map(op => op.revoked_user_id),
-        has_changes: Object.keys(objects).length > 0,
+        has_changes: Object.keys(objects).length > 0 || ops.some(op => op.kind === 'item' || op.alone?.length),
     };
 }
 
 function validWebOutboxOps(ops) {
-    return Array.isArray(ops) && ops.every(op => op && op.kind === 'rekey' &&
-        typeof op.revoked_user_id === 'string' && ['prepared', 'pushed'].includes(op.phase) &&
-        Array.isArray(op.objects));
+    return Array.isArray(ops) && ops.every(op => op && Array.isArray(op.objects) && (op.kind === 'item'
+        ? op.objects.length === 1 : op.kind === 'rekey' &&
+            typeof op.revoked_user_id === 'string' && ['prepared', 'pushed'].includes(op.phase)));
 }
 
 function webDirtyStateOpens(stored, _sodium) {
@@ -6074,8 +6960,8 @@ async function onWebKeypairChanged(message, _sodium) {
     }
 }
 
-function webWriteGrantsAAD() {
-    return new TextEncoder().encode(`sezam-web-write-grants-v1:${state.userId}`);
+function webWriteGrantsAAD(kind = 'write_grants') {
+    return new TextEncoder().encode(`sezam-web-${kind.replace('_', '-')}-v1:${state.userId}`);
 }
 
 /**
@@ -6084,14 +6970,14 @@ function webWriteGrantsAAD() {
  * not signed, so only these may carry 'write' into a new envelope. An empty
  * set when unreadable (sealed under a previous password): read access only.
  */
-async function loadWebWriteGrants(_sodium) {
-    const stored = await idbKeysRequest('readonly', store => store.get(`write_grants:${state.userId}`));
+async function loadWebWriteGrants(_sodium, kind = 'write_grants') {
+    const stored = await idbKeysRequest('readonly', store => store.get(`${kind}:${state.userId}`));
     if (!stored || !stored.encrypted_grants) return new Set();
     try {
         const packed = hexToBytes(stored.encrypted_grants);
         const nonceLen = _sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
         const plaintext = _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-            null, packed.slice(nonceLen), webWriteGrantsAAD(), packed.slice(0, nonceLen), state.kek
+            null, packed.slice(nonceLen), webWriteGrantsAAD(kind), packed.slice(0, nonceLen), state.kek
         );
         const parsed = JSON.parse(new TextDecoder().decode(plaintext));
         return new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : []);
@@ -6100,24 +6986,36 @@ async function loadWebWriteGrants(_sodium) {
     }
 }
 
-async function saveWebWriteGrants(grants, _sodium) {
+async function saveWebWriteGrants(grants, _sodium, kind = 'write_grants') {
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
     const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-        new TextEncoder().encode(JSON.stringify([...grants].sort())), webWriteGrantsAAD(), null, nonce, state.kek
+        new TextEncoder().encode(JSON.stringify([...grants].sort())), webWriteGrantsAAD(kind), null, nonce, state.kek
     );
     const packed = new Uint8Array(nonce.length + ciphertext.length);
     packed.set(nonce, 0);
     packed.set(ciphertext, nonce.length);
     await idbKeysRequest('readwrite', store => store.put({
-        id: `write_grants:${state.userId}`, encrypted_grants: bytesToHex(packed),
+        id: `${kind}:${state.userId}`, encrypted_grants: bytesToHex(packed),
     }));
 }
 
+/**
+ * What noteWebStrays keeps: {id: {signature, tries}}, sealed as the write
+ * grants above. Nothing when unreadable: those copies stay where they are.
+ */
+async function loadWebStrays(_sodium) {
+    return JSON.parse([...await loadWebWriteGrants(_sodium, 'strays')][0] || '{}');
+}
+
+async function saveWebStrays(noted, _sodium) {
+    await saveWebWriteGrants([JSON.stringify(noted)], _sodium, 'strays');
+}
+
 async function retryAllWebDirtyObjects() {
-    // The queue in order: its re-key operations first, each the one atomic
-    // batch it was built as. Sent object by object, a partly accepted re-key
-    // leaves folders whose entries and key envelopes disagree (lockout review
-    // M5); the writes after it are resealed under the keys it made.
+    // The queue's re-key operations first, each the one atomic batch it was
+    // built as. Sent object by object, a partly accepted re-key leaves folders
+    // whose entries and key envelopes disagree (lockout review M5); the writes
+    // after it go out under the keys it made.
     const _sodium = await ensureSodium();
     const problems = [];
     for (const revokedUserId of await pendingWebRevocations()) {
@@ -6128,85 +7026,7 @@ async function retryAllWebDirtyObjects() {
             problems.push(err.message);  // the rest of the Retry goes on (S3, H4)
         }
     }
-    // Review d150605 S2: an object queued over the 1 MiB limit (by an older
-    // version) stopped this loop, so nothing after it went out. It stays
-    // queued and is named; the banner can drop it.
-    // INV-7: a refusal is what the last pull saw; the push decides from the
-    // log the server serves now (as the desktop's push reads it again), so a
-    // log put back sends what waited for it.
-    let pulled = !!state.teamLogRefusal;
-    if (pulled) await pullAndBuildTree();
-    let oversized = oversizedQueuedObjects();
-    let waiting = [];
-    let waitingForLog = [];
-    const sent = new Set();
-    // Review 9 W2: a conflict stays queued and named; the rest still goes out
-    // (head of line: the first conflict ended the Retry, as the desktop's
-    // push never did).
-    const conflicted = new Map();
-    // Capability review 725: so is a write the log still refuses after the
-    // re-pull (the account lost the folder offline); the server refuses that
-    // one write of the desktop's push, not the rest.
-    const refusedByLog = new Map();
-    for (;;) {  // at most twice: the second pass runs on a pull
-        waiting = [];
-        waitingForLog = [];
-        let context = {};
-        let refusedByLastPull = false;
-        const pending = webPushOrder(Object.values(state.outbox));
-        for (const object of pending) {
-            // R11-P0-2: or it left the queue with a key or folder (webSendsWith).
-            if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)
-                || refusedByLog.has(object.id) || !state.outbox[object.id]) continue;
-            const resealed = await resealUnderFolderSuccessor(object, object.version, context);
-            if (['dek', 'dek_archive'].includes(object.object_type)) context = {};  // the keys may change
-            if (!resealed) {
-                waiting.push(object.id);  // stays queued until the new key arrives
-                continue;
-            }
-            try {
-                await pushEncryptedVaultObject(resealed);
-                sent.add(object.id);
-            } catch (err) {
-                // A team write waits for the log; the personal ones still go out.
-                if (state.teamLogRefusal && err === state.teamLogRefusal) {
-                    waitingForLog.push(object.id);
-                    continue;
-                }
-                if (err.isSyncConflict) {
-                    conflicted.set(object.id, err.message);
-                    continue;
-                }
-                // R16-Z SM17: the rule refused it by the log of this page's last
-                // pull (a folder waiting for a re-key another device has made
-                // since). The server's log decides, as the desktop's push reads
-                // it again: pulled, the write is resealed under the new key.
-                if (!err.teamLogRefused) throw err;
-                if (pulled) {
-                    refusedByLog.set(object.id, `${object.id}: ${err.message}`);
-                    continue;
-                }
-                refusedByLastPull = true;
-                break;
-            }
-        }
-        if (!refusedByLastPull) break;
-        pulled = true;
-        await pullAndBuildTree();
-        oversized = oversizedQueuedObjects();
-    }
-    await pullAndBuildTree();
-    problems.push(...conflicted.values(), ...refusedByLog.values());
-    if (waiting.length) {
-        problems.push(t('sync.queued_waits_for_key', { count: waiting.length, ids: waiting.join(', ') }));
-    }
-    if (waitingForLog.length) problems.push(state.teamLogRefusal?.message || waitingForLog.join(', '));
-    if (oversized.length) {
-        problems.push(t('sync.queued_too_large', {
-            count: oversized.length, ids: oversized.map(object => object.id).join(', '),
-        }));
-    }
-    if (problems.length) throw new Error(problems.join('\n'));
+    await sendWebUnsent(null, problems);
 }
 
 // Review c78fd19 (web): the queue went out in the order it was made, so an
@@ -6245,15 +7065,22 @@ function renderWebSyncConflicts() {
     }
     banner.replaceChildren();
     const message = document.createElement('span');
+    // R4 (plan WP8): a queued write the server refused for the team log is
+    // named by what it waits for (the log the server lost, the folder's
+    // current key, ...), not shown as a conflict with "[object Object]".
+    const pending = Object.entries(state.webPendingWrites || {})
+        .filter(([id, { state: name }]) => name && state.outbox?.[id] && !state.syncConflicts?.[id])
+        .map(([id, { state: name, reason }]) => webPendingMessage(name, id, reason));
     message.textContent = conflicts.map(conflict => t('sync.conflict', {
         id: conflict.local_object.id,
         local: conflict.local_object.version,
         server: conflict.server_object.version,
-    })).concat(oversized.map(object => t('sync.queued_object_too_large', {
+    })).concat(pending).concat(oversized.map(object => t('sync.queued_object_too_large', {
         id: object.id, size: Math.ceil(syncPayloadBytes(object) / 1024),
         max: MAX_OBJECT_PAYLOAD_BYTES / 1024,
     }))).concat(unopened.length ? [t('sync.unopened_deleted_folder', { count: unopened.length })] : [])
         .concat(queued && !conflicts.length ? [t('sync.queued_unsent', { count: queued })] : [])
+        .concat(state.serverWentBack ? [t('sync.rollback_cancelled')] : [])
         .join('; ');
     const retry = document.createElement('button');
     retry.type = 'button';
@@ -6262,7 +7089,8 @@ function renderWebSyncConflicts() {
     const exportButton = document.createElement('button');
     exportButton.type = 'button';
     exportButton.textContent = t('sync.export');
-    exportButton.addEventListener('click', () => exportWebDirtyObjects(Object.values(state.outbox)));
+    exportButton.addEventListener('click', () => exportWebDirtyObjects(Object.values(state.outbox))
+        .catch(err => alert(err.message || err)));
     // Retry alone can never succeed against a newer server version, so the
     // conflict stayed forever (review 2052248).
     const useServer = document.createElement('button');
@@ -6270,12 +7098,25 @@ function renderWebSyncConflicts() {
     useServer.textContent = t('sync.use_server');
     useServer.addEventListener('click', () => {
         if (!window.confirm(t('sync.use_server_confirm', { count: conflicts.length }))) return;
-        exportWebDirtyObjects(conflicts.map(conflict => conflict.local_object));
-        discardWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
+        exportWebDirtyObjects(conflicts.map(({ local_object: local }) => state.outbox?.[local.id] || local))
+            .then(() => discardWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id)))
             .catch(err => alert(err.message || err));
     });
     banner.append(message, retry, exportButton);
     if (conflicts.length) banner.append(useServer);
+    if (conflicts.length) {
+        // N4 (sadk2 reviews): the user's other way out of a conflict, as the
+        // desktop's 'keep local' and the phone's 'Keep my changes'.
+        const keepMine = document.createElement('button');
+        keepMine.type = 'button';
+        keepMine.textContent = t('sync.keep_mine');
+        keepMine.addEventListener('click', () => {
+            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }))) return;
+            keepWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
+                .catch(err => alert(err.message || err));
+        });
+        banner.append(keepMine);
+    }
     if (oversized.length) {
         // The server never takes it: drop it (an encrypted copy is exported first).
         const drop = document.createElement('button');
@@ -6283,8 +7124,8 @@ function renderWebSyncConflicts() {
         drop.textContent = t('sync.drop_too_large');
         drop.addEventListener('click', () => {
             if (!window.confirm(t('sync.drop_too_large_confirm', { count: oversized.length }))) return;
-            exportWebDirtyObjects(oversized);
-            discardWebConflictedChanges(oversized.map(object => object.id))
+            exportWebDirtyObjects(oversized)
+                .then(() => discardWebConflictedChanges(oversized.map(object => object.id)))
                 .catch(err => alert(err.message || err));
         });
         banner.append(drop);
@@ -6310,6 +7151,7 @@ async function discardWebConflictedChanges(ids) {
     await withWebSyncLock(async () => {
         const outbox = { ...state.outbox };
         const conflicts = { ...state.syncConflicts };
+        const dropped = ids.map(id => outbox[id]).filter(Boolean);
         for (const id of ids) {
             delete outbox[id];
             delete conflicts[id];
@@ -6321,9 +7163,45 @@ async function discardWebConflictedChanges(ids) {
         // the full pull still meets the copies held here.
         state.fullPullHeld = state.syncObjects;
         state.syncObjects = null;
+        // Shown now: that pull may fail.
+        for (const row of dropped) if (!outbox[row.id]) await showWebServerCopy(row, _sodium);
         await pullAndBuildTreeLocked();
     });
     renderWebSyncConflicts();
+}
+
+/**
+ * N4 (sadk2 reviews): "Keep my changes" on the conflicts `ids`, the user's
+ * explicit choice (the banner confirms it), as the desktop's 'keep local' and
+ * the phone's 'Keep my changes': the server's copy becomes the one my change is
+ * made on, and the question is gone. Nothing is sealed here, so it works while
+ * the folder's new key is not here yet; Retry sends the change, and the
+ * server's version check still decides: a newer server version is asked about again.
+ */
+async function keepWebConflictedChanges(ids) {
+    const _sodium = await ensureSodium();
+    await withWebSyncLock(async () => {
+        for (const id of ids) {
+            const local = state.outbox[id];
+            const named = state.syncConflicts[id]?.server_object;
+            if (!local || !named) continue;
+            // web-p7: a refusal names no copy; the one this page holds is it
+            // (the copy the team log refused, or the one taken). None (review
+            // 1 B2, B3): the server never had it, and it has no base.
+            const server = named.version == null ? webServerCopyOf(id) : named;
+            // N4 review 6 B1: a version the server cannot hold, the last one
+            // there is, or one named without its hash is no copy to build on.
+            const version = server ? webObjectVersion(server.version) : 0;
+            if (version === null || version === WEB_MAX_OBJECT_VERSION || (server && !server.payload_hash)) continue;
+            await restoreRefusedFoldersAbove(local, _sodium);
+            if (server) state.outbox[id] = webOnBase(local, server);
+            delete state.syncConflicts[id];
+            delete state.webPendingWrites?.[id];
+        }
+        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium, state.outboxOps || [], { chosen: ids });
+    });
+    renderWebSyncConflicts();
+    await retryAllWebDirtyObjects();
 }
 
 // S3 (docs/SYNC_SINGLE_SOURCE.md 3.8): a revocation's re-key is an operation
@@ -6537,6 +7415,16 @@ async function listSetAsideRecords() {
     return found;
 }
 
+/** {user id: username} as the server says it; empty when it does not answer. */
+async function webUserNames() {
+    try {
+        const users = await apiFetch('/api/users');
+        return new Map((Array.isArray(users) ? users : []).map(user => [user.id, user.username]));
+    } catch {
+        return new Map();  // Names only label what is said; the ids still identify the members.
+    }
+}
+
 /**
  * Finish revocations set aside by a password change; returns the unfinished
  * ones. Review e4cd15a (low): the next login may come days later, so each
@@ -6547,13 +7435,7 @@ async function finishSetAsideWebRevocations(_sodium) {
     const unfinished = [];
     const revocations = (await listSetAsideRecords()).revocations;
     if (!revocations.length) return unfinished;
-    let names = new Map();
-    try {
-        const users = await apiFetch('/api/users');
-        if (Array.isArray(users)) names = new Map(users.map(user => [user.id, user.username]));
-    } catch {
-        // Names only label the question; the ids still identify the members.
-    }
+    const names = await webUserNames();
     for (const revocation of revocations) {
         const { revokedUserId } = revocation;
         const label = names.get(revokedUserId) || revokedUserId;
@@ -6605,7 +7487,14 @@ async function openSetAsideWebChanges(recordId, oldPassword, _sodium) {
             const plaintext = _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
                 null, packed.slice(nonceLen), webDirtyStateAAD(), packed.slice(0, nonceLen), oldKek
             );
-            return { oldKek, objects: JSON.parse(new TextDecoder().decode(plaintext)).objects || {} };
+            const { objects, ops = [], conflicts = {}, sent = {} } = JSON.parse(new TextDecoder().decode(plaintext));
+            // rekey-net: what went after its keys, from the queue or still in
+            // its removal's journal: from there only when the keys landed
+            // (else the removal, made again, seals it itself).
+            const landed = state.syncObjects || state.fullPullHeld;
+            const items = ops.flatMap(op => (op.kind === 'item' ? op.objects
+                : (op.alone || []).filter(obj => landed?.[encryptedPayloadDekId(obj)]))).map(obj => [obj.id, obj]);
+            return { oldKek, items, conflicts, sent, objects: { ...Object.fromEntries(items), ...objects } };
         } catch {
             _sodium.memzero(oldKek);
         }
@@ -6614,22 +7503,25 @@ async function openSetAsideWebChanges(recordId, oldPassword, _sodium) {
 }
 
 /**
- * Put unsent changes set aside by a password change back into the queue.
- * A new DEK among them is wrapped under the old KEK: it is re-wrapped under
- * the current one, or the folder it opens would be unreadable once pushed.
- * A change made in this session to the same object wins. Returns the count.
+ * Put unsent changes set aside by a password change back into the queue, as
+ * they lay there, with the questions about them and what was sent of them
+ * (package 3.2: only the sender seals and signs). A new DEK among them is
+ * wrapped under the old KEK: it is re-wrapped under the current one, or the
+ * folder it opens would be unreadable once pushed. A change made in this
+ * session to the same object wins; the older one goes into a file first.
+ * Returns the count.
  */
 async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
-    const { oldKek, objects } = await openSetAsideWebChanges(recordId, oldPassword, _sodium);
-    const restored = {};
+    const { oldKek, items, objects, conflicts, sent } = await openSetAsideWebChanges(recordId, oldPassword, _sodium);
+    const restored = {}, after = [];
     try {
+        // D2 (review C10): the user gave the old password, so the keys this
+        // browser kept under the old KEK are sealed again under the current
+        // one (R1), and what they open is this session's again.
+        if (await rewrapWebKeysOfOldKek(oldKek, _sodium)) await adoptWebKeysFromStore(_sodium);
         for (const object of Object.values(objects)) {
-            if (['node', 'entry'].includes(object.object_type)) {
-                // Signed again: an identity rotation elsewhere (conformance
-                // scenario ref_rotates_identity_with_a_member) left the old
-                // signature, and the server refused it for good.
-                restored[object.id] = await buildSignedSyncObject(
-                    _sodium, object, base64ToBytes(object.payload));
+            if (items.some(([, item]) => item === object)) {
+                after.push({ kind: 'item', objects: [object] });  // as it was: sendItemsAfterTheirKeys sends it
                 continue;
             }
             if (object.object_type !== 'dek') {
@@ -6647,13 +7539,38 @@ async function restoreSetAsideWebChanges(recordId, oldPassword, _sodium) {
     } finally {
         _sodium.memzero(oldKek);
     }
+    let older = [];
     await withWebSyncLock(async () => {
         const outbox = { ...restored, ...state.outbox };
-        await saveWebDirtyState(outbox, state.syncConflicts, _sodium);
-        state.outbox = outbox;
+        older = Object.values(restored).filter(obj => outbox[obj.id].payload_hash !== obj.payload_hash);
+        if (older.length) await exportWebDirtyObjects(older);
+        const ops = [...after, ...(state.outboxOps || [])];
+        const asked = { ...state.syncConflicts };
+        for (const [id, one] of Object.entries(conflicts)) {
+            if (outbox[id] && outbox[id] === restored[id]) asked[id] = { ...one, local_object: outbox[id] };
+        }
+        state.outboxSent = { ...state.outboxSent };
+        for (const [id, list] of Object.entries(sent)) {
+            state.outboxSent[id] = [...list, ...(state.outboxSent[id] || [])].slice(-8);
+        }
+        // What the pulls since then brought is met now, as a pull meets it: no
+        // later one brings it again, and part of it may be what was sent.
+        const held = state.syncObjects || state.fullPullHeld || {};
+        const met = reconcileWebDirtyState(
+            Object.values(held).filter(obj => restored[obj.id] && outbox[obj.id] === restored[obj.id]),
+            outbox, asked, state.outboxSent, held);
+        const joined = await saveWebDirtyState(met.outbox, met.conflicts, _sodium, ops);
+        state.outbox = met.outbox;
+        state.syncConflicts = met.conflicts;
+        state.outboxOps = ops;
+        // Another window typed the same item since: its text stays, this one goes into a file too.
+        const beside = joined.map(row => restored[row.id]).filter(row => row && !older.includes(row));
+        if (beside.length) await exportWebDirtyObjects(beside);
+        older = [...older, ...beside];
     });
     await discardSetAsideWebChanges([recordId]);
-    return Object.keys(restored).length;
+    if (older.length) alert(t('sync.set_aside_in_file', { count: older.length }));
+    return Object.keys(objects).length;
 }
 
 /** When a set-aside record was set aside (its id carries the time). */
@@ -6692,6 +7609,7 @@ async function restoreAllSetAsideWebChanges(oldPassword, _sodium) {
         }
     }
     if (!opened && (refusal || unrecoverable)) throw refusal || unrecoverable;
+    await forgetWebKeysOfOldKek(_sodium);  // D2: no change left to ask the old password for
     return { restored, waiting };
 }
 
@@ -6734,7 +7652,10 @@ async function renderSetAsideWebChanges() {
         drop.textContent = t('sync.set_aside_discard');
         drop.addEventListener('click', () => {
             if (!window.confirm(t('sync.set_aside_discard_confirm'))) return;
-            discardSetAsideWebChanges([id]).then(renderSetAsideWebChanges)
+            // D2 (review C10): the user declined the old password's changes;
+            // with none left, the keys kept under an old KEK go too.
+            discardSetAsideWebChanges([id]).then(async () => forgetWebKeysOfOldKek(await ensureSodium()))
+                .then(renderSetAsideWebChanges)
                 .catch(err => alert(err.message || err));
         });
         row.append(when, drop);
@@ -6762,14 +7683,6 @@ async function renderSetAsideWebChanges() {
     banner.append(message, list, password, restore);
 }
 
-// ── KEK rotation journal (org recovery) ──
-// Holds only ciphertext under the NEW KEK plus public data, so a crash
-// between server writes can be resumed by logging in with the new password.
-
-function kekRotationRecordId(username) {
-    return `pending_kek_rotation:${username}`;
-}
-
 async function idbKeysRequest(mode, op) {
     const db = await openDB();
     const tx = db.transaction('keys', mode);
@@ -6781,117 +7694,720 @@ async function idbKeysRequest(mode, op) {
     });
 }
 
-async function saveKekRotationJournal(journal) {
-    await idbKeysRequest('readwrite', store => store.put({
-        id: kekRotationRecordId(journal.username), journal,
-    }));
+// ── R1 (docs/ROOT_CAUSE_PLAN.md INV-7, plan WP8): the keys this browser opened ──
+//
+// The page rebuilt its keys from the server's copies at every sign-in and
+// full pull: a key the server no longer served (a reseed without it, a pruned
+// archive) was gone from this browser for good, and a change set aside under
+// it could never be sealed again (R13 sadk2). Every key a pull opened under
+// the log's authority is kept, one record per (KEK, key id), sealed under a
+// key derived from the KEK with its provenance (source and the folder.key
+// record that named it: genesis, folder, author) in the AAD, as the desktop's
+// key_store. It adds no authority: each use asks the shared core
+// (held_key_use) against the log of that pull, and the key a write is sealed
+// under is still the log's current one. A reload, a full pull or a sign-out
+// never clears it.
+// D2 (review C10, "the old password opens nothing"): a record under another
+// KEK (a password changed elsewhere) is sealed again only with the old
+// password, which the set-aside restore asks for; once no set-aside change is
+// left to restore, it is dropped.
+
+function webKeyStoreKekId(kek, _sodium) {
+    return bytesToHex(_sodium.crypto_generichash(
+        16, new TextEncoder().encode('sezam/web-key-store/kek-id/v1'), kek));
 }
 
-async function loadKekRotationJournal(username) {
-    const record = await idbKeysRequest('readonly', store => store.get(kekRotationRecordId(username)));
-    return record && record.journal ? record.journal : null;
+function webKeyStoreAAD(record) {
+    return new TextEncoder().encode(JSON.stringify([
+        'sezam-web-key-store-v1', record.user_id, record.dek_id, record.kek_id, record.source,
+        record.genesis, record.folder, record.author, record.state,
+    ]));
 }
 
-async function clearKekRotationJournal(username) {
-    await idbKeysRequest('readwrite', store => store.delete(kekRotationRecordId(username)));
-}
-
-// Idempotent replay (review 2052248 #1): ONE push carries the re-wrapped DEKs,
-// the key_epoch advance and the new key material, which the server applies in
-// a single transaction — never new DEK wraps under an old password or the
-// reverse. Then the recovery blob.
-async function applyKekRotationJournal(
-    journal, authProof, signingSk, _sodium, recoverySigningSk = null, currentProof = null
-) {
-    if (!journal.deks.length && !journal.publishes_anchor) throw new Error(t('recovery.no_active_dek'));
-    let keyEpoch = Number(journal.key_epoch);
-    if (journal.key_epoch === undefined) {
-        // Journal written before epochs were journaled: advance the current one.
-        const head = await apiFetch('/api/sync?since_commit_seq=0');
-        keyEpoch = Number(head && head.key_epoch) + 1;
-    }
-    if (!Number.isSafeInteger(keyEpoch) || keyEpoch < 1) {
-        throw new Error('Invalid key rotation journal');
-    }
-    // Replacing key material needs a fresh challenge signed by the signing key.
-    const challenge = await apiFetch('/api/auth/challenge', {
-        method: 'POST', body: { username: journal.username }, noAuth: true,
-    });
-    const challengeSig = signAuthChallenge(challenge.challenge, signingSk, _sodium);
-    const keyRotation = {
-        encrypted_keypair: journal.encrypted_keypair,
-        argon2_salt: journal.argon2_salt,
-        auth_salt: journal.argon2_salt, // legacy field; Option B derives proof from argon2_salt
-        auth_proof: bytesToHex(authProof),
-        argon2_params: journal.argon2_params,
-        challenge: challenge.challenge,
-        signature: bytesToHex(challengeSig),
-    };
-    if (currentProof) keyRotation.current_auth_proof = bytesToHex(currentProof);
-    if (recoverySigningSk) {
-        // Review 688edcb K1: without the old password the server takes the
-        // new one only on proof of the reconstructed recovery key.
-        const recoveryChallenge = await apiFetch('/api/org-recovery/challenge', {
-            method: 'POST', body: {}, noAuth: true,
-        });
-        keyRotation.recovery_challenge = recoveryChallenge.challenge;
-        keyRotation.recovery_signature = bytesToHex(
-            signAuthChallenge(recoveryChallenge.challenge, recoverySigningSk, _sodium)
-        );
-    }
-    let resp;
+/** A record for `fields` ({user_id, dek_id, source, genesis, folder, author, state, why}) holding `raw` under `kek`. */
+function sealWebKeyStoreRecord(fields, raw, kek, _sodium) {
+    const record = { ...fields, kek_id: webKeyStoreKekId(kek, _sodium) };
+    record.id = `key_store:${record.user_id}:${record.kek_id}:${record.dek_id}${fields.conflict || ''}`;
+    const key = _sodium.crypto_generichash(32, new TextEncoder().encode('sezam/web-key-store/wrap/v1'), kek);
     try {
-        resp = await postAtomicSyncBatch(journal.deks, {
-            key_epoch: keyEpoch,
-            key_rotation: keyRotation,
+        const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+        const sealed = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+            raw, webKeyStoreAAD(record), null, nonce, key);
+        return { ...record, sealed: bytesToHex(nonce) + bytesToHex(sealed) };
+    } finally {
+        _sodium.memzero(key);
+    }
+}
+
+/** The key `record` holds, or null: another KEK's record, or one edited (the AAD binds its provenance). */
+function openWebKeyStoreRecord(record, kek, _sodium) {
+    if (!record || typeof record.sealed !== 'string' || record.kek_id !== webKeyStoreKekId(kek, _sodium)) {
+        return null;
+    }
+    const key = _sodium.crypto_generichash(32, new TextEncoder().encode('sezam/web-key-store/wrap/v1'), kek);
+    try {
+        const packed = hexToBytes(record.sealed);
+        const nonceLen = _sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
+        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+            null, packed.slice(nonceLen), webKeyStoreAAD(record), packed.slice(0, nonceLen), key);
+    } catch (err) {
+        // Edited (its provenance is in the AAD) or damaged: it opens nothing, never a key.
+        console.warn('A kept key record does not open', record.id, err.message);
+        return null;
+    } finally {
+        _sodium.memzero(key);
+    }
+}
+
+/** This account's (`userId`) key store records ({id: record}), all KEKs, or under `kekId` only. */
+async function webKeyStoreRecords(kekId = null, userId = state.userId) {
+    const prefix = `key_store:${userId}:${kekId ? `${kekId}:` : ''}`;
+    const ids = ((await idbKeysRequest('readonly', store => store.getAllKeys())) || [])
+        .filter(id => typeof id === 'string' && id.startsWith(prefix));
+    const records = await Promise.all(ids.map(id => idbKeysRequest('readonly', store => store.get(id))));
+    return Object.fromEntries(ids.map((id, i) => [id, records[i]]).filter(([, record]) => record));
+}
+
+/** The confirmed log's folder.key record naming `dekId` ({genesis, folder, author}), or null. */
+function webKeyRecord(team, dekId) {
+    if (!team || !Object.hasOwn(team.dekIndex || {}, dekId)) return null;
+    const [folder, gen] = team.dekIndex[dekId];
+    const author = team.folders?.[folder]?.[gen]?.[1];
+    return author ? { genesis: team.genesisHash, folder, author } : null;
+}
+
+/**
+ * Keep `keys` ([[dek id, raw, source]], source kek | envelope | archive) this
+ * pull opened under `team` (the confirmed log, or null). Append only: a
+ * record is never replaced; an unbound one gets the record that names it
+ * once (an own key only from a record this account signed, review C5a), and
+ * other bytes under a kept id are kept beside it quarantined, never used
+ * (review C7: what was kept first does not change).
+ */
+async function keepWebKeys(keys, team, _sodium,
+    put = record => idbKeysRequest('readwrite', store => store.put(record))) {
+    if (!state.kek || !state.userId) return;
+    const kekId = webKeyStoreKekId(state.kek, _sodium);
+    state.webKeyStoreKept ??= {};
+    for (const [dekId, raw, source] of keys) {
+        const named = webKeyRecord(team, dekId);
+        const binding = named && (source !== 'kek' || named.author === state.userId) ? named : null;
+        const memo = state.webKeyStoreKept[dekId];
+        if (!raw || memo === `${kekId}:bound` || (memo === `${kekId}:unbound` && !binding)) continue;
+        const fields = {
+            user_id: state.userId, dek_id: dekId, source,
+            genesis: binding?.genesis ?? null, folder: binding?.folder ?? null, author: binding?.author ?? null,
+            state: 'held', why: null,
+        };
+        const id = `key_store:${state.userId}:${kekId}:${dekId}`;
+        const stored = await idbKeysRequest('readonly', store => store.get(id));
+        const held = stored ? openWebKeyStoreRecord(stored, state.kek, _sodium) : null;
+        if (stored && !held) continue;  // edited or unreadable: left as it is, never written over
+        let record = null;
+        if (!stored) {
+            record = sealWebKeyStoreRecord(fields, raw, state.kek, _sodium);
+        } else if (held.length === raw.length && _sodium.memcmp(held, raw)) {
+            // Written once, under the rule of the source it was first kept with (C5a).
+            if (stored.genesis == null && binding && stored.state === 'held' &&
+                    (stored.source !== 'kek' || binding.author === state.userId)) {
+                record = sealWebKeyStoreRecord({ ...fields, source: stored.source }, raw, state.kek, _sodium);
+            }
+        } else {
+            const conflict = `#${bytesToHex(_sodium.crypto_generichash(8, raw))}`;
+            if (!await idbKeysRequest('readonly', store => store.get(id + conflict))) {
+                record = sealWebKeyStoreRecord({ ...fields, state: 'quarantined', why: 'two keys under one id', conflict },
+                    raw, state.kek, _sodium);
+            }
+        }
+        if (held) _sodium.memzero(held);
+        if (record) await put(record);
+        const bound = (record && record.state === 'held' ? record : stored)?.genesis != null;
+        state.webKeyStoreKept[dekId] = `${kekId}:${bound ? 'bound' : 'unbound'}`;
+    }
+}
+
+/**
+ * The kept keys the shared core lets this browser open under `team` (the
+ * confirmed log, or null): {dek id: raw}. One record per id may open; two
+ * that both would open none (fail closed).
+ */
+async function webKeysFromStore(team, _sodium) {
+    if (!state.kek || !state.userId) return {};
+    const TL = globalThis.SezamTeamLog;
+    const coreTeam = team ? syncCoreTeam(team, state.userId) : null;
+    const opened = {};
+    const twice = new Set();
+    for (const record of Object.values(await webKeyStoreRecords(webKeyStoreKekId(state.kek, _sodium)))) {
+        const dekId = record.dek_id;
+        const named = webKeyRecord(team, dekId);
+        const verdict = globalThis.SezamSyncCore.call('held_key_use', {
+            entry: {
+                source: record.source, genesis: record.genesis ?? null, folder: record.folder ?? null,
+                author: record.author ?? null, state: record.state,
+            },
+            named: named ? {
+                ...named,
+                may_use: TL.mayHoldKey(team, state.userId, dekId) ||
+                    globalThis.SezamSyncCore.call('may_open_superseded', { team: coreTeam, key: dekId }),
+            } : null,
+            user: state.userId,
+        });
+        if (verdict.use !== 'open') continue;
+        const raw = openWebKeyStoreRecord(record, state.kek, _sodium);
+        if (!raw) continue;
+        if (opened[dekId]) {
+            twice.add(dekId);
+            _sodium.memzero(raw);
+            continue;
+        }
+        opened[dekId] = raw;
+    }
+    for (const dekId of twice) {
+        _sodium.memzero(opened[dekId]);
+        delete opened[dekId];
+    }
+    return opened;
+}
+
+/**
+ * D2: the records `oldKek` sealed, sealed again under `newKek` ({put: records
+ * to write, from: their ids under the old KEK}). Append only (review C7): an
+ * id already kept under the new KEK keeps its record; other bytes go beside
+ * it, quarantined.
+ */
+async function webKeysSealedAgain(oldKek, newKek, _sodium) {
+    const oldId = webKeyStoreKekId(oldKek, _sodium);
+    const put = [];
+    const from = [];
+    if (oldId === webKeyStoreKekId(newKek, _sodium)) return { put, from };
+    for (const [id, record] of Object.entries(await webKeyStoreRecords(oldId))) {
+        const raw = openWebKeyStoreRecord(record, oldKek, _sodium);
+        if (!raw) continue;
+        try {
+            const conflict = id.slice(`key_store:${state.userId}:${oldId}:${record.dek_id}`.length);
+            const fields = {
+                user_id: state.userId, dek_id: record.dek_id, source: record.source,
+                genesis: record.genesis ?? null, folder: record.folder ?? null, author: record.author ?? null,
+                state: record.state, why: record.why ?? null, conflict,
+            };
+            const sealed = sealWebKeyStoreRecord(fields, raw, newKek, _sodium);
+            const there = await idbKeysRequest('readonly', store => store.get(sealed.id));
+            const held = there ? openWebKeyStoreRecord(there, newKek, _sodium) : null;
+            const same = held && held.length === raw.length && _sodium.memcmp(held, raw);
+            if (held) _sodium.memzero(held);
+            if (!there) {
+                put.push(sealed);
+            } else if (!same && record.state === 'held') {
+                const beside = `#${bytesToHex(_sodium.crypto_generichash(8, raw))}`;
+                put.push(sealWebKeyStoreRecord({ ...fields, state: 'quarantined',
+                    why: 'two keys under one id', conflict: beside }, raw, newKek, _sodium));
+            }
+            from.push(id);
+        } finally {
+            _sodium.memzero(raw);
+        }
+    }
+    return { put, from };
+}
+
+/** D2: the records the old KEK sealed, sealed again under the current one (the user gave the old password), in one transaction. */
+async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
+    const { put, from } = await webKeysSealedAgain(oldKek, state.kek, _sodium);
+    if (from.length) {
+        await idbKeysRequest('readwrite', store => {
+            put.forEach(record => store.put(record));
+            from.forEach(id => store.delete(id));
+            return null;
+        });
+    }
+    return from.length;
+}
+
+/** This account's kept keys under another KEK than the current one, for the old-password question. */
+async function webKeyStoreOtherRecords(_sodium) {
+    const current = webKeyStoreKekId(state.kek, _sodium);
+    return Object.values(await webKeyStoreRecords()).filter(r => r.kek_id !== current);
+}
+
+/** The KEK ids of webKeyStoreOtherRecords. */
+async function webKeyStoreOtherKekIds(_sodium) {
+    return new Set((await webKeyStoreOtherRecords(_sodium)).map(r => r.kek_id));
+}
+
+/** D2: with no set-aside change left to restore (whose prompt asks for the old password), records under another KEK go. */
+async function forgetWebKeysOfOldKek(_sodium) {
+    if ((await listSetAsideRecords()).changes.length) return 0;
+    const old = (await webKeyStoreOtherRecords(_sodium)).map(r => r.id);
+    if (old.length) await idbKeysRequest('readwrite', store => { old.forEach(id => store.delete(id)); return null; });
+    return old.length;
+}
+
+/**
+ * Review C10 / D2: keys this browser kept under a KEK a password change
+ * elsewhere replaced. The sign-in asks once for the previous password (the
+ * password dialog): given, they are sealed again under the current KEK
+ * (derived with a password state this browser remembers, kdf_states);
+ * declined, they go. A password that opens none of them leaves them for the
+ * next sign-in to ask again. A set-aside restore asks for the same password
+ * (restoreSetAsideWebChanges), so with set-aside changes this waits for it.
+ */
+async function offerWebKeysOfOldKek(_sodium) {
+    if ((await listSetAsideRecords()).changes.length) return 0;
+    const other = await webKeyStoreOtherKekIds(_sodium);
+    if (!other.size) return 0;
+    const stored = await idbKeysRequest('readonly', store => store.get(`kdf_states:${state.userId}`));
+    let states = [];
+    try {
+        states = stored && typeof stored.states === 'string' ? parsePreAnchor(hexToBytes(stored.states)) : [];
+    } catch {
+        states = [];
+    }
+    const current = preAnchorCheck(state.kek, _sodium);
+    states = states.filter(e => !_sodium.memcmp(e.check, current) &&
+        globalThis.SezamSyncCore.call('account_kdf_refusal', {
+            time_cost: e.time_cost, memory_cost: e.memory_cost, parallelism: e.parallelism, hash_len: 64,
+        }) === null);
+    // No password state this browser saw can open them: nothing to ask for.
+    if (!states.length) return forgetWebKeysOfOldKek(_sodium);
+    const session = state.sessionSerial;
+    const password = await askWebPassword(t('key_store.old_password'));
+    // A lock while the dialog was open answers it, but declines nothing.
+    if (session !== state.sessionSerial || !state.kek) return 0;
+    if (password === null) return forgetWebKeysOfOldKek(_sodium);  // declined: they go
+    let moved = 0;
+    for (const e of states) {
+        const params = { time_cost: e.time_cost, memory_cost: e.memory_cost, parallelism: e.parallelism, hash_len: 64 };
+        for (const form of passwordForms(password)) {
+            const derived = await deriveKEK(form, e.salt, params, { exact: true });
+            const oldKek = derived.slice(0, 32);
+            _sodium.memzero(derived);
+            try {
+                if (!_sodium.memcmp(preAnchorCheck(oldKek, _sodium), e.check)) continue;
+                const oldId = webKeyStoreKekId(oldKek, _sodium);
+                if (other.has(oldId)) {
+                    moved += await rewrapWebKeysOfOldKek(oldKek, _sodium);
+                    other.delete(oldId);
+                }
+            } finally {
+                _sodium.memzero(oldKek);
+            }
+        }
+    }
+    if (!moved) {
+        alert(t('key_store.old_password_wrong'));
+        return 0;
+    }
+    // The user gave the password once: what an even older one sealed goes.
+    await forgetWebKeysOfOldKek(_sodium);
+    return moved;
+}
+
+/**
+ * R1: the kept keys `fromStore` gave into the key ring `deks`, or apart into
+ * `superseded` (only to seal again what was queued under it), by the log:
+ * a key in `refused` (the log names it but lets this account not hold it,
+ * or the log is not the confirmed one) never goes into `deks`. A key the
+ * ring holds already, from the server's copies, wins.
+ */
+function takeKeptWebKeys(fromStore, refused, supersededOk, deks, superseded, _sodium) {
+    for (const [id, raw] of Object.entries(fromStore)) {
+        if (deks[id] || superseded[id]) {
+            _sodium.memzero(raw);
+        } else if (!refused.has(id)) {
+            deks[id] = raw;
+        } else if (supersededOk(id)) {
+            superseded[id] = raw;
+        } else {
+            _sodium.memzero(raw);
+        }
+    }
+}
+
+/** The kept keys the core lets this session open, into its keys (a set-aside restore's, after rewrapWebKeysOfOldKek). */
+async function adoptWebKeysFromStore(_sodium) {
+    if (state.teamLogRefusal) return;  // INV-7: the next pull that takes the log decides
+    const logTeam = state.teamLog?.team || null;
+    const team = logTeam && webTeamLogTrusted(_sodium) ? logTeam : null;
+    const coreTeam = team ? syncCoreTeam(team, state.userId) : null;
+    // As a pull's refusedTeamKeys: a key the log names but lets this account
+    // not hold, every key it names while it is not the confirmed one.
+    const refused = new Set(Object.keys(logTeam?.dekIndex || {}).filter(id =>
+        !team || !globalThis.SezamTeamLog.mayHoldKey(team, state.userId, id)));
+    state.supersededDeks ??= {};
+    takeKeptWebKeys(await webKeysFromStore(team, _sodium), refused,
+        id => !!coreTeam && globalThis.SezamSyncCore.call('may_open_superseded', { team: coreTeam, key: id }),
+        state.deks, state.supersededDeks, _sodium);
+}
+
+// ── A new password: on the server, or it did not happen ──
+//
+// SPEC 2 and 3 (docs/ROOT_CAUSE_PLAN.md step 3.1; desktop: vault/key_change.py).
+// The new login record is built in memory and goes out as ONE request; this
+// browser writes nothing before the server has it. So one of the two
+// passwords always opens the account, and there is no journal to finish:
+// - refused, or offline: nothing was changed, the current one opens it;
+// - taken: this browser takes it over in one IndexedDB transaction;
+// - cut in between (no answer, the tab closed): the next sign-in here is one
+//   after a change made on another device, with the new password.
+
+const KEY_CHANGE_TRIES = 3;
+// Something moved on since the pull the request was built on: pull, build again.
+const KEY_CHANGE_MOVED_ON = ['atomic_batch_conflict', 'key_change_misses_deks', 'team_log_head_moved'];
+
+/** What the server is asked before a change: no answer means nothing was changed. */
+async function pullForKeyChange(session) {
+    try {
+        await pullAndBuildTreeLocked(session);
+    } catch (err) {
+        throw err.noAnswer || err.status >= 500 ? new Error(t('key_change.offline')) : err;
+    }
+}
+
+/**
+ * Sends `objects` with `fields()` (built for each try: a challenge serves
+ * once) and returns once the server has them. After a try without an answer
+ * `taken()` asks the server (true, false, null: no answer either): the server
+ * takes one of the tries, and refuses the next as stale or its token as dead.
+ */
+async function deliverWebKeyRequest(objects, fields, taken) {
+    let unsure = false;
+    let failed = null;
+    let refused = false;
+    for (let tries = 0; tries < KEY_CHANGE_TRIES; tries++) {
+        let sending = false;
+        try {
+            const body = await fields();
+            sending = true;
+            const reply = await postAtomicSyncBatch(objects, body, { once: true });
+            if (reply?.token) state.token = reply.token;  // a new password ends every older token
+            return;
+        } catch (err) {
+            failed = err;
+        }
+        refused = failed.status >= 400 && failed.status < 500;
+        unsure ||= sending && !refused;
+        const has = unsure ? await taken() : false;
+        if (has) return;
+        if (!refused || has === null) continue;
+        if (failed.status !== 401) throw failed;
+        // The token ran out: with a new one it goes again.
+        if (await refreshJWT() === false) {
+            endSessionWithMessage('error.session_ended');
+            throw new Error(t('error.session_ended'));
+        }
+    }
+    if (refused && !unsure) throw failed;
+    throw Object.assign(new Error(t(unsure ? 'key_change.not_confirmed' : 'key_change.offline')), { notConfirmed: unsure });
+}
+
+/**
+ * One request for a new password or new printed shares, until the server has
+ * it. `build()` makes it from what the last pull brought: {objects, fields,
+ * records (of the team log), ...}. Returns what was built. Lock held.
+ */
+async function sendWebKeyRequest(build, taken, session, _sodium) {
+    for (let tries = 1; ; tries++) {
+        if (session !== state.sessionSerial) throw new Error(t('team.stale'));
+        const built = await build();
+        assertSyncUnitFits(built.objects);
+        try {
+            await sendWebTeamRecords(built.records, () => deliverWebKeyRequest(built.objects, built.fields, taken), _sodium);
+            return built;
+        } catch (err) {
+            endSessionIfKeyEpochStale(err);
+            if (tries === KEY_CHANGE_TRIES || !KEY_CHANGE_MOVED_ON.includes(err.code)) {
+                throw err.status ? new Error(t('key_change.not_done', { reason: err.message })) : err;
+            }
+        }
+        await pullForKeyChange(session);
+    }
+}
+
+/** Does the server have the login record made with `salt` (only this change can have made it)? */
+async function webServerHasSalt(salt) {
+    try {
+        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(state.username)}`);
+        return String(meta.argon2_salt || '').toLowerCase() === salt;
+    } catch (err) {
+        console.warn('The server does not say which password it has:', err.message || err);
+        return null;
+    }
+}
+
+/**
+ * Every own key the server has, sealed again under `kek` at its next version,
+ * and the ids of those that do not open here: they stay as they are (SPEC G4)
+ * and do not stop the change. Ours is what our KEK opens, whomever the server
+ * calls its owner (review 7c10379); a colleague's is under his KEK (review d615826).
+ */
+async function ownDeksUnder(kek, _sodium) {
+    const objects = [];
+    const unopened = [];
+    for (const obj of Object.values(state.syncObjects || {})) {
+        if (obj.object_type !== 'dek' || obj.is_deleted) continue;
+        const own = (obj.signer || obj.owner_id || state.userId) === state.userId;
+        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium, own && state.deks?.[obj.id]);
+        if (again) objects.push(again);
+        else if (own) unopened.push(obj.id);
+    }
+    return { objects, unopened };
+}
+
+/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when neither `oldKek` nor what is `held` of it here opens it. */
+async function rewrappedDek(obj, version, oldKek, newKek, _sodium, held = null) {
+    const opens = kekOpensKey(obj, oldKek, _sodium);
+    if (!opens && !held) return null;
+    const raw = opens ? unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium)
+        : Uint8Array.from(held);
+    try {
+        return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
+    } finally {
+        _sodium.memzero(raw);
+    }
+}
+
+/**
+ * Review 1141a20 H2: what the new bundle says of the team: the genesis this
+ * browser trusts without the server's word, so the account's next device
+ * trusts the same log. Capability runs 264, 269, 273: only under a password
+ * that never opened a bundle without it (`preAnchor` lists them): under one
+ * that did, the server could hand a new device the older bundle.
+ */
+async function webAnchorForNewPassword(newPassword, _sodium) {
+    let genesis = state.keypair.confirmedGenesis || state.confirmedTeamGenesis || null;
+    let preAnchor = mergePreAnchor(state.keypair.preAnchor, await loadPreAnchorHistory(state.userId));
+    if (!state.keypair.confirmedGenesis) {
+        // The password left now opened bundles without the anchor. INV-3
+        // (review e443cbc): of a forgotten one only the salt and params this
+        // browser saw it open with count, never the server's word for them;
+        // unknown here, no anchor is published.
+        const left = state.kdf
+            ? addPreAnchor(null, hexToBytes(state.kdf.argon2_salt), state.kdf.argon2_params, state.kek, _sodium)
+            : await webKdfStateOf(state.userId, state.kek, _sodium);
+        if (left) preAnchor = mergePreAnchor(preAnchor, left);
+        else genesis = null;
+    }
+    if (genesis && await passwordReopensPreAnchor(newPassword, preAnchor, _sodium)) {
+        throw new Error(t('team.publish_pre_anchor_password'));
+    }
+    return { genesis, preAnchor };
+}
+
+/**
+ * Replace the password of the signed-in account; the server has it when this
+ * returns the number of own keys that do not open here. `proof()` gives what
+ * the server takes the new one on: the current password's proof, or the
+ * printed shares' signature. `also(kek, epoch)`: the shares' blob for the
+ * same request. Call with the sync lock held, after a pull.
+ */
+async function replaceWebPasswordLocked(newPassword, params, proof, also, session, _sodium) {
+    const { genesis, preAnchor } = await webAnchorForNewPassword(newPassword, _sodium);
+    const salt = _sodium.randombytes_buf(16);
+    const kdf = { argon2_salt: bytesToHex(salt), argon2_params: params };
+    const derived = await deriveKEK(newPassword, salt, params);
+    const kek = derived.slice(0, 32);
+    try {
+        if (session !== state.sessionSerial) throw new Error(t('team.stale'));
+        const { signingSk, encryptionSk } = state.keypair;
+        const keys = new Uint8Array([...signingSk, ...encryptionSk]);
+        let bundle;
+        try {
+            bundle = bytesToHex(genesis
+                ? encryptAccountKeypair(keys, genesis, kek, generateULID(), state.userId, _sodium, preAnchor)
+                : encryptKeypairWrap(keys, kek, generateULID(), state.userId, _sodium));
+        } finally {
+            _sodium.memzero(keys);
+        }
+        const built = await sendWebKeyRequest(async () => {
+            const { objects, unopened } = await ownDeksUnder(kek, _sodium);
+            const epoch = state.keyEpoch + 1;
+            const { records = [], ...more } = also ? also(kek, epoch) : {};
+            return {
+                objects, unopened, epoch, records,
+                fields: async () => {
+                    const { challenge } = await apiFetch('/api/auth/challenge', {
+                        method: 'POST', body: { username: state.username },
+                    });
+                    return {
+                        key_epoch: epoch, ...more, ...(records.length ? { team_log: records } : {}),
+                        key_rotation: {
+                            encrypted_keypair: bundle, ...kdf, auth_salt: kdf.argon2_salt,
+                            auth_proof: bytesToHex(derived.subarray(32, 64)), unopened_deks: unopened, challenge,
+                            signature: bytesToHex(signAuthChallenge(challenge, signingSk, _sodium)),
+                            ...await proof(),
+                        },
+                    };
+                },
+            };
+        }, () => webServerHasSalt(kdf.argon2_salt), session, _sodium);
+        await takeOverWebPassword({ kek, kdf, bundle, genesis, preAnchor, ...built }, session, _sodium);
+        return built.unopened.length;
+    } finally {
+        _sodium.memzero(kek);
+        _sodium.memzero(derived);
+    }
+}
+
+/** The server has the new password: this browser takes it over, in one transaction. */
+async function takeOverWebPassword(taken, session, _sodium) {
+    const { kek, kdf, bundle, genesis, preAnchor, epoch, objects } = taken;
+    const signInAgain = () => Object.assign(new Error(t('key_change.sign_in_again')), { passwordChanged: true });
+    if (session !== state.sessionSerial) throw signInAgain();  // locked meanwhile
+    try {
+        await withWebDirtyStateLock(webDirtyStateRecordId(), async () => {
+            const { put, from } = await webRecordsSealedAgain(kek, kdf, _sodium);
+            if (!genesis && preAnchor?.length) {
+                put.push({ id: `pre_anchor_history:${state.userId}`, states: bytesToHex(preAnchor) });
+            }
+            put.push({ id: 'keypair', encrypted_keypair: bundle, user_id: state.userId });
+            await idbKeysRequest('readwrite', store => {
+                put.forEach(record => store.put(record));
+                from.forEach(id => store.delete(id));
+                return null;
+            });
+            if (session !== state.sessionSerial) throw signInAgain();
+            // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
+            const oldKek = state.kek;
+            state.kek = kek.slice();
+            _sodium.memzero(oldKek);
+            state.kdf = kdf;
+            state.keyEpoch = epoch;
+            state.keyMaterialHash = bytesToHex(_sodium.crypto_hash_sha256(hexToBytes(bundle)));
+            Object.assign(state.keypair, { confirmedGenesis: genesis, preAnchor });
+            for (const { id, version, payload } of objects) Object.assign(state.syncObjects[id], { version, payload });
+            state.outboxLoaded = false;  // read again, as sealed above
         });
     } catch (err) {
-        // Another device changed the password first (same or newer epoch):
-        // this rotation lost for good. Resending it would fail forever, so
-        // drop it; the account password is now the other device's.
-        if (String(err && err.message).startsWith('Stale key epoch')) {
-            await clearKekRotationJournal(journal.username);
-            throw new KeyEpochChangedError();
-        }
-        // Review e4cd15a (low): every other 409 refuses this exact journal for
-        // good (a data key added or changed elsewhere since it was written).
-        // It used to be resent at every login, forever; drop it and say so.
-        if (err && err.status === 409) {
-            await clearKekRotationJournal(journal.username);
-            throw new KekRotationRefusedError();
-        }
-        throw err;
+        console.warn('The new password was not stored in this browser:', err.message || err);
+        if (session === state.sessionSerial) endSessionWithMessage('key_change.sign_in_again');
+        throw signInAgain();
     }
-    // The rotation bumps token_epoch: every older token, ours included, is dead.
-    if (resp && resp.token) state.token = resp.token;
-    const accepted = new Set(((resp && resp.accepted) || []).map(obj => obj.id));
-    const conflicts = new Map(((resp && resp.conflicts) || []).map(obj => [obj.id, obj]));
-    for (const obj of journal.deks) {
-        if (accepted.has(obj.id)) continue;
-        const conflict = conflicts.get(obj.id);
-        // Already applied by an interrupted earlier attempt.
-        if (!conflict || conflict.server_payload_hash !== obj.payload_hash) {
-            throw new Error(t('recovery.rewrap_rejected'));
+    announceWebKeypair(state.userId);
+    await rememberWebKdfState(_sodium);
+}
+
+/**
+ * What the current KEK seals in this browser, sealed again under `kek`: {put:
+ * records, from: ids to delete}. The kept keys (R1), the queue (a new key in
+ * it is wrapped under the KEK too) and what this browser vouches for.
+ */
+async function webRecordsSealedAgain(kek, kdf, _sodium) {
+    const { put, from } = await webKeysSealedAgain(state.kek, kek, _sodium);
+    const again = async (id, field, aad, more = {}, change = plain => plain) => {
+        const stored = await idbKeysRequest('readonly', store => store.get(id));
+        const plain = openUnderKey(stored?.[field], aad, state.kek, _sodium);
+        if (plain) put.push({ ...stored, ...more, [field]: sealUnderKey(await change(plain), aad, kek, _sodium) });
+    };
+    const underKek = async value => {
+        if (!value || typeof value !== 'object') return value;
+        if (value.object_type === 'dek') {
+            return await rewrappedDek(value, Number(value.version), state.kek, kek, _sodium) || value;
         }
+        for (const key of Object.keys(value)) value[key] = await underKek(value[key]);
+        return value;
+    };
+    for (const kind of ['write_grants', 'strays']) {
+        await again(`${kind}:${state.userId}`, 'encrypted_grants', webWriteGrantsAAD(kind));
     }
-    state.keyEpoch = Math.max(state.keyEpoch || 0, keyEpoch);
-    state.keyMaterialHash = bytesToHex(_sodium.crypto_hash_sha256(hexToBytes(journal.encrypted_keypair)));
-    let stored = null;
-    if (journal.recovery_store) {
-        try {
-            const body = journalRecoveryStore(journal, keyEpoch);
-            await apiFetch('/api/org-recovery/store', { method: 'POST', body });
-            stored = body;
-        } catch (err) {
-            // A journal from before review d615826 has no recovery signature;
-            // the password change itself landed. Org recovery then reports
-            // stale and is set up again.
-            if (!(err && err.status === 403)) throw err;
-            console.warn('The server did not re-store the org recovery blob:', err.message || err);
+    await again(webDirtyStateRecordId(), 'encrypted_dirty_state', webDirtyStateAAD(), { kdf }, async plain =>
+        new TextEncoder().encode(JSON.stringify(await underKek(JSON.parse(new TextDecoder().decode(plain))))));
+    return { put, from };
+}
+
+function sealUnderKey(plain, aad, key, _sodium) {
+    const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+    return bytesToHex(nonce) + bytesToHex(_sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plain, aad, null, nonce, key));
+}
+
+/** The plaintext of a sealUnderKey record, or null: none, or another key's. */
+function openUnderKey(sealedHex, aad, key, _sodium) {
+    if (!sealedHex) return null;
+    const sealed = hexToBytes(sealedHex);
+    try {
+        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealed.slice(24), aad, sealed.slice(0, 24), key);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The person changes the password, knowing the current one: Settings, and
+ * with a founder just confirmed (publishWebTeamAnchorLocked). Afterwards the
+ * page says what the new one does not open. Lock held, after a pull.
+ */
+async function changeWebPasswordLocked(password, newPassword, session, _sodium) {
+    if (session !== state.sessionSerial || !state.kek) throw new Error(t('team.stale'));
+    // Unsent edits and conflicts go along; a waiting re-key is sealed for the
+    // members under the keys it was built from.
+    if ((state.outboxOps || []).length) throw new Error(t('team.publish_unsent'));
+    const proof = await currentPasswordProof(password);
+    if (!proof) throw new Error(t('team.publish_wrong_password'));
+    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
+    if (!meetsNewPasswordPolicy(newPassword)) throw new Error(t('error.password_policy'));
+    const unopened = await replaceWebPasswordLocked(newPassword, state.kdf.argon2_params,
+        async () => ({ current_auth_proof: proof }), null, session, _sodium);
+    const notes = unopened ? [t('key_change.unopened', { count: unopened })] : [];
+    try {
+        await pullAndBuildTreeLocked(session);
+        const recovery = await apiFetch('/api/org-recovery/status');
+        // The printed shares open the KEK before this one.
+        if (recovery?.configured && recovery.stale && recovery.created_by === state.userId) {
+            notes.push(t('key_change.print_shares'));
         }
+    } catch (err) {
+        console.warn('The password is changed; the pull after it failed:', err.message || err);
     }
-    await clearKekRotationJournal(journal.username);
-    return stored; // the org recovery blob now stored, for the team log
+    if (notes.length) alert(notes.join('\n\n'));
+}
+
+function openPasswordChangeModal() {
+    closePasswordChangeModal();
+    document.getElementById('password-change-error').classList.add('hidden');
+    document.getElementById('password-change-modal').classList.remove('hidden');
+}
+
+function closePasswordChangeModal() {
+    document.getElementById('password-change-form').reset();
+    document.getElementById('password-change-modal').classList.add('hidden');
+}
+
+async function handlePasswordChange(event) {
+    event.preventDefault();
+    const [current, chosen, again] = ['current', 'new', 'confirm']
+        .map(name => document.getElementById(`password-change-${name}`).value);
+    const error = document.getElementById('password-change-error');
+    const button = document.getElementById('password-change-submit');
+    const session = state.sessionSerial;
+    error.classList.add('hidden');
+    button.disabled = true;
+    try {
+        if (chosen !== again) throw new Error(t('error.password_mismatch'));
+        const _sodium = await ensureSodium();
+        await withWebSyncLock(async () => {
+            await pullForKeyChange(session);
+            await changeWebPasswordLocked(current, chosen, session, _sodium);
+        });
+        closePasswordChangeModal();
+        alert(t('key_change.done'));
+    } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove('hidden');
+    } finally {
+        button.disabled = false;
+    }
+}
+
+/**
+ * A change an older version of this page left half done (its journal): it is
+ * on the server when the server has its salt, or it did not happen. The page
+ * is the server's, so no old one can finish it; nothing waits for that. A
+ * sign-in ends the record; one refused while the server never took the
+ * change says that the password from before it is the one.
+ */
+async function unfinishedOldPasswordChange(username, meta) {
+    const record = await idbKeysRequest('readonly', store => store.get(`pending_kek_rotation:${username}`));
+    return !!record?.journal && !!meta?.argon2_salt &&
+        String(record.journal.argon2_salt).toLowerCase() !== String(meta.argon2_salt).toLowerCase();
 }
 
 // Hex auth proof of `password` when it is the password of this session's KEK
@@ -6955,143 +8471,6 @@ async function fetchOrgRecoveryBlob(secret, _sodium) {
         _sodium.memzero(recoveryKeys.signing.privateKey);
     }
     return { recoveryKeys, blobResp };
-}
-
-// Bytes the recovery key signs to re-store its server blob without the
-// password (review d615826); the core's (docs/CORE_UNIFICATION.md U6c).
-function orgRecoveryRewrapMessage(userId, keyEpoch, threshold, totalShares, wrappedKek) {
-    return hexToBytes(globalThis.SezamSyncCore.call('org_recovery_rewrap_message', {
-        user_id: userId, key_epoch: Number(keyEpoch), threshold, total_shares: totalShares,
-        wrapped_kek: bytesToHex(wrappedKek),
-    }));
-}
-
-// The blob carries the epoch of the KEK it wraps (review 688edcb #3b).
-// Journals saved before that have it only as the journal's own key_epoch.
-function journalRecoveryStore(journal, keyEpoch) {
-    const store = journal.recovery_store;
-    return { ...store, key_epoch: store.key_epoch ?? keyEpoch };
-}
-
-// After a login whose resume of the journal failed: if the server already
-// serves the journal's key material, its push went through and only the
-// recovery blob may be missing. Store that and drop the journal; if even that
-// fails, the journal stays and the next login tries again (without blocking).
-async function settleUnfinishedKekRotation(journal, meta) {
-    if (!journal || !meta || !meta.argon2_salt ||
-            String(journal.argon2_salt).toLowerCase() !== String(meta.argon2_salt).toLowerCase()) {
-        return false;
-    }
-    try {
-        if (journal.recovery_store) {
-            let keyEpoch = Number(journal.key_epoch);
-            if (journal.key_epoch === undefined) {
-                // The server serves this journal's key material: its epoch is the KEK's.
-                const head = await apiFetch('/api/sync?since_commit_seq=0');
-                keyEpoch = Number(head && head.key_epoch);
-            }
-            await apiFetch('/api/org-recovery/store', {
-                method: 'POST', body: journalRecoveryStore(journal, keyEpoch),
-            });
-        }
-        await clearKekRotationJournal(journal.username);
-        return true;
-    } catch (err) {
-        console.warn('Could not finish the recovery part of a password change:', err.message || err);
-        return false;
-    }
-}
-
-// Called at login: if an org-recovery rotation was interrupted and the typed
-// password is the NEW one, finish the server writes before normal login.
-async function resumeKekRotation(username, password, _sodium) {
-    const journal = await loadKekRotationJournal(username);
-    if (!journal) return false;
-    const derived = await deriveKEK(password, hexToBytes(journal.argon2_salt), journal.argon2_params);
-    let keypairBytes = null;
-    let recoverySk = null;
-    let currentProof = null;
-    const previousToken = state.token;
-    try {
-        try {
-            ({ keypairBytes } = decryptLoginKeypair(
-                hexToBytes(journal.encrypted_keypair), derived.subarray(0, 32), journal.user_id, _sodium
-            ));
-        } catch {
-            return false; // not the new password — continue with the normal login
-        }
-        const signingSk = keypairBytes.subarray(0, 64);
-        const challenge = await apiFetch('/api/auth/challenge', {
-            method: 'POST', body: { username }, noAuth: true,
-        });
-        const signature = signAuthChallenge(challenge.challenge, signingSk, _sodium);
-        const auth = await apiFetch('/api/auth/verify', {
-            method: 'POST',
-            body: { username, challenge: challenge.challenge, signature: bytesToHex(signature) },
-            noAuth: true,
-        });
-        state.token = auth.token;
-        // Review 688edcb K1 (capability run 79): the server takes the new
-        // password only on proof of the recovery key, and the first attempt's
-        // challenge is spent. The journal holds that key under the new KEK,
-        // so the resume signs a fresh challenge itself.
-        recoverySk = journalRecoverySigningSk(journal, derived.subarray(0, 32), _sodium);
-        currentProof = openJournalSecret(
-            journal.current_proof, journalCurrentProofAad(journal.user_id), derived.subarray(0, 32), _sodium
-        );
-        const stored = await applyKekRotationJournal(
-            journal, derived.subarray(32, 64), signingSk, _sodium, recoverySk, currentProof
-        );
-        return stored || true;
-    } finally {
-        state.token = previousToken;
-        if (keypairBytes) _sodium.memzero(keypairBytes);
-        if (recoverySk) _sodium.memzero(recoverySk);
-        if (currentProof) _sodium.memzero(currentProof);
-        _sodium.memzero(derived);
-    }
-}
-
-// The org recovery signing key travels in the journal sealed under the NEW
-// KEK, so only the new password can resume the rotation with it.
-function journalRecoverySkAad(userId) {
-    return new TextEncoder().encode(`sezam-kek-journal-recovery-sk-v1:${userId}`);
-}
-
-function sealJournalSecret(secret, aad, newKek, _sodium) {
-    const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-    const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(secret, aad, null, nonce, newKek);
-    const sealed = new Uint8Array(nonce.length + ciphertext.length);
-    sealed.set(nonce, 0);
-    sealed.set(ciphertext, nonce.length);
-    return bytesToHex(sealed);
-}
-
-function openJournalSecret(sealedHex, aad, newKek, _sodium) {
-    if (!sealedHex) return null;
-    const sealed = hexToBytes(sealedHex);
-    if (sealed.length < 25) return null;
-    try {
-        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-            null, sealed.slice(24), aad, sealed.slice(0, 24), newKek
-        );
-    } catch {
-        return null;
-    }
-}
-
-function sealJournalRecoverySigningSk(recoverySk, newKek, userId, _sodium) {
-    return sealJournalSecret(recoverySk, journalRecoverySkAad(userId), newKek, _sodium);
-}
-
-function journalRecoverySigningSk(journal, newKek, _sodium) {
-    return openJournalSecret(journal.recovery_signing_sk, journalRecoverySkAad(journal.user_id), newKek, _sodium);
-}
-
-// An anchor publication changes the password: the server takes it on the
-// proof of the OLD one, kept in the journal under the new KEK for the resume.
-function journalCurrentProofAad(userId) {
-    return new TextEncoder().encode(`sezam-kek-journal-current-proof-v1:${userId}`);
 }
 
 // ── TOFU Key Cache (spec 2.4) ──
@@ -7386,12 +8765,27 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
     try {
         return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
-        if (err?.name !== 'TimeoutError') throw err;
-        throw new Error(`No answer from the server in ${timeoutMs / 1000} s`);
+        const lost = err?.name === 'TimeoutError' ? new Error(`No answer from the server in ${timeoutMs / 1000} s`) : err;
+        throw Object.assign(lost, { noAnswer: true });
     }
 }
 
 async function apiFetch(path, options = {}) {
+    // The one door out: what may not go now stays in the queue (webStays). A
+    // server that went back is sent nothing until a pull fits. A log this
+    // browser refuses gets no team change; the private texts go all the same.
+    let { body } = options;
+    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage', '/api/team-log'].includes(path);
+    if (sends && !options.repairsTheLog) {  // that is the pull itself, on its way to a log it takes
+        if (state.serverWentBack) throw Object.assign(webStays(state.serverWentBack), { wentBack: true });
+        const teamChange = path === '/api/team-log' || body?.team_log?.length;
+        if (teamChange && state.teamLogRefusal) throw webStays(state.teamLogRefusal.message);
+    }
+    // The last commit seen here: a server that lost it takes nothing (409 history_changed).
+    const { last_sync_seq: seen, commit_token: token } = state.syncCheckpoint || {};
+    if (sends && path === '/api/sync' && seen > 0 && token && !body.check_token) {
+        body = { ...body, check_seq: seen, check_token: token };
+    }
     const url = API_BASE + path;
     const headers = {
         'Content-Type': 'application/json',
@@ -7404,11 +8798,12 @@ async function apiFetch(path, options = {}) {
     const resp = await fetchWithTimeout(url, {
         method: options.method || 'GET',
         headers,
-        body: options.body ? JSON.stringify(options.body) : undefined,
+        body: body ? JSON.stringify(body) : undefined,
     });
 
-    // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops)
-    if (resp.status === 401 && state.token && !path.startsWith('/api/auth/')) {
+    // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops).
+    // `once`: a 401 may say that this very request was taken already (deliverWebKeyRequest).
+    if (resp.status === 401 && state.token && !options.once && !path.startsWith('/api/auth/')) {
         const refreshed = await refreshJWT();
         if (refreshed === 'unavailable') {
             // Keep the session: the next request tries the refresh again.
@@ -7424,12 +8819,20 @@ async function apiFetch(path, options = {}) {
             const retryResp = await fetchWithTimeout(url, {
                 method: options.method || 'GET',
                 headers: retryHeaders,
-                body: options.body ? JSON.stringify(options.body) : undefined,
+                body: body ? JSON.stringify(body) : undefined,
             });
             if (!retryResp.ok) {
+                // R13 d11-saq3 (plan WP8): the answer after a refreshed token is
+                // read as the first one is (below): an atomic batch conflict's
+                // detail is an object, and its text here was "[object Object]".
                 const err = await retryResp.json().catch(() => ({ detail: retryResp.statusText }));
-                const error = new Error(err.detail || `HTTP ${retryResp.status}`);
+                const code = typeof err.code === 'string' ? err.code : null;
+                const detail = err.detail && typeof err.detail === 'object' ? err.detail.message : err.detail;
+                const error = new Error(code === 'team_log_required' ? t('team.log_required')
+                    : (detail || `HTTP ${retryResp.status}`));
                 error.status = retryResp.status;
+                error.code = code;
+                error.detail = err.detail;
                 throw error;
             }
             return parseReply(await retryResp.text());
@@ -7442,15 +8845,17 @@ async function apiFetch(path, options = {}) {
         throw new Error(t('error.session_ended'));
     }
 
-    // A 410 (full resync required) is told by err.status, never by the text
-    // (R11-P0-4: a 502 whose message held "410" started a full resync).
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
         const code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
         // R11-P1-9: the admin without a team log is told how to start it.
-        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (err.detail || `HTTP ${resp.status}`));
+        // R13 tl5 (stateful-deep 48930588678): an atomic batch conflict's
+        // detail is an object ({message, conflicts}); its text was "[object Object]".
+        const detail = err.detail && typeof err.detail === 'object' ? err.detail.message : err.detail;
+        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (detail || `HTTP ${resp.status}`));
         error.status = resp.status;
         error.code = code;
+        error.detail = err.detail;
         throw error;
     }
 
@@ -7547,6 +8952,14 @@ function removalArchiveId(newDekId, newDek, removedUserId, _sodium) {
         { prefix: generateULID().slice(0, 10), mark: digest('mark'), member: digest('member') });
 }
 
+/** Whether the re-key behind `archiveId` removed `userId` (desktop: dek.archive_removed); null: it carries no tag. */
+function removedByArchive(archiveId, newDekId, newDek, userId, _sodium) {
+    const messages = globalThis.SezamSyncCore.call('removal_archive_messages', { new_dek_id: newDekId, user_id: userId });
+    const digest = name => bytesToHex(_sodium.crypto_generichash(16, hexToBytes(messages[name]), newDek));
+    return globalThis.SezamSyncCore.call('removal_archive_check',
+        { archive_id: archiveId, mark: digest('mark'), member: digest('member') });
+}
+
 // ── SHA-256 hex ──
 
 // payload_hash = SHA-256 over the RAW payload bytes (spec 8.2), NOT the base64
@@ -7578,12 +8991,23 @@ function buildServerAuditCanonical(id, userId, action, timestamp, requestHash) {
 
 // ── Sync a vault object to server ──
 
+/**
+ * Whether the server holds a copy of `id` my queued change was not made on:
+ * an open question, and the change is not sent before the user answered it. An
+ * entry that names no copy, or the very base, is a refusal: Keep and "Use the
+ * server's version" are offered for it, and Retry sends it again.
+ */
+function webAsks(id) {
+    const server = state.syncConflicts?.[id]?.server_object;
+    const mine = state.outbox?.[id];
+    return Boolean(mine) && server?.version != null &&
+        !(Number(server.version) === Number(mine.base_version) && server.payload_hash === mine.base_payload_hash);
+}
+
 // The tree shows the queued local version of a conflicted object, so a new
-// edit would get local+1 — enough to outrank the colleague's server version
-// and silently overwrite it. Only a retry of the queued version may go out.
-function assertNotStackedOnConflict(vaultObj, conflicts = state.syncConflicts) {
-    const conflict = (conflicts || {})[vaultObj.id];
-    if (conflict && Number(vaultObj.version) > Number(conflict.local_object.version)) {
+// edit would be made on text the user has not decided about yet.
+function assertNotStackedOnConflict(vaultObj) {
+    if (webAsks(vaultObj.id)) {
         const err = new Error(t('sync.edit_blocked'));
         err.isSyncConflict = true;
         throw err;
@@ -7639,7 +9063,7 @@ function splitForPush(objects) {
 
 // One all-or-nothing push (review d150605 #3): the parts over one request go
 // to /api/sync/stage first and the last request applies all of it at once.
-async function postAtomicSyncBatch(objects, fields) {
+async function postAtomicSyncBatch(objects, fields, options) {
     assertSyncUnitFits(objects);
     const chunks = splitForPush(objects);
     const body = { ...fields, objects: chunks[chunks.length - 1] || [], atomic_batch: true };
@@ -7648,18 +9072,24 @@ async function postAtomicSyncBatch(objects, fields) {
         let staged = 0;
         for (const chunk of chunks.slice(0, -1)) {
             await apiFetch('/api/sync/stage', {
-                method: 'POST', body: { batch_id: batchId, start: staged, objects: chunk },
+                ...options, method: 'POST', body: { batch_id: batchId, start: staged, objects: chunk },
             });
             staged += chunk.length;
         }
         body.staged_batch_id = batchId;
         body.staged_count = staged;
     }
-    return apiFetch('/api/sync', { method: 'POST', body });
+    return apiFetch('/api/sync', { ...options, method: 'POST', body });
 }
 
-function pushEncryptedVaultObject(vaultObj) {
-    return withWebSyncShared(() => pushEncryptedVaultObjectLocked(vaultObj));
+/**
+ * The server's copy a change of `id` is made on. web-p7: a copy the team log
+ * refused is one (the change replaces it), not the copy taken before: the
+ * server's version check takes no other base.
+ */
+function webServerCopyOf(id) {
+    const refused = state.refusedCopies?.[id];
+    return (refused?.byTeamLog ? refused.copy : (state.syncObjects || state.fullPullHeld)?.[id]) || null;
 }
 
 // docs/SYNC_SINGLE_SOURCE.md point 1: a folder or entry change names the
@@ -7672,10 +9102,7 @@ function webBase(id) {
             ? { version: Number(queued.base_version), payload_hash: queued.base_payload_hash }
             : null;
     }
-    const pulled = state.syncObjects?.[id];
-    const accepted = state.acceptedBases[id];
-    const copy = accepted && (!pulled || Number(accepted.version) > Number(pulled.version))
-        ? accepted : pulled;
+    const copy = webServerCopyOf(id);
     return copy && copy.payload_hash
         ? { version: Number(copy.version), payload_hash: copy.payload_hash }
         : null;
@@ -7688,31 +9115,6 @@ function withWebBase(vaultObj) {
     const base = webBase(vaultObj.id);
     if (!base) return vaultObj;
     return { ...vaultObj, base_version: base.version, base_payload_hash: base.payload_hash };
-}
-
-/**
- * Review 8bc70f7 M7: an edit saved after a push of the same item whose reply
- * was lost (or while it was out) has that push's version number: the tree had
- * not moved on. The pull takes the landed push as its base (adopt_as_base),
- * and a write not above its base was refused as not newer on every Retry.
- * Sealed again one above its base, as the desktop's edits always are.
- */
-async function renumberedAboveBase(vaultObj) {
-    if (!['node', 'entry'].includes(vaultObj.object_type) || vaultObj.base_version == null ||
-            Number(vaultObj.version) > Number(vaultObj.base_version)) {
-        return vaultObj;
-    }
-    const dekId = payloadDekId(vaultObj);
-    if (!dekId || !state.deks[dekId]) return vaultObj;  // refused as before; the queue keeps it
-    const _sodium = await ensureSodium();
-    const bytes = base64ToBytes(vaultObj.payload);
-    const payloadData = vaultObj.object_type === 'entry'
-        ? decryptEntryPayload(bytes, vaultObj.id, vaultObj.version, state.deks, _sodium)
-        : decryptEnvelope(bytes, vaultObj.id, vaultObj.version, state.deks, _sodium, BLOB_KIND.NODE_META);
-    const sealed = await sealVaultObject({
-        ...vaultObj, payloadData, dekId, version: Number(vaultObj.base_version) + 1,
-    });
-    return { ...sealed, base_version: vaultObj.base_version, base_payload_hash: vaultObj.base_payload_hash };
 }
 
 /**
@@ -7743,91 +9145,480 @@ function webSendsWith(vaultObj) {
     return webPushOrder([...bundle.values()]);
 }
 
-async function pushEncryptedVaultObjectLocked(vaultObj) {
-    vaultObj = await renumberedAboveBase(withWebBase(vaultObj));
+/**
+ * Keep `vaultObj`, a change made here: the whole encrypted write and the copy
+ * it is made on, in one transaction (the key it lies under is kept since the
+ * pull that brought it, or waits in the queue itself). It stays until a pull
+ * brings it back; what it goes out as is decided when it is sent (webOutgoing).
+ * Typing on in a change that waits here is never refused.
+ */
+async function queueWebChangeLocked(vaultObj) {
+    const _sodium = await ensureSodium();
+    const { id } = vaultObj;
+    vaultObj = withWebBase(vaultObj);
     assertNotStackedOnConflict(vaultObj);
-    assertTeamLogAllowsWrite(vaultObj);
+    if (!state.outbox[id]) assertTeamLogAllowsWrite(vaultObj);
     // Never queued: it could never be sent (review 526419e #1).
     assertSyncObjectFits(vaultObj);
+    state.outbox[id] = vaultObj;
+    await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium, state.outboxOps || [], { typed: vaultObj });
+    await showQueuedWebChange(vaultObj, _sodium);
+}
+
+/**
+ * Queue the delete of item `entry`. `copy`: the server copy the user saw. It
+ * carries the copy it was made on (that one, or the one a change queued here
+ * was made on): its bytes, folder and policy, never what was typed here.
+ * Nobody gets a text he did not have, and nothing is opened or sealed for it.
+ * What never left this browser leaves the queue, and nothing is sent. Without
+ * that copy here the delete goes out like an edit.
+ */
+async function queueWebDeleteLocked(entry, copy) {
     const _sodium = await ensureSodium();
-    state.outbox[vaultObj.id] = vaultObj;
-    state.outboxSent = rememberWebSent(state.outboxSent || {}, vaultObj);
-    const bundle = webSendsWith(vaultObj);
-    bundle.forEach(assertTeamLogAllowsWrite);
-    await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    const resp = bundle.length > 1
-        ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
-        : await apiFetch('/api/sync', {
-            method: 'POST',
-            body: {
-                objects: [vaultObj],
-                atomic_batch: false,
-                key_epoch: state.keyEpoch,
-            },
-        });
-    const conflicts = (resp && resp.conflicts) || [];
-    const conflict = conflicts.find((c) => c.id === vaultObj.id) ||
-        (conflicts.length ? conflicts[0] : null);
-    if (conflict) {
-        const serverVer = conflict.server_version != null ? conflict.server_version : '?';
-        state.syncConflicts[vaultObj.id] = {
-            local_object: vaultObj,
-            server_object: {
-                id: vaultObj.id,
-                version: conflict.server_version,
-                payload_hash: conflict.server_payload_hash,
-            },
-            detected_at: Date.now(),
+    const { id } = entry;
+    const queued = state.outbox[id];
+    const madeFrom = queued ? webMadeFrom(queued) : copy;
+    const version = Number(queued?.version ?? entry.version ?? 1) + 1;
+    // Gone from the record: another tab sent it. (A record of another key: the save below says so.)
+    const waits = !queued || await loadWebDirtyState(_sodium).then(stored => stored.objects[id], () => true);
+    if (!waits) state.outboxSent = rememberWebSent(state.outboxSent || {}, queued);
+    if (queued && !copy && queued.base_version == null && !state.outboxSent?.[id]?.length) {
+        assertNotStackedOnConflict(queued);
+        const { [id]: _left, ...outbox } = state.outbox;
+        const { [id]: _named, ...conflicts } = state.syncConflicts;
+        await saveWebDirtyState(outbox, conflicts, _sodium);
+        state.outbox = outbox;
+        state.syncConflicts = conflicts;
+        if (outbox[id]) throw new Error(t('entry.changed_meanwhile'));
+        await showQueuedWebChange({ ...queued, is_deleted: 1 }, _sodium);
+        return;
+    }
+    const gone = { id, object_type: 'entry', version, is_deleted: 1 };
+    await queueWebChangeLocked(madeFrom
+        ? webSignedRow(webOnBase({ ...gone, ...webCarriedByDelete(madeFrom) }, madeFrom), _sodium)
+        : { ...await sealVaultObject({
+            ...gone, payloadData: storedPayload(entry), parent_ref: entry.parent_ref || null,
+            write_policy: entry.write_policy, ...await webTypingKey(entry.parent_ref || null, entry),
+        }), ...webBaseNow(id) });
+}
+
+/** The server copy the queued change `row` was made on, as held here, or null. */
+function webMadeFrom(row) {
+    return webChangeBaseCopy(row, [state.syncConflicts?.[row.id]?.base_object,
+        (state.syncObjects || state.fullPullHeld)?.[row.id], state.refusedCopies?.[row.id]?.copy]);
+}
+
+/**
+ * What a delete of the server copy `copy` carries besides its number and
+ * signature. Of a copy the log refused, that of the copy taken before it:
+ * nobody's text gets this account's signature by being deleted.
+ */
+function webCarriedByDelete(copy) {
+    const refused = state.refusedCopies?.[copy.id];
+    const taken = refused?.byTeamLog && webIsAppliedCopy(refused.copy, copy)
+        ? (state.syncObjects || state.fullPullHeld)?.[copy.id] : null;
+    const { payload, payload_hash, parent_ref, write_policy } = taken || copy;
+    return { payload, payload_hash, parent_ref: parent_ref || null, write_policy: write_policy || 'owner_only' };
+}
+
+/**
+ * What was just typed, here or in another tab, is shown at once, as a pull shows it
+ * (the queued copy over the server's): none may come now. A new folder's key opens.
+ */
+async function showQueuedWebChange(row, _sodium, mine = true) {
+    if (row.object_type === 'dek') state.deks[row.id] ??= unwrapDEK(base64ToBytes(row.payload), state.kek, row.id, row.version, _sodium);
+    const shown = { node: state.nodes, entry: state.entries }[row.object_type];
+    if (!shown) return;
+    if (row.is_deleted) {
+        delete shown[row.id];
+    } else {
+        const dekId = payloadDekId(row);
+        const kept = mine ? await webKeptKeysFor([row], _sodium) : {};
+        const own = openOwnWebText(row, { ...(mine ? state.supersededDeks : {}), ...state.deks }, kept, _sodium);
+        const content = own || mine ? openWebCopy(row, own?.keys || {}, _sodium)
+            : { name: t('tree.encrypted_entry'), fields: [], tags: [], _undecryptable: true };
+        Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+        shown[row.id] = {
+            ...content, id: row.id, parent_ref: row.parent_ref || null, version: row.version,
+            signer: mine ? state.userId : row.signer,
+            owner_id: mine ? shown[row.id]?.owner_id : row.owner_id, write_policy: row.write_policy || 'owner_only', dekId,
+            ...(row.object_type === 'node' ? { personal: !!content.personal && (mine || row.signer === state.userId) &&
+                (state.kekDekIds || []).includes(dekId) } : {}),
         };
-        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-        renderWebSyncConflicts();
-        // R16-Z SM22: another device moved the new parent into this folder
-        // first; sent again it is refused again ('Use the server's version').
-        const err = new Error(conflict.code === 'folder_move_cycle'
-            ? `Sync conflict: "${vaultObj.id}" cannot move: the new parent is inside this folder ` +
-              "(moved there on another device). Use the server's version to keep the folder where it is."
-            : `Sync conflict: "${vaultObj.id}" was modified on the server (server version ${serverVer}). ` +
-              'Your encrypted local change remains queued for export or retry.'
-        );
-        err.isSyncConflict = true;
-        err.conflict = conflict;
-        throw err;
     }
-    const accepted = (resp && resp.accepted) || [];
-    const missing = bundle.find(obj => !accepted.some((acceptedObj) => acceptedObj.id === obj.id));
-    if (missing) {
-        throw new Error(`Sync failed: object "${missing.id}" was not accepted by the server.`);
+    state.allEntries = Object.values(state.entries);
+    state.allNodes = Object.values(state.nodes);
+    state.tree = buildTree(state.allNodes, state.allEntries);
+    renderTree(state.tree);
+}
+
+/**
+ * My change `row` waits here no more (dropped, or ended by another tab): the
+ * item or folder says what the server's copy held here says. Else the text
+ * shown is not the one the next edit is made on, and that is replaced unseen.
+ */
+function showWebServerCopy(row, _sodium) {
+    if (row.object_type === 'dek') return null;  // no text: which key opens, a pull decides
+    const held = (state.syncObjects || state.fullPullHeld)?.[row.id];
+    return showQueuedWebChange(held || { ...row, is_deleted: 1 }, _sodium, false);
+}
+
+/** Why a queued change stays here: named, and no error of the changes sent beside it. `offer`: webOfferWaysOut. */
+function webStays(message, offer = false) {
+    return Object.assign(new Error(message), { webStays: true, offer });
+}
+
+function webQuestionText(id) {
+    const version = state.syncConflicts[id]?.server_object?.version ?? '?';
+    return `Sync conflict: "${id}" was modified on the server (server version ${version}). ` +
+        'Your encrypted local change remains queued for export or retry.';
+}
+
+/** `row` with this account's signature of now. */
+function webSignedRow(row, _sodium) {
+    return { ...row, signature: bytesToHex(signSyncObject(
+        _sodium, row.id, row.object_type, row.parent_ref || null, row.target_user_id || null,
+        row.is_deleted || 0, Number(row.version), hexToBytes(row.payload_hash))) };
+}
+
+/** `whole` (openWebCopy's whole content: every key kept, N4 review 2 B1) sealed as `vaultObj` under `dekId`. */
+function sealWebWhole(vaultObj, whole, dekId, version, _sodium) {
+    const seal = (content, kind) => encryptEnvelope(
+        content, kind, dekId, vaultObj.id, version, state.deks[dekId], _sodium);
+    if (vaultObj.object_type !== 'entry') {
+        return sealVaultObject({ ...vaultObj, rawPayload: seal(whole, BLOB_KIND.NODE_META), version });
     }
-    for (const sent of bundle) {
-        // Review 526419e #2: only the version that was sent leaves the queue. An
-        // edit saved while this request was out (a Retry racing a new save) was
-        // dropped with it and never reached the server.
-        if (isSameSyncVersion(state.outbox[sent.id], sent)) {
-            delete state.outbox[sent.id];
+    const [meta, data] = [seal(whole.meta, BLOB_KIND.ENTRY_META), seal(whole.data, BLOB_KIND.ENTRY_DATA)];
+    const rawPayload = new Uint8Array(4 + meta.length + data.length);
+    new DataView(rawPayload.buffer).setUint32(0, meta.length >>> 0, false);
+    rawPayload.set(meta, 4);
+    rawPayload.set(data, 4 + meta.length);
+    return sealVaultObject({ ...vaultObj, rawPayload, version });
+}
+
+/**
+ * The key the queued `row` goes out under. The key in its header says for whom
+ * it was typed: a key the team log names, for that shared folder; any other,
+ * for this account alone. It goes only where the folder it lies in now is of
+ * that same area, and under the key that folder has now. Whatever fails on
+ * the way means that it waits (webStays), never that the old key will do.
+ */
+async function webKeyToGo(row, context) {
+    const { pass } = context;
+    const team = pass.trusted ? state.teamLog.team : null;
+    const dekId = payloadDekId(row);
+    if (!dekId) throw webStays(t('sync.pending.not_opened', { id: row.id }));
+    const area = webAreaOfKey(dekId, pass);
+    // A folder's name is sealed with the key of the folder above it, or with its own.
+    const place = area && area === row.id ? row.id : row.parent_ref || row.id;
+    if (area !== (team ? webTeamFolderAbove(state.syncObjects, team, place) : null)) {
+        throw webStays(t('sync.pending.no_place', { id: row.id }), true);
+    }
+    const next = webSealingKeyNow(dekId, pass);
+    const to = area ? next : webPrivateKeyNow(row, webAreaOfKey(next, pass) ? dekId : next, pass);
+    if (state.deks[to]) return to;
+    const author = area && webKeyRecord(team, to)?.author;
+    const others = !area ? [] : Object.keys(team.members).filter(user => user !== state.userId &&
+        ((user === author && team.members[user].active) || globalThis.SezamTeamLog.mayHoldKey(team, user, to)));
+    if (!others.length) throw webStays(t('sync.pending.waits_for_own_key', { id: row.id }));
+    context.names ??= webIsAdmin() ? await webUserNames() : new Map();  // the server names members to the admin only
+    const folder = state.nodes?.[area];
+    throw webStays(t('sync.pending.waits_for_key', {
+        id: row.id, folder: folder && !folder._undecryptable ? folder.name : area,
+        who: others.map(user => context.names.get(user) ||
+            (globalThis.SezamTeamLog.isAdmin(team, user) ? t('admin.badge') : user)).join(', '),
+    }));
+}
+
+/**
+ * The key for the private `row` that lies under `dekId`: the one of the folder it
+ * lies in now, never one of a shared folder. Another device may have moved a
+ * folder above it, and under the key of the old place whoever gets that place
+ * later could read it, and no new device of mine could. An item with a key of
+ * its own (tier 2) keeps it, and nothing else gets that key; a folder named
+ * under its own key (a personal one is) keeps that one.
+ */
+function webPrivateKeyNow(row, dekId, pass) {
+    const lying = [...Object.values(state.nodes), ...Object.values(state.entries)];
+    const isAnItems = id => {
+        const under = lying.filter(one => one.dekId === id);
+        return under.length > 0 && under.every(one => state.entries[one.id] && Number(one.tier) === 2);
+    };
+    let above = row.parent_ref || null;
+    const madeFor = (state.syncObjects?.[dekId] || state.outbox[dekId])?.parent_ref || null;
+    if ([row.id, above].includes(madeFor) || isAnItems(dekId) ||
+            (above && !state.nodes[above])) {  // no such folder here: the server says so
+        return dekId;
+    }
+    try {
+        let to = resolveWriteDekId(above);
+        while (above && isAnItems(to)) {
+            above = state.nodes[above]?.parent_ref || null;
+            to = resolveWriteDekId(above);
         }
-        if (['node', 'entry'].includes(sent.object_type)) {
-            state.acceptedBases[sent.id] = {
-                version: Number(sent.version), payload_hash: sent.payload_hash,
-            };
+        return webAreaOfKey(to, pass) ? dekId : to;
+    } catch (err) {
+        throw Object.assign(err, { webStays: true });
+    }
+}
+
+/**
+ * What the queued `row` goes out as now. Its number, key and signature are
+ * given here, right before the request, and nowhere else: as it lies when its
+ * key is the one of now and its number above its base and above every number
+ * ever sent with another hash; else its whole content sealed again one above
+ * them. A delete carries the copy it was made on, so it waits for no key.
+ * Throws webStays when it has to wait.
+ */
+async function webOutgoing(row, context, _sodium) {
+    if (!['node', 'entry'].includes(row.object_type)) return row;
+    webTeamLogJudges(row);  // first: without the log there is no team key either
+    const madeFrom = row.is_deleted && webMadeFrom(row);
+    const carries = madeFrom ? webCarriedByDelete(madeFrom) : row;
+    const taken = (state.outboxSent?.[row.id] || []).filter(([, hash]) => hash !== carries.payload_hash);
+    const floor = Math.max(Number(row.base_version ?? 0), ...taken.map(([version]) => Number(version)));
+    const version = Number(row.version) > floor ? Number(row.version) : floor + 1;
+    if (version > WEB_MAX_OBJECT_VERSION) throw webStays(`${row.id}: version ${floor} is the last one there is`, true);
+    if (madeFrom) return webSignedRow({ ...row, ...carries, version }, _sodium);
+    context.pass ??= resealContext(_sodium);
+    const to = await webKeyToGo(row, context);
+    let kept = {};
+    try {
+        const own = openOwnWebText(row, { ...(state.supersededDeks || {}), ...state.deks }, {}, _sodium) ||
+            openOwnWebText(row, {}, kept = await webKeptKeysFor([row], _sodium), _sodium);
+        if (!own) throw webStays(t('sync.pending.not_opened', { id: row.id }));
+        return to === payloadDekId(row) && version === Number(row.version) ? webSignedRow(row, _sodium)
+            : { ...row, ...await sealWebWhole(row, own.whole, to, version, _sodium) };
+    } finally {
+        Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+    }
+}
+
+/** One request with `objects` (several: all or none), as {accepted, conflicts}. */
+async function postWebObjects(objects) {
+    try {
+        return objects.length > 1
+            ? await postAtomicSyncBatch(objects, { key_epoch: state.keyEpoch })
+            : await apiFetch('/api/sync', {
+                method: 'POST', body: { objects, atomic_batch: false, key_epoch: state.keyEpoch },
+            });
+    } catch (err) {
+        endSessionIfKeyEpochStale(err);
+        if (err?.code === 'history_changed') {  // the pull that ends this round asks
+            state.serverWentBack = `${err.message} ${t('sync.rollback_cancelled')}`;
+            throw Object.assign(webStays(state.serverWentBack), { wentBack: true });
         }
-        // A refusal (no server version: the log refused the key it was sealed
-        // with) is settled by any accepted copy - conformance scenario
-        // member_revoked_under_an_unsent_write: resealed under the folder's new
-        // key, the write went out and its refusal stayed as an open conflict.
-        const settled = state.syncConflicts[sent.id];
-        if (settled && (Number(settled.local_object.version) < Number(sent.version) ||
-                settled.server_object?.version == null ||
-                isSameSyncVersion(settled.local_object, sent))) {
-            delete state.syncConflicts[sent.id];
-        }
+        const conflicts = err?.status === 409 && err.code === 'atomic_batch_conflict' ? err.detail?.conflicts : null;
+        if (!Array.isArray(conflicts) || !conflicts.length) throw err;
+        return { accepted: [], conflicts };
+    }
+}
+
+/**
+ * Send the queued change `id` with what must go with it (webSendsWith), the
+ * sync lock held. The answer is only noted: what the server took stays queued
+ * until a pull brings it, and no base, number or question comes from here.
+ * `run.answers`: what this run sent, and the refusal it met (null: taken);
+ * the same bytes do not go twice against the same log. Returns whether a
+ * request was made; throws webStays when the change has to wait.
+ */
+async function sendWebChangeLocked(id, run) {
+    const _sodium = await ensureSodium();
+    const rows = webSendsWith(state.outbox[id]);
+    const asked = rows.find(row => webAsks(row.id));
+    if (asked) throw webStays(webQuestionText(asked.id));
+    const outgoing = [];
+    for (const row of rows) outgoing.push(await webOutgoing(row, run.context, _sodium));
+    outgoing.forEach(assertTeamLogAllowsWrite);
+    const print = obj => JSON.stringify([
+        obj.id, obj.version, obj.payload_hash, obj.is_deleted || 0, obj.base_version ?? null, obj.base_payload_hash ?? null,
+        state.teamLog?.team?.headHash ?? null, Boolean(state.outbox[obj.parent_ref]),
+    ]);
+    const due = outgoing.filter(obj => run.answers.get(print(obj)) !== null);
+    const refused = due.map(obj => run.answers.get(print(obj))).find(Boolean);
+    if (refused) throw refused;
+    // Typed on meanwhile, here or in another tab: the newer text waits for the next round.
+    if (!due.length || rows.some(row => !isSameSyncVersion(state.outbox[row.id], row))) return false;
+    for (const obj of due) {
+        assertSyncObjectFits(obj);
+        state.outbox[obj.id] = obj;
+        state.outboxSent = rememberWebSent(state.outboxSent || {}, obj);
     }
     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+    if (due.some(obj => !isSameSyncVersion(state.outbox[obj.id], obj))) return false;
+    const { accepted = [], conflicts = [] } = await postWebObjects(due) || {};
+    state.webPendingWrites ??= {};
+    for (const obj of due) {
+        if (!accepted.some(one => one.id === obj.id)) continue;
+        run.answers.set(print(obj), null);
+        delete state.webPendingWrites[obj.id];
+    }
+    let first = null;
+    for (const conflict of conflicts) {
+        const obj = due.find(one => one.id === conflict.id);
+        if (!obj) continue;
+        const refusal = webRefusal(conflict);
+        run.answers.set(print(obj), refusal);
+        if (!first || obj.id === id) first = refusal;
+        state.webPendingWrites[obj.id] = {
+            state: webRefusalState(conflict), reason: conflict.error || conflict.code || '',
+            version: conflict.server_version ?? null,
+        };
+    }
+    if (first) throw first;
+    const missing = due.find(obj => run.answers.get(print(obj)) !== null);
+    if (missing) throw new Error(`Sync failed: object "${missing.id}" was not accepted by the server.`);
+    return true;
+}
+
+/** The server's refusal `conflict` of one write as webStays, for the user. */
+function webRefusal(conflict) {
+    const { id } = conflict;
+    const name = webRefusalState(conflict);
+    const waits = ['waits_for_team_log', 'sealed_with_old_generation', 'waits_for_rekey'].includes(name);
+    // R16-Z SM22: another device moved the new parent into this folder
+    // first; sent again it is refused again ('Use the server's version').
+    const text = name ? webPendingMessage(name, id, conflict.error || conflict.code || '')
+        : conflict.code === 'folder_move_cycle'
+            ? `Sync conflict: "${id}" cannot move: the new parent is inside this folder ` +
+              "(moved there on another device). Use the server's version to keep the folder where it is."
+            : `Sync conflict: "${id}" was modified on the server (server version ${conflict.server_version ?? '?'}). ` +
+              'Your encrypted local change remains queued for export or retry.';
+    return Object.assign(webStays(text, !waits), { pendingState: name });
+}
+
+/**
+ * One round over the queue (`run.only`: only these ids), keys and folders
+ * first. What stays is named in `run.problems`; what lies in a new folder that
+ * stays here stays too. Returns how many requests the server took.
+ */
+async function sendWebRound(run) {
+    let taken = 0;
+    run.context = {};
+    run.problems = new Map();
+    const behind = new Map();
+    for (const { id } of webPushOrder(Object.values(state.outbox))) {
+        const row = state.outbox[id];
+        // Review d150605 S2: over the server's limit it is named at the end; the banner can drop it.
+        if (!row || (run.only && !run.only.has(id)) || syncPayloadBytes(row) > MAX_OBJECT_PAYLOAD_BYTES) continue;
+        try {
+            if (behind.has(row.parent_ref)) throw behind.get(row.parent_ref);
+            if (await withWebSyncShared(() => sendWebChangeLocked(id, run))) taken += 1;
+        } catch (err) {
+            if (!err.webStays && !err.teamLogRefused) throw err;
+            run.problems.set(id, err);
+            const there = state.syncObjects?.[id];
+            if (row.object_type === 'node' && (!there || there.is_deleted)) behind.set(id, err);
+        }
+    }
+    return taken;
+}
+
+/**
+ * The one way a queued change leaves this browser (`ids`: only these and the
+ * folders they wait for): at most three rounds, each ending with a pull. A
+ * pull alone ends what arrived, and what it brings (the folder's new key, the
+ * copy a change is made on now) lets the rest go in the next round; the last
+ * one is the closing pull. When only that fails, the changes were sent: said,
+ * no error. What stays is named, after `problems`.
+ */
+async function sendWebUnsent(ids = null, problems = []) {
+    const only = ids && new Set(ids);
+    for (const id of only || []) {
+        const above = state.outbox[state.outbox[id]?.parent_ref];
+        if (above) only.add(above.id);
+    }
+    const run = { only, answers: new Map() };
+    let unread = null;
+    for (let round = 0; round < 3; round += 1) {
+        const before = run.answers.size;
+        await sendWebRound(run);
+        if (round && run.answers.size === before) break;  // nothing new could go: that pull was the last
+        try {
+            await pullAndBuildTree();
+        } catch (err) {
+            unread = err;
+            break;
+        }
+    }
+    await webOfferWaysOut(run.problems);
+    const stay = Object.keys(state.outbox || {}).filter(id => !only || only.has(id));
+    const large = oversizedQueuedObjects().filter(row => stay.includes(row.id));
+    const why = new Set();
+    for (const id of stay) {
+        const err = webAsks(id) ? new Error(webQuestionText(id)) : run.problems.get(id);
+        if (err?.wentBack && unread) continue;  // the pull says it below
+        // A log that is lost or refused, a server that went back: they hold every change back alike, said once.
+        const ofAll = err === state.teamLogRefusal || err?.pendingState === 'waits_for_team_log' || err?.wentBack;
+        if (err) why.add(ofAll || err.message.includes(id) ? err.message : `${id}: ${err.message}`);
+    }
+    problems.push(...why);
+    if (large.length) {
+        problems.push(t('sync.queued_too_large', { count: large.length, ids: large.map(row => row.id).join(', ') }));
+    }
     renderWebSyncConflicts();
+    if (unread && ![...run.answers.values()].includes(null)) {
+        if (!problems.length) throw unread;
+        problems.push(unread.message || String(unread));
+    } else if (unread) {
+        alert(t('sync.sent_not_read_back', { error: unread.message || String(unread) }));
+    }
+    if (problems.length) throw new Error([...new Set(problems)].join('\n'));  // a removal and a text can wait for the same
+}
+
+/**
+ * web-p7 (P5, reviews 1 and 2): what the write rule or the server still
+ * refuses after the last round gets the user's two ways out, Keep my changes
+ * and "Use the server's version", beside the copy held here (none: the server
+ * never had it). Not what a re-key or the team log's return ends, nor a key
+ * (dropping it would lose what lies under it).
+ */
+async function webOfferWaysOut(refusals) {
+    let offered = 0;
+    for (const [id, err] of refusals) {
+        const row = state.outbox[id];
+        const offer = err.offer || (err.writeRule &&
+            !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal));
+        if (!offer || !['node', 'entry'].includes(row?.object_type) || webAsks(id)) continue;
+        const copy = webServerCopyOf(id) ||
+            (row.base_version == null ? { id, version: null, payload_hash: null } : null);
+        if (!copy) continue;  // there is one, and this page does not hold it
+        state.syncConflicts[id] = {
+            local_object: row, server_object: copy, detected_at: Date.now(), seen: webNewestSeen(null, [copy]),
+        };
+        offered += 1;
+    }
+    if (offered) await saveWebDirtyState(state.outbox, state.syncConflicts, await ensureSodium());
+}
+
+/**
+ * R4 (plan WP8): the pending state a server refusal of one write names
+ * (`conflicts[]` of a push, by its `code` or the team log's `error`), or null
+ * for a version conflict, which the conflict banner shows as before.
+ */
+function webRefusalState(conflict) {
+    const code = typeof conflict?.code === 'string' ? conflict.code : null;
+    const error = typeof conflict?.error === 'string' ? conflict.error : null;
+    if (code === 'team_log_required') return 'waits_for_team_log';
+    if (error === 'sealed with an old key generation') return 'sealed_with_old_generation';
+    if (error === 'folder waits for a re-key' || code === 'folder_key_moved') return 'waits_for_rekey';
+    if (['team_log_refused', 'team_log_envelope', 'revoked_envelope'].includes(code) ||
+            (error && (error.startsWith('sealed with') || error.startsWith('team log')))) {
+        return 'refused_by_team_log';
+    }
+    if (code === 'folder_move_cycle' || !error || error === 'conflict') return null;
+    return 'refused_by_server';
+}
+
+/** R4: what the page says of a write waiting in pending state `name`. The
+ * server that lost its team log holds every team write back alike: that text
+ * names no object (the state machine's oracle reads it, WEB_LOG_REQUIRED). */
+function webPendingMessage(name, id, reason) {
+    return name === 'waits_for_team_log' ? t('sync.pending.waits_for_team_log') : t(`sync.pending.${name}`, { id, reason });
 }
 
 // Review d150605 S4: also the content. An edit saved while a push of the same
-// object was out gets the same version (the tree has not moved on yet); with
-// the version alone it left the queue with the accepted one and was lost.
+// object was out gets the same version (the tree has not moved on yet).
 function isSameSyncVersion(queued, sent) {
     return Boolean(queued) &&
         Number(queued.version) === Number(sent.version) &&
@@ -7847,24 +9638,66 @@ function webBaseNow(id) {
     return base ? { base_version: base.version, base_payload_hash: base.payload_hash } : {};
 }
 
-async function pushVaultObject(obj) {
-    // Keep the exact encrypted payload until the server explicitly accepts it.
-    // A later full resync can therefore export every unsynchronised change.
-    const base = ['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {};
-    await pushEncryptedVaultObject({ ...await sealVaultObject(obj), ...base });
-}
-
-async function pushVaultObjectLocked(obj) {
-    await pushEncryptedVaultObjectLocked(await sealVaultObject(obj));
+async function pushVaultObject(obj, openedOn = null) {
+    // openedOn (handleModalSave): the base of the copy the user edited, taken
+    // before a pull that changed it - the server judges the edit on that copy.
+    const base = openedOn || (['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {});
+    const sealed = { ...await sealVaultObject(obj), ...base };
+    await withWebSyncShared(async () => {
+        // A pull, or another tab, changed the item since its form opened: seen first.
+        const now = !openedOn && state.editing?.id === obj.id ? state.entries[obj.id] : null;
+        const says = entry => JSON.stringify([entry.name, entry.tags, entry.parent_ref, (entry.fields || []).map(f => [f.key, f.value])]);
+        try {
+            if (now && says(now) !== says(state.editing)) throw new Error(t('entry.changed_meanwhile'));
+            await queueWebChangeLocked(sealed);
+        } finally {  // said once: the form, open still, goes on from what is shown now
+            if (state.editing?.id === obj.id) state.editing = state.entries[obj.id];
+        }
+    });
+    await sendWebUnsent([obj.id]);
 }
 
 /** The DEK named in a node's or entry's ciphertext header, or null. */
 function payloadDekId(vaultObj) {
     if (!vaultObj.payload || !['node', 'entry'].includes(vaultObj.object_type)) return null;
     let bytes = base64ToBytes(vaultObj.payload);
+    if (!webOneKeyPayload(vaultObj.object_type, bytes)) return null;
     if (vaultObj.object_type === 'entry') bytes = bytes.slice(4);
     if (!isEncryptedEnvelope(bytes)) return null;
     return new TextDecoder().decode(bytes.slice(3, 29)).replace(/\0/g, '');
+}
+
+/**
+ * I12: this account re-keyed a folder (K1 -> K2), the server's log lost that
+ * record and a device that never saw it re-keyed again (K1 -> K3). What was
+ * written here under K2 meanwhile was refused for good ('sealed with a key the
+ * team log does not know'). Lost own key -> the folder's current one, which a
+ * new edit there is sealed with. Not while the log still has K1 current: the
+ * records may be put back, and whom they removed holds K1. Nor while the log
+ * lets in again whom that re-key removed (rule P).
+ */
+function webLostKeysReplaced(_sodium) {
+    const { team } = state.teamLog;
+    // The folders with such a key at all: mostly none, and no archive is opened.
+    // One a restore had sent again names none (I11), as a root key does; what
+    // it replaced is in an archive under it: then every folder is asked.
+    const objects = Object.values(state.syncObjects || {});
+    const archives = new Set(objects.filter(obj => obj.object_type === 'dek_archive').map(obj => obj.parent_ref));
+    const unnamed = new Set(objects
+        .filter(obj => obj.object_type === 'dek' && !Object.hasOwn(team.dekIndex, obj.id) && (obj.parent_ref || archives.has(obj.id)))
+        .map(obj => obj.parent_ref || null));
+    const successors = {};
+    for (const folder of Object.keys(team.folders).filter(id => unnamed.has(id) || unnamed.has(null))) {
+        const current = globalThis.SezamTeamLog.currentKey(team, folder);
+        for (const [key] of team.folders[folder]) {
+            const bytes = state.deks[key] || state.supersededDeks?.[key];
+            if (key === current || !bytes) continue;
+            const lost = webLostSuccessors(key, bytes, folder, team, state, _sodium);
+            if (webRemovedAndBack(key, lost, team, state, _sodium).length) continue;
+            for (const id of lost.keys()) successors[id] = current;
+        }
+    }
+    return successors;
 }
 
 /**
@@ -7874,11 +9707,9 @@ function payloadDekId(vaultObj) {
  * many writes was quadratic.
  */
 function resealContext(_sodium) {
-    return {
-        trusted: Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium),
-        successors: provenDekSuccessors(),
-        held: Object.keys(state.deks),
-    };
+    const trusted = Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium);
+    const lost = trusted ? webLostKeysReplaced(_sodium) : {};
+    return { trusted, lost, successors: { ...provenDekSuccessors(), ...lost }, held: Object.keys(state.deks) };
 }
 
 /**
@@ -7895,7 +9726,10 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version, 
     const dekId = payloadDekId(vaultObj);
     const dekObject = dekId && state.syncObjects?.[dekId];
     const oldKey = state.deks[dekId] || state.supersededDeks?.[dekId];
-    if (!dekObject || dekObject.object_type !== 'dek' || !oldKey) {
+    // R1 (plan WP8, R13 sadk2): a team key the log names is resealed from
+    // the key kept here also when the server no longer serves its object.
+    const named = Boolean(dekId && Object.hasOwn(state.teamLog?.team?.dekIndex || {}, dekId));
+    if ((!named && (!dekObject || dekObject.object_type !== 'dek')) || !oldKey) {
         return vaultObj;
     }
     // Review d615826 H3: the key a signed archive names as this one's
@@ -7907,7 +9741,7 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version, 
     const { trusted, successors, held } = context.pass;
     const team = trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;
     const [to] = globalThis.SezamSyncCore.call('reseal_targets', { team, successors, held, keys: [dekId] });
-    if (to.send === 'as_is') {
+    if (to.send === 'as_is' && !context.over) {
         return vaultObj;  // not a re-keyed DEK, or still the folder's current one
     }
     if (to.send === 'wait') {
@@ -7915,13 +9749,9 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version, 
         // was, the write left under the retired key a removed member reads.
         return null;
     }
-    const successor = to.key;
-    const bytes = base64ToBytes(vaultObj.payload);
-    const keys = { ...state.deks, [dekId]: oldKey };
-    const payloadData = vaultObj.object_type === 'entry'
-        ? decryptEntryPayload(bytes, vaultObj.id, vaultObj.version, keys, _sodium)
-        : decryptEnvelope(bytes, vaultObj.id, vaultObj.version, keys, _sodium, BLOB_KIND.NODE_META);
-    return sealVaultObject({ ...vaultObj, payloadData, dekId: successor, version });
+    const successor = to.send === 'as_is' ? dekId : to.key;
+    const whole = openWebCopy(vaultObj, { ...state.deks, [dekId]: oldKey }, _sodium, true);
+    return sealWebWhole(vaultObj, whole, successor, version, _sodium);
 }
 
 /**
@@ -7962,53 +9792,569 @@ async function resealOwnWritesUnderSuccessors() {
     let sent = 0;
     const context = {};  // only nodes and entries are pushed below: one read for the pass
     for (const held of due.values()) {
-        const resealed = await resealUnderFolderSuccessor(held, Number(held.version) + 1, context);
-        if (!resealed || resealed === held) continue;  // as it is, or the new key is not here yet
-        if (!own.has(held.id) && !ownKeys.has(payloadDekId(resealed))) continue;  // a member's
+        // rekey-net: below a folder this page refuses (its name is still on the
+        // old key) the copy sent is refused at the next pull too, and it was
+        // sent again without end.
+        if (state.refusedCopies?.[held.parent_ref]) continue;
+        let resealed;
         try {
-            await pushEncryptedVaultObjectLocked(resealed);
-            sent += 1;
+            resealed = await resealUnderFolderSuccessor(held, Number(held.version) + 1, context);
+            if (!resealed || resealed === held) continue;  // as it is, or the new key is not here yet
+            assertSyncObjectFits(resealed);
+            if (resealed.version > WEB_MAX_OBJECT_VERSION) throw new Error('last version');
+        } catch (err) {
+            console.warn(`${held.id} stays on its old key`, err);  // the re-key left it; no pull fails for it
+            continue;
+        }
+        if (!own.has(held.id) && !ownKeys.has(payloadDekId(resealed))) continue;  // a member's
+        if (state.outbox[payloadDekId(resealed)]) continue;  // that key goes first
+        try {
+            assertTeamLogAllowsWrite(resealed);
         } catch (err) {
             if (err.teamLogRefused) continue;  // not this account's to seal there (TL5)
-            if (!err.isSyncConflict) throw err;
-            // Another device wrote it (or resealed it) first. This copy only
-            // changed the key: drop it; the next pull reseals what still needs it.
-            if (isSameSyncVersion(state.outbox[held.id], resealed)) {
-                delete state.outbox[held.id];
-            }
-            delete state.syncConflicts[held.id];
-            await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-            renderWebSyncConflicts();
+            throw err;
         }
+        // Nothing was typed here, so nothing is queued: refused (another device
+        // wrote it or resealed it first), the next pull reseals what still needs it.
+        const reply = await postWebObjects([withWebBase(resealed)]);
+        if (reply?.accepted?.some(({ id }) => id === held.id)) sent += 1;
     }
     return sent;
 }
 
 /**
- * R16-Z SM19a: a write queued here under a folder key a re-key replaced was
- * shown as an item the page cannot open (the log refuses the old key for
- * reading) until Retry sealed it again, and for good while it was in
- * conflict, which Retry does not send. Sealed again under the folder's current
- * key as soon as the re-key is pulled, in the queue and in the conflict, as
- * the desktop's _reseal_under_successors and the phone's
- * resealUnsentOnCurrentKeys do. Returns how many were sealed again.
+ * R13 r2-launder (plan D4 (2), D5): the live copies sealed with a key of a
+ * team folder that sit below another team folder, {id: [copy, ...]}, newest
+ * first. A forged move that an admin's new device signed leaves them there.
+ * Not out of a tree without a team folder (this account's own), not one with
+ * an unsent change here. One this page refused and holds no copy of may be in
+ * its own folder already (it came home) and still needs the key of now. One
+ * held in its own folder counts only while the server has it elsewhere, by an
+ * account that may write it there (`noted`: judged before the re-key): the
+ * re-key leaves it out.
  */
-async function resealQueuedUnderSuccessors(_sodium) {
-    let changed = 0;
-    const context = {};
-    for (const queued of Object.values(state.outbox || {})) {
-        if (!['node', 'entry'].includes(queued.object_type) || queued.is_deleted) continue;
-        const resealed = await resealUnderFolderSuccessor(queued, queued.version, context);
-        if (!resealed || resealed === queued) continue;  // as it is, or the new key is not here yet
-        const copy = { ...queued, ...resealed };  // the base it builds on stays
-        state.outbox[queued.id] = copy;
-        if (state.syncConflicts[queued.id]) {
-            state.syncConflicts[queued.id] = { ...state.syncConflicts[queued.id], local_object: copy };
+function webStrayCopies(team, noted) {
+    const objects = state.syncObjects || {};
+    const refused = state.refusedCopies || {};
+    const teamFolderOf = id => {
+        const seen = new Set();
+        for (let cur = id; cur && !seen.has(cur); cur = (objects[cur] || refused[cur]?.copy)?.parent_ref) {
+            if (Object.hasOwn(team.folders, cur)) return cur;
+            seen.add(cur);
         }
-        changed += 1;
+        return null;
+    };
+    const folderOf = copy => team.dekIndex[payloadDekId(copy)]?.[0];
+    const live = copy => copy && !copy.is_deleted && ['node', 'entry'].includes(copy.object_type) && folderOf(copy);
+    const out = new Map();
+    for (const id of new Set([...Object.keys(objects), ...Object.keys(refused)])) {
+        if (state.outbox?.[id] || state.syncConflicts?.[id]) continue;
+        const held = objects[id];
+        const apart = live(refused[id]?.copy) ? refused[id].copy : null;
+        const above = teamFolderOf((held || apart)?.parent_ref);
+        if (!above || (held && !live(held))) continue;
+        // The newer edit of one held here, under a key of the same folder.
+        const newer = apart && (!held || (folderOf(apart) === folderOf(held) && Number(apart.version) > Number(held.version)));
+        if (held && above === folderOf(held) && !(newer && ![null, above].includes(teamFolderOf(apart.parent_ref)) &&
+                (noted[id] || webMayComeHome(team, apart)))) continue;
+        out.set(id, [...(newer ? [apart] : []), ...(held ? [held] : [])]);
     }
-    if (changed) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    return changed;
+    return out;
+}
+
+/** Whether `copy` can be sealed again: both parts open and hold what a client reads. */
+function webOpensWhole(copy, _sodium) {
+    const opened = openWebCopyOrNull(copy, { ...(state.supersededDeks || {}), ...state.deks }, _sodium, true);
+    if (!opened) return false;
+    if (copy.object_type === 'node') return typeof opened.name === 'string';
+    return typeof opened.meta?.name === 'string' && Array.isArray(opened.data?.fields) &&
+        opened.data.fields.every(field => field && typeof field === 'object' && 'key' in field && 'value' in field);
+}
+
+/**
+ * Before a re-key is sent: which copies elsewhere come home after it
+ * (bringWebStraysHome), kept in this browser for a page closed in between.
+ * Judged while the key is still its folder's current one and the member still
+ * in the log: only a copy whose signer may write in that folder. An old copy
+ * the server shows later is never among them.
+ */
+async function noteWebStrays(_sodium) {
+    const team = state.teamLog?.team;
+    if (!team) return;
+    const noted = await loadWebStrays(_sodium);
+    for (const [id, copies] of webStrayCopies(team, noted)) {
+        const copy = copies.find(one => webMayComeHome(team, one) && webOpensWhole(one, _sodium));
+        if (copy) noted[id] = { signature: copy.client_signature, tries: 0 };
+    }
+    await saveWebStrays(noted, _sodium);
+}
+
+function webMayComeHome(team, copy) {
+    const dekId = payloadDekId(copy);
+    return globalThis.SezamTeamLog.itemRefusal(
+        team, copy.signer || copy.owner_id, copy.id, team.dekIndex[dekId][0], dekId, false, false) === null;
+}
+
+/**
+ * After the re-key landed: what noteWebStrays kept goes below the folder of
+ * its key, sealed with that folder's key of now, each folder or item in a
+ * request of its own, a folder before what is in it. The re-key holds only
+ * what is in its folder: one object more that the server refuses would keep
+ * the member in for good. A refusal, or any error with one copy, leaves that
+ * one where it is, with no queued write and no conflict; later pulls try it
+ * again, after the others. `left`: how many this refresh may still
+ * bring home or see refused. Returns how many the server took (the caller
+ * pulls again). As the desktop's vault/bring_home.py.
+ */
+async function bringWebStraysHome(_sodium, left) {
+    const team = state.teamLog?.team;
+    if (!team) return 0;
+    const noted = await loadWebStrays(_sodium);
+    if (!Object.keys(noted).length) return 0;
+    const TL = globalThis.SezamTeamLog;
+    const strays = webStrayCopies(team, noted);
+    const due = new Map();
+    for (const id of Object.keys(noted).sort((a, b) => noted[a].tries - noted[b].tries)) {
+        const [newest, held] = strays.get(id) || [];
+        // Of what is held here, a member's edit that came after it was noted
+        // goes home, never the older copy above it (desktop: take_newer_contents).
+        const edited = held && TL.mayWrite(team, team.dekIndex[payloadDekId(newest)][0], newest.signer || newest.owner_id) &&
+            webOpensWhole(newest, _sodium);
+        const copy = edited ? newest : [newest, held].find(one => one?.client_signature === noted[id].signature);
+        if (!copy) continue;  // another write since
+        if (TL.currentKey(team, team.dekIndex[payloadDekId(copy)][0]) === payloadDekId(copy)) continue;  // not re-keyed (yet)
+        due.set(id, { ...copy, parent_ref: (held || copy).parent_ref });  // it stays where it is held
+    }
+    // What is in a folder refused before goes without it.
+    const waits = id => due.has(due.get(id).parent_ref) && !noted[due.get(id).parent_ref].tries;
+    const waiting = [...due.keys()].filter(waits);
+    const todo = [...due.keys()].filter(id => !waiting.includes(id));
+    const came = new Set();
+    const context = {};
+    for (const id of todo) {
+        if (left.home <= 0 || left.refused <= 0) break;
+        todo.push(...waiting.filter(one => due.get(one).parent_ref === id));
+        const copy = due.get(id);
+        const folder = team.dekIndex[payloadDekId(copy)][0];
+        const at = copy.parent_ref;
+        const refusedCopy = state.refusedCopies?.[id]?.copy;  // the write goes above it
+        const base = refusedCopy && Number(refusedCopy.version) > Number(copy.version) ? refusedCopy : copy;
+        let sealed = null;
+        try {
+            sealed = await resealUnderFolderSuccessor({
+                ...copy, parent_ref: came.has(at) || webTeamFolderAbove(state.syncObjects, team, at) === folder ? at : folder,
+            }, Number(base.version) + 1, context);
+            const resp = await apiFetch('/api/sync', { method: 'POST', body: {
+                objects: [{ ...sealed, base_version: Number(base.version), base_payload_hash: base.payload_hash }],
+                atomic_batch: false, key_epoch: state.keyEpoch,
+            } });
+            if (!resp?.accepted?.some(done => done.id === id)) {
+                throw Object.assign(new Error(JSON.stringify(resp?.conflicts || null)), { status: 409 });
+            }
+            came.add(id);
+            left.home -= 1;
+            delete noted[id];
+            console.warn('Sealed with the key of another folder than the one it was in; back there:', id);
+        } catch (err) {
+            console.warn("Sealed with another folder's replaced key, stays where it is:", id, err.message || err);
+            if (sealed && !err.status) break;  // no answer: nothing about this copy
+            left.refused -= 1;
+            noted[id].tries += 1;
+            // Not about this copy alone, as far as known: the rest waits for the next pull.
+            if (err.status >= 500 || [401, 429].includes(err.status)) break;
+        }
+    }
+    await saveWebStrays(noted, _sodium);
+    return came.size;
+}
+
+/**
+ * R13 i13: the live team folders below the first level of the tree of an
+ * account that led the team and is removed (who signed its top folder), with
+ * no unsent change here: [{copy, base}], `base` the copy the server has. There such a tree
+ * counts for nobody who has not taken it before: a new page kept the folder
+ * apart with all that is in it. One in the top folder shows everywhere and stays.
+ */
+function webFoldersOfRemovedOwners(team) {
+    const objects = state.syncObjects || {};
+    const out = [];
+    for (const folder of Object.keys(team.folders)) {
+        const apart = state.refusedCopies?.[folder];
+        // One never taken: only with a name under a key of its owner's (desktop: sync_writers).
+        const copy = objects[folder] ||
+            (apart && !Object.hasOwn(team.dekIndex, payloadDekId(apart.copy)) ? apart.copy : null);
+        if (!copy || copy.is_deleted || state.outbox?.[folder] || state.syncConflicts?.[folder]) continue;
+        const at = id => objects[id] || state.refusedCopies?.[id]?.copy;  // one between may be refused as well
+        const shared = node => Object.hasOwn(team.folders, node.id);
+        let top = at(copy.parent_ref);
+        for (const seen = new Set(); top?.parent_ref && !seen.has(top.id) && !shared(top); top = at(top.parent_ref)) seen.add(top.id);
+        const owner = top && !top.parent_ref && top.id !== copy.parent_ref && !shared(top) ? top.signer || top.owner_id : null;
+        // Only the tree of who made a key of the folder, says the log, and only
+        // as they left it: anybody else, with the server, would have the admin
+        // move and rename a folder for them.
+        if (!team.folders[folder].some(([, maker]) => maker === owner) || team.members[owner].active) continue;
+        if ((copy.signer || copy.owner_id) !== owner) continue;
+        out.push({ copy, base: Number(apart?.copy.version) >= Number(copy.version) ? apart.copy : copy });
+    }
+    return out;
+}
+
+/**
+ * R13 i13: the admin's page puts them below this account's own root, as the
+ * desktop's push does (vault/team_folders_home.py): same key, same members,
+ * same content; one whose name does not open here gets its id for one. Sent,
+ * never queued: a refusal leaves no conflict, and what another device of the
+ * admin's brought home first comes with the next pull. `left`: as for
+ * bringWebStraysHome. Returns how many the server took, or null once it made
+ * the root that an account which only ever had a page lacks (that pulled again).
+ */
+async function bringWebFoldersOfRemovedHome(_sodium, left) {
+    if (!webIsAdmin() || !webTeamLogTrusted(_sodium)) return 0;
+    const due = webFoldersOfRemovedOwners(state.teamLog.team).slice(0, Math.max(0, left.home));
+    if (!due.length) return 0;
+    const root = state.allNodes.find(node => !node.parent_ref && !node.personal && !node._undecryptable &&
+        node.signer === state.userId && state.kekDekIds.includes(node.dekId));
+    if (!root) {
+        // SPEC G4: a root of its own whose key does not open here is its root.
+        if (state.allNodes.some(node => !node.parent_ref && node._undecryptable && node.signer === state.userId)) return 0;
+        if (state.ownRootMade) return 0;  // once, whatever the server shows after it
+        state.ownRootMade = true;
+        await createRootFolderLocked();
+        return null;
+    }
+    const objects = [];
+    const unnamed = new Set();
+    for (const { copy, base } of due) {
+        const version = Number(base.version) + 1;
+        if (version > WEB_MAX_OBJECT_VERSION) continue;
+        const opened = openWebCopyOrNull(copy, state.deks, _sodium);
+        if (!opened) unnamed.add(copy.id);
+        const name = opened || { name: `(${copy.id})` };
+        objects.push(await buildSignedSyncObject(_sodium, {
+            id: copy.id, object_type: 'node', parent_ref: root.id, version, write_policy: copy.write_policy,
+            base_version: Number(base.version), base_payload_hash: base.payload_hash,
+        }, encryptEnvelope(name, BLOB_KIND.NODE_META, root.dekId, copy.id, version, state.deks[root.dekId], _sodium)));
+    }
+    const came = [];
+    try {
+        for (const part of splitForPush(objects)) {
+            const resp = await apiFetch('/api/sync', { method: 'POST', body: {
+                objects: part, atomic_batch: false, key_epoch: state.keyEpoch,
+            } });
+            came.push(...(resp?.accepted || []).map(done => done.id));
+            if (resp?.conflicts?.length) console.warn('Shared folders of a removed member stay where they are:', resp.conflicts);
+        }
+    } catch (err) {
+        console.warn('Shared folders of a removed member wait for the next sync:', err.message || err);
+    }
+    left.home -= came.length;
+    const rename = came.filter(id => unnamed.has(id));
+    if (rename.length) alert(t('sync.removed_members_folders_home', { folders: rename.map(id => `(${id})`).join(', ') }));
+    return came.length;
+}
+
+/**
+ * R13 restore-2 (desktop: resync_went_back.keep_of_a_writer_out): what the
+ * admin's page took of a writer who may no longer write there (removed, or
+ * lowered), while the server's copy is under a replaced key of the folder: an
+ * admin's device that did not hold it made the next key. No log will take
+ * that copy and no device of theirs brings it. The copies held, never the
+ * refused ones. A deletion stands (no re-key seals one again), unless the
+ * server lacks one of the folder's keys from the deletion's own on: then it
+ * may have been made after a restore. So does a copy below another team folder
+ * than that of its key (int10-d): their last edit, sent while another device
+ * moved the folder it was in; the device that re-keyed brings it home
+ * (bringWebStraysHome), and what is held here is older. One that does not
+ * open whole comes home nowhere and stands for nothing.
+ */
+function webHeldOfWritersOut(_sodium) {
+    if (!webIsAdmin()) return [];
+    const TL = globalThis.SezamTeamLog;
+    const { team } = state.teamLog;
+    return Object.entries(state.refusedCopies || {}).filter(([id, { copy }]) => {
+        const key = encryptedPayloadDekId(copy);
+        const folder = team.dekIndex[key]?.[0];
+        return folder && TL.currentKey(team, folder) !== key && !TL.mayWrite(team, folder, copy.signer) &&
+            state.syncObjects[id] && !state.syncObjects[id].is_deleted && !state.outbox[id] &&
+            !((copy.is_deleted || (webOpensWhole(copy, _sodium) &&
+                ![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref)))) &&
+                team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));
+    }).map(([id]) => state.syncObjects[id]);
+}
+
+/**
+ * rekey-net (D5 item 3): the items whose keys landed without them
+ * (finishWebRevocation) go with every pull, whatever the server answered
+ * before. One leaves the queue only when the server took it, or when a copy
+ * this page takes is deleted or on a key in use (another device brought it).
+ * It goes over the copy it was built on, over one whose writer is out or may
+ * no longer write there (no client of theirs brings it), and, a folder,
+ * over any on the replaced key: left behind, new devices lose all that is in
+ * it. Any other copy is its writer's to bring, and is waited for. Call with
+ * the sync lock held, on a fresh pull. Returns how many left. With them goes
+ * `kept` (webHeldOfWritersOut).
+ */
+async function sendItemsAfterTheirKeys(_sodium, kept = []) {
+    // One of each: two removals can leave the same item here, and the server
+    // refuses a request that names it twice. The one queued last counts.
+    const items = Object.values(Object.fromEntries(webOutboxOps().filter(op => op.kind === 'item')
+        .map(op => [op.objects[0].id, op.objects[0]])));
+    items.push(...kept.filter(({ id }) => !items.some(item => item.id === id)));
+    // A log the page refused judges no writer: nothing is built on.
+    if (!items.length || state.teamLogRefusal) return 0;
+    const retired = retiredFolderDekIds();
+    const team = state.teamLog?.team;
+    const gone = new Set();
+    const due = [];
+    const context = { over: true };  // sealed and signed anew: a key may have been replaced since
+    for (const item of items) {
+        const refused = state.refusedCopies?.[item.id];
+        const now = refused?.copy || state.syncObjects?.[item.id];
+        const moved = Boolean(now) &&
+            (Number(now.version) !== Number(item.base_version) || now.payload_hash !== item.base_payload_hash);
+        const key = moved && encryptedPayloadDekId(now);
+        if (moved && !refused && (now.is_deleted || (key && !retired.has(key)))) {
+            gone.add(item.id);
+            continue;
+        }
+        const writer = moved && team?.members?.[now.signer];
+        const folder = key && team?.dekIndex?.[key]?.[0];
+        const out = writer && (!writer.active ||
+            (folder && !globalThis.SezamTeamLog.mayWrite(team, folder, now.signer)));
+        if (moved && !out && (item.object_type !== 'node' || !retired.has(key))) continue;
+        const version = moved ? Number(now.version) + 1 : item.version;
+        if (version > WEB_MAX_OBJECT_VERSION) continue;
+        let sealed;
+        try {
+            sealed = await resealUnderFolderSuccessor(item, version, context);
+            assertSyncObjectFits({ ...item, ...sealed });
+        } catch (err) {  // one that does not open or fit stays, as in a re-key, and stops no other
+            console.warn(`Not sent again: ${item.id}`, err);
+            continue;
+        }
+        if (!sealed || (moved && sealed === item)) continue;  // the key is not here yet
+        due.push({ ...item, ...sealed, ...(moved &&
+            { base_version: Number(now.version), base_payload_hash: now.payload_hash }) });
+    }
+    for (const chunk of due.length ? splitForPush(due) : []) {
+        const reply = await apiFetch('/api/sync', {
+            method: 'POST', body: { objects: chunk, atomic_batch: false, key_epoch: state.keyEpoch },
+        });
+        (reply?.accepted || []).forEach(({ id }) => gone.add(id));
+    }
+    if (gone.size) {
+        const ops = webOutboxOps().filter(op => op.kind !== 'item' || !gone.has(op.objects[0].id));
+        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium, ops);
+        state.outboxOps = ops;
+    }
+    return gone.size;
+}
+
+/**
+ * The decrypted content of a folder or item copy, sealed at its own version
+ * (throws when `keys` do not open it). An item as the page edits it
+ * (decryptEntryPayload's merged view),
+ * or with `whole` every key of both its envelopes ({meta, data}; N4 review 2:
+ * the phone's notes in the data are content too).
+ */
+function openWebCopy(obj, keys, _sodium, whole = false) {
+    const bytes = base64ToBytes(obj.payload);
+    if (obj.object_type !== 'entry') {
+        return decryptEnvelope(bytes, obj.id, obj.version, keys, _sodium, BLOB_KIND.NODE_META);
+    }
+    if (!whole) return decryptEntryPayload(bytes, obj.id, obj.version, keys, _sodium);
+    const metaLen = bytes.length < 4 ? -1 : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
+    if (metaLen < 0 || 4 + metaLen > bytes.length) throw new Error('Entry meta_len exceeds payload size');
+    return {
+        meta: decryptEnvelope(bytes.slice(4, 4 + metaLen), obj.id, obj.version, keys, _sodium, BLOB_KIND.ENTRY_META),
+        data: decryptEnvelope(bytes.slice(4 + metaLen), obj.id, obj.version, keys, _sodium, BLOB_KIND.ENTRY_DATA),
+    };
+}
+
+/**
+ * openWebCopy, or null when `keys` do not open the copy: a trial, as the
+ * archive's openArchive (a copy sealed under a key this page does not hold,
+ * or may not use, is an expected outcome; the caller then keeps what it had).
+ * Only the copy's own failures are that outcome: a key not held, an envelope
+ * the keys do not open, a frame, header or plaintext that is none (libsodium
+ * throws a TypeError for a ciphertext too short, JSON.parse a SyntaxError for
+ * a plaintext that is not JSON, unpadPlaintext a RangeError for one shorter
+ * than its frame: all data a write member can seal). A ReferenceError (a name
+ * the page does not define) is the one class a copy's data cannot cause: it is
+ * thrown, not taken for a copy that does not open (int7-fix: the catch
+ * swallowed every error). Any other fault of the page stays null, which keeps
+ * the conflict (fails closed).
+ */
+function openWebCopyOrNull(obj, keys, _sodium, whole = false) {
+    try {
+        return openWebCopy(obj, keys, _sodium, whole);
+    } catch (err) {
+        if (err instanceof ReferenceError) throw err;
+        return null;
+    }
+}
+
+/** `value` as JSON with every object's keys in order (the same content, the same text). */
+function webCanonicalContent(value) {
+    if (Array.isArray(value)) return `[${value.map(webCanonicalContent).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${webCanonicalContent(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value ?? null);
+}
+
+/**
+ * Every key kept in this browser (R1) under an id the headers of `objects`
+ * name, {dek id: [raw, ...]}: several may be kept under one id, each is tried
+ * (openOwnWebText). The caller wipes them.
+ */
+async function webKeptKeysFor(objects, _sodium) {
+    const ids = new Set(objects.filter(Boolean).map(payloadDekId));
+    const kept = {};
+    if (!ids.size || !state.kek) return kept;
+    for (const record of Object.values(await webKeyStoreRecords(webKeyStoreKekId(state.kek, _sodium)))) {
+        const raw = ids.has(record.dek_id) ? openWebKeyStoreRecord(record, state.kek, _sodium) : null;
+        if (raw) (kept[record.dek_id] ??= []).push(raw);
+    }
+    return kept;
+}
+
+/**
+ * Package 3.2, the reading rule: what I typed and no pull has brought back
+ * opens with the key its header names, whatever the team log says of that key
+ * today; so does the copy it was made on, to compare them. Nothing else opens
+ * so, and nothing is sent under a key found here. {keys: {dek id: raw},
+ * whole: openWebCopy's whole content}, or null.
+ */
+function openOwnWebText(obj, deks, kept, _sodium) {
+    const dekId = payloadDekId(obj);
+    for (const raw of [deks[dekId], ...(kept[dekId] || [])]) {
+        const whole = raw ? openWebCopyOrNull(obj, { [dekId]: raw }, _sodium, true) : null;
+        if (whole) return { keys: { [dekId]: raw }, whole };
+    }
+    return null;
+}
+
+/**
+ * Whether two copies of a folder or item say the same: both alive, in the same
+ * folder, with the same write policy (N4 review 2 B2: who may write it is part
+ * of what another member changes) and every key of their opened contents the
+ * same (the phone's notes in an item's data too). Then only the key or the
+ * number is new. Decided by the texts this page opened, never by what the
+ * server says of a copy; one that did not open says nothing.
+ */
+function webSayTheSame(one, oneOpened, other, otherOpened) {
+    return !!oneOpened && !!otherOpened && !one.is_deleted && !other.is_deleted &&
+        (one.parent_ref || null) === (other.parent_ref || null) &&
+        (one.write_policy || 'owner_only') === (other.write_policy || 'owner_only') &&
+        webCanonicalContent(oneOpened.whole) === webCanonicalContent(otherOpened.whole);
+}
+
+/** The key a write sealed under `dekId` goes out under now: the shared core's reseal target (one not held here yet while it waits). */
+function webSealingKeyNow(dekId, pass) {
+    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;
+    const [to] = globalThis.SezamSyncCore.call('reseal_targets', {
+        team, successors: pass.successors, held: pass.held, keys: [dekId],
+    });
+    return to.send === 'as_is' ? dekId : to.key;
+}
+
+/**
+ * N4 review 7 B1: whether the core's write rule (the one Retry's push runs,
+ * assertTeamLogAllowsWrite: authority_write_refusal) takes `next`. A conflict
+ * is dropped only for a write it takes: one it refuses was queued with no
+ * conflict, Retry refused it on every try and "Use the server's version" had
+ * nothing to drop (INV-7). Any other error is thrown, as at push.
+ */
+function webWriteRuleTakes(next) {
+    try {
+        assertTeamLogAllowsWrite(next);
+        return true;
+    } catch (err) {
+        if (err?.teamLogRefused) return false;
+        throw err;
+    }
+}
+
+/**
+ * N4 review 4 B1: whether `held`, the record this page applied of an id (with
+ * the signer its pull verified), is the server copy `server` itself.
+ */
+function webIsAppliedCopy(held, server) {
+    if (!held || Number(held.version) !== Number(server.version)) return false;
+    return webHeldDecision(held, server) === 'same';
+}
+
+/**
+ * The shared folder key `dekId` is for by the confirmed team log (a key a
+ * re-key of mine made and the log lost: the folder it was made for), or null.
+ */
+function webAreaOfKey(dekId, pass) {
+    const team = pass.trusted ? state.teamLog.team : null;
+    const folderOf = id => (team && Object.hasOwn(team.dekIndex, id) ? team.dekIndex[id][0] : null);
+    return folderOf(dekId) || folderOf(pass.lost[dekId]);
+}
+
+/** Whether two keys seal for the same readers: both of one shared folder, or neither and both my own. */
+function webKeysOfOneArea(one, other, pass) {
+    const [a, b] = [one, other].map(id => webAreaOfKey(id, pass));
+    return a || b ? a === b : [one, other].every(id => (state.kekDekIds || []).includes(id));
+}
+
+/**
+ * Package 3.2, the second pass over the questions a pull left: opened, the
+ * server's copy may say the same as my change (it has arrived), or the same as
+ * the copy my change was made on (a re-key after a removal, a hand-over: it
+ * becomes that copy, my change waits to be sent). It ends a question only if
+ * - no higher number and no other copy of that number was seen of it (N4
+ *   review 1 B1: a server that rolled it back under a real edit seen since);
+ * - the pull took that copy (webIsAppliedCopy, never one the log refused) and
+ *   its writer may write there by today's log (N4 review 4 B1: a member just
+ *   removed could serve the old text above a real edit);
+ * - the old and the new key seal for the same readers (webKeysOfOneArea).
+ * It makes no question and seals nothing. Returns how many ended.
+ */
+async function settleWebQuestions(_sodium) {
+    if (state.teamLogRefusal) return 0;  // a log the page refused judges no writer
+    const asked = Object.entries(state.syncConflicts || {}).filter(([id, { server_object: server, seen }]) =>
+        state.outbox?.[id] && server?.payload && ['node', 'entry'].includes(server.object_type) &&
+        webIsNewestSeen(seen, server) && webIsAppliedCopy(state.syncObjects?.[id], server));
+    if (!asked.length) return 0;
+    const notToSeal = writesNotToSeal(state.syncObjects, state.userId);
+    const pass = resealContext(_sodium);
+    const deks = { ...(state.supersededDeks || {}), ...state.deks };
+    const kept = await webKeptKeysFor(asked.flatMap(([id, { base_object: base }]) => [state.outbox[id], base]), _sodium);
+    const outbox = { ...state.outbox };
+    const conflicts = { ...state.syncConflicts };
+    const arrived = [];
+    for (const [id, { server_object: server, base_object: base }] of asked) {
+        if (notToSeal.has(id)) continue;
+        const theirs = openOwnWebText(server, deks, {}, _sodium);
+        const says = copy => !!copy && webSayTheSame(copy, openOwnWebText(copy, deks, kept, _sodium), server, theirs);
+        const [decision] = globalThis.SezamSyncCore.call('decide_pulled_batch', { items: [
+            webDecideItem(outbox[id], base, server, state.outboxSent, {
+                says_mine: says(outbox[id]),
+                says_base: says(base) && webKeysOfOneArea(payloadDekId(base), payloadDekId(server), pass),
+            })] });
+        if (decision === 'sent') {
+            delete outbox[id];
+            arrived.push(id);
+        } else if (decision === 'adopt_as_base') {
+            outbox[id] = webOnBase(outbox[id], server);
+        } else {
+            continue;
+        }
+        delete conflicts[id];
+    }
+    Object.values(kept).flat().forEach(raw => _sodium.memzero(raw));
+    const ended = asked.filter(([id]) => !conflicts[id]).length;
+    if (!ended) return 0;
+    await saveWebDirtyState(outbox, conflicts, _sodium);
+    state.outbox = outbox;
+    state.syncConflicts = conflicts;
+    // Shown from the server's copy by the pull that follows.
+    for (const id of arrived) for (const shown of [state.entries, state.nodes]) delete shown[id];
+    return ended;
 }
 
 /**
@@ -8081,6 +10427,61 @@ async function reviveFoldersOfUnsentWork(_sodium) {
 }
 
 /**
+ * web-p7 (review 9 N1, P7): Keep my changes of `local` below a folder whose
+ * copy on the server the team log refused (a read member of the folder who
+ * writes in another tree forged, with the server, its move into that tree).
+ * The pull keeps the folder where it was taken, so the change is sealed under
+ * that tree's key; but the server judges the change in its own tree and
+ * refused it on every Retry ("sealed with another folder's team key"). On the
+ * user's Keep, each such folder as this page took it is queued again one
+ * version above the refused copy, ahead of the change: the same plaintext,
+ * parent and key (the key a write of it into its parent takes now), signed by
+ * this account, only where the team log lets it write it (webWriteRuleTakes).
+ * Its readers stay who they were. Not on its own: a log the server held back
+ * can be what refused a member's real move (as the desktop's refused_for_good).
+ * Returns how many were queued.
+ */
+async function restoreRefusedFoldersAbove(local, _sodium) {
+    const refusedCopies = state.refusedCopies || {};
+    const due = [];  // top folder first
+    const seen = new Set();
+    for (let cur = local.parent_ref; cur && !seen.has(cur) && seen.size < 64; cur = state.syncObjects?.[cur]?.parent_ref) {
+        seen.add(cur);
+        if (refusedCopies[cur]?.byTeamLog && !state.outbox[cur]) due.unshift(cur);
+    }
+    let restored = 0;
+    for (const id of due) {
+        const taken = state.syncObjects?.[id];
+        const refused = refusedCopies[id].copy;
+        if (!taken || taken.is_deleted || taken.object_type !== 'node' || !taken.payload || !refused?.payload_hash) continue;
+        const version = Math.max(Number(refused.version), Number(taken.version),
+            ...(state.outboxSent?.[id] || []).map(([v]) => Number(v))) + 1;
+        if (!Number.isSafeInteger(version) || version > WEB_MAX_OBJECT_VERSION) continue;
+        const meta = openWebCopyOrNull(taken, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
+        if (!meta) continue;  // not opened here: nothing to put back
+        let dekId = null;
+        try {
+            dekId = resolveWriteDekId(taken.parent_ref || null,
+                { dekId: sealingDekId(taken), parent_ref: taken.parent_ref || null });
+        } catch (err) {
+            if (!err?.teamLogRefused && !err?.folderKeyFromFuture) throw err;
+        }
+        if (!dekId || !state.deks[dekId]) continue;  // the folder's key now is not here
+        const folder = {
+            ...await sealVaultObject({
+                id, object_type: 'node', payloadData: meta, parent_ref: taken.parent_ref || null,
+                version, dekId, write_policy: taken.write_policy,
+            }),
+            base_version: Number(refused.version), base_payload_hash: refused.payload_hash,
+        };
+        if (!webWriteRuleTakes(folder)) continue;  // the log does not let this account write it there
+        state.outbox = { [id]: folder, ...state.outbox };
+        restored += 1;
+    }
+    return restored;
+}
+
+/**
  * The queued writes in folders deleted elsewhere that this browser cannot
  * open (state.unopenedDeletedFolders), and in queued folders below them. The
  * server refuses them and no one can bring the folder back: the desktop's
@@ -8115,9 +10516,10 @@ async function sealVaultObject(obj) {
     } else {
         // Encrypt payload with the appropriate DEK
         // Use custom DEK if provided (e.g., for entries in personal folders),
-        // otherwise fall back to root DEK
+        // otherwise fall back to root DEK. `dek`: its bytes, when they are
+        // not among this session's keys (webTypingKey); wiped here.
         const dekId = obj.dekId || state.rootDekId;
-        const dek = state.deks[dekId];
+        const dek = obj.dek || state.deks[dekId];
         if (!dek) throw new Error('No DEK for id: ' + dekId);
 
         if (obj.object_type === 'entry') {
@@ -8133,6 +10535,7 @@ async function sealVaultObject(obj) {
             );
             payloadB64 = bytesToBase64(envelope);
         }
+        if (obj.dek) _sodium.memzero(obj.dek);
     }
 
     const payloadHash = await sha256hexBytes(base64ToBytes(payloadB64));
@@ -8217,47 +10620,27 @@ function signedObjectMessage(obj) {
 }
 
 /**
- * Fetch and cache a user's signing public key for signature verification.
- * Admin users populate keys from /api/users list; non-admin users fetch via
- * GET /api/users/:id/keys.
- *
- * @param {string} userId
- * @returns {Promise<Uint8Array|null>} signing_pk or null
- */
-function liveSyncObjects(syncObjects) {
-    return Object.fromEntries(Object.entries(syncObjects).filter(([, obj]) => !obj.is_deleted));
-}
-
-/**
  * Check a pull against the trusted checkpoint (rollback protection, W3).
- *
- * Review d150605 #4: tombstone GC removes rows the checkpoint covered, so a
- * vault where only a delete happened and nothing since failed every login
- * (STATE MISMATCH, or ROLLBACK DETECTED when the tombstone held the highest
- * seq). When the server reports GC'd tombstones the live objects
- * (live_state_hash) must still match exactly. A hidden tombstone cannot bring
- * anything back: the live set would differ. The shared sync core decides
- * (core/src/gate.rs check_state); a server head behind the checkpoint is
- * its gate's answer before this (SM71).
+ * The shared sync core decides (core/src/gate.rs check_state); a server head
+ * behind the checkpoint is its gate's answer before this (SM71).
  */
 function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     if (!checkpoint) return;
-    const { responseSeq, stateHash, liveStateHash } = pulled;
+    const { responseSeq, stateHash } = pulled;
     if (checkpoint.state_v !== 3) {
         // R11 part 3: no formula from before R17-N1.
-        throw new Error('This browser\'s sync checkpoint is from an older Sezam. Clear the site data and sign in again.');
+        // Review 13 (06c2adf): the advice was to clear the site data, which
+        // drops the queue of unsent changes; the pull offers the takeover.
+        throw new Error('OLDER CHECKPOINT: this browser\'s sync checkpoint is from an older Sezam');
     }
     const verdict = globalThis.SezamSyncCore.call('check_state', {
         stored: {
             seq: checkpoint.last_sync_seq,
             state_hash: checkpoint.state_hash || null,
-            live_state_hash: checkpoint.live_state_hash || null,
         },
         candidate: {
             max_commit_seq: responseSeq,
             state_hash: stateHash,
-            live_state_hash: liveStateHash || null,
-            gc_floor_seq: Number.isSafeInteger(pulled.gcFloor) ? pulled.gcFloor : 0,
             served: pulled.served !== false,
         },
     });
@@ -8271,21 +10654,17 @@ function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     );
 }
 
-// Where deltas resume after a pull (core/src/gate.rs next_cursor). A full
-// pull (lastSeq 0) holds everything up to the GC floor too: only collected
-// tombstones are missing there. Resuming below the floor was a 410.
+// Where deltas resume after a pull (core/src/gate.rs next_cursor).
 function syncPositionAfter(lastSeq, pulled) {
     return globalThis.SezamSyncCore.call('next_cursor', {
         last_seq: lastSeq,
         max_commit_seq: pulled.responseSeq,
-        gc_floor_seq: Number.isSafeInteger(pulled.gcFloor) ? pulled.gcFloor : 0,
-        head_commit_seq: Number.isSafeInteger(pulled.headSeq) ? pulled.headSeq : null,
     });
 }
 
 // The raw sync object this browser keeps of a verified pulled object.
 // owner_id (the server's ACL owner) tells our KEK-wrapped DEKs from
-// colleagues' ones for org recovery (ownKekDekIdsToRewrap).
+// colleagues' ones for a new password (ownDeksUnder).
 function syncObjectRecord(obj) {
     return {
         id: obj.id,
@@ -8300,9 +10679,8 @@ function syncObjectRecord(obj) {
         version: obj.version,
         is_deleted: obj.is_deleted || 0,
         payload: obj.payload,
-        // Where the server committed it.
-        commit_seq: Number.isSafeInteger(Number(obj.commit_seq)) ? Number(obj.commit_seq) : null,
-        write_policy: obj.write_policy || null,
+        // Unsigned: sent back with a new seal, any other value is a 422 for the whole request.
+        write_policy: ['owner_only', 'shared'].includes(obj.write_policy) ? obj.write_policy : null,
         access_level: obj.access_level || null,
         scope: obj.scope || null,  // DEK type label (unsigned, a hint only)
     };
@@ -8312,7 +10690,11 @@ function syncObjectRecord(obj) {
 // core's rule, core/src/authority.rs: 57 bytes of the payload suffice).
 function sealingDekId(record) {
     let head;
-    try { head = base64ToBytes((record.payload || '').slice(0, 76)); } catch { return null; }
+    try {
+        head = base64ToBytes(record.payload || '');
+        if (!webOneKeyPayload(record.object_type, head)) return null;
+        head = head.slice(0, 57);
+    } catch { return null; }
     return globalThis.SezamSyncCore.call('authority_sealing_dek_id', {
         object_type: record.object_type, head: bytesToHex(head),
     });
@@ -8550,7 +10932,7 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
     const count = objects.length + (state.outboxOps || []).length;
     if (count) {
         if (!window.confirm(t('team.forget_discard_unsent', { count }))) throw new Error(t('team.forget_unsent'));
-        if (objects.length) exportWebDirtyObjects(objects);
+        if (objects.length) await exportWebDirtyObjects(objects);
         await saveWebDirtyState(outbox, conflicts, _sodium, ops);
         state.outbox = outbox;
         state.syncConflicts = conflicts;
@@ -8562,6 +10944,7 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
     state.forgottenTeamGenesis = forgotten;
     await idbKeysRequest('readwrite', store => store.delete(`confirmed_team_genesis:${state.userId}`));
     state.confirmedTeamGenesis = null;
+    state.pinBeforeTakeover = null;
     if (state.syncCheckpoint?.team_log) {
         const checkpoint = { ...state.syncCheckpoint, team_log: null };
         await saveSyncCheckpoint(checkpoint, _sodium);
@@ -8600,87 +10983,12 @@ async function handleForgetTeamPin(event) {
 // Review 1141a20 H2: the pin this browser holds independently (invitation
 // #g=, founder confirmation) goes into the encrypted account bundle, so the
 // account's next browser, phone or desktop trusts the same log without the
-// server. Capability run 264: only together with a NEW password. The wrap
-// binds no epoch, so under the same password the server could hand a new
-// device the account's older salt + keys without the genesis and they would
-// open; the new password cannot open them. Journaled first (the old proof
-// sealed under the new KEK): a lost response is finished by the next login
-// with the new password (resumeKekRotation). Call with the sync lock held.
+// server. Capability run 264: only together with a NEW password
+// (webAnchorForNewPassword). Call with the sync lock held, after a pull.
 async function publishWebTeamAnchorLocked(password, newPassword, session, _sodium) {
-    const userId = state.userId;
-    const ended = () => session !== state.sessionSerial || userId !== state.userId || !state.kek;
-    if (ended()) throw new Error(t('team.stale'));
     const genesis = await loadConfirmedTeamGenesis(_sodium);
     if (!genesis || state.teamLog?.team.genesisHash !== genesis) throw new Error(t('team.publish_untrusted'));
-    if (Object.keys(state.outbox || {}).length || Object.keys(state.syncConflicts || {}).length ||
-            (state.outboxOps || []).length) {
-        throw new Error(t('team.publish_unsent'));
-    }
-    const proofHex = await currentPasswordProof(password);
-    if (!proofHex) throw new Error(t('team.publish_wrong_password'));
-    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
-    if (!meetsNewPasswordPolicy(newPassword)) throw new Error(t('error.password_policy'));
-    const knownPreAnchor = mergePreAnchor(state.keypair.preAnchor, await loadPreAnchorHistory(userId));
-    if (await passwordReopensPreAnchor(newPassword, knownPreAnchor, _sodium)) {
-        throw new Error(t('team.publish_pre_anchor_password'));
-    }
-    const status = await apiFetch('/api/org-recovery/status');
-    if (status && status.configured && status.created_by === userId && !status.stale) {
-        throw new Error(t('team.publish_recovery'));
-    }
-    if (ended()) throw new Error(t('team.stale'));
-    const keyEpoch = state.keyEpoch + 1;
-    const argon2Params = state.kdf.argon2_params;
-    const newSalt = _sodium.randombytes_buf(16);
-    const derived = await deriveKEK(newPassword, newSalt, argon2Params);
-    const newKek = derived.slice(0, 32);
-    const authProof = derived.slice(32, 64);
-    const currentProof = hexToBytes(proofHex);
-    _sodium.memzero(derived);
-    try {
-        if (ended()) throw new Error(t('team.stale'));
-        const deks = await rewrapOwnDeks(newKek, _sodium, true);
-        const kpData = new Uint8Array(96);
-        kpData.set(state.keypair.signingSk, 0);
-        kpData.set(state.keypair.encryptionSk, 64);
-        // Capability run 269: the password state left now opened bundles without the anchor.
-        const preAnchor = state.keypair.confirmedGenesis ? knownPreAnchor
-            : addPreAnchor(knownPreAnchor, hexToBytes(state.kdf.argon2_salt), argon2Params, state.kek, _sodium);
-        let encryptedKeypair;
-        try {
-            encryptedKeypair = encryptAccountKeypair(kpData, genesis, newKek, generateULID(), userId, _sodium, preAnchor);
-        } finally {
-            _sodium.memzero(kpData);
-        }
-        const journal = {
-            username: state.username, user_id: userId,
-            argon2_salt: bytesToHex(newSalt), argon2_params: argon2Params,
-            encrypted_keypair: bytesToHex(encryptedKeypair), deks, key_epoch: keyEpoch,
-            publishes_anchor: true,
-            current_proof: sealJournalSecret(currentProof, journalCurrentProofAad(userId), newKek, _sodium),
-        };
-        assertSyncUnitFits(deks);
-        await saveKekRotationJournal(journal);
-        await applyKekRotationJournal(journal, authProof, state.keypair.signingSk, _sodium, null, currentProof);
-        if (ended()) return;
-        for (const obj of deks) {
-            state.syncObjects[obj.id] = { ...state.syncObjects[obj.id], version: obj.version, payload: obj.payload };
-        }
-        // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
-        const oldKek = state.kek;
-        state.kek = newKek.slice();
-        _sodium.memzero(oldKek);
-        state.kdf = { argon2_salt: journal.argon2_salt, argon2_params: argon2Params };
-        state.keypair.confirmedGenesis = genesis;
-        state.keypair.preAnchor = preAnchor;
-        await rememberWebKdfState(_sodium);
-        await saveToIndexedDB({ encrypted_keypair: journal.encrypted_keypair, user_id: userId });
-    } finally {
-        _sodium.memzero(newKek);
-        _sodium.memzero(authProof);
-        _sodium.memzero(currentProof);
-    }
-    await pullAndBuildTreeLocked(session);
+    await changeWebPasswordLocked(password, newPassword, session, _sodium);
 }
 
 async function openTeamTrustModal() {
@@ -8688,6 +10996,14 @@ async function openTeamTrustModal() {
     const error = document.getElementById('team-trust-error');
     error.classList.add('hidden');
     document.getElementById('team-trust-details').textContent = '';
+    // Review 2 of d14-tl: the way out of a fork refused for a change its
+    // author may never make again, with the admins at the server's head.
+    const followServer = state.teamLogRefusal?.teamLogFollowServer;
+    document.getElementById('team-follow-server')?.classList[followServer ? 'remove' : 'add']('hidden');
+    const followAdmins = document.getElementById('team-follow-server-admins');
+    if (followAdmins) {
+        followAdmins.textContent = (followServer?.admins || []).map(a => `${a.userId}\n${a.fingerprint}`).join('\n');
+    }
     document.getElementById('team-trust-modal').classList.remove('hidden');
     const session = state.sessionSerial;
     const userId = state.userId;
@@ -8716,6 +11032,8 @@ async function openTeamTrustModal() {
 function closeTeamTrustModal() {
     state.teamTrustReview = null;
     document.getElementById('team-founder-fingerprint').value = '';
+    const followInput = document.getElementById('team-follow-server-fingerprint');
+    if (followInput) followInput.value = '';
     for (const id of ['team-publish-password', 'team-publish-new-password', 'team-publish-confirm-password']) {
         const input = document.getElementById(id);
         if (input) input.value = '';
@@ -8774,6 +11092,60 @@ async function handleConfirmTeamFounder(event) {
         error.classList.remove('hidden');
     } finally {
         button.disabled = false;
+    }
+}
+
+/**
+ * Review 2 of d14-tl: Team trust's "Follow the server's team log" (desktop:
+ * 'sezam team-log follow-server FINGERPRINT'). Only while the server's log is
+ * refused for a lost change of another account, and only with the
+ * fingerprint of an admin at its head, as that admin's own device shows it:
+ * the lost records of other accounts not on the server's side are given up
+ * (ledger given_up) and the next pull follows without them. Own lost changes
+ * are made again, every other refusal stands. Returns the hashes given up.
+ * R16-H1: a page cannot tell a hand-over the server kept from one made; the
+ * fingerprint guards only against a substituted key, asking the author out
+ * of band is the user's. Call with the sync lock held.
+ */
+async function followWebServerTeamLogLocked(typed, session, _sodium) {
+    const ended = () => session !== state.sessionSerial || !state.kek;
+    if (ended()) throw new Error(t('team.stale'));
+    const refusal = await webTeamLogRefusal(_sodium);
+    if (!refusal) return [];  // it follows the server's log: nothing to give up
+    const follow = refusal.teamLogFollowServer;
+    if (!follow) throw new Error(t('team.follow_server_not_offered', { reason: refusal.message }));
+    const given = String(typed || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+    if (!follow.admins.some(admin => admin.fingerprint === given)) {
+        throw new Error(t('team.follow_server_mismatch', {
+            admins: follow.admins.map(a => `${a.userId} (${a.fingerprint})`).join(', ') || '-',
+        }));
+    }
+    if (ended()) throw new Error(t('team.stale'));
+    const ledger = await loadWebTeamLedger(_sodium);
+    for (const hash of follow.giveUp) ledger.givenUp.add(hash);
+    await saveWebTeamLedger(ledger, _sodium);
+    console.warn(`Gave up ${follow.giveUp.length} lost team change(s) of other accounts; following the server's team log`);
+    return follow.giveUp;
+}
+
+async function handleFollowServerTeamLog(event) {
+    event.preventDefault();
+    const input = document.getElementById('team-follow-server-fingerprint');
+    const error = document.getElementById('team-trust-error');
+    const typed = input.value;
+    error.classList.add('hidden');
+    try {
+        const _sodium = await ensureSodium();
+        const session = state.sessionSerial;
+        await withWebSyncLock(async () => {
+            await followWebServerTeamLogLocked(typed, session, _sodium);
+            await pullAndBuildTreeLocked(session);
+        });
+        input.value = '';
+        await openTeamTrustModal();
+    } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove('hidden');
     }
 }
 
@@ -8900,14 +11272,24 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
     };
     // R17-R9s T4: a head that is no head is refused before it is used at all.
     refuse(core.call('team_log_head_check', { head: head ?? null }) || {});
-    if (local && (!head || head.seq < local.team.headSeq)) {
+    // Review 3 of d14-tl: a reloaded page (no session copy) follows a fork,
+    // gives lost records up or (review 4) puts them back from its kept copy,
+    // as an open one does; before, it held only the pin and refused for
+    // good after a restore it was closed through ("differs", or "went back"
+    // until a device holding the log synced).
+    const kept = local ? null : await webKeptTeamLog(pin, _sodium);
+    const own = local || kept;
+    if (own && (!head || head.seq < own.team.headSeq)) {
         // R9-E: a server restored from a backup lost records this browser
         // accepted. It puts them back onto a prefix of its own copy; any
         // other server log (fork, another genesis, a refused upload) stays
-        // a mismatch below.
-        const restored = await restoreWebTeamLog(head, local, pin, _sodium);
+        // a mismatch below. Never past this account's identity rotation to
+        // keys this browser does not hold (webTeamLogPutBack).
+        const putBack = webTeamLogPutBack(own, head, _sodium);
+        const restored = putBack ? await restoreWebTeamLog(head, putBack, pin, _sodium) : false;
         if (restored !== false) head = restored;
     }
+    local ??= kept;
     // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const plan = core.call('team_log_follow_plan', {
@@ -8937,17 +11319,71 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
         refuse(plan);  // went back, or differs at a head seen: maybe a fork to follow
         result = plan.same ? local : await catchUpWebTeamLog(head, local, pins, plan.fetch, _sodium, refuse);
     } catch (err) {
-        if (!local || !globalThis.SezamTeamLog.forkFollows(err.teamLogCause)) throw err;
+        if (!globalThis.SezamTeamLog.forkFollows(err.teamLogCause)) throw err;
         const followed = await followWebTeamLogFork(head, local, pin, _sodium);
         if (followed?.refusal) {
-            throw teamLogMismatch(`${err.message.replace(/^TEAM LOG MISMATCH: the server's team log /, '')}; it forks from this browser's copy and is ` +
+            const refused = teamLogMismatch(`${err.message.replace(/^TEAM LOG MISMATCH: the server's team log /, '')}; it forks from this browser's copy and is ` +
                  `not followed: ${followed.refusal}`, err.teamLogCause);
+            refused.teamLogFollowServer = followed.followServer || null;
+            throw refused;
         }
         if (!followed) throw err;
         result = followed;
     }
-    await noteWebTeamLogStored(result.records, _sodium);
+    await noteWebTeamLogStored(result.records, pin, _sodium);
     return result;
+}
+
+/** Does `copy` (a list of records) hold `pin` (the checkpoint's): its record at pin.seq is the pinned one. */
+function webCopyHoldsPin(copy, pin, _sodium) {
+    return Number.isSafeInteger(pin?.seq) && pin.seq >= 0 && copy.length > pin.seq &&
+        globalThis.SezamTeamLog.recordHash(copy[pin.seq], _sodium) === pin.hash;
+}
+
+/**
+ * Review 3 of d14-tl: this browser's own verified copy of the log it
+ * followed (the sealed team ledger's kept_copies, kept by
+ * noteWebTeamLogStored on every pull whose head moved), for a session that
+ * holds none: after a reload, or after a refused pull dropped the session's
+ * copy. Only a copy that holds the checkpoint's pin and replays:
+ * {records, team}, or null (the pin alone, as before).
+ */
+async function webKeptTeamLog(pin, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const kept = (await loadWebTeamLedger(_sodium)).keptCopies.find(copy => webCopyHoldsPin(copy, pin, _sodium));
+    if (!kept) return null;
+    try {
+        return { records: kept, team: TL.replay(kept, _sodium) };
+    } catch (err) {
+        console.warn(`This browser's kept copy of the team log is not used: ${err.message}`);
+        return null;
+    }
+}
+
+/**
+ * Review 4 of d14-tl: what of `copy` ({records, team}) this browser puts
+ * back onto a server whose head is `head`: all of it, cut before the first
+ * identity rotation (member.keys) of this account past the head to keys
+ * this browser does not hold. Put back, that rotation retires the key the
+ * restored server signs the account in with; once the device holding the
+ * new key takes the server's keys over, nobody holds the key the log names
+ * (program r13-tl-b-restore-rotation-rekey-lock). That device puts it back.
+ * {records, team}, or null: nothing to put back.
+ */
+function webTeamLogPutBack(copy, head, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const from = Number.isSafeInteger(head?.seq) ? head.seq + 1 : 0;
+    const held = webHeldTeamKeys(_sodium);
+    const cut = copy.records.findIndex((record, seq) => {
+        if (seq < from) return false;
+        const body = TL.parseBody(record.body, seq);
+        return body.type === 'member.keys' && body.data?.user_id === state.userId &&
+            !(held && body.data.signing_pk === held[0] && body.data.encryption_pk === held[1]);
+    });
+    if (cut < 0) return copy;
+    if (cut <= from) return null;
+    const records = copy.records.slice(0, cut);
+    return { records, team: TL.replay(records, _sodium) };
 }
 
 /** This browser's identity keys as the team log names them, or null. */
@@ -8967,7 +11403,9 @@ function webHeldTeamKeys(_sodium) {
  */
 async function followWebTeamLogFork(head, local, pin, _sodium) {
     const TL = globalThis.SezamTeamLog;
-    if (!Number.isSafeInteger(head.seq) || head.seq < 0) return null;
+    if (!Number.isSafeInteger(head?.seq) || head.seq < 0) return null;
+    if (!local) return null;
+    const ledger = await loadWebTeamLedger(_sodium);
     const served = [];
     for (let page = 0; page < TEAM_LOG_PAGES && served.length <= head.seq; page++) {
         const resp = await apiFetch(`/api/team-log?since=${served.length - 1}`);
@@ -8975,25 +11413,63 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
         if (!got.length) break;
         served.push(...got);
     }
-    // U7d: where it forks, whether it is followed and what is made again
-    // are the core's (core/src/teamlog/fork_follow.rs).
-    const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
-    const held = webHeldTeamKeys(_sodium);
-    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held,
-                               (await loadWebTeamLedger(_sodium)).withdrawn);
-    if (split.refusal) return { refusal: split.refusal };
-    if (split.stand) return null;
-    const lost = local.records.slice(split.fork);
     let team;
     try {
         team = TL.replay(served, _sodium);
     } catch {
         return null;
     }
+    // U7d: where it forks, whether it is followed and what is made again
+    // are the core's (core/src/teamlog/fork_follow.rs).
+    const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
+    const held = webHeldTeamKeys(_sodium);
+    const passed = TL.passedRotations(local.records, served, local.team, team, state.userId || null, held,
+                                      ledger.withdrawn, _sodium);
+    const settled = [...webSettledThere(local, served, team, _sodium), ...passed.moot];
+    const splitOf = (copy, pins) => {
+        const removals = TL.forkRemovals(copy, served, state.userId || null, _sodium);
+        const split = TL.forkSplit(copy, passed.served, pins, state.userId || null, passed.held, passed.withdrawn,
+                               new Set([...ledger.givenUp, ...removals.moot, ...settled]));
+        return [removals, split];
+    };
+    let [removals, split] = splitOf(local.records, pins);
+    if (split.refusal?.includes(TL.HALF_READMIT)) {
+        // The core read the pins first: this copy holds them.
+        const left = TL.withoutHalfReadmits(local.records, served, _sodium);
+        [removals, split] = splitOf(left, []);
+        // The served log starts with what is left: nothing else was lost.
+        if (split.stand) split = { fork: left.length, missing: [] };
+    }
+    if (split.refusal) {
+        // A later pull, or this browser after a reload, follows from its kept
+        // copy (webKeptTeamLog) once the author makes the change again, or
+        // once the user gives it up (on 9bf5bc4 a refused pull dropped the
+        // copy and every later pull refused "differs" for good).
+        if (!split.refusal.includes('once its author makes that change again')) return { refusal: split.refusal };
+        // The author may never make it again (it handed the role away for
+        // good, or its user discarded it): the user's way out, as the
+        // desktop's 'sezam team-log follow-server'.
+        const followServer = webForkFollowServer(local.records, served, _sodium);
+        const admins = (followServer?.admins || []).map(a => `${a.userId} (${a.fingerprint})`).join(', ') || 'none';
+        return {
+            refusal: `${split.refusal}; if its author gave that change up (handed the admin role away for good, or ` +
+                `discarded it): ask the author whether they gave that change up; compare the fingerprint of the ` +
+                `admin at the server's head, ${admins}, with the one that admin's own device shows (its key ` +
+                `fingerprint, not the author's once the role stayed with another member); then "Follow the ` +
+                `server's team log" in Team trust`,
+            followServer,
+        };
+    }
+    if (split.stand) return null;
+    const lost = local.records.slice(split.fork);
     // This browser keeps no unpushed identity rotation: a lost one is not linked again.
     const take = TL.forkTake(team, head, lost, split.missing, state.userId || null, held, null);
     if (take.stand) return null;
-    const { remake, abandoned } = take.follow;
+    const { abandoned } = take.follow;
+    const remake = removals.remakes(take.follow.remake);
+    if (remake.length < take.follow.remake.length) {
+        console.warn("Lost team changes for a member the server's team log removed meanwhile are not made again");
+    }
     const followed = remake.length
         ? await remakeWebLostTeamChanges(remake, served, team, _sodium)
         : { records: served, team };
@@ -9006,9 +11482,62 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
             for (const hash of abandoned) { delete ledger.sent[hash]; ledger.withdrawn.add(hash); }
             await saveWebTeamLedger(ledger, _sodium);
         }
+        await noteWebLostRekeys(lost, followed.team, _sodium);
         console.warn(`Followed the server's team log from record ${split.fork}, which forks from this browser's copy`);
     }
     return followed;
+}
+
+/**
+ * The hashes of the lost re-keys nobody makes again (desktop: team_log_fork.
+ * _settled_there, which says why): the admin this browser's own copy names
+ * keyed the folder on the server's side after the fork, or the folder waits
+ * for no re-key there (`team`: that side's replay).
+ */
+function webSettledThere(local, served, team, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const lost = new Map(local.records.map(r => [TL.recordHash(r, _sodium), TL.parseBody(r.body, null)]));
+    const theirs = served.filter(r => !lost.has(TL.recordHash(r, _sodium))).map(r => TL.parseBody(r.body, null))
+        .filter(b => TL.isAdmin(local.team, b.author));
+    const keyed = new Set(theirs.filter(b => b.type === 'folder.key').map(b => b.data.folder));
+    if (Object.keys(team.members).every(id => !TL.isAdmin(team, id) || TL.isAdmin(local.team, id))) {
+        for (const folder of Object.keys(team.folders)) {
+            if (TL.maySeal(team, folder) && !team.formerAdmins[folder]) keyed.add(folder);
+        }
+    }
+    return [...lost].filter(([, b]) => b.type === 'folder.key' && keyed.has(b.data.folder)).map(([hash]) => hash);
+}
+
+/**
+ * Review 2 of d14-tl (desktop: team_log_fork.follow_server): a fork refused
+ * for a lost change of another account its author may never make again. The
+ * admins at the head of the served records ({userId, fingerprint}, by their
+ * replay) and the hashes of the lost records of other accounts whose change
+ * is not on the server's side: what "Follow the server's team log" gives up.
+ * This account's own lost changes are never given up (the core makes them
+ * again).
+ */
+function webForkFollowServer(local, served, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const team = TL.replay(served, _sodium);  // records that do not replay fail the pull, as any
+    const admins = Object.entries(team.members).filter(([userId]) => TL.isAdmin(team, userId))
+        .map(([userId, member]) => ({
+            userId, fingerprint: bytesToHex(_sodium.crypto_hash_sha256(new Uint8Array([
+                ...hexToBytes(member.signingPk), ...hexToBytes(member.encryptionPk)]))),
+        }))
+        .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint));
+    const mine = local.map(r => TL.recordHash(r, _sodium));
+    const theirs = served.map(r => TL.recordHash(r, _sodium));
+    let fork = Math.min(mine.length, theirs.length);
+    for (let i = 0; i < fork; i++) {
+        if (mine[i] !== theirs[i]) { fork = i; break; }
+    }
+    const made = new Set(served.slice(fork).map(r => TL.changeKey(TL.parseBody(r.body, null))));
+    const giveUp = local.slice(fork).filter(r => {
+        const body = TL.parseBody(r.body, null);
+        return body.author !== state.userId && !made.has(TL.changeKey(body));
+    }).map(r => TL.recordHash(r, _sodium));
+    return { admins, giveUp };
 }
 
 /**
@@ -9023,11 +11552,13 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
 async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
     const TL = globalThis.SezamTeamLog;
     if (!state.userId || !state.keypair?.signingSk) return null;
+    const lostKeys = await webRekeysTheServerLost(bodies);
     const records = [];
     let after = team;
     let reason = null;
     try {
         for (const body of bodies) {
+            if (lostKeys.has(body.data.dek_id)) continue;
             const data = TL.resolveChange(after, body.type, body.data);
             if (data === null) continue;
             const record = TL.signRecord(TL.nextBody(after, body.type, state.userId, data), state.keypair.signingSk, _sodium);
@@ -9040,8 +11571,9 @@ async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
     }
     if (reason === null && records.length) {
         try {
-            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', { method: 'POST', body: { records } }),
-                                     _sodium);
+            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', {
+                method: 'POST', body: { records }, repairsTheLog: true,
+            }), _sodium);
             return { records: [...served, ...records], team: after };
         } catch (err) {
             if (err.status === 409) return null;  // the head moved: the next pull compares again
@@ -9061,9 +11593,161 @@ async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
     return { records: served, team };
 }
 
+/**
+ * Desktop: team_log_fork._note_who_held_the_replaced_keys. The folders this
+ * account's lost records re-keyed that are back on the key replaced, with
+ * whom those records gave (or took) access there: they may hold that key,
+ * and the served log never named them. rekeyWebOverLostKeys re-keys them.
+ */
+async function noteWebLostRekeys(lost, team, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const own = lost.map(record => TL.parseBody(record.body, null)).filter(body => body.author === state.userId);
+    const back = own.filter(({ type, data }) => type === 'folder.key' &&
+        TL.currentKey(team, data.folder) === data.prev_dek_id);
+    if (!back.length) return;
+    const ledger = await loadWebTeamLedger(_sodium);
+    ledger.lostRekeys.push(...back.map(({ data: { folder, prev_dek_id: key } }) => ({ folder, key, users: own
+        .filter(({ type, data }) => type === 'access.set' && data.folder === folder).map(({ data }) => data.user_id) })));
+    await saveWebTeamLedger(ledger, _sodium);
+}
+
+/**
+ * H1 (desktop: _drop_rekeys_the_server_lost): the new keys of the re-keys
+ * among `bodies` that the server holds no copy of (restored from before
+ * them). Named again, such a key would be the folder's current one and no
+ * device could write there; the removal made again leaves the folder waiting
+ * for a re-key, which the admin's next sync makes (rekeyWebOverLostKeys).
+ */
+async function webRekeysTheServerLost(bodies) {
+    const ids = bodies.filter(b => b.type === 'folder.key' && b.data.prev_dek_id !== null).map(b => b.data.dek_id);
+    const lost = new Set(ids);
+    for (let i = 0; i < ids.length; i += 200) {  // the server's MAX_HELD_IDS
+        const held = await apiFetch('/api/objects/held', { method: 'POST', body: { ids: ids.slice(i, i + 200) } });
+        for (const obj of held.objects) lost.delete(obj.id);
+    }
+    return lost;
+}
+
+/**
+ * R13 restore-2 (desktop: lost_log_key, revocation.finish_lost_key_rekeys):
+ * the log names a key of a team folder current that the server holds no copy
+ * of. This page re-keyed the folder (or a desktop did), the server went back
+ * to a backup and the log was put back: no page sends a key again, so nobody
+ * could write the folder any more, nor remove another member. The admin's
+ * page makes the next key from the newest one the server still has; the
+ * folder.key record names the lost one as replaced. So does it the re-keys
+ * it lost with the log (noteWebLostRekeys) that are still due: the log no
+ * longer gives the folder to a member who may hold its key; and that of every
+ * folder that waits for one. True: pull again.
+ */
+async function rekeyWebOverLostKeys(_sodium) {
+    if (!webIsAdmin() || !webTeamLogTrusted(_sodium)) return false;
+    const TL = globalThis.SezamTeamLog;
+    const { team } = state.teamLog;
+    const live = id => state.syncObjects[id]?.object_type === 'dek' && !state.syncObjects[id].is_deleted;
+    const named = Object.keys(team.folders).filter(folder => {
+        const key = TL.currentKey(team, folder);
+        // One made here a moment ago that the server does not show: not without end.
+        return !live(key) && !state.keysMadeOverLost?.has(key);
+    }).sort();
+    const lost = !named.length ? new Set() : await webRekeysTheServerLost(named.map(folder => ({
+        type: 'folder.key', data: { dek_id: TL.currentKey(team, folder), prev_dek_id: '' } })));
+    const due = [];
+    for (const folder of named.filter(id => lost.has(TL.currentKey(team, id)))) {
+        const from = team.folders[folder].map(([key]) => key)
+            .findLast(key => live(key) && (state.deks[key] || state.supersededDeks?.[key]));
+        if (from) due.push({ folder, from, over: true });
+    }
+    for (const { folder, key, users } of (await loadWebTeamLedger(_sodium)).lostRekeys) {
+        if (TL.currentKey(team, folder) === key && state.deks[key] &&
+                users.some(id => !TL.isAdmin(team, id) && !team.access[folder]?.[id])) {
+            due.push({ folder, from: key });
+        }
+    }
+    // I12: and the folders that wait for the re-key of a removal or a lowering
+    // another device put in the log and never finished (desktop:
+    // revocation._stale_removed_members, finish_handover_rekeys). With that
+    // device gone and only a page left nobody could write there any more. Not
+    // while a removal waits in this page's queue: its re-key takes these
+    // folders too, and this one would seal the next key to that member.
+    const waiting = (await pendingWebRevocations()).length ? [] : Object.keys(team.stale).sort();
+    for (const folder of waiting) {
+        if (state.syncObjects[folder]?.is_deleted) continue;  // nobody writes there
+        const removed = Object.keys(team.stale[folder]).sort().find(id => !team.members[id]?.active);
+        due.push({ folder, from: TL.currentKey(team, folder), removed });
+    }
+    for (const { folder, from, over, removed = null } of due) {
+        try {
+            const batch = await buildWebRekeyBatch(removed, _sodium,
+                over ? webLostKeyRekey(folder, from, _sodium) : { folder, from });
+            assertSyncUnitFits(batch.objects);
+            const { last_sync_seq: seq, commit_token: token } = state.syncCheckpoint || {};
+            await pushWebRekeyBatch({ ...batch, check_seq: seq, check_token: token }, _sodium);
+            (state.keysMadeOverLost ||= new Set()).add(batch.objects[0].id);
+            return true;
+        } catch (err) {
+            console.warn(`Folder ${folder} waits for a new key; tried again on the next sync`, err);
+        }
+    }
+    return false;
+}
+
+/**
+ * What the re-key of `folder` from `from` over the lost keys after it seals.
+ * This page refuses the server's copies on `from` ('sealed with an old key
+ * generation') and keeps them apart. Taken here: what the log let in when
+ * the lost re-key was made, by an account that may still write there; else
+ * the copy held, as in any re-key (webHeldOfWritersOut brings what it leaves).
+ */
+function webLostKeyRekey(folder, from, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const { records, team } = state.teamLog;
+    // The log as it was while the folder still took writes under `from`: up to
+    // the record that took somebody's access (the re-key came after it, maybe
+    // after the other folders' of the same removal).
+    let cut = records.findIndex(({ body }) => TL.parseBody(body, null).data.dek_id === from) + 1;
+    const then = { team: TL.replay(records.slice(0, cut), _sodium) };
+    for (;; cut += 1) {
+        const next = TL.applyRecord(then.team, records[cut], _sodium);
+        if (TL.currentKey(next, folder) !== from || TL.isStale(next, folder)) break;
+        then.team = next;
+    }
+    then.records = records.slice(0, cut);
+    const held = state.syncObjects;
+    const refused = { ...(state.refusedCopies || {}) };
+    const objects = { ...held };
+    const served = { ...held, ...Object.fromEntries(Object.entries(refused).map(([id, { copy }]) => [id, copy])) };
+    const notThen = writesNotToSeal(served, state.userId, then, held);
+    for (const [id, { copy, byTeamLog }] of Object.entries(refused)) {
+        if (!byTeamLog || notThen.has(id) || encryptedPayloadDekId(copy) !== from ||
+                !TL.mayWrite(team, folder, copy.signer)) continue;
+        objects[id] = copy;
+        delete refused[id];
+    }
+    return {
+        folder, from, notToSeal: writesNotToSeal(objects, state.userId, then, held),
+        view: { syncObjects: objects, refusedCopies: refused, deks: { ...(state.supersededDeks || {}), ...state.deks } },
+    };
+}
+
 /** R17-N9: a 400 team_log_refused (the desktop's _refusal_from_server). */
 function webTeamLogRefusedAnswer(err) {
     return err?.status === 400 && err?.code === 'team_log_refused';
+}
+
+/**
+ * Whether anything can be sealed to a member's public key (sezam.teamlog.takes_a_key):
+ * one that takes nothing is left out and named (renderWebNoTeamLog), it stops nobody's sync.
+ */
+function takesAKey(encryptionPk, _sodium) {
+    let taken = false;
+    try {
+        _sodium.crypto_box_beforenm(encryptionPk, new Uint8Array(32).fill(1));
+        taken = true;
+    } catch (err) {
+        console.warn('A public key nothing can be sealed to', err);
+    }
+    return taken;
 }
 
 /**
@@ -9072,9 +11756,10 @@ function webTeamLogRefusedAnswer(err) {
  * out of view (S6.4: their writes count only through the log) and showed the
  * admin, whom the server takes as admin only once the log exists, nothing
  * either. Both are told why and how out: the admin founds the log on the
- * desktop, the members confirm the founder here and sync.
+ * desktop, the members confirm the founder here and sync. The admin of a log
+ * is told here whose public key takes no folder key.
  */
-function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
+function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog, team, _sodium) {
     let banner = document.getElementById('team-no-log-banner');
     const own = state.userId;
     const signer = obj => obj.signer || obj.owner_id || null;
@@ -9093,6 +11778,9 @@ function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
     const lines = [];
     if (others && state.isAdmin === true) lines.push(t('team.no_log_admin'));
     if (held) lines.push(t('team.no_log_held', { count: held }));
+    const unusable = team && globalThis.SezamTeamLog.isAdmin(team, own) ? Object.keys(team.members).filter(id =>
+        team.members[id].active && !takesAKey(hexToBytes(team.members[id].encryptionPk), _sodium)) : [];
+    if (unusable.length) lines.push(t('team.unusable_key', { users: unusable.sort().join(', ') }));
     state.noTeamLog = lines;
     if (!lines.length) {
         if (banner) banner.remove();
@@ -9207,7 +11895,7 @@ function webTeamLedgerAad() {
  * the team (INV-7: local_damaged; confirming the founder again starts it anew).
  */
 async function loadWebTeamLedger(_sodium) {
-    const empty = { sent: {}, withdrawn: new Set(), setAside: [] };
+    const empty = { sent: {}, withdrawn: new Set(), setAside: [], givenUp: new Set(), keptCopies: [], lostRekeys: [] };
     if (!state.kek || !state.userId) return empty;
     const stored = await idbKeysRequest('readonly', store => store.get(`team_ledger:${state.userId}`));
     if (!stored) return empty;
@@ -9220,7 +11908,16 @@ async function loadWebTeamLedger(_sodium) {
         const parsed = JSON.parse(new TextDecoder().decode(_sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
             null, packed.slice(nonceLen), webTeamLedgerAad(), packed.slice(0, nonceLen),
             await syncCheckpointKey('device-v2', _sodium))));
-        return { sent: parsed.sent || {}, withdrawn: new Set(parsed.withdrawn || []), setAside: parsed.set_aside || [] };
+        // Review 2 of d14-tl: given_up, the lost records of other accounts the
+        // user gave up ("Follow the server's team log"). Review 3:
+        // kept_copies, this browser's verified copies of the log (a refused
+        // pull drops the session's copy, a reload holds none: webKeptTeamLog).
+        return {
+            sent: parsed.sent || {}, withdrawn: new Set(parsed.withdrawn || []), setAside: parsed.set_aside || [],
+            givenUp: new Set(parsed.given_up || []),
+            keptCopies: (Array.isArray(parsed.kept_copies) ? parsed.kept_copies : []).filter(Array.isArray),
+            lostRekeys: parsed.lost_rekeys || [],
+        };
     } catch (err) {
         throw new Error(
             `the record of this browser's withdrawn team-log changes cannot be read (${err.message})`);
@@ -9240,6 +11937,8 @@ async function saveWebTeamLedger(ledger, _sodium) {
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
     const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(new TextEncoder().encode(JSON.stringify({
         sent: ledger.sent, withdrawn: [...ledger.withdrawn].sort(), set_aside: ledger.setAside || [],
+        given_up: [...(ledger.givenUp || [])].sort(), kept_copies: ledger.keptCopies || [],
+        lost_rekeys: ledger.lostRekeys || [],
     })), webTeamLedgerAad(), null, nonce, key);
     const packed = new Uint8Array(nonce.length + ciphertext.length);
     packed.set(nonce, 0);
@@ -9254,6 +11953,9 @@ async function saveWebTeamLedger(ledger, _sodium) {
  * refuses the request, not the records: another device of this account may
  * have put the same record in the log (desktop: _note_not_taken). */
 async function noteWebTeamRecordsSent(records, err, _sodium) {
+    // After a stale key epoch (endSessionIfKeyEpochStale) the session is
+    // already over (no KEK): the ledger is left as it was. Nothing landed,
+    // and the next sign-in's journal sends the records again.
     if (!records.length || !state.kek || !_sodium) return;
     const TL = globalThis.SezamTeamLog;
     const refused = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 && err.status !== 409;
@@ -9273,13 +11975,25 @@ async function noteWebTeamRecordsSent(records, err, _sodium) {
 }
 
 /** The log this browser follows is `records`: a sent record there was taken,
- * another one at its seq was left behind. */
-async function noteWebTeamLogStored(records, _sodium) {
+ * another one at its seq was left behind. Review 3 of d14-tl: the copy is
+ * kept whenever its head moved, so a reloaded page follows on from it as an
+ * open one would (webKeptTeamLog). `pin` is the checkpoint's. */
+async function noteWebTeamLogStored(records, pin, _sodium) {
     if (!state.kek) return;
+    const TL = globalThis.SezamTeamLog;
     const ledger = await loadWebTeamLedger(_sodium);
     const sent = Object.entries(ledger.sent).filter(([, [seq]]) => seq < records.length);
-    if (!sent.length) return;
-    const TL = globalThis.SezamTeamLog;
+    const headOf = copy => (copy?.length ? TL.recordHash(copy[copy.length - 1], _sodium) : null);
+    const moved = headOf(ledger.keptCopies[0]) !== headOf(records);
+    if (moved) {
+        // The copy that holds the checkpoint's pin stays next to a newer one
+        // that does not (a followed fork) until the checkpoint moves on: a
+        // pull that ends before it saves, or pulls again inside, still has it.
+        const holding = webCopyHoldsPin(records, pin, _sodium) ? null
+            : ledger.keptCopies.find(copy => webCopyHoldsPin(copy, pin, _sodium));
+        ledger.keptCopies = holding ? [records, holding] : [records];
+    }
+    if (!sent.length && !moved) return;
     for (const [hash, [seq]] of sent) {
         delete ledger.sent[hash];
         if (TL.recordHash(records[seq], _sodium) !== hash) ledger.withdrawn.add(hash);
@@ -9414,10 +12128,12 @@ function webFounderLineage(teamLog) {
 /**
  * The team-log part of removing `revokedUserId` (§4.2, §4.3.1): a signed
  * member.remove (unless the log has it already) and the folders that then
- * wait for a re-key. Refused unless this account is an admin in the log and
- * this browser may seal from it.
+ * wait for a re-key. A member the log does not hold as one (`unnamed`) is
+ * added and removed at once, on the keys the log named before or on keys
+ * nobody holds (TL.removalKeys), never on the server's word for them. Refused
+ * unless this account is an admin in the log and this browser may seal from it.
  */
-function webTeamRekeyPlan(team, revokedUserId, _sodium) {
+function webTeamRekeyPlan(team, revokedUserId, _sodium, unnamed = false) {
     const TL = globalThis.SezamTeamLog;
     if (!webTeamLogTrusted(_sodium)) {
         throw teamLogRefusedError('only the admin who founded the team log removes members from the web; use a desktop');
@@ -9425,13 +12141,18 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium) {
     if (!TL.isAdmin(team, state.userId)) throw teamLogRefusedError('this account is not an admin in the team log');
     const records = [];
     let after = team;
-    if (team.members[revokedUserId]?.active) {
-        const record = TL.signRecord(TL.nextBody(after, 'member.remove', state.userId, {
-            user_id: revokedUserId,
-        }), state.keypair.signingSk, _sodium);
+    const append = (kind, data) => {
+        const record = TL.signRecord(TL.nextBody(after, kind, state.userId, data), state.keypair.signingSk, _sodium);
         after = TL.applyRecord(after, record, _sodium);
         records.push(record);
+    };
+    const known = team.members[revokedUserId];
+    if (!known?.active && unnamed) {
+        const keys = known ? { signing_pk: known.signingPk, encryption_pk: known.encryptionPk }
+            : TL.removalKeys(revokedUserId);
+        append('member.add', { user_id: revokedUserId, ...keys, role: 'member' });
     }
+    if (known?.active || unnamed) append('member.remove', { user_id: revokedUserId });
     const folders = Object.keys(after.stale).filter(folder => TL.isStale(after, folder)).sort();
     return { records, after, folders };
 }
@@ -9440,43 +12161,43 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium) {
  * Review 8595ec1 #4: the team log names this admin's org recovery key, so a
  * server restored from before the registration still takes its reset proof,
  * and (capability run 316) carries the KEK wrap the shares open, so it still
- * serves that too without any desktop keeping a copy.
- * The setup stands without it: the server takes the newest of its blob and
- * the keys the log names (review 4acfdde R11 #2), so the older shares are
- * void either way. Returns why the log refused, or '' (said to the admin, not
- * only to the console: a restored server would lack the new key).
+ * serves that too without any desktop keeping a copy. The records for the
+ * request that stores `blob`; none where this browser signs no log.
  */
-async function anchorWebOrgRecovery(recoveryPkHex, store, _sodium) {
+function webOrgRecoveryRecords(blob, _sodium) {
     const TL = globalThis.SezamTeamLog;
-    const team = state.teamLog?.team || null;
-    if (!team || !TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium)) return '';
-    const wrap = {
-        wrapped_kek: store.wrapped_kek, key_epoch: store.key_epoch,
-        threshold: store.threshold, total_shares: store.total_shares,
+    let team = state.teamLog?.team || null;
+    if (!team || !TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium)) return [];
+    const records = [];
+    const append = (kind, data) => {
+        const record = TL.signRecord(TL.nextBody(team, kind, state.userId, data), state.keypair.signingSk, _sodium);
+        team = TL.applyRecord(team, record, _sodium);
+        records.push(record);
     };
-    try {
-        const records = [];
-        let after = team;
-        const append = (kind, data) => {
-            const record = TL.signRecord(TL.nextBody(after, kind, state.userId, data), state.keypair.signingSk, _sodium);
-            after = TL.applyRecord(after, record, _sodium);
-            records.push(record);
-        };
-        if ((team.orgRecovery || {})[state.userId] !== recoveryPkHex) {
-            append('org.recovery', { recovery_pk: recoveryPkHex });
-        }
-        const logged = (after.orgRecoveryWrap || {})[state.userId] || null;
-        const changed = !logged || Object.keys(wrap).some(k => logged[k] !== wrap[k]);
-        if (changed && Number.isInteger(wrap.key_epoch)) append('org.recovery.wrap', wrap);
-        if (records.length) {
-            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', { method: 'POST', body: { records } }),
-                                     _sodium);
-        }
-        return '';
-    } catch (err) {
-        console.warn('The team log did not take the org recovery key:', err.message || err);
-        return String(err.message || err);
+    if ((team.orgRecovery || {})[state.userId] !== blob.recovery_signing_pk) {
+        append('org.recovery', { recovery_pk: blob.recovery_signing_pk });
     }
+    const { wrapped_kek, key_epoch, threshold, total_shares } = blob;
+    append('org.recovery.wrap', { wrapped_kek, key_epoch, threshold, total_shares });
+    return records;
+}
+
+/** New printed shares: their blob and the log's word for it in one request. Sync lock held. */
+async function registerWebRecoveryLocked(blob, session, _sodium) {
+    await pullForKeyChange(session);
+    const path = `/api/org-recovery/blob?recovery_signing_pk=${blob.recovery_signing_pk}`;
+    await sendWebKeyRequest(async () => {
+        const records = webOrgRecoveryRecords(blob, _sodium);
+        return { objects: [], records, fields: async () => ({
+            key_epoch: blob.key_epoch, org_recovery: blob, ...(records.length ? { team_log: records } : {}),
+        }) };
+    }, async () => {
+        try {
+            return (await apiFetch(path)).wrapped_kek === blob.wrapped_kek;
+        } catch (err) {
+            return err.status === 404 ? false : null;
+        }
+    }, session, _sodium);
 }
 
 function teamLogRefusedError(reason) {
@@ -9484,6 +12205,7 @@ function teamLogRefusedError(reason) {
         ? t('vault.team_log_refused', { reason })
         : `The team log does not allow this change (${reason})`);
     err.teamLogRefused = true;
+    err.refusal = reason;
     return err;
 }
 
@@ -9507,26 +12229,10 @@ function webPersonalWrite(vaultObj) {
 }
 
 function assertTeamLogAllowsWrite(vaultObj) {
-    const refused = state.teamLogRefusal;
-    if (refused) {
-        if (webPersonalWrite(vaultObj)) return;
-        throw refused;
-    }
-    const team = state.teamLog?.team || null;
-    if (state.confirmedTeamGenesis && team?.genesisHash !== state.confirmedTeamGenesis) {
-        throw teamLogRefusedError('the externally confirmed team log is not downloaded');
-    }
-    if (!team || !['node', 'entry'].includes(vaultObj.object_type)) return;
+    if (!webTeamLogJudges(vaultObj)) return;
+    const { team } = state.teamLog;
     const objects = state.syncObjects || {};
-    const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
     const dekId = vaultObj.is_deleted ? null : payloadDekId(vaultObj);
-    const touchesTeam = webTeamFolderAbove(objects, team, vaultObj.parent_ref) !== null ||
-        (held && webTeamFolderAbove(objects, team, held.parent_ref) !== null) ||
-        Object.hasOwn(team.dekIndex, dekId) ||
-        (held && Object.hasOwn(team.dekIndex, sealingDekId(held)));
-    if (touchesTeam && !webTeamLogTrusted(state.sodium)) {
-        throw teamLogRefusedError('the founder is not confirmed on this device');
-    }
     // The push rule is the core's (core/src/authority.rs write_refusal).
     const [{ refusal }] = globalThis.SezamSyncCore.call('authority_write_refusal', {
         writes: [{
@@ -9536,7 +12242,37 @@ function assertTeamLogAllowsWrite(vaultObj) {
         objects: webWriteState(objects, vaultObj.id, dekId),
         ...globalThis.SezamTeamLog.teamArgument(team),
     });
-    if (refusal) throw teamLogRefusedError(refusal);
+    // web-p7 review 2 N1: the rule's own verdict (Retry names only such a
+    // refusal a conflict; a gate above waits for what clears it).
+    if (refusal) throw Object.assign(teamLogRefusedError(refusal), { writeRule: true });
+}
+
+/**
+ * Whether the team log's rule judges `vaultObj`. Throws while the log that
+ * would is refused, not downloaded or its founder not confirmed here: the
+ * write waits for what clears that, whatever key it is under.
+ */
+function webTeamLogJudges(vaultObj) {
+    const refused = state.teamLogRefusal;
+    if (refused) {
+        if (webPersonalWrite(vaultObj)) return false;
+        throw refused;
+    }
+    const team = state.teamLog?.team || null;
+    if (state.confirmedTeamGenesis && team?.genesisHash !== state.confirmedTeamGenesis) {
+        throw teamLogRefusedError('the externally confirmed team log is not downloaded');
+    }
+    if (!team || !['node', 'entry'].includes(vaultObj.object_type)) return false;
+    const objects = state.syncObjects || {};
+    const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
+    const touchesTeam = webTeamFolderAbove(objects, team, vaultObj.parent_ref) !== null ||
+        (held && webTeamFolderAbove(objects, team, held.parent_ref) !== null) ||
+        Object.hasOwn(team.dekIndex, vaultObj.is_deleted ? null : payloadDekId(vaultObj)) ||
+        (held && Object.hasOwn(team.dekIndex, sealingDekId(held)));
+    if (touchesTeam && !webTeamLogTrusted(state.sodium)) {
+        throw teamLogRefusedError('the founder is not confirmed on this device');
+    }
+    return true;
 }
 
 // What the core's push rule reads: the folders, the keys and who signed
@@ -9554,6 +12290,18 @@ function webWriteState(objects, id, dekId) {
     }
     if (dekId && !objects[dekId] && state.deks?.[dekId]) {
         out.push({ id: dekId, object_type: 'dek', parent_ref: null, signer: state.userId });
+    }
+    // Deep run 48956113530 (sa2): and the folders queued here, made by this
+    // account. The rule did not know the queued folder an item was made in
+    // and refused the item on every try ("sealed with another folder's team
+    // key": its key is the team folder's above, the item in no folder).
+    for (const rec of Object.values(state.outbox || {})) {
+        if (rec.object_type === 'node' && !rec.is_deleted && rec.id !== id && !objects[rec.id]) {
+            out.push({
+                id: rec.id, object_type: 'node', parent_ref: rec.parent_ref || null,
+                is_deleted: false, signer: state.userId, dek_id: null,
+            });
+        }
     }
     return out;
 }
@@ -9576,6 +12324,16 @@ function webTeamFolderAbove(objects, team, nodeId) {
     const parents = {};
     for (const rec of Object.values(objects || {})) {
         if (rec.object_type === 'node') parents[rec.id] = rec.parent_ref || null;
+    }
+    // Deep run 48956113530 (sa2): a folder made here that the server has not
+    // got yet (queued while offline) is above what is made in it. Without it
+    // the walk from an item in such a folder ended at once: below a team
+    // folder the item counted as in no folder, and a folder made in it took
+    // a key of its own the log does not know.
+    for (const rec of Object.values((typeof state === 'undefined' ? null : state.outbox) || {})) {
+        if (rec.object_type === 'node' && !rec.is_deleted && !Object.hasOwn(parents, rec.id)) {
+            parents[rec.id] = rec.parent_ref || null;
+        }
     }
     return globalThis.SezamSyncCore.call('authority_team_folder_above', {
         node_id: nodeId, parents, ...globalThis.SezamTeamLog.teamArgument(team),
@@ -9622,9 +12380,8 @@ function authorityObjects(syncObjects) {
  * A write below a folder this browser does not know (withheld, or never
  * there) cannot be judged and is not taken either, unless this account wrote it.
  */
-function writesNotToSeal(syncObjects, ownUserId) {
-    const teamLog = state.teamLog?.team ? state.teamLog : null;
-    const skip = unauthorizedWrites(syncObjects, ownUserId, teamLog?.team || null, syncObjects,
+function writesNotToSeal(syncObjects, ownUserId, teamLog = state.teamLog?.team ? state.teamLog : null, previous = syncObjects) {
+    const skip = unauthorizedWrites(syncObjects, ownUserId, teamLog?.team || null, previous,
         teamLog ? webLogAdmins(teamLog) : null);
     for (const rec of Object.values(syncObjects || {})) {
         if (!['node', 'entry'].includes(rec.object_type) || !rec.parent_ref) continue;
@@ -9849,12 +12606,12 @@ async function createRootFolderLocked() {
     // 2. Wrap DEK with KEK (blob_kind=6)
     const wrappedDek = wrapDEK(dekBytes, dekId, 1, state.kek, _sodium);
 
-    // 3. Push DEK to server as vault_object type='dek'
+    // 3. The DEK as vault_object type='dek'; it goes with its folder (webSendsWith)
     const dekPayloadHash = await sha256hexBytes(wrappedDek);
     const dekSig = signSyncObject(
         _sodium, dekId, 'dek', null, null, 0, 1, hexToBytes(dekPayloadHash)
     );
-    await pushEncryptedVaultObjectLocked({
+    await queueWebChangeLocked({
         id: dekId,
         object_type: 'dek',
         payload: bytesToBase64(wrappedDek),
@@ -9883,7 +12640,7 @@ async function createRootFolderLocked() {
         _sodium, rootId, 'node', null, null, 0, 1, hexToBytes(rootPayloadHash)
     );
 
-    await pushEncryptedVaultObjectLocked({
+    await queueWebChangeLocked({
         id: rootId,
         object_type: 'node',
         payload: rootPayloadB64,
@@ -9893,6 +12650,7 @@ async function createRootFolderLocked() {
         payload_hash: rootPayloadHash,
         signature: bytesToHex(rootSig),
     });
+    await sendWebChangeLocked(rootId, { context: {}, answers: new Map() });
 
     state.rootNodeId = rootId;
     state.selectedFolderId = rootId;
@@ -9929,10 +12687,7 @@ function openFolderModal(existingNode) {
         nameInput.value = '';
     }
 
-    populateParentSelect(
-        existingNode ? existingNode.id : null,
-        existingNode ? existingNode.parent_ref : null
-    );
+    populateParentSelect(existingNode);
     parentGroup.classList.remove('hidden');
     modal.classList.remove('hidden');
     nameInput.focus();
@@ -9980,12 +12735,12 @@ async function createPersonalFolder(name) {
     // 2. Wrap DEK with user's KEK — NO envelopes for other users
     const wrappedDek = wrapDEK(personalDekBytes, personalDekId, 1, state.kek, _sodium);
 
-    // 3. Push personal DEK to server
+    // 3. The personal DEK; it goes with its folder (webSendsWith)
     const dekPayloadHash = await sha256hexBytes(wrappedDek);
     const dekSig = signSyncObject(
         _sodium, personalDekId, 'dek', null, null, 0, 1, hexToBytes(dekPayloadHash)
     );
-    await pushEncryptedVaultObject({
+    await withWebSyncShared(() => queueWebChangeLocked({
         id: personalDekId,
         object_type: 'dek',
         payload: bytesToBase64(wrappedDek),
@@ -9995,10 +12750,11 @@ async function createPersonalFolder(name) {
         payload_hash: dekPayloadHash,
         signature: bytesToHex(dekSig),
         scope: 'personal',
-    });
+    }));
 
     // 4. Store personal DEK in state
     state.deks[personalDekId] = personalDekBytes;
+    state.kekDekIds = [...(state.kekDekIds || []), personalDekId];
 
     // 5. Create node encrypted with personal DEK, with scope marker
     const nodeId = generateULID();
@@ -10013,7 +12769,7 @@ async function createPersonalFolder(name) {
         _sodium, nodeId, 'node', null, null, 0, 1, hexToBytes(nodePayloadHash)
     );
 
-    await pushEncryptedVaultObject({
+    await withWebSyncShared(() => queueWebChangeLocked({
         id: nodeId,
         object_type: 'node',
         payload: nodePayloadB64,
@@ -10022,18 +12778,8 @@ async function createPersonalFolder(name) {
         is_deleted: 0,
         payload_hash: nodePayloadHash,
         signature: bytesToHex(nodeSig),
-    });
-
-    // 6. Add to local state
-    state.nodes[nodeId] = {
-        id: nodeId,
-        name: name,
-        parent_ref: null,
-        version: 1,
-        personal: true,
-    };
-
-    await pullAndBuildTree();
+    }));
+    await sendWebUnsent([nodeId]);
     return nodeId;
 }
 
@@ -10063,6 +12809,7 @@ function openEntryModal(existingEntry) {
     fieldsList.innerHTML = '';
 
     const sharedInput = document.getElementById('modal-shared');
+    state.editing = existingEntry || null;
     if (existingEntry) {
         title.textContent = t('entry.modal.edit');
         idInput.value = existingEntry.id;
@@ -10085,7 +12832,7 @@ function openEntryModal(existingEntry) {
         addFieldRow(null, 'password', '', true);
     }
 
-    populateParentSelect(null, existingEntry ? existingEntry.parent_ref : null);
+    populateParentSelect(existingEntry);
     parentGroup.classList.remove('hidden');
     modal.classList.remove('hidden');
     nameInput.focus();
@@ -10095,11 +12842,67 @@ function closeEntryModal() {
     document.getElementById('entry-modal').classList.add('hidden');
     document.getElementById('entry-form').reset();
     document.getElementById('modal-fields-list').innerHTML = '';
+    state.editing = null;
 }
 
 // ── Populate parent folder dropdown ──
 
-function populateParentSelect(excludeNodeId, preselectedId) {
+/**
+ * Whether this account may put an item in folder `node`: in a team folder the
+ * log says (its name is sealed under the key of the folder above it, which a
+ * member it is shared with does not hold), elsewhere whether it opens.
+ */
+function webFolderTakesItems(node) {
+    const team = state.teamLog?.team || null;
+    const shared = team ? webTeamFolderAbove(state.syncObjects, team, node.id) : null;
+    if (webClosedFolders().has(node.id)) return false;
+    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId)
+        : !node._undecryptable || node.signer === state.userId;
+}
+
+/** What the page calls a folder whose name it cannot read; its own and one shared with this account by its id, as the desktop does. */
+function webUnreadableFolderName(node) {
+    const team = state.teamLog?.team || null;
+    const shared = team && globalThis.SezamTeamLog.keyRecipients(team, node.id).some(([user]) => user === state.userId);
+    const id = node.id.slice(-8);
+    if (shared) return t('tree.shared_folder', { id });
+    return node.signer === state.userId ? t('tree.unnamed_folder', { id }) : t('tree.other_personal');
+}
+
+/**
+ * SPEC G4: the folders whose key is this account's own and opens with nothing
+ * this browser has, and those below them without a key of their own. Each is
+ * named and stops nothing; it opens again as soon as a pull brings a copy of
+ * the key that opens. A top folder's key names no folder: its name is sealed
+ * with it. A tier-2 item's key says nothing of its folder (the label is the
+ * server's word: at worst the folder is shown open and empty, as before).
+ */
+function webClosedFolders() {
+    const closed = new Set();
+    if (state.teamLogRefusal) return closed;  // that names itself, and its own way out
+    const keys = {};
+    for (const obj of Object.values(state.syncObjects || {})) {
+        if (obj.object_type !== 'dek' || obj.is_deleted || !obj.parent_ref || obj.scope === 'tier2') continue;
+        (keys[obj.parent_ref] ??= []).push(obj);
+    }
+    const own = obj => !obj.signer || obj.signer === state.userId;
+    for (const node of Object.values(state.nodes || {})) {
+        const seen = new Set();
+        for (let at = node; at && !seen.has(at.id); at = state.nodes[at.parent_ref]) {
+            seen.add(at.id);
+            const its = keys[at.id];
+            if (its?.some(obj => state.deks?.[obj.id])) break;
+            if (its ? its.some(own) : !at.parent_ref && at._undecryptable && own(at)) {
+                closed.add(node.id);
+                break;
+            }
+        }
+    }
+    return closed;
+}
+
+/** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
+function populateParentSelect(existing) {
     const select = document.getElementById('modal-parent');
     select.innerHTML = '';
 
@@ -10107,8 +12910,12 @@ function populateParentSelect(excludeNodeId, preselectedId) {
     const folders = [];
     function walk(nodeList, depth) {
         for (const n of nodeList) {
-            if (n._undecryptable || (excludeNodeId && n.id === excludeNodeId)) continue;
-            folders.push({ id: n.id, name: n.name || t('tree.folder'), depth });
+            if (n.id === existing?.id) continue;
+            // The folder the object is in is always there: without it the save moved the object out of it.
+            if (n.id === existing?.parent_ref || webFolderTakesItems(n)) {
+                folders.push({ id: n.id, depth,
+                    name: n._undecryptable ? webUnreadableFolderName(n) : n.name || t('tree.folder') });
+            }
             if (n.children) walk(n.children, depth + 1);
         }
     }
@@ -10116,12 +12923,7 @@ function populateParentSelect(excludeNodeId, preselectedId) {
     if (state.tree) walk(state.tree, 0);
 
     if (folders.length === 0) {
-        // Fallback: add root
-        const opt = document.createElement('option');
-        opt.value = state.rootNodeId || '';
-        opt.textContent = t('tree.vault');
-        select.appendChild(opt);
-        return;
+        folders.push({ id: state.rootNodeId || '', name: t('tree.vault'), depth: 0 }); // Fallback: add root
     }
 
     for (const f of folders) {
@@ -10132,9 +12934,11 @@ function populateParentSelect(excludeNodeId, preselectedId) {
         select.appendChild(opt);
     }
 
-    // Set selected value
-    const targetId = preselectedId || state.selectedFolderId || (folders.length > 0 ? folders[0].id : '');
-    if (targetId) select.value = targetId;
+    // A new object goes into the folder clicked in the tree or this account's root. One that is in a folder leaves
+    // it only for one the user names: put into the folder clicked last, an item whose own folder is gone was read
+    // by that folder's members. With nothing to choose the choice stays empty, and the save asks for a folder.
+    select.value = existing ? existing.parent_ref
+        : [state.selectedFolderId, state.rootNodeId].find(id => folders.some(f => f.id === id));
 }
 
 // ── Add a field row to the modal ──
@@ -10200,16 +13004,23 @@ function trashedNode(nodeId, objects = state.syncObjects) {
     return null;
 }
 
-function resolveInheritedPersonalDekId(parentRef) {
+function resolveInheritedPersonalDekId(parentRef, existing = null) {
     // INV-7: outside the personal tree a refused log names itself and its way out.
     if (state.teamLogRefusal && parentRef && !webPersonalTree(state.nodes || {}, state.syncObjects || {}).tree.includes(parentRef)) {
         throw state.teamLogRefusal;
+    }
+    if (webClosedFolders().has(parentRef)) {
+        // An item in there with a key of its own that opens keeps it, as on the desktop.
+        if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return existing.dekId;
+        throw new Error(t('tree.why_closed'));
     }
     const visited = new Set();
     let nodeId = parentRef;
 
     while (nodeId) {
-        if (visited.has(nodeId)) throw new Error('Folder hierarchy contains a cycle.');
+        if (visited.has(nodeId)) {
+            throw new Error('Folder hierarchy contains a cycle.');
+        }
         visited.add(nodeId);
 
         const node = state.nodes[nodeId] || trashedNode(nodeId);
@@ -10217,12 +13028,12 @@ function resolveInheritedPersonalDekId(parentRef) {
         if (node._undecryptable) {
             // Review 2052248 #8: a team member cannot read the admin's folders
             // above a shared one. Another user's folder is never OUR personal
-            // folder, so keep walking; our own unreadable folder fails closed.
+            // folder, so keep walking.
             // INV-3: "another user's" is who signed it (a personal folder is
             // signed by its author only, TL7), never the server's owner_id.
-            if (!node.signer || node.signer === state.userId) {
-                throw new Error('Parent folder is unavailable.');
-            }
+            // SPEC G4: a folder of ours has only its name under the key above
+            // it: with a key of its own that opens, what is in it is ours to
+            // write (webClosedFolders asked above).
             nodeId = node.parent_ref;
             continue;
         }
@@ -10479,10 +13290,18 @@ function nearestFolderDekId(folderId) {
  * H3: sealed under the new folder's key, its tier 2 took that key out).
  */
 function resolveWriteDekId(parentRef, existing = null) {
-    const personalDekId = resolveInheritedPersonalDekId(parentRef);
+    const personalDekId = resolveInheritedPersonalDekId(parentRef, existing);
     if (personalDekId) return personalDekId;
     const team = state.teamLog?.team || null;
-    if (team && webTeamFolderAbove(state.syncObjects, team, parentRef)) return nearestFolderDekId(parentRef);
+    const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
+    if (teamFolder) {
+        if (existing && (existing.parent_ref || null) === (parentRef || null) &&
+                webKeyWidens(team, existing.dekId, teamFolder)) {
+            throw Object.assign(teamLogRefusedError(
+                'it is sealed for another folder than the one it is in; move it into a folder first'), { widens: true });
+        }
+        return nearestFolderDekId(parentRef);
+    }
     // Review a159e97 (web, medium): a server replaying an item's version from
     // before a re-key named the key the re-key retired, and the edit sealed
     // the item under it again - readable by the member the re-key removed.
@@ -10500,6 +13319,53 @@ function resolveWriteDekId(parentRef, existing = null) {
         return dekId;
     }
     return nearestFolderDekId(parentRef) || state.rootDekId;
+}
+
+/**
+ * {dekId, dek} for what is typed into `existing` (null: something new) under
+ * `parentRef`: as every new write there takes it. While that key is not here,
+ * what is typed on in an unsent change that stays in its folder lies on under
+ * the key it lies under; the sender gives it the one of now. Refused as ever
+ * where others would read it (webKeyWidens).
+ */
+async function webTypingKey(parentRef, existing) {
+    const row = existing && state.outbox[existing.id];
+    const stays = row && (row.parent_ref || null) === (parentRef || null);
+    let refused = null;
+    try {
+        const dekId = resolveWriteDekId(parentRef, existing);
+        if (state.deks[dekId] || !stays) return { dekId };
+    } catch (err) {
+        if (!stays || err.widens) throw err;
+        refused = err;
+    }
+    const _sodium = await ensureSodium();
+    const kept = await webKeptKeysFor([row], _sodium);
+    const own = openOwnWebText(row, { ...(state.supersededDeks || {}), ...state.deks }, kept, _sodium);
+    const [[dekId, raw] = []] = Object.entries(own?.keys || {});
+    const dek = raw && Uint8Array.from(raw);  // sealVaultObject wipes it
+    Object.values(kept).flat().forEach(one => _sodium.memzero(one));
+    if (!dek) throw refused || new Error(t('sync.pending.not_opened', { id: row.id }));
+    return { dekId, dek };
+}
+
+/**
+ * R13 r2-launder: whether sealing what key `dekId` seals with the key of team
+ * folder `target` lets a member read it who may not read it now. A folder an
+ * admin's new device signed where a member's forged move put it (Fin's Sub in
+ * Ops) still holds items under Fin's key here: the next edit went out under
+ * Ops's key and Ops's readers read it. Only the user moves an item to other
+ * readers, by naming the folder. A key the log does not name is this
+ * account's alone. As the desktop's vault/misplaced.py widens.
+ */
+function webKeyWidens(team, dekId, target) {
+    if (!dekId) return false;
+    const found = Object.hasOwn(team.dekIndex, dekId) ? team.dekIndex[dekId] : null;
+    if (!found) return true;
+    if (found[0] === target) return false;
+    const TL = globalThis.SezamTeamLog;
+    const mayRead = new Set(TL.keyRecipients(team, found[0]).map(([user]) => user));
+    return TL.keyRecipients(team, target).some(([user]) => !mayRead.has(user));
 }
 
 // ── Modal save handler ──
@@ -10520,6 +13386,12 @@ async function handleModalSave(e) {
         errorEl.classList.remove('hidden');
         return;
     }
+    // No desktop takes an item that is in no folder, and a new folder there would be a second root.
+    if (!parentRef && (mode === 'entry' || (mode === 'folder' && !entryId))) {
+        errorEl.textContent = t('entry.folder_required');
+        errorEl.classList.remove('hidden');
+        return;
+    }
 
     saveBtn.disabled = true;
     saveBtn.textContent = t('common.saving');
@@ -10535,11 +13407,46 @@ async function handleModalSave(e) {
             // the save is sealed again under the folder's current key - unless
             // the object itself changed meanwhile, which the user sees first.
             if (!err.teamLogRefused || err === state.teamLogRefusal) throw err;
-            const savedVersion = () => (entryId ? (state.nodes[entryId] || state.entries[entryId])?.version : null);
-            const before = savedVersion();
+            // R13 deep d15-tl: the re-key the page had not pulled seals every
+            // item of the folder again, one version up with the same content;
+            // that copy is no change the user has to see first. Only another
+            // parent or other content (keys in canonical order: the page's
+            // webCanonicalContent, as the rebase compares copies) stops the save.
+            // Review 2 B1: the desktop re-seals an item through its model
+            // (EntryMeta, EntryField): a field without sort_order gets 0 (the
+            // page's and the phone's have none), a created_at or modified_at
+            // the opened copy lacks (the phone writes none) gets the time of
+            // the re-seal. Both copies are read so; no client shows either.
+            const asStored = (p, opened) => {
+                if (!p || typeof p !== 'object') return p;
+                const out = { ...p };
+                for (const k of ['created_at', 'modified_at']) if (!(k in opened)) delete out[k];
+                if (Array.isArray(p.fields)) out.fields = p.fields.map(f =>
+                    (f && typeof f === 'object' && f.sort_order === undefined ? { ...f, sort_order: 0 } : f));
+                return out;
+            };
+            const savedCopy = opened => {
+                const held = entryId ? (state.nodes[entryId] || state.entries[entryId]) : null;
+                const payload = held ? storedPayload(held) : null;
+                return held ? { version: held.version, payload,
+                    content: webCanonicalContent([held.parent_ref || null, asStored(payload, opened || payload)]) } : null;
+            };
+            const before = savedCopy();
+            const openedBase = entryId ? webBaseNow(entryId) : {};
             await pullAndBuildTree();
-            if (savedVersion() !== before) throw err;
-            await saveModalObject(mode, entryId, name, parentRef);
+            const after = savedCopy(before?.payload);
+            const changed = after?.version !== before?.version && after?.content !== before?.content;
+            // R13 d15-tl review 1 B1: the item really changed meanwhile (an
+            // edit, a move or a delete by another device). The re-key the
+            // page waited for is out, so its refusal is no longer true; the
+            // edit goes out on the copy the user opened (its version and
+            // base), under the key the pulled log names: the server answers
+            // with the conflict, the edit is queued and the banner offers its
+            // way out. A queued change of the item keeps the queue's base,
+            // which this save cannot name: refused as before.
+            if (changed && !(before && openedBase.base_version != null)) throw err;
+            await saveModalObject(mode, entryId, name, parentRef,
+                changed ? { version: before.version, base: openedBase } : null);
         }
 
         closeEntryModal();
@@ -10552,13 +13459,6 @@ async function handleModalSave(e) {
         } else {
             logFieldAccess(entryId ? 'entry_edit' : 'entry_create', name);
         }
-
-        await pullAndBuildTree();
-
-        // If we edited the currently displayed entry, refresh it
-        if (entryId && state.entries[entryId]) {
-            renderEntry(state.entries[entryId]);
-        }
     } catch (err) {
         errorEl.textContent = err.message || t('entry.save_failed');
         errorEl.classList.remove('hidden');
@@ -10566,6 +13466,8 @@ async function handleModalSave(e) {
     } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t('common.save');
+        // What the item says now, also behind a form that stays open.
+        if (entryId && state.entries[entryId]) renderEntry(state.entries[entryId]);
     }
 }
 
@@ -10668,7 +13570,7 @@ function webLevelsBelow(nodeId) {
 }
 
 /** Seal and send what the entry/folder modal holds (handleModalSave). */
-async function saveModalObject(mode, entryId, name, parentRef) {
+async function saveModalObject(mode, entryId, name, parentRef, openedOn = null) {
     if (mode === 'personal') {
         // Create personal folder with its own DEK
         await createPersonalFolder(name);
@@ -10676,15 +13578,14 @@ async function saveModalObject(mode, entryId, name, parentRef) {
         // Save folder
         const id = entryId || generateULID();
         const existingNode = entryId ? state.nodes[entryId] : null;
-        const version = existingNode ? (existingNode.version || 1) + 1 : 1;
+        const version = openedOn ? openedOn.version + 1 : existingNode ? (existingNode.version || 1) + 1 : 1;
         const isPersonalRoot = !!(existingNode && existingNode.personal);
-        const folderDekId = isPersonalRoot
-            ? existingNode.dekId
-            : resolveWriteDekId(parentRef, existingNode);
-        const currentDekId = existingNode ? (existingNode.dekId || state.rootDekId) : null;
-        const destinationDekId = folderDekId || state.rootDekId;
-        if (existingNode && currentDekId !== destinationDekId && !webMovesWithOwnKey(existingNode, parentRef)) {
-            throw new Error(t('entry.cross_scope_move'));
+        const typing = isPersonalRoot ? { dekId: existingNode.dekId } : await webTypingKey(parentRef, existingNode);
+        if (existingNode && (existingNode.parent_ref || null) !== (parentRef || null)) {
+            // A key and the one a re-key put in its place are of one area.
+            const pass = resealContext(await ensureSodium());
+            const [from, to] = [existingNode.dekId, typing.dekId].map(id => webAreaOfKey(id || state.rootDekId, pass) || id || state.rootDekId);
+            if (from !== to && !webMovesWithOwnKey(existingNode, parentRef)) throw new Error(t('entry.cross_scope_move'));
         }
         if (!existingNode) webRequireWithinDepth(parentRef);
         else if (existingNode.parent_ref !== parentRef) webRequireWithinDepth(parentRef, webLevelsBelow(id));
@@ -10695,11 +13596,12 @@ async function saveModalObject(mode, entryId, name, parentRef) {
         await pushVaultObject({
             id: id,
             object_type: 'node',
-            payloadData: isPersonalRoot ? { name: name, personal: true } : { name: name },
+            // Keep the desktop meta (tier, AI setting) the form doesn't show.
+            payloadData: { ...(existingNode ? storedPayload(existingNode) : {}), name },
             parent_ref: parentRef,
             version: version,
-            dekId: folderDekId,
-        });
+            ...typing,
+        }, openedOn?.base);
     } else {
         // Save entry
         const tags = document.getElementById('modal-tags').value
@@ -10707,28 +13609,32 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             .map(t => t.trim())
             .filter(t => t.length > 0);
 
+        const id = entryId || generateULID();
+        const existingEntry = entryId ? state.entries[entryId] : null;
+        // What the form does not show of a field under the same key stays (a
+        // TOTP seed's type), as on the desktop (_changed_fields).
+        const heldFields = [...(existingEntry?.fields || [])];
         const fields = [];
         document.querySelectorAll('#modal-fields-list .modal-field-row').forEach(row => {
             const key = row.querySelector('.field-key-input').value.trim();
             const value = row.querySelector('.field-value-input').value;
             const sensitive = row.querySelector('.field-sensitive-input').checked;
             if (key) {
-                fields.push({ key, value, sensitive });
+                const at = heldFields.findIndex(f => f.key === key);
+                fields.push({ ...(at < 0 ? {} : heldFields.splice(at, 1)[0]), key, value, sensitive });
             }
         });
 
-        const id = entryId || generateULID();
-        const existingEntry = entryId ? state.entries[entryId] : null;
         if (existingEntry && !canEditObject(existingEntry)) {
             throw new Error(t('entry.read_only_error'));
         }
-        const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
+        const version = openedOn ? openedOn.version + 1 : existingEntry ? (existingEntry.version || 1) + 1 : 1;
         if (!existingEntry || existingEntry.parent_ref !== parentRef) webRequireWithinDepth(parentRef);
 
         // Every descendant of a personal root inherits its private DEK;
         // otherwise the key comes from the ciphertext header / folder DEK.
-        const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
-        const entryDekId = resolveWriteDekId(parentRef, existingEntry);
+        const typing = await webTypingKey(parentRef, existingEntry);
+        const isPersonal = !typing.dek && !!resolveInheritedPersonalDekId(parentRef, existingEntry);
 
         const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
             ? 'shared'
@@ -10745,9 +13651,9 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             },
             parent_ref: parentRef,
             version: version,
-            dekId: entryDekId,
+            ...typing,
             write_policy: writePolicy,
-        });
+        }, openedOn?.base);
     }
 }
 
@@ -10778,51 +13684,13 @@ async function handleDeleteConfirm() {
     confirmBtn.textContent = t('common.deleting');
 
     try {
-        const _sodium = await ensureSodium();
         const entry = state.entries[entryId];
         if (!entry) throw new Error(t('entry.not_found'));
         if (!canEditObject(entry)) throw new Error(t('entry.read_only_error'));
 
-        // Push as deleted — preserve the entry's inherited encryption scope.
-        const version = (entry.version || 1) + 1;
-        const base = webBaseNow(entryId);  // R16-M1: the copy it was made on
-        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };
-        const entryDekId = resolveWriteDekId(entry.parent_ref, entry);
-        const entryDek = state.deks[entryDekId];
-        if (!entryDek) throw new Error('No DEK for id: ' + entryDekId);
-
-        // Canonical two-envelope framing (cross-client with desktop/mobile).
-        let entryPayload = encryptEntryPayload(
-            entryData, entryDekId, entryId, version, entryDek, _sodium
-        );
-        if (entryPayload.length > MAX_OBJECT_PAYLOAD_BYTES) {
-            // Review d150605 S2: the tombstone of an entry over the server's
-            // limit was refused too, so it could not be deleted. It keeps the
-            // name and tags only (the content never reached the server).
-            entryPayload = encryptEntryPayload(
-                { ...entryData, fields: [] }, entryDekId, entryId, version, entryDek, _sodium
-            );
-        }
-        const payloadB64 = bytesToBase64(entryPayload);
-
-        const payloadHash = await sha256hexBytes(base64ToBytes(payloadB64));
-        const delSig = signSyncObject(
-            _sodium, entryId, 'entry', entry.parent_ref || null,
-            null, 1, version, hexToBytes(payloadHash)
-        );
-
-        await pushEncryptedVaultObject({
-            id: entryId,
-            object_type: 'entry',
-            payload: payloadB64,
-            parent_ref: entry.parent_ref || null,
-            version: version,
-            is_deleted: 1,
-            payload_hash: payloadHash,
-            signature: bytesToHex(delSig),
-            write_policy: entry.write_policy || 'owner_only',
-            ...base,
-        });
+        const copy = webServerCopyOf(entryId);  // R16-M1: the copy it was made on, as it is now
+        await withWebSyncShared(() => queueWebDeleteLocked(entry, copy));
+        await sendWebUnsent([entryId]);
 
         closeDeleteModal();
         logFieldAccess('entry_delete', entry.name || '');
@@ -10831,10 +13699,9 @@ async function handleDeleteConfirm() {
         // Reset detail panel
         document.getElementById('entry-detail').classList.add('hidden');
         document.getElementById('no-selection').classList.remove('hidden');
-
-        await pullAndBuildTree();
     } catch (err) {
         alert(t('entry.delete_failed', { error: err.message || t('common.unknown_error') }));
+        if (state.entries[entryId]) renderEntry(state.entries[entryId]);
     } finally {
         confirmBtn.disabled = false;
         confirmBtn.textContent = t('common.delete');
@@ -11118,10 +13985,7 @@ function _formatAuditDetails(entry) {
         return t('audit.detail.login');
     }
     if (action === 'sync_push') {
-        const seqRange = entry.commit_seq_range || '';
-        return t('audit.detail.sync_push', {
-            range: seqRange ? ` (seq ${escapeHtml(seqRange)})` : '',
-        });
+        return t('audit.detail.sync_push');
     }
     if (action === 'sync_pull') {
         return t('audit.detail.sync_pull');
@@ -11134,14 +13998,7 @@ function _formatAuditDetails(entry) {
     }
 
     // Fallback
-    let fallback = '';
-    if (entry.commit_seq_range) {
-        fallback = 'seq: ' + escapeHtml(entry.commit_seq_range);
-    }
-    if (entry.request_hash) {
-        fallback += (fallback ? ', ' : '') + 'hash: ' + escapeHtml(entry.request_hash.slice(0, 12)) + '...';
-    }
-    return fallback || '\u2014';
+    return entry.request_hash ? 'hash: ' + escapeHtml(entry.request_hash.slice(0, 12)) + '...' : '\u2014';
 }
 
 async function exportAuditCSV() {
@@ -11345,6 +14202,7 @@ async function handleShamirGenerate() {
         }
         // A new setup voids every share of the current one: say so first.
         let replaceOtherAdmin = false;
+        const session = state.sessionSerial;
         // Review c02cc47 R17-R9s: who set it up is told to a session only.
         const current = await apiFetch('/api/org-recovery/status');
         if (current && current.configured) {
@@ -11360,17 +14218,9 @@ async function handleShamirGenerate() {
         const recoveryKey = _sodium.randombytes_buf(32);
         const recoveryKeys = await orgRecoveryKeys(recoveryKey, 2, _sodium);
 
-        // 2. Wrap current KEK with the recovery wrap key using XChaCha20-Poly1305
-        const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-        const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-            state.kek, recoveryKeys.aad, null, nonce, recoveryKeys.wrapKey
-        );
+        // 2. The current KEK sealed under the recovery's wrap key.
+        const wrappedKek = sealUnderKey(state.kek, recoveryKeys.aad, recoveryKeys.wrapKey, _sodium);
         _sodium.memzero(recoveryKeys.wrapKey);
-
-        // Build wrapped blob: nonce(24) || ciphertext(32+16)
-        const wrappedBlob = new Uint8Array(nonce.length + ciphertext.length);
-        wrappedBlob.set(nonce, 0);
-        wrappedBlob.set(ciphertext, nonce.length);
 
         // 3. Derive a proof keypair and split the recovery key into shares.
         const recoverySigningKeypair = recoveryKeys.signing;
@@ -11381,28 +14231,31 @@ async function handleShamirGenerate() {
         _sodium.memzero(recoverySigningKeypair.privateKey);
         _sodium.memzero(recoveryKey);
 
-        // 5. Store wrapped blob on server
-        const store = {
-            wrapped_kek: bytesToHex(wrappedBlob),
+        // 5. The blob and its log records go in one request. The shares are
+        // shown once the server has it: refused, the ones before still work.
+        const blob = {
+            wrapped_kek: wrappedKek,
             recovery_signing_pk: bytesToHex(recoverySigningPk),
             threshold: threshold,
             total_shares: total,
             replace_other_admin: replaceOtherAdmin,
+            expected_signing_pk: (current?.configured && current.recovery_signing_pk) || null,
             // The epoch of the KEK wrapped above, not the server's
             // (review 688edcb #3b): a stale KEK must not look current.
             key_epoch: state.keyEpoch,
             current_auth_proof: currentAuthProof,
         };
-        await apiFetch('/api/org-recovery/store', { method: 'POST', body: store });
-        const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
+        await withWebSyncLock(() => registerWebRecoveryLocked(blob, session, _sodium));
 
         // 6. Show shares in a modal
         closeShamirSetupModal();
         showShamirSharesModal(shares, threshold, total);
-        if (unanchored) alert(t('recovery.anchor_failed', { error: unanchored }));
-
+        pullAndBuildTree().catch(err => {  // the log with the new recovery key
+            console.warn('The shares are set up; the pull after it failed:', err.message || err);
+        });
     } catch (err) {
-        errorEl.textContent = t('recovery.setup_failed', { error: err.message || t('common.unknown_error') });
+        errorEl.textContent = err.notConfirmed ? t('recovery.setup_not_confirmed')
+            : t('recovery.setup_failed', { error: err.message || t('common.unknown_error') });
         errorEl.classList.remove('hidden');
     }
 }
@@ -11543,74 +14396,6 @@ function closeOrgRecoveryModal() {
     if (modal) modal.remove();
 }
 
-/**
- * Ids of this account's active DEK objects, all of which our KEK opened, or
- * null when one of them did not unwrap (re-keying the rest would strand it
- * under the old KEK). An object without signer or owner_id counts as ours.
- */
-function ownKekDekIdsToRewrap(syncObjects, kekDekIds, userId) {
-    // Review d615826: state.syncObjects did not keep owner_id, so every
-    // colleague's DEK counted as ours and recovery failed in every
-    // organization with more than one user (see syncObjectRecord).
-    // Review 7c10379: owner_id is the server's word. A server naming a
-    // colleague owner of one of our DEKs left it out of the rewrap, and it
-    // stayed under the KEK the recovery replaced. Ours is what our KEK opens
-    // or what we signed (the verified signer).
-    const opened = new Set(kekDekIds || []);
-    const own = Object.values(syncObjects || {}).filter(obj =>
-        obj.object_type === 'dek' && !obj.is_deleted &&
-        (opened.has(obj.id) || (obj.signer || obj.owner_id || userId) === userId)
-    ).map(obj => obj.id);
-    if (own.length === 0 || own.some(id => !opened.has(id))) return null;
-    return own;
-}
-
-// Every active DEK of this account wrapped under `kek` at the next version:
-// the atomic batch of a key epoch advance.
-// `allowNone`: an account that holds no DEK of its own (a member reading only
-// shared folders) rewraps nothing.
-async function rewrapOwnDeks(kek, _sodium, allowNone = false) {
-    const ownDekIds = ownKekDekIdsToRewrap(state.syncObjects, state.kekDekIds, state.userId);
-    if (ownDekIds === null) {
-        const opened = new Set(state.kekDekIds || []);
-        const hasOwn = Object.values(state.syncObjects || {}).some(obj =>
-            obj.object_type === 'dek' && !obj.is_deleted &&
-            (opened.has(obj.id) || (obj.signer || obj.owner_id || state.userId) === state.userId));
-        if (allowNone && !hasOwn) return [];
-        throw new Error(t('recovery.unlock_all_deks_failed'));
-    }
-    const rewrappedDeks = [];
-    for (const dekId of ownDekIds) {
-        const current = state.syncObjects[dekId];
-        const dekBytes = state.deks[dekId];
-        if (!dekBytes) {
-            throw new Error(t('recovery.missing_dek', { id: dekId }));
-        }
-        const version = Number(current.version) + 1;
-        const wrappedDek = wrapDEK(dekBytes, dekId, version, kek, _sodium);
-        const payloadHash = await sha256hexBytes(wrappedDek);
-        const signature = signSyncObject(
-            _sodium, dekId, 'dek', current.parent_ref || null,
-            current.target_user_id || null, 0, version, hexToBytes(payloadHash)
-        );
-        rewrappedDeks.push({
-            id: dekId,
-            object_type: 'dek',
-            payload: bytesToBase64(wrappedDek),
-            parent_ref: current.parent_ref || null,
-            target_user_id: current.target_user_id || null,
-            version,
-            is_deleted: 0,
-            payload_hash: payloadHash,
-            signature: bytesToHex(signature),
-        });
-    }
-    if (rewrappedDeks.length === 0) {
-        throw new Error(t('recovery.no_active_dek'));
-    }
-    return rewrappedDeks;
-}
-
 async function handleOrgRecovery(threshold, totalShares) {
     const errorEl = document.getElementById('org-recovery-error');
     const spinnerEl = document.getElementById('org-recovery-spinner');
@@ -11673,7 +14458,7 @@ async function handleOrgRecovery(threshold, totalShares) {
     spinnerEl.classList.remove('hidden');
     document.getElementById('org-recovery-submit-btn').disabled = true;
 
-    let opened = false;
+    let changed = false;
     try {
         const _sodium = await ensureSodium();
 
@@ -11734,13 +14519,6 @@ async function handleOrgRecovery(threshold, totalShares) {
         const { keypairBytes, confirmedGenesis, preAnchor } = decryptLoginKeypair(
             encryptedData, recoveredKek, keypairResp.user_id, _sodium
         );
-        // Capability runs 269, 273: never back to a password that opened a bundle without the anchor.
-        const knownPreAnchor = mergePreAnchor(preAnchor, await loadPreAnchorHistory(keypairResp.user_id));
-        // Without an anchor in the new bundle a return loses no pin (checked below).
-        if (confirmedGenesis && await passwordReopensPreAnchor(newPassword, knownPreAnchor, _sodium)) {
-            _sodium.memzero(keypairBytes);
-            throw new Error(t('team.publish_pre_anchor_password'));
-        }
 
         // Parse keypair: signing_sk(64) + encryption_sk(32)
         const signingSk = keypairBytes.slice(0, 64);
@@ -11770,141 +14548,45 @@ async function handleOrgRecovery(threshold, totalShares) {
         state.isAdmin = authResp.is_admin;
         state.keypair = { signingSk, signingPk, encryptionSk, confirmedGenesis, preAnchor };
         state.kek = recoveredKek;
+        state.kdf = null;  // the forgotten password's: only webKdfStateOf knows it
         _sodium.memzero(keypairBytes);
         if (confirmedGenesis) await importAccountTeamAnchor(_sodium);
 
         // Recovery must first unlock every active DEK with the old KEK (§9.4).
         await pullAndBuildTree();
 
-        // 7. Derive new KEK from new password and re-wrap all key material
+        // 7. The new password goes to the server, proved by the recovery key
+        // (review 688edcb K1), with the shares' own wrap of its KEK in the
+        // same request: the same shares work after it. Refused or offline
+        // nothing changed: they still work with the KEK of before.
         const metaResp = await fetch(API_BASE + '/api/meta');
         const meta = await metaResp.json();
-        const argon2Params = normalizeKdfParams(meta.argon2_web_params);
-
-        const newSalt = _sodium.randombytes_buf(16);
-        const newDerivedKey = await deriveKEK(newPassword, newSalt, argon2Params);
-        const newKek = newDerivedKey.subarray(0, 32);
-        const authProof = newDerivedKey.subarray(32, 64);
-
-        // Re-wrap every active DEK of this account with the new KEK and push one
-        // atomic batch. Colleagues' DEK objects and DEKs shared with us via
-        // envelopes are not under our KEK (lockout review #3: counting them made
-        // recovery fail in every multi-user organization).
-        const rewrappedDeks = await rewrapOwnDeks(newKek, _sodium);
-
-        // Keep org recovery usable after the KEK rotation.
-        const newRecoveryNonce = _sodium.randombytes_buf(
-            _sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
-        );
-        const newRecoveryCiphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-            newKek, aad, null, newRecoveryNonce, recoveryKeys.wrapKey
-        );
-        const newWrappedRecovery = new Uint8Array(
-            newRecoveryNonce.length + newRecoveryCiphertext.length
-        );
-        newWrappedRecovery.set(newRecoveryNonce, 0);
-        newWrappedRecovery.set(newRecoveryCiphertext, newRecoveryNonce.length);
-
-        // Re-encrypt keypair with canonical KEYPAIR_WRAP AAD.
-        const kpData = new Uint8Array(96);
-        kpData.set(signingSk, 0);
-        kpData.set(encryptionSk, 64);
-        // Review 1141a20 H2: also publish this browser's independent pin for new devices.
-        let publishedGenesis = confirmedGenesis || await loadConfirmedTeamGenesis(_sodium) || null;
-        let publishedPreAnchor = knownPreAnchor;
-        if (!confirmedGenesis) {
-            // The recovered KEK's password state opened the bundle without the
-            // anchor: recorded, published now or by this browser's later
-            // publication. INV-3 (review e443cbc): with the salt + params this
-            // browser saw that password open (bound to the recovered KEK by
-            // its check), never the server's unsigned argon2_salt / params: a
-            // wrong pair hides the forgotten password from passwordReopensPreAnchor.
-            const left = await webKdfStateOf(keypairResp.user_id, recoveredKek, _sodium);
-            if (left) {
-                publishedPreAnchor = mergePreAnchor(knownPreAnchor, left);
-                await savePreAnchorHistory(keypairResp.user_id, publishedPreAnchor);
-            } else {
-                // Unknown here: an anchor published now could not refuse that
-                // password again. The bundle stays without it, as it came; a
-                // device that knew the password publishes it with its state.
-                publishedGenesis = null;
-            }
-            if (publishedGenesis && await passwordReopensPreAnchor(newPassword, publishedPreAnchor, _sodium)) {
-                _sodium.memzero(kpData);
-                throw new Error(t('team.publish_pre_anchor_password'));
-            }
-        }
-        const newEncryptedKeypair = publishedGenesis
-            ? encryptAccountKeypair(kpData, publishedGenesis, newKek, generateULID(), state.userId, _sodium,
-                publishedPreAnchor)
-            : encryptKeypairWrap(kpData, newKek, generateULID(), state.userId, _sodium);
-        _sodium.memzero(kpData);
-
-        // 8. Journal every server write first (ciphertext under the new KEK +
-        // public data only), then apply. An interruption is finished by the
-        // next login with the new password (resumeKekRotation).
-        assertSyncUnitFits(rewrappedDeks);
-        const rotationJournal = {
-            username: keypairResp.username,
-            user_id: state.userId,
-            argon2_salt: bytesToHex(newSalt),
-            argon2_params: argon2Params,
-            encrypted_keypair: bytesToHex(newEncryptedKeypair),
-            deks: rewrappedDeks,
-            key_epoch: state.keyEpoch + 1,
-            recovery_signing_sk: sealJournalRecoverySigningSk(
-                recoverySigningKeypair.privateKey, newKek, state.userId, _sodium
-            ),
-            recovery_store: {
-                wrapped_kek: bytesToHex(newWrappedRecovery),
-                recovery_signing_pk: bytesToHex(recoverySigningKeypair.publicKey),
-                threshold,
-                total_shares: totalShares,
-                key_epoch: state.keyEpoch + 1,
-                // Review d615826: the server re-stores this recovery key's
-                // blob without the password only signed by the key itself.
-                recovery_signature: bytesToHex(_sodium.crypto_sign_detached(
-                    orgRecoveryRewrapMessage(
-                        state.userId, state.keyEpoch + 1, threshold, totalShares,
-                        newWrappedRecovery
-                    ),
-                    recoverySigningKeypair.privateKey
-                )),
+        const session = state.sessionSerial;
+        const unopened = await withWebSyncLock(() => replaceWebPasswordLocked(
+            newPassword, normalizeKdfParams(meta.argon2_web_params),
+            async () => {
+                const { challenge } = await apiFetch('/api/org-recovery/challenge', { method: 'POST', body: {} });
+                return {
+                    recovery_challenge: challenge,
+                    recovery_signature: bytesToHex(
+                        signAuthChallenge(challenge, recoverySigningKeypair.privateKey, _sodium)),
+                };
             },
-        };
-        await saveKekRotationJournal(rotationJournal);
-        try {
-            await applyKekRotationJournal(
-                rotationJournal, authProof, signingSk, _sodium, recoverySigningKeypair.privateKey
-            );
-        } finally {
-            _sodium.memzero(authProof);
-        }
-        for (const obj of rewrappedDeks) {
-            state.syncObjects[obj.id] = {
-                ...state.syncObjects[obj.id],
-                version: obj.version,
-                payload: obj.payload,
-            };
-        }
-        state.kek = newKek;
-        state.kdf = { argon2_salt: bytesToHex(newSalt), argon2_params: argon2Params };
-        if (publishedGenesis) {
-            state.keypair.confirmedGenesis = publishedGenesis;
-            state.keypair.preAnchor = publishedPreAnchor;
-        }
-        await rememberWebKdfState(_sodium);
-
+            // An account that is no admin now keeps no organisation recovery.
+            !state.isAdmin ? null : (newKek, epoch) => {
+                const blob = {
+                    wrapped_kek: sealUnderKey(newKek, aad, recoveryKeys.wrapKey, _sodium),
+                    recovery_signing_pk: bytesToHex(recoverySigningKeypair.publicKey),
+                    threshold, total_shares: totalShares, key_epoch: epoch,
+                };
+                return { org_recovery: blob, records: webOrgRecoveryRecords(blob, _sodium) };
+            },
+            session, _sodium,
+        ));
+        changed = true;
         _sodium.memzero(recoverySigningKeypair.privateKey);
         _sodium.memzero(recoveryKeys.wrapKey);
         _sodium.memzero(recoveryKey);
-        _sodium.memzero(recoveredKek);
-
-        // Save to IndexedDB for future logins
-        await saveToIndexedDB({
-            encrypted_keypair: bytesToHex(newEncryptedKeypair),
-            user_id: state.userId,
-        });
 
         spinnerEl.classList.add('hidden');
         closeOrgRecoveryModal();
@@ -11912,17 +14594,9 @@ async function handleOrgRecovery(threshold, totalShares) {
         // Start normal session
         startJwtRefreshTimer();
         await pullAndBuildTree();
-        // Review 4acfdde R11 (low): the log's org.recovery.wrap still wrapped
-        // the old KEK, so a server restored from a backup served the shares a
-        // wrap of the forgotten password. The desktop logs the new one too.
-        const store = rotationJournal.recovery_store;
-        const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
         await renderUserInfoWithFingerprint(keypairResp.username);
         showScreen('vault-screen');
-        opened = true;
-
-        alert(t('recovery.success'));
-        if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
+        alert(t('recovery.success') + (unopened ? `\n\n${t('key_change.unopened', { count: unopened })}` : ''));
 
     } catch (err) {
         spinnerEl.classList.add('hidden');
@@ -11932,10 +14606,16 @@ async function handleOrgRecovery(threshold, totalShares) {
             endSessionForKeyEpochChange();
             return;
         }
+        if (changed || err.passwordChanged) {
+            closeOrgRecoveryModal();
+            endSessionWithMessage('key_change.sign_in_again');
+            return;
+        }
         // Review 11 part 5.6 (W6): signed in with the recovered keypair and
         // KEK, the page stays on the login screen; wipe them and the token.
-        if (!opened) resetSession();
-        errorEl.textContent = t('recovery.failed', { error: err.message || t('common.unknown_error') });
+        resetSession();
+        errorEl.textContent = err.notConfirmed ? t('recovery.not_confirmed')
+            : t('recovery.failed', { error: err.message || t('common.unknown_error') });
         errorEl.classList.remove('hidden');
     }
 }

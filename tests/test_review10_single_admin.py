@@ -28,6 +28,7 @@ from nacl.signing import SigningKey
 from sezam import teamlog
 from sezam.vault import org_recovery_server
 from sezam.crypto.shamir import split_secret
+from sezam.vault.key_change import ServerWentBack
 from sezam.vault.key_rotation import (
     org_recovery_rewrap_message,
     org_recovery_server_wrap,
@@ -35,6 +36,7 @@ from sezam.vault.key_rotation import (
 )
 from sezam.vault.pending_states import key_reset_way_out, pending_states
 from sezam.vault.team_migration import hand_over_admin
+from tests.key_changes import page_stores_recovery, recovery_push
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.node_support import requires_node
@@ -65,18 +67,18 @@ def test_lone_admin_recovers_after_the_server_lost_the_recovery_key(team, server
     _restore(db, backup)  # from before the registration
     assert not db._storage.get("org_recovery_blobs")
     admin.lock()
-    admin.org_recovery(shares[:2], RECOVERED)
+    # R11-P0-4: the server went back, so nothing goes there before the user
+    # agreed to a full resync; the password stays as it is.
+    with pytest.raises(ServerWentBack):
+        org_recovery_server.reset_with_shares(admin, shares[:2], RECOVERED)
+    # The pull inside puts the log back, which names the recovery key; 8595ec1
+    # answered 403 key_change_needs_proof.
+    org_recovery_server.reset_with_shares(admin, shares[:2], RECOVERED, take_server_state=True)
+    assert _logged_recovery(db) == [admin.db.get_meta("org_recovery_signing_pk")]
     admin.lock()
     admin.unlock(RECOVERED)
     client = _client(admin, url)
-    client.pull()  # puts the log back on the server
-    assert _logged_recovery(db) == [admin.db.get_meta("org_recovery_signing_pk")]
-    # R11-P0-4: the server went back, so nothing is pushed before a full
-    # resync (SM40: allowed with the change pending, the server's state wins).
-    assert client.push().get("rollback_warning")
-    assert client.full_resync(confirmed=True)["full_resync"]
-    assert client.push()["conflicts"] == []  # 8595ec1: 403 key_change_needs_proof
-    assert not client.has_pending_key_change()
+    assert client.push()["conflicts"] == []
     assert _recover(admin, url, RECOVERED)["user_id"] == admin.db.get_meta("user_id")
     # The shares work on the server again (web): the blob is back.
     assert client._request("GET", "/api/org-recovery/status", auth=True)["configured"]
@@ -85,12 +87,12 @@ def test_lone_admin_recovers_after_the_server_lost_the_recovery_key(team, server
 def _web_setup(admin, admin_client) -> tuple[str, list]:
     """What the web's Shamir setup does (app.js handleShamirGenerate): a fresh
     32-byte secret wraps the KEK in the web format, the server registers its
-    Ed25519 key on proof of the password, and anchorWebOrgRecovery appends
+    Ed25519 key on proof of the password, and the log gets
     the org.recovery record. The blob exists only on the server."""
     secret = os.urandom(32)
     signing_pk = bytes(org_recovery_signing_key(secret).verify_key).hex()
     epoch = int(admin.db.get_meta("key_epoch") or "0")
-    admin_client.store_org_recovery({
+    page_stores_recovery(admin_client, {
         "wrapped_kek": org_recovery_server_wrap(admin.dek_mgr._kek, secret).hex(),
         "recovery_signing_pk": signing_pk, "threshold": 2, "total_shares": 3, "key_epoch": epoch,
     }, admin.current_auth_proof(PASSWORD))
@@ -117,14 +119,12 @@ def test_a_web_setup_survives_a_server_restore(team, server):  # noqa: F811
 
     _restore(db, backup)  # holds the desktop's old blob, not the web's
     admin.lock()
-    admin.org_recovery(shares[:2], RECOVERED)
+    org_recovery_server.reset_with_shares(admin, shares[:2], RECOVERED, take_server_state=True)  # puts the log back
     admin.lock()
     admin.unlock(RECOVERED)
     client = _client(admin, url)
-    client.pull()  # puts the log back
     assert _logged_recovery(db)[-1] == web_pk
     assert client.push()["conflicts"] == []
-    assert not client.has_pending_key_change()
     assert _recover(admin, url, RECOVERED)["user_id"] == admin.db.get_meta("user_id")
     blob = client._request("GET", "/api/org-recovery/status", auth=True)
     assert blob["configured"] and blob["recovery_signing_pk"] == web_pk and not blob["stale"]
@@ -194,7 +194,7 @@ def test_a_desktop_takes_no_recovery_key_the_log_does_not_name(team):  # noqa: F
     _found_with_bob(admin_client, bob)
     secret = os.urandom(32)
     signing_pk = bytes(org_recovery_signing_key(secret).verify_key).hex()
-    admin_client.store_org_recovery({
+    page_stores_recovery(admin_client, {
         "wrapped_kek": org_recovery_server_wrap(admin.dek_mgr._kek, secret).hex(),
         "recovery_signing_pk": signing_pk, "threshold": 2, "total_shares": 3,
         "key_epoch": int(admin.db.get_meta("key_epoch") or "0"),
@@ -278,7 +278,7 @@ def test_a_restored_server_takes_only_the_recovery_key_the_log_names(team, serve
             org_recovery_rewrap_message(admin_id, epoch, 2, 3, wrapped)).signature.hex(),
     }
     with pytest.raises(RuntimeError, match="403"):
-        admin_client._request("POST", "/api/org-recovery/store", body, auth=True)
+        admin_client._request("POST", "/api/sync", recovery_push(body), auth=True)
     assert not db._storage.get("org_recovery_blobs")
     # Nor does a challenge signed by a key the log does not name count.
     challenge = admin_client._request("POST", "/api/org-recovery/challenge", {})["challenge"]

@@ -10,7 +10,7 @@ from pathlib import Path
 from sezam.vault import sync_client
 
 VAULT = Path(sync_client.__file__).parent
-SPLIT = ["sync_client", "sync_common", "sync_push", "sync_rekey", "sync_pull",
+SPLIT = ["sync_client", "sync_common", "sync_push", "sync_send", "sync_rekey", "sync_pull",
          "sync_apply", "sync_resync", "sync_state", "sync_writers", "sync_vouchers",
          "team_log_local", "sync_org_recovery", "sync_held_edits", "sync_own_keys",
          "sync_collect", "sync_orphans"]
@@ -45,5 +45,5 @@ def test_names_callers_import_still_come_from_sync_client():
                  "pull_warnings", "key_rotation_message", "compute_state_hash",
                  "unsent_envelope_count",
                  "CONFIRMED_MEMBER_KEYS_META", "SERVER_ROLLBACK_META", "COMMIT_ANCHOR_META",
-                 "RESEED_ARCHIVES_META", "_CHECKPOINT_META_KEY", "open_current_auth_proof"):
+                 "RESEED_ARCHIVES_META", "_CHECKPOINT_META_KEY"):
         assert hasattr(sync_client, name), name

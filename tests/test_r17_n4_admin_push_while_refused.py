@@ -17,7 +17,7 @@ from sezam import cli
 from sezam.vault.revocation import grant_member, push_with_queued_revocations
 from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, TeamLogMismatch, local_team_state
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
-from tests.test_inv7_personal_push_while_refused import STATES, _on_server
+from tests.test_inv7_personal_push_while_refused import STATES, _a_second_push_brings_nothing_new, _on_server
 from tests.test_inv7_unlock_never_blocked import OTHER_GENESIS, _wrap_keys
 from tests.test_team_log_desktop import _client, _confirm_founder, _found_with_bob, team  # noqa: F401
 
@@ -58,7 +58,7 @@ def test_the_gui_push_of_a_granting_admin_sends_the_personal_tree(team, state): 
     except TeamLogMismatch as waits:
         result = waits.pushed
     assert _on_server(db, entry), result
-    assert not admin.db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write' AND object_id = ?", (entry,))
+    assert _a_second_push_brings_nothing_new(db, client)
 
 
 @pytest.mark.parametrize("state", STATES)

@@ -40,9 +40,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..vault.crud import Vault
+from ..vault.crud import DOES_NOT_OPEN, Vault
 from .ai_switch import AIAccessSwitch
 from .unlock_dialog import UnlockDialog
+from ..vault.db import unfinished_vault
 from .wizard_dialog import WizardDialog
 from .background import busy as background_busy
 from .background import run_in_background
@@ -302,7 +303,8 @@ class MainWindow(QMainWindow):
 
     def check_or_create_vault(self):
         db_path = self._vault_path / "sezam.db"
-        if not db_path.exists():
+        # An interrupted creation's file: the wizard's Vault.create sets it aside.
+        if not db_path.exists() or unfinished_vault(db_path):
             wizard = WizardDialog(self._vault_path, self)
             accepted = wizard.exec()
             vault = wizard.vault
@@ -444,12 +446,12 @@ class MainWindow(QMainWindow):
 
     def _populate_tree_node(self, parent_item, node_id: str) -> int:
         nodes = self._vault.list_nodes(node_id)
-        entries = self._vault.list_entries(node_id)
+        entries = self._vault.list_entries(node_id, closed=True)
         count = 0
 
         for node in nodes:
             item = QTreeWidgetItem()
-            item.setText(0, f"  {node['name']}")
+            item.setText(0, f"  {node['name']}" + (DOES_NOT_OPEN if self._vault.why_closed(node["id"]) else ""))
             item.setData(0, Qt.UserRole, {"type": "node", "id": node["id"]})
             item.setFont(0, QFont("Segoe UI", 12, QFont.DemiBold))
             if parent_item:
@@ -756,9 +758,9 @@ class MainWindow(QMainWindow):
             return
         from .import_wizard import ImportWizardDialog
         dialog = ImportWizardDialog(vault=self._vault, parent=self)
-        if self._run_dialog(dialog):
-            count = self._rebuild_tree()
-            self._statusbar_label.setText(f"  Import complete  |  {count} entries")
+        self._run_dialog(dialog)
+        if self._vault is not None:  # also after an import that stopped: what went in is there
+            self._statusbar_label.setText(f"  {self._rebuild_tree()} entries")
 
     def _show_export_dialog(self):
         if not self._vault or not self._vault.is_unlocked:
@@ -811,16 +813,30 @@ class MainWindow(QMainWindow):
             if fmt == "backup":
                 self._vault.db.backup(dest)
             else:
-                from ..cli import _export_bitwarden, _export_csv, export_incomplete_message
+                from ..cli import (
+                    ExportIncomplete,
+                    _export_bitwarden,
+                    _export_csv,
+                    export_incomplete_message,
+                )
 
-                if fmt == "csv":
-                    skipped = _export_csv(self._vault, dest)
-                else:
-                    skipped = _export_bitwarden(self._vault, dest)
-                incomplete = export_incomplete_message(dest, skipped)
-                if incomplete:
+                exporter = _export_csv if fmt == "csv" else _export_bitwarden
+                # Review 13 of 06c2adf (5): an incomplete export writes
+                # nothing unless the user accepts what it leaves out.
+                try:
+                    exporter(self._vault, dest)
+                except ExportIncomplete as exc:
                     self._statusbar_label.setText("  Export INCOMPLETE")
-                    QMessageBox.warning(self, "Export Incomplete", incomplete)
+                    save = QMessageBox.warning(
+                        self,
+                        "Export Incomplete",
+                        export_incomplete_message(dest, exc.skipped)
+                        + "\n\nNothing was written. Save what this device can read anyway?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    if save == QMessageBox.Yes:
+                        exporter(self._vault, dest, allow_incomplete=True)
                     return
             self._statusbar_label.setText(f"  Export saved to {dest}")
             QMessageBox.information(self, "Export Complete", f"Export saved to:\n{dest}")

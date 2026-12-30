@@ -238,18 +238,7 @@ actual_data = padded_plaintext[2 + padding_len:]
 
 Ak je keypair kompromitovaný (napr. únik signing_sk):
 
-> **Zmena (lockout review #11, idea #11):** `PATCH /api/users/:id/rotate-keys` vracia 410 — menil verejné kľúče bez `encrypted_keypair`. Rotácia ide namiesto toho v `key_rotation.identity` pushu, ktorý posúva `key_epoch` (`sezam rotate-identity`); nové verejné kľúče, `encrypted_keypair`, prebalenie DEK-ov, archív starého kľúča s certifikátom (podpis nového kľúča) a autorizácia starým kľúčom sú v jednej transakcii. Podrobne: TECHNICKA_DOKUMENTACIA 10.2. Kroky nižšie sú pôvodný návrh.
-
-```
-1. User vygeneruje nový Ed25519 + X25519 keypair (na existujúcom zariadení alebo cez re-onboarding)
-2. Upload nových verejných kľúčov: PATCH /api/users/:id/rotate-keys {new_signing_pk, new_encryption_pk}
-   → Server aktualizuje signing_pk, encryption_pk, key_fingerprint IN-PLACE (rovnaký users.id, rovnaký username)
-   → Starý keypair sa archivuje server-side (pre overenie starých podpisov v audit logu)
-3. Admin overí nový fingerprint v GUI (TOFU varovanie: "Kľúče sa zmenili")
-4. Admin re-vytvorí obálky s novým encryption_pk → pushne
-5. Staré obálky (s kompromitovaným kľúčom) sú tombstone-ované → trigger re-key
-6. User upload novú encrypted_keypair zabalenú KEK-om
-```
+Rotácia ide v `key_rotation.identity` pushu, ktorý posúva `key_epoch` (`sezam rotate-identity`): nové verejné kľúče, `encrypted_keypair`, prebalenie DEK-ov, archív starého kľúča s certifikátom (podpis nového kľúča) a autorizácia starým kľúčom sú v jednej transakcii. Podrobne: TECHNICKA_DOKUMENTACIA 10.2.
 
 **Žiadne DELETE + re-CREATE** — `users.username` je UNIQUE, rotation je in-place update.
 Toto je manuálny incident response. Pre pravidelný rotation je rovnaký flow.
@@ -538,10 +527,10 @@ CREATE TABLE vault_objects (
     target_user_id  VARCHAR(26) REFERENCES users(id) ON DELETE CASCADE, -- pre envelope: komu patrí
     parent_ref      VARCHAR(26),
     version         INTEGER NOT NULL DEFAULT 1, -- per-object edit counter
-    commit_seq      BIGINT,                     -- SERVER-ASSIGNED monotónny counter (NULL = ešte nepushnuté)
+    commit_seq      BIGINT NOT NULL,            -- SERVER-ASSIGNED monotónny counter
     is_deleted      TINYINT(1) NOT NULL DEFAULT 0,
     payload_hash    VARCHAR(64) NOT NULL,       -- SHA-256(payload) pre idempotentný push a equivocation detection
-    client_signature BLOB,                     -- Ed25519_sign — kanonická forma viď sync protokol 8.2 (id + object_type + parent_ref + target_user_id + is_deleted + version + payload_hash)
+    client_signature BLOB NOT NULL,            -- Ed25519_sign — kanonická forma viď sync protokol 8.2 (id + object_type + parent_ref + target_user_id + is_deleted + version + payload_hash)
     modified_at     BIGINT NOT NULL,            -- sync timestamp (kedy pushnuté)
     INDEX idx_vo_type (object_type),
     INDEX idx_vo_owner (owner_id),
@@ -561,7 +550,7 @@ CREATE TABLE shared_links (
     view_count      INTEGER NOT NULL DEFAULT 0,
     pin_hash        VARCHAR(255),               -- Argon2id, len online brute-force ochrana
     pin_attempts    INTEGER NOT NULL DEFAULT 0,
-    is_locked       TINYINT(1) NOT NULL DEFAULT 0,  -- locked po 10 PIN zlyhaniach, admin môže odomknúť
+    is_locked       TINYINT(1) NOT NULL DEFAULT 0,  -- locked po 10 PIN zlyhaniach, natrvalo
     INDEX idx_shares_expiry (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- Po expirácii: riadok sa VYMAŽE. Cron job každú hodinu + endpoint VŽDY kontroluje expires_at
@@ -581,8 +570,7 @@ CREATE TABLE server_audit (
     user_id         VARCHAR(26) NOT NULL REFERENCES users(id),
     action          VARCHAR(50) NOT NULL,       -- 'sync_push' | 'sync_pull' | 'login' | 'share_create' | 'share_view'
     timestamp       BIGINT NOT NULL,
-    request_hash    VARCHAR(64),                -- SHA-256(request body) — čo presne klient poslal
-    commit_seq_range VARCHAR(100),              -- "from:to" commit_seq range (pre push audit)
+    request_hash    VARCHAR(64) NOT NULL,       -- SHA-256(request body) — čo presne klient poslal
     client_signature BLOB NOT NULL,             -- Ed25519_sign(user_signing_sk, id || user_id || action || timestamp_u64be || request_hash)
     INDEX idx_sa_time (timestamp),
     INDEX idx_sa_user (user_id)
@@ -630,7 +618,7 @@ CREATE TABLE revoked_tokens (
 -- 4. Automatická aktualizácia: server pridá ACL pri prijatí envelope AK access_level='write' (target_user_id + parent_ref)
 --    Read-only envelopes (access_level='read') NEDOSTANÚ write_acl záznam
 -- 5. Automatické odobranie: pri tombstone envelope alebo user revokácii
--- 6. Tombstone GC maže aj osirelé write_acl záznamy
+-- 6. (zrušené v kroku 4.1: značky po zmazaní sa už nemažú)
 CREATE TABLE write_acl (
     user_id         VARCHAR(26) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     node_id         VARCHAR(26) NOT NULL,
@@ -641,18 +629,14 @@ CREATE TABLE write_acl (
 -- Globálny commit counter (server-assigned)
 CREATE TABLE commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
-    next_seq        BIGINT NOT NULL DEFAULT 1,
-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- najnižší commit_seq po tombstone GC
+    next_seq        BIGINT NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
--- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
+-- INIT: INSERT INTO commit_counter (id, next_seq) VALUES (1, 1) pri DB vytvorení
 
--- Sync stav per-user (server-side záznam pre diagnostiku a rate limiting)
+-- Verzia kľúčov účtu; riadok má každý účet, ktorý sa prihlásil alebo niečo poslal
 -- Klient sa riadi svojím lokálnym last_known_commit_seq (vault_meta), nie touto tabuľkou
 CREATE TABLE sync_state (
     user_id         VARCHAR(26) PRIMARY KEY REFERENCES users(id),
-    last_push_seq   BIGINT NOT NULL DEFAULT 0,  -- posledný commit_seq priradený tomuto klientovi
-    last_pull_seq   BIGINT NOT NULL DEFAULT 0,  -- posledný commit_seq stiahnutý týmto klientom
-    last_activity   BIGINT NOT NULL DEFAULT 0,  -- Unix ms posledného sync requestu
     key_epoch       INTEGER NOT NULL DEFAULT 0  -- posledný známy key_epoch klienta
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
@@ -750,7 +734,7 @@ Link: https://sezam.firma.sk/s/Kx7mP9...qR2#share_key_base64
 |-----------|---------|----------|
 | `expires_at` | 24h | 1h / 24h / 7d / vlastný |
 | `max_views` | **1** | Security default. Používateľ môže zvýšiť na 3/10. |
-| `require_pin` | nie | Rate limit: max 3 pokusy / 15 min / IP (429). Po 10 celkových zlyhaniach: `is_locked=1` (admin môže odomknúť). PIN hash = online ochrana |
+| `require_pin` | nie | Rate limit: max 3 pokusy / 15 min / IP (429). Po 10 celkových zlyhaniach: `is_locked=1` natrvalo. PIN hash = online ochrana |
 | `notify_on_view` | áno | Desktop notifikácia |
 
 **Po expirácii:** Server **vymaže riadok** (nie deaktivuje). Cron job každú hodinu.
@@ -986,11 +970,11 @@ Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Kaž
 - **payload_hash sémantika:** `SHA-256(payload)` je **bitwise integrity check** (rovnaký šifrovaný blob?), nie semantic dedup (rovnaký plaintext?). Dva rôzne encrypty rovnakého plaintextu majú rôzny hash (kvôli random nonce). Toto je zámer
 - Každý pushnutý objekt je podpísaný klientovým Ed25519 kľúčom — ostatní klienti môžu overiť autorov
 
-### 8.4 Tombstone GC
+### 8.4 Značky po zmazaní
 
-Tombstones (`is_deleted=1`) sa fyzicky mažú po **90 dňoch** od `modified_at`. Server aj klient. Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
+Tombstones (`is_deleted=1`) zostávajú na serveri natrvalo (od kroku 4.1; dovtedy sa fyzicky mazali po 90 dňoch od `modified_at`). Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
 
-**Long-offline klient:** Server udržiava `gc_floor_seq` v `commit_counter`. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
+Zariadenie, ktoré bolo preč akokoľvek dlho, sa o zmazaní dozvie bežným pullom; žiadny `since_commit_seq` nie je pre server príliš starý.
 
 Full resync flow:
 1. GUI varovanie: "Máte X nesynchronizovaných zmien. Full resync ich prepíše."
@@ -998,7 +982,7 @@ Full resync flow:
 3. Ak používateľ potvrdí: stiahni celý vault
 3. **Overí client_signature** na každom objekte (rovnako ako pri delta pull krok 3a)
 4. Nahraď lokálny stav
-5. Dirty (nepushnuté) objekty sa stratia — dokumentovaná limitácia pre 90+ dní offline
+5. Dirty (nepushnuté) objekty sa stratia — dokumentovaná limitácia
 
 ### 8.5 ETag pre efektívny pull
 
@@ -1029,9 +1013,7 @@ POST   /api/users/invite      (admin: vygeneruj invitation, 128-bit, 72h, one-ti
 POST   /api/users/register    (kolega: registrácia cez invitation token → vráti onboarding JWT, 15min, scope=keypair_upload)
 GET    /api/users             (admin: zoznam userov, vrátane pending)
 PATCH  /api/users/:id/approve (admin: schváliť pending usera → status='active')
-PATCH  /api/users/:id/rotate-keys (vypnuté — 410, lockout review #11)
 DELETE /api/users/:id         (admin: revokácia → status='revoked', trigger re-key; vždy ostane ≥1 admin)
-PATCH  /api/users/:id/reactivate (admin: revoked → active; práva a zdieľania znova)
 -- Zmena prístupov = dve operácie:
 -- 1. Obálky: Admin dešifruje DEK, vytvorí/zmaže obálky, pushne cez POST /api/sync (klientská operácia)
 -- 2. Write ACL: Server automaticky aktualizuje write_acl pri prijatí/zmazaní envelope objektov
@@ -1039,7 +1021,6 @@ PATCH  /api/users/:id/reactivate (admin: revoked → active; práva a zdieľania
 
 POST   /api/share             (vytvor share link)
 GET    /api/share/:id         (stiahni blob — atómová SELECT FOR UPDATE)
-PATCH  /api/share/:id         (admin: unlock is_locked, alebo manuálna deaktivácia)
 DELETE /api/share/:id         (zruš + vymaž blob)
 GET    /api/shares            (admin: aktívne zdieľania)
 ```
@@ -1162,7 +1143,7 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
 | Rollback detected | GUI varovanie | "Server vrátil staršie dáta. Možný útok." |
 | Corrupted vault.db | SQLite integrity check | "Vault je poškodený. Obnovte zo zálohy." |
 | Share link expirovaný | Blob vymazaný | "Odkaz vypršal. Požiadajte o nový." |
-| Share PIN vyčerpaný | Link ZABLOKOVANÝ (is_locked=1), admin PATCH odomkne | "Príliš veľa pokusov. Kontaktujte admina." |
+| Share PIN vyčerpaný | Link ZABLOKOVANÝ (is_locked=1); autor alebo admin ho zmaže, vytvorí sa nový | "Príliš veľa pokusov. Kontaktujte admina." |
 | Server nedostupný | — | "Server nie je dostupný." |
 | Vault zamknutý (MCP) | 60s timeout → deny | "Odomknite vault v desktop appke." |
 | JWT expirovaný počas práce | Auto-refresh / re-login | "Vaša session vypršala. Prihláste sa znova." |
@@ -1170,8 +1151,8 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
 | Kolega čaká na schválenie | Polling / SSE | "Čakáte na schválenie administrátorom." |
 | IndexedDB vymazaný | Re-onboarding | "Kľúč nenájdený. Importujte zálohu .sezam-key." |
 | Strata VŠETKÝCH zariadení bez .sezam-key | POST /api/auth/recover | "Zadajte heslo pre password-based recovery." (rate limited) |
-| Full resync (410 Gone) | GUI varovanie pred prepísaním | "Máte X nesynchronizovaných zmien. Full resync ich prepíše." |
-| Share link locked (10 PIN zlyhání) | Admin PATCH unlock | "Odkaz bol zablokovaný. Kontaktujte admina." |
+| Full resync (server sa vrátil do staršieho stavu) | GUI varovanie pred prepísaním | "Máte X nesynchronizovaných zmien. Full resync ich prepíše." |
+| Share link locked (10 PIN zlyhání) | Autor alebo admin ho zmaže, vytvorí sa nový | "Odkaz bol zablokovaný. Kontaktujte admina." |
 
 ---
 
@@ -1236,7 +1217,7 @@ Dôkazy: `server/app/`, `web/`, `tests/test_server_spec.py`, `tests/test_e2e_sce
 - [x] Web UI (libsodium-wrappers, Argon2id WASM, CSP, SRI, PWA)
 - [x] Kolega onboarding + `.sezam-key` backup
 - [x] Delta sync + rollback protection + ETag
-- [x] Tombstone GC (90d)
+- [x] Značky po zmazaní zostávajú natrvalo (do kroku 4.1 tombstone GC po 90 dňoch)
 - [x] Secure Share (random 256-bit ID, expiry delete, PIN)
 - [~] TOTP: seed v `encrypted_data` a countdown UI sú hotové; automatický import `otpauth://` nie je implementovaný
 - [x] Org break-glass (Shamir)
@@ -1311,7 +1292,7 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
 | Invitation | 128-bit random, 72h, one-time, hashed | Nie plain text na serveri |
 | Users status | pending/active/revoked | Explicitný lifecycle |
 | `encrypted_meta` DEK | Folder DEK (nie globálny Metadata DEK) | Web user dešifruje len svoje vetvy |
-| Tombstone GC | 90 dní | Potom fyzické vymazanie |
+| Značky po zmazaní | Natrvalo | Zariadenie sa o zmazaní dozvie po akomkoľvek čase |
 | Push | Idempotentný (==version + ==payload_hash = OK) | Bezpečný retry, rôzny payload = 409 |
 | Sync model | Server-assigned `commit_seq` | Server je autoritatívny zdroj poradia. Klient má `is_dirty` + `version` |
 | Write ACL | Server-side `write_acl(user_id, node_id)` | Content-blind pre obsah, ale nie pre write permissions |
@@ -1327,7 +1308,6 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
 | `vault_use` security | **Open item Phase 3** — vyžaduje vlastný bezpečnostný model | Command whitelist, scope, approval — bude špecifikované pred Phase 3 implementáciou |
 | Sync podpis | Viaže aj server-visible metadáta (object_type, parent_ref, target_user_id, is_deleted) | Ochrana pred topológia/ACL manipuláciou |
 | Device bootstrap | Provisioning token (128-bit, 10min, one-time) | Obchádza Ed25519 auth pre prvé stiahnutie keypair |
-| Tombstone GC long-offline | `gc_floor_commit_seq` + 410 Gone → full resync | Klient offline >90d musí urobiť full resync |
 | Share atómovosť | SELECT FOR UPDATE → check all → increment → return | Žiadne race conditions |
 | JWT server key | Ed25519, generovaný pri štarte, v config/env | Manuálna rotácia, `alg=EdDSA, crv=Ed25519` |
 | Identity key rotation | Manuálny incident response: revoke → re-onboard → re-key | Sekcia 2.8 |

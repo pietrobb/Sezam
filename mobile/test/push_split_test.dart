@@ -3,62 +3,36 @@
 // object, so an import or one big note got a 422 on every sync and nothing
 // was ever marked pushed. The push is now split, and an object the server
 // can never take stays local, reported, without blocking the rest.
+// (Envelopes: an item ends only by a pull, package 3.2.)
 
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:sezam_mobile/services/database_service.dart';
 import 'package:sezam_mobile/services/sync_limits.dart';
-import 'package:sezam_mobile/services/sync_service.dart';
+import 'package:sezam_mobile/services/vault_service.dart';
 
-import 'support/real_server_phone.dart';
+import 'support/push_only_phone.dart';
 
 void main() {
   late Directory appDir;
-  late SyncService sync;
-  final requests = <List<Map<String, dynamic>>>[];
+  final phone = PushOnlyPhone();
 
   setUpAll(() async {
     appDir = await Directory.systemTemp.createTemp('sezam_push_split_');
-    await setUpPhone(appDir.path);
-    final client = MockClient((request) async {
-      if (request.bodyBytes.length > 16 * 1024 * 1024) {
-        return http.Response('{"detail": "body too large"}', 413);
-      }
-      final objects = ((jsonDecode(request.body) as Map)['objects'] as List)
-          .cast<Map<String, dynamic>>();
-      if (objects.length > 1000) {
-        return http.Response('{"detail": "too many objects"}', 422);
-      }
-      requests.add(objects);
-      return http.Response(
-        jsonEncode({
-          'accepted': [
-            for (final o in objects) {'id': o['id'], 'commit_seq': 1},
-          ],
-          'conflicts': [],
-        }),
-        200,
-      );
-    });
-    http.runWithClient(() {
-      sync = SyncService()..configure('https://sezam.test');
-    }, () => client);
-    sync.setToken('jwt');
+    await phone.open(appDir.path);
   });
 
   tearDownAll(() async {
+    VaultService().lock();
     await DatabaseService().close();
     await appDir.delete(recursive: true);
   });
 
   Future<void> dirty(String id, int size) => DatabaseService().upsertObject(
     id: id,
-    objectType: 'entry',
+    objectType: 'envelope',
     payload: Uint8List(size),
     version: 1,
     payloadHash: '0' * 64,
@@ -74,34 +48,71 @@ void main() {
     final batch = (await DatabaseService().database).batch();
     for (var i = 0; i < 1206; i++) {
       batch.insert('vault_objects', {
-        'id': id(i), 'object_type': 'entry', 'payload': Uint8List(100),
-        'version': 1, 'is_deleted': 0,
-        'payload_hash': '0' * 64, 'client_signature': Uint8List(64),
+        'id': id(i),
+        'object_type': 'envelope',
+        'payload': Uint8List(100),
+        'version': 1,
+        'is_deleted': 0,
+        'payload_hash': '0' * 64,
+        'client_signature': Uint8List(64),
         'modified_at': DateTime.now().millisecondsSinceEpoch,
       });
       batch.insert('outbox', {'kind': 'write', 'object_id': id(i)});
     }
     await batch.commit(noResult: true);
-    final result = await sync.push();
+    final result = await phone.sync.push();
     expect(result.accepted, 1206);
-    expect(requests.length, greaterThan(1));
-    expect(requests.every((r) => r.length <= 1000), isTrue);
+    expect(phone.requests.length, greaterThan(1));
+    expect(phone.requests.every((r) => r.length <= 1000), isTrue);
     expect(await DatabaseService().getDirtyObjects(), isEmpty);
   });
 
   test('over 16 MiB is split by bytes; an object over 1 MiB stays', () async {
-    requests.clear();
+    phone.requests.clear();
     for (var i = 0; i < 20; i++) {
       await dirty(id(5000 + i), 900 * 1024);
     }
     await dirty(id(9999), 1100 * 1024);
-    final result = await sync.push();
+    final result = await phone.sync.push();
     expect(result.accepted, 20);
     expect(result.conflicts, 1);
     expect(result.errors.single, contains('1 MiB'));
-    expect(requests.length, greaterThan(1));
+    expect(phone.requests.length, greaterThan(1));
     final left = await DatabaseService().getDirtyObjects();
     expect(left.map((r) => r['id']), [id(9999)]);
+  });
+
+  test('killed between two requests of a long list: all of it is unsent, and '
+      'goes again as it was', () async {
+    await (await DatabaseService().database).delete('outbox');
+    phone.requests.clear();
+    final vault = VaultService();
+    final ids = <String>{
+      for (var i = 0; i < 18; i++)
+        (await vault.createEntry(
+          parentRef: vault.rootNodeId!,
+          name: 'n$i',
+          fields: const [],
+          notes: 'n' * (680 * 1024),
+        )).id,
+    };
+    phone.during = () async =>
+        phone.during = () async => throw const SocketException('killed');
+    await expectLater(phone.sync.push(), throwsA(anything));
+    expect(phone.requests, hasLength(2));
+    Future<Set<Object?>> unsent() async => {
+      for (final row in await DatabaseService().getDirtyObjects()) row['id'],
+    };
+    expect(await unsent(), ids);
+    final first = [...phone.requests.expand((r) => r)];
+    phone.requests.clear();
+    await phone.sync.push();
+    Map<Object?, Object?> sent(Iterable<Map<String, dynamic>> objects) => {
+      for (final o in objects) o['id']: [o['version'], o['payload_hash']],
+    };
+    expect(sent(phone.requests.expand((r) => r)), sent(first));
+    expect(sent(first).keys, unorderedEquals(ids));
+    expect(await unsent(), ids, reason: 'no pull has come');
   });
 
   test('an entry over 1 MiB is refused when saved', () {

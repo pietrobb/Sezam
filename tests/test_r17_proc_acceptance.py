@@ -36,7 +36,7 @@ def test_the_docker_smoke_runs_on_every_push():
 
 
 def test_the_python_job_requires_the_acceptance_tests():
-    job = _job("python")
+    job = _job("python-half")
     assert "if: github.event_name != 'schedule'" in job
     assert 'SEZAM_REQUIRE_ACCEPTANCE: "1"' in job
     for name in _acceptance().KILL_SWITCH:

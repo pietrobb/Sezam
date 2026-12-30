@@ -18,7 +18,7 @@ from sezam import cli
 from sezam.vault import revocation
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_common import unsent_envelope_count
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.test_team_log_desktop import _confirm_founder

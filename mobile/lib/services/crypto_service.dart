@@ -226,7 +226,24 @@ class CryptoService {
     int blobKind,
   ) {
     final jsonBytes = Uint8List.fromList(utf8.encode(jsonEncode(plaintext)));
-    final padded = padPlaintext(jsonBytes);
+    return _sealPadded(
+      padPlaintext(jsonBytes),
+      dek,
+      dekId,
+      objectId,
+      version,
+      blobKind,
+    );
+  }
+
+  Uint8List _sealPadded(
+    Uint8List padded,
+    Uint8List dek,
+    String dekId,
+    String objectId,
+    int version,
+    int blobKind,
+  ) {
     final aad = buildAAD(blobKind, dekId, objectId, version);
     final nonceLen = _sodium.crypto.aeadXChaCha20Poly1305IETF.nonceBytes;
     final nonce = _sodium.randombytes.buf(nonceLen); // 24 bytes
@@ -281,6 +298,24 @@ class CryptoService {
     Map<String, Uint8List> dekMap, {
     required int expectedBlobKind,
   }) {
+    final padded = _openPadded(
+      envelopeBytes,
+      objectId,
+      version,
+      dekMap,
+      expectedBlobKind: expectedBlobKind,
+    );
+    final jsonBytes = unpadPlaintext(padded);
+    return jsonDecode(utf8.decode(jsonBytes)) as Map<String, dynamic>;
+  }
+
+  Uint8List _openPadded(
+    Uint8List envelopeBytes,
+    String objectId,
+    int version,
+    Map<String, Uint8List> dekMap, {
+    required int expectedBlobKind,
+  }) {
     validateEnvelopeHeader(envelopeBytes, expectedBlobKind: expectedBlobKind);
 
     final blobKind = envelopeBytes[2];
@@ -306,8 +341,65 @@ class CryptoService {
       ),
     );
 
-    final jsonBytes = unpadPlaintext(Uint8List.fromList(padded));
-    return jsonDecode(utf8.decode(jsonBytes)) as Map<String, dynamic>;
+    return Uint8List.fromList(padded);
+  }
+
+  /// [open] at the version a deleted row's payload is sealed at, or null when
+  /// none opens it. A delete only raises the row's version: its payload stays
+  /// sealed one below it, or more after other clients' bumps (the desktop's
+  /// vault/sealed.py).
+  T? openTombstone<T>(int version, T Function(int sealedAt) open) {
+    for (final sealedAt in [
+      version - 1,
+      version,
+      for (var v = version - 2; v > version - 256; v--) v,
+    ]) {
+      if (sealedAt < 0) continue;
+      try {
+        return open(sealedAt);
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /// The [payload] of a deleted folder ([isEntry] false) or item, at row
+  /// version [version], sealed again with [dek] at that version. The very
+  /// plaintext with its padding, so a payload the server takes stays one.
+  Uint8List resealTombstone(
+    Uint8List payload,
+    String objectId,
+    int version,
+    Map<String, Uint8List> dekMap,
+    Uint8List dek,
+    String dekId, {
+    required bool isEntry,
+  }) {
+    Uint8List reseal(Uint8List envelope, int kind) {
+      final padded = openTombstone(
+        version,
+        (sealedAt) => _openPadded(
+          envelope,
+          objectId,
+          sealedAt,
+          dekMap,
+          expectedBlobKind: kind,
+        ),
+      );
+      if (padded == null) {
+        throw StateError('$objectId opens at no version up to $version');
+      }
+      return _sealPadded(padded, dek, dekId, objectId, version, kind);
+    }
+
+    if (!isEntry) return reseal(payload, BlobKind.nodeMeta);
+    final cut = 4 + ByteData.sublistView(payload).getUint32(0, Endian.big);
+    return Uint8List.fromList([
+      ...payload.sublist(0, 4), // the meta envelope keeps its length
+      ...reseal(payload.sublist(4, cut), BlobKind.entryMeta),
+      ...reseal(payload.sublist(cut), BlobKind.entryData),
+    ]);
   }
 
   /// DEK id named in an envelope header (bytes 3..29).

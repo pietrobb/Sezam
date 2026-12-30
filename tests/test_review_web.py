@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -57,7 +58,7 @@ const input = bundle.input;
 (async () => {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;  // the shared sync core (core/build_web.py)
-  context.state = { acceptedBases: {}, ...(input.state || {}) };
+  context.state = { ...(input.state || {}) };
   const hex = value => Uint8Array.from(Buffer.from(value, 'hex'));
   const result = await vm.runInContext(input.script, Object.assign(context, { hex, assert }));
   console.log(JSON.stringify(result === undefined ? null : result));
@@ -74,18 +75,58 @@ WEB_DIRTY_SAVE = ["webKekIsCurrent", "sealWebDirtyState", "webDirtyStateOpens", 
 # functions predate them.
 HELPERS = [
     "openWebDirtyState", "withWebDirtyStateLock", "mergeWebKeyed", "mergeWebDirtyState", "replaceWebKeyed",
-    "withLegacyWebBase", "webOwnEarlierPush", "rememberWebSent", "webPushOrder", "webPulledIsStale", "webHeldDecision", "heldCopyKey",
+    "webOwnEarlierPush", "rememberWebSent", "webPushOrder", "webPulledIsStale", "webHeldDecision", "heldCopyKey",
     "teamLogMismatch", "webLocalTeamLogRefusal", "webPersonalTree", "webIsAdmin", "webPinnedTeamGenesis",
     "rememberWebKdfState", "orgRecoveryKeys", "fetchOrgRecoveryBlob", "paddedSize", "bytesToHex",
-    "authorityObjects", "sealingDekId", "signedObjectMessage", "hexToBytes",
+    "authorityObjects", "webOneKeyPayload", "sealingDekId", "signedObjectMessage", "hexToBytes",
     "queuedInUnopenedFolders", "replyTeamLogHead", "parseReply", "webPullGate",
+    # Plan WP8: named pending states (R4), refused ciphertext (R3), the key store (R1).
+    "webRefusalState", "webPendingMessage",
+    "webKeyStoreKekId", "webKeyStoreAAD", "sealWebKeyStoreRecord", "openWebKeyStoreRecord", "webKeyStoreRecords",
+    "webKeyRecord", "keepWebKeys", "webKeysFromStore", "rewrapWebKeysOfOldKek", "forgetWebKeysOfOldKek",
+    "adoptWebKeysFromStore",
+    # Review 1 of WP8: D2 on the page's own password changes (B2), the old password asked once (B3).
+    "webKeysSealedAgain", "webKeyStoreOtherKekIds", "offerWebKeysOfOldKek", "takeKeptWebKeys",
+    "webKeyStoreOtherRecords",
+    # R13 d13-tle1: a write refused for a stale key epoch ends the session.
+    "endSessionIfKeyEpochStale",
+    # N4 (sadk2 reviews, review 1 of web-rebase): a conflict's base copy and the newest copy seen.
+    "webChangeBaseCopy", "webNewestSeen", "webIsNewestSeen",
+    # Package 3.2: what a pull does to a queued change (the core's decide), the reading rule.
+    "webTeamLogJudges", "webDecideItem", "webOnBase", "webSignedByMe", "webKeptKeysFor", "openOwnWebText",
+    "reconcileWebDirtyState", "syncCoreVersion", "webUserNames",
+    # N4 review 6 B1 (web-rebase): the object version the server can hold.
+    "webObjectVersion",
+    # R13 r2-launder: a copy is for the readers of its key.
+    "webOneKeyPayload", "webKeyWidens", "webStrayCopies", "webOpensWhole", "noteWebStrays",
+    # R13 restore-2: the lost re-keys the page notes, the accounts the server lost.
+    "noteWebLostRekeys", "webAccountsTheServerLacks",
+    # Package 3.1b: a folder whose own key opens nowhere here (SPEC G4).
+    "webClosedFolders",
+    # and whether a member's public key takes a folder key.
+    "takesAKey",
 ]
+
+# Top-level constants of the page those helpers read, added the same way.
+HELPER_CONSTANTS = [
+    # N4 review 6 B1: webObjectVersion's ceiling.
+    "WEB_MAX_OBJECT_VERSION",
+]
+
+
+def _constant(name: str) -> str:
+    """Source of a top-level one-line ``const NAME = ...;``."""
+    match = re.search(rf"^const {name} = [^;\n]+;$", APP, re.M)
+    assert match, name
+    return match.group(0)
 
 
 def _with_helpers(source: str) -> str:
     while missing := [h for h in HELPERS if f"{h}(" in source and f"function {h}(" not in source]:
         source += "\n" + "\n".join(_function(h) for h in missing)
-    return source
+    constants = [c for c in HELPER_CONSTANTS
+                 if re.search(rf"\b{c}\b", source) and not re.search(rf"\bconst {c}\b", source)]
+    return "\n".join(_constant(c) for c in constants) + "\n" + source
 
 
 def _run(functions: list[str], script: str, state: dict | None = None):
@@ -220,12 +261,13 @@ DEK_STATE = {
         "TEAM": {"id": "TEAM", "parent_ref": "ROOT"},
         "SUB": {"id": "SUB", "parent_ref": "TEAM"},
         "PLAIN": {"id": "PLAIN", "parent_ref": "ROOT"},
+        "DARK": {"id": "DARK", "parent_ref": "ROOT"},
         "ME": {"id": "ME", "parent_ref": "ROOT", "personal": True, "dekId": "PERSONALDEK"},
     },
     "syncObjects": {
         "00SHAREDDEK000000000000000": {"id": "00SHAREDDEK000000000000000", "object_type": "dek", "parent_ref": "TEAM", "is_deleted": 0,
                                        "signer": "ADMIN"},
-        "01G0NEDEK00000000000000000": {"id": "01G0NEDEK00000000000000000", "object_type": "dek", "parent_ref": "PLAIN", "is_deleted": 0,
+        "01G0NEDEK00000000000000000": {"id": "01G0NEDEK00000000000000000", "object_type": "dek", "parent_ref": "DARK", "is_deleted": 0,
                                        "signer": "ADMIN"},
         # Review 7c10379 H3: folder keys count from the admin (top-level folder signer).
         "ROOT": {"id": "ROOT", "object_type": "node", "parent_ref": None, "signer": "ADMIN"},
@@ -234,14 +276,21 @@ DEK_STATE = {
 
 
 def test_write_dek_follows_header_then_folder_then_root():
-    script = """({
+    script = """(() => {
+      t = key => key;
+      const refused = (...args) => { try { return resolveWriteDekId(...args); } catch (e) { return e.message; } };
+      return {
       newInShared: resolveWriteDekId('TEAM'),
       newInSubfolder: resolveWriteDekId('SUB'),
-      newInPlainFolderWithoutHeldDek: resolveWriteDekId('PLAIN'),
+      newInPlainFolder: resolveWriteDekId('PLAIN'),
+      newInFolderWhoseKeyDoesNotOpen: refused('DARK'),
+      movedThere: refused('DARK', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000', tier: 2 }),
+      itsOwnKeyThere: refused('DARK', { parent_ref: 'DARK', dekId: 'OLDDEK', tier: 2 }),
       editKeepsHeaderDek: resolveWriteDekId('TEAM', { parent_ref: 'TEAM', dekId: 'OLDDEK' }),
       moveUsesDestination: resolveWriteDekId('PLAIN', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000' }),
       personalWins: resolveWriteDekId('ME', { parent_ref: 'ME', dekId: 'ROOTDEK' }),
-    })"""
+      };
+    })()"""
 
     result = _run(
         ["resolveInheritedPersonalDekId", "nearestFolderDekId", "provenDekSuccessors",
@@ -253,7 +302,10 @@ def test_write_dek_follows_header_then_folder_then_root():
     assert result == {
         "newInShared": "00SHAREDDEK000000000000000",
         "newInSubfolder": "00SHAREDDEK000000000000000",
-        "newInPlainFolderWithoutHeldDek": "ROOTDEK",
+        "newInPlainFolder": "ROOTDEK",
+        "newInFolderWhoseKeyDoesNotOpen": "tree.why_closed",
+        "movedThere": "tree.why_closed",
+        "itsOwnKeyThere": "OLDDEK",
         "editKeepsHeaderDek": "OLDDEK",
         "moveUsesDestination": "ROOTDEK",
         "personalWins": "PERSONALDEK",
@@ -261,8 +313,12 @@ def test_write_dek_follows_header_then_folder_then_root():
 
 
 def test_edit_and_delete_use_resolve_write_dek():
+    # Package 3.2: through webTypingKey, which types on under the key a waiting
+    # text lies under when the folder's new one is not here; a delete that has
+    # the copy it was made on takes that copy's bytes and needs no key.
     save = _function("saveModalObject")  # handleModalSave's write, retried once (R18-M9)
-    delete = _function("handleDeleteConfirm")
-    assert "resolveWriteDekId(parentRef, existingEntry)" in save
-    assert "resolveWriteDekId(parentRef, existingNode)" in save
-    assert "resolveWriteDekId(entry.parent_ref, entry)" in delete
+    delete = _function("queueWebDeleteLocked")
+    assert "webTypingKey(parentRef, existingEntry)" in save
+    assert "webTypingKey(parentRef, existingNode)" in save
+    assert "webTypingKey(entry.parent_ref || null, entry)" in delete
+    assert "resolveWriteDekId(parentRef, existing)" in _function("webTypingKey")

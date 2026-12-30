@@ -33,6 +33,7 @@ import pytest
 from sezam import cli
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
     PASSWORD,
@@ -153,8 +154,7 @@ def test_password_changed_on_desktop_then_web_login(server, tmp_path):  # noqa: 
     assert stale_cache and stale_cache["user_id"] == user_id
 
     # Desktop A changes the password and keeps working under the new one.
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     folder = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
@@ -264,14 +264,10 @@ def test_password_changed_on_web_then_desktop_takes_it_over(server, tmp_path):  
     assert _passwords(web) == {"db01": "s3cret", "desk": "after"}
 
 
-def test_interrupted_web_org_recovery_finishes_at_the_next_login(server, tmp_path):  # noqa: F811
-    """Review 688edcb K1, capability run 79.
-
-    The org recovery's rotation push is lost after the journal was saved. The
-    next login with the new password replays the journal; the server takes the
-    new password only on proof of the recovery key (the first challenge is
-    spent and the old password is forgotten). Before, the replay carried no
-    proof: 403, the server kept the old password and the login failed.
+def test_an_interrupted_web_org_recovery_changed_nothing_and_is_done_again(server, tmp_path):  # noqa: F811
+    """Review 688edcb K1, capability run 79; step 3.1: the browser keeps nothing
+    of a recovery that never reached the server, so nothing waits for the next
+    sign-in. The new password is not one, and the same shares set it again.
     """
     url, db = server
     laptop = _vault(tmp_path / "laptop", "admin")
@@ -297,13 +293,14 @@ def test_interrupted_web_org_recovery_finishes_at_the_next_login(server, tmp_pat
     })
     assert interrupted["error"] is not None
     assert epoch() == 0
-    assert any(row["id"] == "pending_kek_rotation:admin" for row in browser["idb"]["keys"])
+    assert not any(row["id"].startswith("pending_") for row in browser["idb"]["keys"])
+    assert _web_login(url, "admin", WEB_PASSWORD, browser)["error"] == "error.wrong_password"
 
-    web = _web_login(url, "admin", WEB_PASSWORD, browser)
+    web = _web(url, browser, {
+        "action": "org_recovery", "shares": setup["shares"][:2], "total_shares": 3, "password": WEB_PASSWORD})
     assert web["error"] is None, web
     assert epoch() == 1
     assert _passwords(web) == {"db01": "s3cret"}
-    assert not any(row["id"] == "pending_kek_rotation:admin" for row in browser["idb"]["keys"])
 
     # The server took the new password: a new device gets in with it, not the old one.
     with pytest.raises(Exception):
@@ -318,11 +315,36 @@ MOBILE = ROOT / "mobile"
 PHONE_TEST = "test/cross_client_password_change_test.dart"
 
 
+_LOCK_DEPTH = [0]
+
+
 @contextmanager
 def _mobile_build_lock():
     """One 'flutter test' at a time in this mobile/ (pytest -n workers): two at
     once build into the same mobile/build and failed copying sqlite3.dll there
-    (PathExistsException, errno 183)."""
+    (PathExistsException, errno 183). Each start also writes the native
+    assets in mobile/build/native_assets in place (same inode), so a
+    flutter_tester still running from that directory crashed with a
+    segmentation fault when another one started; tests/phone_device.py holds
+    this lock for as long as its phone runs. Re-entrant in one process: the
+    holder's own nested use goes through (one test, one process, in turn)."""
+    if _LOCK_DEPTH[0]:
+        _LOCK_DEPTH[0] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[0] -= 1
+        return
+    with _mobile_build_lock_file():
+        _LOCK_DEPTH[0] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[0] -= 1
+
+
+@contextmanager
+def _mobile_build_lock_file():
     name = hashlib.sha256(str(MOBILE.resolve()).encode()).hexdigest()[:16]
     with open(Path(tempfile.gettempdir()) / f"sezam-flutter-{name}.lock", "a+b") as fh:
         if os.name == "nt":
@@ -350,7 +372,7 @@ def _mobile_build_lock():
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TEST) -> str:
+def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TEST, *options: str) -> str:
     """Phone B: ``test_file`` (a test under mobile/) run by ``flutter test``
     against ``url``. When B reaches a step it waits until ``steps[name]()``
     (A's part) has run. Returns its output."""
@@ -367,7 +389,7 @@ def _phone(url: str, tmp_path, cfg: dict, steps: dict, test_file: str = PHONE_TE
     with _mobile_build_lock(), open(log, "w", encoding="utf-8") as out:
         proc = subprocess.Popen(
             # expanded: under GITHUB_ACTIONS flutter defaults to the github reporter
-            [flutter, "test", "--reporter", "expanded", test_file], cwd=MOBILE, env=env,
+            [flutter, "test", "--reporter", "expanded", *options, test_file], cwd=MOBILE, env=env,
             stdout=out, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
         )
         try:
@@ -422,8 +444,7 @@ def test_password_changed_on_desktop_or_web_then_phone_takes_it_over(
         after = {"db01": "s3cret", "desk": "after"}
 
         def changed():
-            proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-            proof[:] = b"\x00" * len(proof)
+            change_keys(laptop, PASSWORD, NEW_PASSWORD)
             laptop.unlock(NEW_PASSWORD)
             _client(laptop, url).push()
             node = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")

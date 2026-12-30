@@ -6,133 +6,89 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
 
 from __future__ import annotations
 
-import struct
+import hashlib
 
-from ..crypto.aead import BlobKind, encrypt, parse_envelope
-from ..models import EntryData, bytes_to_ulid, ulid_to_bytes
 from . import outbox, pending_states
+from .lost_log_key import forget_superseded_own_keys
 from .personal_root import dek_parent_ref, personal_root_ids
-from .sealed import open_sealed
+from .own_text import typed
+from .queued_base import carried_by_delete
+from .schema import row_payload, row_payload_hash
 from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
-from .sync_limits import payload_too_large
 
 
 class CollectMixin:
     """SyncClient methods: collect the vault objects a push sends."""
 
-    def _emptied_tombstone_data(self, entry_id: str, meta_blob: bytes, version: int) -> bytes:
-        """No fields, sealed like the tombstone's meta (review d150605 N5).
+    def _carries(self, row) -> dict:
+        """{encrypted_meta, encrypted_data, parent} of the request for a folder or item.
 
-        A tombstone carried the entry's whole content, so deleting an entry
-        over the server's 1 MiB limit was refused like the entry itself and
-        stayed unsent for good. Its content never reached the server; the
-        local row keeps it, so a restore on this device still has it.
-        """
-        dek_id = parse_envelope(meta_blob).dek_id
-        dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
-        sealed_at = open_sealed(
-            meta_blob, dek, entry_id, version, BlobKind.ENTRY_META, deleted=True
-        )[1]
-        return encrypt(
-            plaintext=EntryData(fields=[]).to_json(), dek=dek, dek_id=dek_id,
-            object_id=ulid_to_bytes(entry_id), version=sealed_at,
-            blob_kind=BlobKind.ENTRY_DATA,
-        )
+        A delete carries the text and the folder of the copy it was made on
+        (package 3.2, section 5): nobody gets a text he did not have already,
+        nothing has to be opened or sealed for it, and nothing in it is over
+        the server's limit (review d150605 N5). What was typed stays in the row,
+        for a restore on this device. A re-key's rows go as it sealed them, and so
+        does a delete only sent again, after the server lost it."""
+        carried = carried_by_delete(self._db, row)
+        if carried is None or not typed(self._dek_mgr, row["id"])[0] or (
+                row["id"] in (pending_states.rekey_batch(self._db).get("object_ids") or [])):
+            return {key: row[key] for key in ("encrypted_meta", "encrypted_data", "parent")}
+        return {"encrypted_meta": carried["meta"], "encrypted_data": carried["data"], "parent": carried["parent"]}
+
+    def _carried_hash(self, row) -> str:
+        carried = self._carries(row)
+        return row_payload_hash(carried["encrypted_meta"], carried["encrypted_data"])
+
+    def _row_object(self, row, object_type: str) -> dict:
+        """The object of a folder's or item's row, or the one made for this very
+        row before. The number alone does not say so: a row can come to the
+        same number twice with other content."""
+        carried, cached = self._carries(row), self._push_cache.get(row["id"])
+        payload = row_payload(carried["encrypted_meta"], carried["encrypted_data"])
+        if cached is None or [cached[k] for k in ("version", "is_deleted", "parent_ref", "payload_hash")] != [
+                row["version"], row["is_deleted"], carried["parent"], hashlib.sha256(payload).hexdigest()]:
+            cached = self._push_cache[row["id"]] = self._make_sync_object(
+                id=row["id"], object_type=object_type, payload=payload, parent_ref=carried["parent"],
+                version=row["version"], is_deleted=row["is_deleted"])
+        return cached
 
     def _collect_dirty_objects(self) -> list[dict]:
         """Collect the vault objects with a queued write (outbox order) for push."""
-        objects = []
-
-        rows = self._db.fetchall(
-            "SELECT n.id, n.parent_id, n.encrypted_meta, n.dek_id, n.version, n.is_deleted "
-            "FROM nodes n JOIN outbox o ON o.kind = 'write' AND o.object_id = n.id "
-            "ORDER BY o.seq"
-        )
-        for row in rows:
-            obj_id = row["id"]
-            cached = self._push_cache.get(obj_id)
-            if (
-                cached is not None
-                and cached["version"] == row["version"]
-                and cached["is_deleted"] == row["is_deleted"]
-            ):
-                objects.append(cached)
-                continue
-            payload = row["encrypted_meta"]
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="node",
-                payload=payload,
-                parent_ref=row["parent_id"],
-                version=row["version"],
-                is_deleted=row["is_deleted"],
-            )
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
+        rows = {table: self._db.fetchall(
+            f"SELECT t.id, t.{parent} AS parent, t.encrypted_meta, {data} AS encrypted_data, t.version, t.is_deleted, "
+            f"t.base_version, t.base_hash FROM {table} t JOIN outbox o ON o.kind = 'write' AND o.object_id = t.id "
+            "ORDER BY o.seq")
+            for table, parent, data in (("nodes", "parent_id", "NULL"), ("entries", "node_id", "t.encrypted_data"))}
         # Parent before child: the server refuses a live node below a folder it
         # does not hold yet (review d150605 #1), e.g. a folder moved into a new one.
-        objects = self._order_pulled_objects(objects)
-
+        objects = self._order_pulled_objects([self._row_object(row, "node") for row in rows["nodes"]])
         # Entries (length-prefixed binary format)
-        rows = self._db.fetchall(
-            "SELECT e.id, e.node_id, e.encrypted_meta, e.encrypted_data, e.version, e.is_deleted "
-            "FROM entries e JOIN outbox o ON o.kind = 'write' AND o.object_id = e.id "
-            "ORDER BY o.seq"
-        )
-        for row in rows:
-            obj_id = row["id"]
-            cached = self._push_cache.get(obj_id)
-            if (
-                cached is not None
-                and cached["version"] == row["version"]
-                and cached["is_deleted"] == row["is_deleted"]
-            ):
-                objects.append(cached)
-                continue
-            # Encode: u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
-            meta_bytes = bytes(row["encrypted_meta"])
-            data_bytes = bytes(row["encrypted_data"])
-            payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + data_bytes
-            if row["is_deleted"] and payload_too_large(len(payload)):
-                data_bytes = self._emptied_tombstone_data(obj_id, meta_bytes, row["version"])
-                payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + data_bytes
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="entry",
-                payload=payload,
-                parent_ref=row["node_id"],
-                version=row["version"],
-                is_deleted=row["is_deleted"],
-            )
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
+        objects += [self._row_object(row, "entry") for row in rows["entries"]]
 
-        # Password rotation re-wraps every active DEK, including root/audit DEKs
-        # that have no dirty node. Until that epoch is accepted, send all of them.
-        key_epoch = int(self._db.get_meta("key_epoch") or "0")
-        last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
+        # R13 d12-sa1 (review): not a key made here as interim admin that
+        # the server refused and the team log has moved past.
+        superseded = forget_superseded_own_keys(self)
         # Root, audit and tier-2 DEKs have no dirty owner node, so track which
         # DEK versions the server already holds instead of relying on nodes.
         pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
+        if self._dek_mgr is not None:
+            self._dek_mgr.mend_rows()
         rows = self._db.fetchall(
             "SELECT d.id, d.node_id, d.scope, d.encrypted_dek, d.version, "
             f"{outbox.queued('n')} AS node_dirty "
             "FROM deks d LEFT JOIN nodes n ON d.node_id = n.id"
         )
-        rewrap_all = key_epoch > last_pushed_key_epoch
         foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
         detached = self._db.get_meta_json(DETACHED_DEKS_META) or {}
         personal_tops = None
         for row in rows:
             obj_id = row["id"]
-            if obj_id in foreign_dek_ids:
+            if obj_id in foreign_dek_ids or obj_id in superseded:
                 continue
-            if not (
-                rewrap_all
-                or row["node_dirty"] == 1
-                or pushed_dek_versions.get(obj_id) != row["version"]
-            ):
+            if row["node_dirty"] != 1 and pushed_dek_versions.get(obj_id) == row["version"]:
                 continue
+            if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, row["encrypted_dek"], row["version"]):
+                continue  # SPEC G4: a copy that opens nothing goes nowhere
             cached = self._push_cache.get(obj_id)
             if cached is not None and cached["version"] == row["version"]:
                 objects.append(cached)
@@ -146,10 +102,9 @@ class CollectMixin:
                 id=obj_id,
                 object_type="dek",
                 payload=row["encrypted_dek"],
-                # Stateful test SM64: a DEK detached from its GC-collected
-                # folder still names it on the server. Sent without it, the
-                # resend of a landed key change was no identical retry and
-                # refused for good; a re-wrap erased the folder's binding.
+                # Stateful test SM64: a DEK detached from a folder this device
+                # does not have still names it on the server; a re-wrap sent
+                # without it erased the folder's binding.
                 parent_ref=dek_parent_ref(self._db, row, detached, personal_tops or ()),
                 version=row["version"],
             )

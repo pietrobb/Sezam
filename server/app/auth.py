@@ -235,7 +235,8 @@ def create_jwt(
     ``tep`` binds the token to users.token_epoch; bumping the epoch (key or
     password rotation) invalidates every token issued before it.
     """
-    now = int(time.time())
+    now_ms = int(time.time() * 1000)
+    now = now_ms // 1000
     payload = {
         "sub": user_id,
         "username": username,
@@ -243,6 +244,9 @@ def create_jwt(
         "iat": now,
         "exp": now + expiry_seconds,
         "tep": int(token_epoch or 0),
+        # R13 reseed-authority: the issue time in milliseconds, compared with
+        # users.created_at (dependencies.issued_before_account).
+        "iatm": now_ms,
         # Review 7c10379: Ed25519 is deterministic, so two tokens for one
         # account in one second were the same string, and revoking one (a
         # refresh revokes the old token) revoked the other one too.

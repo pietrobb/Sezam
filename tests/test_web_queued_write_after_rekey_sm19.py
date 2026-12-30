@@ -10,8 +10,7 @@ page keeps it apart only to seal the queued write again when Retry sends it.
 Until then (and for good while the write is in conflict, which Retry does not
 send) the page showed its own entry as an encrypted item it cannot open.
 
-Invariant (INV-7, docs/SYNC_SINGLE_SOURCE.md point 1, as the desktop's
-_reseal_under_successors and the phone's resealUnsentOnCurrentKeys): a write
+Invariant (INV-7, docs/SYNC_SINGLE_SOURCE.md point 1): a write
 queued under a folder key a re-key replaced is sealed again under the folder's
 current key as soon as the page pulls the re-key, conflict or not.
 """
@@ -22,7 +21,6 @@ import pytest
 
 from sezam import cli
 from sezam.vault import revocation
-from sezam.vault.team_migration import found_team_log
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_review_web import pytestmark  # noqa: F401
 from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member

@@ -1,7 +1,7 @@
 """INV-6 structurally (docs/ROOT_CAUSE_PLAN.md, R15-P5, review e443cbc).
 
-Only four outbox kinds (outbox.LOCKED: key_change, rekey, revoke,
-org_recovery) and the pending-state keys checked the vault lock where they
+Only some outbox kinds (outbox.LOCKED: the member re-key and its queue) and
+the pending-state keys checked the vault lock where they
 were written (they still require it held across their whole operation). Every other outbox row (a queued write, an envelope, an audit
 record, a team change, a team grant, a reseed, a bootstrap, a withdrawal) and
 every other vault_meta key was written by whatever process came, while a push
@@ -332,12 +332,13 @@ LOCK_SITES = {
     ("sezam/vault/crud.py", "Vault.adopt_account_kek", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.change_password", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.grant_folder_access", "@oplock.held"),
+    ("sezam/vault/crud.py", "Vault.keep_org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.move_entry", "@oplock.writes"),  # R16-M1
     ("sezam/vault/crud.py", "Vault.move_node", "@oplock.writes"),  # R16-M1
-    ("sezam/vault/crud.py", "Vault.org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.rename_node", "@oplock.writes"),  # R16-M1
     ("sezam/vault/crud.py", "Vault.rekey_after_handover", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.rekey_after_revocation", "@oplock.held"),
+    ("sezam/vault/crud.py", "Vault.rebind_server_identity", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.setup_org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.update_entry", "@oplock.writes"),  # R16-M1
     # R17-R9c E3: the unlock pins and folds under the sync lock, never refused
@@ -345,11 +346,17 @@ LOCK_SITES = {
     ("sezam/vault/crud.py", "Vault._under_sync_lock", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._ordered", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._settle_transaction", "oplock.exclusive"),
+    # R13 reseed-authority (review 1, B1): the put-back of a refused full
+    # resync, which 'sezam pull --full-resync' calls outside SyncClient's
+    # hold; test_r13_stale_reseeder_keeps_removals.py.
+    ("sezam/vault/log_put_back.py", "put_back_lost_team_log", "oplock.exclusive"),
+    # Step 3.1: the request and the local half after it under one hold.
+    ("sezam/vault/org_recovery_server.py", "_register_held", "oplock.exclusive"),
+    ("sezam/vault/org_recovery_server.py", "reset_with_shares", "oplock.exclusive"),
     ("sezam/vault/org_recovery_server.py", "setup_and_register", "oplock.exclusive"),
-    ("sezam/vault/org_recovery_server.py", "withhold_superseded_setup", "oplock.exclusive"),
     ("sezam/vault/outbox.py", "_write", "oplock.require"),
+    ("sezam/vault/pending_states.py", "drop_old_change", "oplock.require"),
     ("sezam/vault/pending_states.py", "set_last_pushed_key_epoch", "oplock.require"),
-    ("sezam/vault/pre_proof_change.py", "finish_pending_change", "@oplock.held"),
     ("sezam/vault/rekey_abandon.py", "abandon_pending_rekey", "@oplock.held"),
     ("sezam/vault/reseed.py", "rejoin_server", "@oplock.held"),
     ("sezam/vault/reseed.py", "reseed_server", "@oplock.held"),
@@ -360,14 +367,13 @@ LOCK_SITES = {
     ("sezam/vault/revocation.py", "push_with_queued_revocations", "@oplock.held"),
     ("sezam/vault/revocation.py", "queue_revoked_holders", "@oplock.held"),
     ("sezam/vault/revocation.py", "revoke_member", "@oplock.held"),
-    ("sezam/vault/sync_client.py", "SyncClient.abandon_pending_change", "@oplock.held"),
     ("sezam/vault/sync_client.py", "SyncClient.adopt_rotated_key_material", "@oplock.held"),
-    ("sezam/vault/sync_client.py", "SyncClient.finish_pending_change", "@oplock.held"),
+    ("sezam/vault/sync_client.py", "SyncClient.change_password", "@oplock.held"),
     # R16-M3: the one place a sync holder gives the write lock up (a request).
     ("sezam/vault/sync_client.py", "SyncClient._request", "oplock.network"),
-    ("sezam/vault/sync_org_recovery.py", "OrgRecoveryMixin.register_org_recovery", "oplock.exclusive"),
+    ("sezam/vault/sync_client.py", "SyncClient.take_over", "@oplock.held"),
     ("sezam/vault/sync_pull.py", "PullMixin.pull", "@oplock.held"),
-    ("sezam/vault/sync_push.py", "PushMixin.push", "@oplock.held"),
+    ("sezam/vault/sync_send.py", "SendMixin.push", "@oplock.held"),
     ("sezam/vault/sync_rekey.py", "RekeyMixin.close_rekey_if_landed", "@oplock.held"),
     ("sezam/vault/sync_resync.py", "ResyncMixin.full_resync", "@oplock.held"),
     # caed6b9 (R14-M1): the push before it, the envelopes and the role records
@@ -375,6 +381,9 @@ LOCK_SITES = {
     ("sezam/vault/team_migration.py", "hand_over_admin", "@oplock.held"),
     # R17-R9c E3: the check and the drop of the pin under one hold.
     ("sezam/vault/team_log_forget.py", "forget_team_log_pin", "oplock.exclusive"),
+    # Review 1 of d14-tl: what the user gave up and the follow it lets
+    # through under one hold; test_r13_fork_given_up_follow_server.py.
+    ("sezam/vault/team_log_fork.py", "follow_server", "oplock.exclusive"),
     ("sezam/vault/team_log_local.py", "TeamLogMixin.append_team_log", "@oplock.held"),
     ("sezam/vault/team_log_local.py", "TeamLogMixin._refresh_team_log", "@oplock.held"),  # R17-L 2dec4d5
     ("sezam/vault/team_log_local.py", "TeamLogMixin._sync_team_log", "@oplock.held"),  # R17-L 2dec4d5
@@ -390,6 +399,9 @@ RAW_CONNECTIONS = {
     ("sezam/vault/db.py", "VaultDB.open", "sqlite3.connect"): "the connection VaultDB wraps",
     ("sezam/vault/db.py", "VaultDB.open", "self._conn.execute"): "pragmas and reads",
     ("sezam/vault/db.py", "VaultDB._check_schema", "self._conn.execute"): "a read",
+    # R1 (plan WP2, review C9): the one upgrade, DDL in one transaction while
+    # this process holds the vault's exclusive in-use lock (no other opens it).
+    ("sezam/vault/db.py", "VaultDB._upgrade_3_to_4", "self._conn.execute"): "the 3 -> 4 DDL, exclusive",
     ("sezam/vault/db.py", "VaultDB.brake", "self._conn.execute"): "the busy_timeout pragma (R16-N7)",
     # 058afad (review 12 of d70aba5): a statement in an agent's call waits for
     # SQLite's lock no longer than the call's patience; set back after it.
@@ -403,6 +415,12 @@ RAW_CONNECTIONS = {
     ("sezam/vault/db.py", "VaultDB.fetchall", "self.conn.execute"): "a read",
     ("sezam/vault/db.py", "VaultDB.backup", "sqlite3.connect"): "a copy, not the vault",
     ("sezam/vault/ai_access.py", "off_in_copy", "conn.execute"): "a copy (snapshot, backup), not the vault",
+    # Review 13 (06c2adf) recommendation 1: reads of the open file's schema check.
+    ("sezam/vault/db.py", "_unfinished", "conn.execute"): "reads",
+    ("sezam/vault/db.py", "unfinished_vault", "sqlite3.connect"): "read-only (mode=ro)",
+    # Review 13 recommendation 2: an older vault read from a read-only in-memory
+    # copy; what it imports goes through Vault (VaultDB).
+    ("sezam/vault/older_vault.py", "?", "?"): "a read-only in-memory copy of another file",
     ("sezam/vault/search.py", "?", "?"): "the in-memory search index",
     ("sezam/vault/snapshots.py", "?", "?"): "copies; a restore holds the vault exclusively (InUseLock)",
 }

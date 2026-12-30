@@ -17,6 +17,7 @@ import pytest
 from sezam import teamlog
 from sezam.models import new_ulid
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PASSWORD
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -99,7 +100,7 @@ def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_p
     if case == "member-rotated-honest":  # goal #369: the admin seals to the member's new key
         from tests.test_integration_client_server import _client
         from tests.test_review9_team_identity import _rotate
-        from tests.test_review9_team_log_restore import _pull_confirming
+        from tests.keys_changed_elsewhere import _pull_confirming
         from tests.test_team_log_desktop import _confirm_founder
         _confirm_founder(admin, bob)
         bob_client = _client(bob, url)
@@ -112,8 +113,7 @@ def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_p
         from tests.test_integration_client_server import _client
         client.prepare_key_change()
         admin.db.execute("DELETE FROM access_envelopes WHERE user_id = ?", (bob_id,))
-        proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-        proof[:] = bytes(len(proof))
+        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
         client = _client(admin, url)
         assert client.push()["conflicts"] == []
     out = _phone(url, tmp_path, {

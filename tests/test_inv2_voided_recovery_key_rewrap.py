@@ -21,8 +21,8 @@ import os
 
 from nacl.signing import SigningKey
 
-from sezam.vault import team_migration
 from sezam.vault.key_rotation import org_recovery_rewrap_message
+from tests.key_changes import page_stores_recovery, recovery_push
 from tests.test_grant_folder_access import team  # noqa: F401  (fixture)
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
 
@@ -47,7 +47,7 @@ def test_a_voided_recovery_key_does_not_put_its_blob_back(team):  # noqa: F811
     url, db, admin, admin_client, bob_id, folders = team
     admin_id = admin.db.get_meta("user_id")
     old = SigningKey.generate()
-    admin_client.store_org_recovery(_body(old, os.urandom(72)), admin.current_auth_proof(PASSWORD))
+    page_stores_recovery(admin_client, _body(old, os.urandom(72)), admin.current_auth_proof(PASSWORD))
     admin.db.set_meta("org_recovery_signing_pk", bytes(old.verify_key).hex())
     admin_client.anchor_org_recovery()
     admin_client.flush_team_log()
@@ -55,12 +55,12 @@ def test_a_voided_recovery_key_does_not_put_its_blob_back(team):  # noqa: F811
 
     # The web sets up a new one (its anchor in the log failed).
     new = SigningKey.generate()
-    admin_client.store_org_recovery(_body(new, os.urandom(72)), admin.current_auth_proof(PASSWORD))
+    page_stores_recovery(admin_client, _body(new, os.urandom(72)), admin.current_auth_proof(PASSWORD))
     assert _status(admin_client)["recovery_signing_pk"] == bytes(new.verify_key).hex()
 
     try:
         admin_client._request(
-            "POST", "/api/org-recovery/store", _signed(old, admin_id, os.urandom(72)), auth=True,
+            "POST", "/api/sync", recovery_push(_signed(old, admin_id, os.urandom(72))), auth=True,
         )
         raise AssertionError("the voided key put its blob back without the password")
     except RuntimeError as exc:
@@ -69,5 +69,5 @@ def test_a_voided_recovery_key_does_not_put_its_blob_back(team):  # noqa: F811
 
     # The current key still re-wraps its own blob without the password.
     rewrapped = os.urandom(72)
-    admin_client._request("POST", "/api/org-recovery/store", _signed(new, admin_id, rewrapped), auth=True)
+    admin_client._request("POST", "/api/sync", recovery_push(_signed(new, admin_id, rewrapped)), auth=True)
     assert db._storage["org_recovery_blobs"][0]["wrapped_kek"] == rewrapped

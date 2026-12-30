@@ -116,10 +116,9 @@ void main() {
         final queued = await db.getDirtyObjects();
         expect(queued, isNotEmpty);
         if (operation == 'delete') {
-          await expectLater(
-            vault.keepLocalChange(entry.id, 9),
-            throwsA(isA<TeamLogRefused>()),
-          );
+          // (Package 3.2: "keep mine" seals and signs nothing; the push below
+          // judges what leaves.)
+          expect(await vault.keepLocalChange(entry.id, 9), isFalse);
           expect(await db.getDirtyObjects(), queued);
         }
         // Review 8595ec1 (R10-F): the team rows stay queued and are reported;
