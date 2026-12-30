@@ -1,32 +1,2315 @@
-diff --git a/tests/test_zz_probe_reader.py b/tests/test_zz_probe_reader.py
-new file mode 100644
-index 0000000..6ce5be4
---- /dev/null
-+++ b/tests/test_zz_probe_reader.py
-@@ -0,0 +1,26 @@
+diff --git a/src/sezam/cli.py b/src/sezam/cli.py
+index bebdb88..b4a46eb 100644
+--- a/src/sezam/cli.py
++++ b/src/sezam/cli.py
+@@ -24,6 +24,7 @@ from typing import Callable, Optional
+ import click
+ 
+ from .crypto.kdf import benchmark_argon2
++from .importers import CONFLICTS, READERS, ImportStopped, import_items, read_items
+ from .password import estimate_strength, generate_passphrase, generate_password
+ from .securefile import csv_escape, private_output
+ from .usernames import normalize_username
+@@ -2415,23 +2416,27 @@ def _export_bitwarden(vault: Vault, dest: str, allow_incomplete: bool = False) -
+     return skipped
+ 
+ 
+-# ── Import command (extended with 1password and plaintext) ──
++# ── Import command ──
+ 
+ 
+ @main.command("import")
+ @click.argument("source", type=click.Path(exists=True))
++@click.option("--format", "fmt", type=click.Choice([*READERS, "older-sezam"]), required=True)
+ @click.option(
+-    "--format", "fmt",
+-    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext", "older-sezam"]),
+-    required=True,
++    "--on-conflict", type=click.Choice(CONFLICTS), default="skip", show_default=True,
++    help="An entry of the same name is there with another text: skip keeps the vault's and names the entry, "
++    "overwrite takes the file's, duplicate keeps both.",
+ )
+ @click.option(
+     "--everything", is_flag=True,
+     help="older-sezam: import every folder and entry, not only the changes it never sent.",
+ )
+-def import_data(source: str, fmt: str, everything: bool):
++def import_data(source: str, fmt: str, on_conflict: str, everything: bool):
+     """Import entries from CSV, KeePass, Bitwarden, 1Password, plaintext, or
+-    a vault / backup file an older Sezam made (older-sezam)."""
++    a vault / backup file an older Sezam made (older-sezam).
++
++    What is in the vault already with the same text is left alone. An entry
++    that does not go in is named, and the command ends with code 1."""
+     older = None
+     if fmt == "older-sezam":
+         from .vault.older_vault import OlderVaultError, read_older_vault
+@@ -2446,43 +2451,31 @@ def import_data(source: str, fmt: str, everything: bool):
+         _clear_failed_attempts()
+     vault = _open_vault()
+     _unlock_vault(vault)
+-
+-    from .vault.snapshots import SnapshotError, take_snapshot
+-
+-    try:
+-        take_snapshot(vault.db, "import")
+-    except SnapshotError as exc:
+-        vault.lock()
+-        raise click.ClickException(str(exc)) from exc
+-
+-    if fmt == "csv":
+-        from .importers.csv_import import import_csv
+-        count = import_csv(vault, source)
+-    elif fmt == "keepass":
+-        from .importers.keepass import import_keepass
+-        count = import_keepass(vault, source)
+-    elif fmt == "bitwarden":
+-        from .importers.bitwarden import import_bitwarden
+-        count = import_bitwarden(vault, source)
+-    elif fmt == "1password":
+-        count = _import_1password(vault, source)
+-    elif fmt == "plaintext":
+-        count = _import_plaintext(vault, source)
+-    elif fmt == "older-sezam":
++    if older is not None:
+         from .vault.older_vault import import_older_vault
++        from .vault.snapshots import SnapshotError, take_snapshot
+ 
++        try:
++            take_snapshot(vault.db, "import")
++        except SnapshotError as exc:
++            vault.lock()
++            raise click.ClickException(str(exc)) from exc
+         report = import_older_vault(vault, older, everything=everything)
+         vault.lock()
+         _report_older_import(source, older.schema_version, report)
+         return
+-    else:
+-        click.echo(f"Unknown format: {fmt}", err=True)
++
++    try:
++        password = [_get_password("KeePass master password: ")] if fmt == "keepass" else []
++        report = import_items(vault, read_items(fmt, source, *password), conflict_mode=on_conflict)
++    except ImportStopped as exc:
++        raise click.ClickException(str(exc)) from exc
++    finally:
+         vault.lock()
++    click.echo(str(report), err=bool(report.left_out))
++    if report.left_out:
+         sys.exit(1)
+ 
+-    vault.lock()
+-    click.echo(f"Imported {count} entries.")
+-
+ 
+ def _report_older_import(source: str, schema_version: int, report: dict) -> None:
+     labels = {
+@@ -2505,245 +2498,6 @@ def _report_older_import(source: str, schema_version: int, report: dict) -> None
+     click.echo("The changes are sent on the next 'sezam push'.")
+ 
+ 
+-def _import_1password(
+-    vault: Vault,
+-    source: str,
+-    tier: Optional[int] = None,
+-    conflict_mode: str = "duplicate",
+-) -> int:
+-    """Import entries from a 1Password .1pux file.
+-
+-    .1pux files are ZIP archives containing export.data (JSON).
+-    """
+-    import zipfile
+-
+-    try:
+-        with zipfile.ZipFile(source, "r") as zf:
+-            # 1pux files contain export.data as the main JSON payload
+-            if "export.data" not in zf.namelist():
+-                click.echo("Invalid .1pux file: missing export.data", err=True)
+-                return 0
+-            raw = zf.read("export.data")
+-            data = json.loads(raw)
+-    except zipfile.BadZipFile:
+-        click.echo("Not a valid ZIP/.1pux file.", err=True)
+-        return 0
+-
+-    count = 0
+-    claimed: set[str] = set()
+-    for account in data.get("accounts", []):
+-        for op_vault in account.get("vaults", []):
+-            vault_name = op_vault.get("attrs", {}).get("name", "")
+-            for item in op_vault.get("items", []):
+-                item_data = item.get("item", {})
+-                if not item_data:
+-                    continue
+-
+-                # Skip trashed items
+-                if item.get("trashed", False):
+-                    continue
+-
+-                overview = item_data.get("overview", {})
+-                details = item_data.get("details", {})
+-
+-                name = overview.get("title", "Untitled")
+-                tags = overview.get("tags", [])
+-
+-                fields = []
+-                sort_order = 0
+-
+-                # Process login fields from details.loginFields
+-                for lf in details.get("loginFields", []):
+-                    designation = lf.get("designation", "")
+-                    field_value = lf.get("value", "")
+-                    if not field_value:
+-                        continue
+-
+-                    if designation == "username":
+-                        fields.append({
+-                            "key": "username",
+-                            "value": field_value,
+-                            "sensitive": False,
+-                            "sort_order": sort_order,
+-                        })
+-                        sort_order += 1
+-                    elif designation == "password":
+-                        fields.append({
+-                            "key": "password",
+-                            "value": field_value,
+-                            "sensitive": True,
+-                            "sort_order": sort_order,
+-                        })
+-                        sort_order += 1
+-
+-                # Process sections and section fields
+-                for section in details.get("sections", []):
+-                    for sf in section.get("fields", []):
+-                        field_key = sf.get("title") or sf.get("id", f"field_{sort_order}")
+-                        field_val = sf.get("value", {})
+-
+-                        # 1Password stores values as typed objects
+-                        if isinstance(field_val, dict):
+-                            # Common types: string, concealed, url, email, date, etc.
+-                            actual_value = (
+-                                field_val.get("string")
+-                                or field_val.get("concealed")
+-                                or field_val.get("url")
+-                                or field_val.get("email")
+-                                or field_val.get("totp")
+-                                or str(field_val.get("date", ""))
+-                                or ""
+-                            )
+-                        else:
+-                            actual_value = str(field_val) if field_val else ""
+-
+-                        if not actual_value:
+-                            continue
+-
+-                        is_sensitive = "concealed" in sf.get("value", {}) if isinstance(sf.get("value"), dict) else False
+-
+-                        fields.append({
+-                            "key": field_key,
+-                            "value": actual_value,
+-                            "sensitive": is_sensitive,
+-                            "sort_order": sort_order,
+-                        })
+-                        sort_order += 1
+-
+-                # URLs from overview
+-                for url_obj in overview.get("urls", []):
+-                    url = url_obj.get("url", "")
+-                    if url:
+-                        fields.append({
+-                            "key": "url",
+-                            "value": url,
+-                            "sensitive": False,
+-                            "sort_order": sort_order,
+-                        })
+-                        sort_order += 1
+-                        break  # Only first URL
+-
+-                # Notes from details.notesPlain
+-                notes = details.get("notesPlain", "")
+-                if notes:
+-                    fields.append({
+-                        "key": "notes",
+-                        "value": notes,
+-                        "sensitive": False,
+-                        "sort_order": sort_order,
+-                    })
+-                    sort_order += 1
+-
+-                if not fields:
+-                    continue
+-
+-                # Use vault name as folder
+-                from .importers import import_entry
+-
+-                folder_path = vault_name
+-                node_id = _ensure_folder_path(vault, folder_path)
+-                if import_entry(
+-                    vault,
+-                    node_id,
+-                    name,
+-                    fields,
+-                    tier,
+-                    conflict_mode,
+-                    tags if tags else None,
+-                    claimed=claimed,
+-                ):
+-                    count += 1
+-
+-    return count
+-
+-
+-def _import_plaintext(vault: Vault, source: str) -> int:
+-    """Import entries from a plaintext file.
+-
+-    Format: blocks separated by blank lines, each block is an entry.
+-    First line = entry name, subsequent lines = key: value pairs.
+-
+-    Example:
+-        My Email
+-        username: user@example.com
+-        password: secret123
+-
+-        SSH Server
+-        host: 192.168.1.1
+-        user: root
+-        password: p4ssw0rd
+-    """
+-    with open(source, encoding="utf-8") as f:
+-        content = f.read()
+-
+-    blocks = content.strip().split("\n\n")
+-    root_node_id = vault.db.get_meta("root_node_id")
+-    count = 0
+-
+-    for block in blocks:
+-        lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
+-        if not lines:
+-            continue
+-
+-        # First line is the entry name
+-        name = lines[0].rstrip(":")
+-        fields = []
+-        sort_order = 0
+-
+-        for line in lines[1:]:
+-            if ":" not in line:
+-                continue
+-            key, _, value = line.partition(":")
+-            key = key.strip()
+-            value = value.strip()
+-            if not key:
+-                continue
+-
+-            # Heuristic: mark password/secret/key fields as sensitive
+-            is_sensitive = any(
+-                s in key.lower()
+-                for s in ("password", "secret", "key", "token", "pin", "private")
+-            )
+-
+-            fields.append({
+-                "key": key,
+-                "value": value,
+-                "sensitive": is_sensitive,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        if not fields:
+-            continue
+-
+-        vault.create_entry(root_node_id, name, fields)
+-        count += 1
+-
+-    return count
+-
+-
+-def _ensure_folder_path(vault: Vault, folder_path: str) -> str:
+-    """Create folder hierarchy if needed, return leaf node ID."""
+-    if not folder_path:
+-        return vault.db.get_meta("root_node_id")
+-
+-    parts = [p for p in folder_path.split("/") if p]
+-    current_node = vault.db.get_meta("root_node_id")
+-
+-    for part in parts:
+-        children = vault.list_nodes(current_node)
+-        found = None
+-        for child in children:
+-            if child["name"].lower() == part.lower():
+-                found = child["id"]
+-                break
+-        if found is None:
+-            found = vault.create_node(part, current_node)
+-        current_node = found
+-
+-    return current_node
+-
+-
+ # ── Push / Pull ──
+ 
+ 
+diff --git a/src/sezam/gui/import_wizard.py b/src/sezam/gui/import_wizard.py
+index fc3abfe..b81c799 100644
+--- a/src/sezam/gui/import_wizard.py
++++ b/src/sezam/gui/import_wizard.py
+@@ -7,13 +7,12 @@ Supported formats:
+   - CSV (Sezam format)
+   - KeePass (.kdbx)
+   - Bitwarden (JSON)
+-  - 1Password (1PIF / CSV)
+-  - Plaintext (one entry per line: name:username:password)
++  - 1Password (.1pux)
++  - Plaintext (an entry in one line, or a name with its fields below)
+ """
+ 
+ from __future__ import annotations
+ 
+-import json
+ from typing import Optional
+ 
+ from PySide6.QtCore import Qt, QThread, Signal, Slot
+@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
+     QLabel,
+     QLineEdit,
+     QMessageBox,
++    QPlainTextEdit,
+     QProgressBar,
+     QPushButton,
+     QStackedWidget,
+@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
+ )
+ 
+ from .background import track as track_worker
+-from ..importers import import_entry
++from ..importers import ImportStopped, import_items, read_items
+ from .styles import COLORS
+ 
+ 
+@@ -58,7 +58,7 @@ FORMATS = {
+         "extensions": "JSON Files (*.json)",
+         "description": "Bitwarden JSON export file",
+     },
+-    "onepassword": {
++    "1password": {
+         "label": "1Password (.1pux)",
+         "extensions": "1Password Export Files (*.1pux)",
+         "description": "1Password .1pux export archive",
+@@ -66,240 +66,27 @@ FORMATS = {
+     "plaintext": {
+         "label": "Plaintext",
+         "extensions": "Text Files (*.txt);;All Files (*)",
+-        "description": "Simple format: one entry per line as name:username:password",
++        "description": "One entry per line as name:username:password, or a name with \"field: value\" lines below it",
+     },
+ }
+ 
+ 
+-# ── Preview parsers ──
+-
+-def _parse_csv_preview(file_path: str) -> list[dict]:
+-    """Parse Sezam CSV and return list of preview entries (grouped like the import)."""
+-    from ..importers.csv_import import read_csv_entries
+-
+-    return [
+-        {
+-            "folder": item["folder"],
+-            "name": item["name"],
+-            "fields_count": len(item["fields"]),
+-            "field_keys": ", ".join(f["key"] for f in item["fields"]),
+-            "tier": item["tier"],
+-        }
+-        for item in read_csv_entries(file_path)
+-    ]
+-
+-
+-def _parse_bitwarden_preview(file_path: str) -> list[dict]:
+-    """Parse Bitwarden JSON and return preview entries."""
+-    with open(file_path, encoding="utf-8") as f:
+-        data = json.load(f)
+-
+-    folders: dict[Optional[str], str] = {}
+-    for folder in data.get("folders", []):
+-        folders[folder.get("id")] = folder.get("name", "")
+-
+-    results = []
+-    for item in data.get("items", []):
+-        if item.get("type", 1) != 1:
+-            continue
+-        login = item.get("login", {})
+-        field_keys = []
+-        if login.get("username"):
+-            field_keys.append("username")
+-        if login.get("password"):
+-            field_keys.append("password")
+-        if login.get("uris"):
+-            field_keys.append("url")
+-        if login.get("totp"):
+-            field_keys.append("totp")
+-        if item.get("notes"):
+-            field_keys.append("notes")
+-        for cf in item.get("fields", []):
+-            field_keys.append(cf.get("name", "field"))
+-
+-        results.append({
+-            "folder": folders.get(item.get("folderId"), ""),
+-            "name": item.get("name", "Untitled"),
+-            "fields_count": len(field_keys),
+-            "field_keys": ", ".join(field_keys),
+-            "tier": None,
+-        })
+-    return results
+-
+-
+-def _parse_plaintext_preview(file_path: str) -> list[dict]:
+-    """Parse plaintext file (name:username:password per line)."""
+-    results = []
+-    with open(file_path, encoding="utf-8") as f:
+-        for line_num, line in enumerate(f, 1):
+-            line = line.strip()
+-            if not line or line.startswith("#"):
+-                continue
+-            parts = line.split(":", 2)
+-            name = parts[0].strip() if parts else f"Entry {line_num}"
+-            field_keys = []
+-            if len(parts) > 1 and parts[1].strip():
+-                field_keys.append("username")
+-            if len(parts) > 2 and parts[2].strip():
+-                field_keys.append("password")
+-            results.append({
+-                "folder": "",
+-                "name": name,
+-                "fields_count": len(field_keys),
+-                "field_keys": ", ".join(field_keys) or "name only",
+-                "tier": None,
+-            })
+-    return results
+-
+-
+ # ── Import worker ──
+ 
+ class _ImportWorker(QThread):
+     """Background import thread."""
+ 
+-    progress = Signal(int, int)  # current, total
+-    finished = Signal(int, str)  # count, error_message
+-
+-    def __init__(
+-        self,
+-        vault,
+-        file_path: str,
+-        format_id: str,
+-        tier: Optional[int],
+-        conflict_mode: str,
+-        keepass_password: Optional[str] = None,
+-    ):
++    finished = Signal(object, str)  # the report (None: the import stopped), why it stopped
++
++    def __init__(self, vault, items: list[dict], tier: Optional[int], conflict_mode: str):
+         super().__init__()
+-        self._vault = vault
+-        self._file_path = file_path
+-        self._format_id = format_id
+-        self._tier = tier
+-        self._conflict_mode = conflict_mode
+-        self._keepass_password = keepass_password
++        self._import = vault, items, tier, conflict_mode
+ 
+     def run(self):
+         try:
+-            from ..vault.snapshots import take_snapshot
+-
+-            take_snapshot(self._vault.db, "import")
+-            count = 0
+-            if self._format_id == "csv":
+-                from ..importers.csv_import import import_csv
+-                count = import_csv(
+-                    self._vault, self._file_path, self._tier, self._conflict_mode
+-                )
+-            elif self._format_id == "keepass":
+-                from ..importers.keepass import import_keepass
+-                count = import_keepass(
+-                    self._vault,
+-                    self._file_path,
+-                    password=self._keepass_password,
+-                    tier=self._tier,
+-                    conflict_mode=self._conflict_mode,
+-                )
+-            elif self._format_id == "bitwarden":
+-                from ..importers.bitwarden import import_bitwarden
+-                count = import_bitwarden(
+-                    self._vault, self._file_path, self._tier, self._conflict_mode
+-                )
+-            elif self._format_id == "onepassword":
+-                count = self._import_onepassword()
+-            elif self._format_id == "plaintext":
+-                count = self._import_plaintext()
+-
+-            self.finished.emit(count, "")
+-        except Exception as e:
+-            self.finished.emit(0, str(e))
+-
+-    def _import_onepassword(self) -> int:
+-        """Import the canonical 1Password .1pux export."""
+-        from ..cli import _import_1password
+-
+-        return _import_1password(
+-            self._vault,
+-            self._file_path,
+-            tier=self._tier,
+-            conflict_mode=self._conflict_mode,
+-        )
+-
+-    def _import_plaintext(self) -> int:
+-        """Import plaintext format: name:username:password per line."""
+-        count = 0
+-        claimed: set[str] = set()
+-        root_id = self._vault.db.get_meta("root_node_id")
+-
+-        with open(self._file_path, encoding="utf-8") as f:
+-            for line in f:
+-                line = line.strip()
+-                if not line or line.startswith("#"):
+-                    continue
+-
+-                parts = line.split(":", 2)
+-                name = parts[0].strip()
+-                if not name:
+-                    continue
+-
+-                fields = []
+-                sort_order = 0
+-                if len(parts) > 1 and parts[1].strip():
+-                    fields.append({
+-                        "key": "username",
+-                        "value": parts[1].strip(),
+-                        "sensitive": False,
+-                        "sort_order": sort_order,
+-                    })
+-                    sort_order += 1
+-                if len(parts) > 2 and parts[2].strip():
+-                    fields.append({
+-                        "key": "password",
+-                        "value": parts[2].strip(),
+-                        "sensitive": True,
+-                        "sort_order": sort_order,
+-                    })
+-                    sort_order += 1
+-
+-                if not fields:
+-                    # At minimum create with the name
+-                    fields.append({
+-                        "key": "name",
+-                        "value": name,
+-                        "sensitive": False,
+-                        "sort_order": 0,
+-                    })
+-
+-                if import_entry(
+-                    self._vault,
+-                    root_id,
+-                    name,
+-                    fields,
+-                    self._tier,
+-                    self._conflict_mode,
+-                    claimed=claimed,
+-                ):
+-                    count += 1
+-
+-        return count
+-
+-    def _ensure_folder(self, folder_path: str) -> str:
+-        """Create folder hierarchy if needed, return leaf node ID."""
+-        if not folder_path:
+-            return self._vault.db.get_meta("root_node_id")
+-
+-        parts = [p for p in folder_path.split("/") if p]
+-        current_node = self._vault.db.get_meta("root_node_id")
+-
+-        for part in parts:
+-            children = self._vault.list_nodes(current_node)
+-            found = None
+-            for child in children:
+-                if child["name"].lower() == part.lower():
+-                    found = child["id"]
+-                    break
+-            if found is None:
+-                found = self._vault.create_node(part, current_node)
+-            current_node = found
+-
+-        return current_node
++            self.finished.emit(import_items(*self._import), "")
++        except ImportStopped as e:
++            self.finished.emit(None, str(e))
+ 
+ 
+ # ── Main wizard dialog ──
+@@ -313,9 +100,8 @@ class ImportWizardDialog(QDialog):
+         super().__init__(parent)
+         self._vault = vault
+         self._file_path: Optional[str] = None
+-        self._preview_entries: list[dict] = []
++        self._items: list[dict] = []
+         self._worker: Optional[_ImportWorker] = None
+-        self._imported_count = 0
+ 
+         self.setWindowTitle("Import Entries")
+         self.setMinimumSize(720, 520)
+@@ -522,7 +308,6 @@ class ImportWizardDialog(QDialog):
+         layout = QVBoxLayout(page)
+         layout.setContentsMargins(24, 24, 24, 24)
+         layout.setSpacing(16)
+-        layout.setAlignment(Qt.AlignCenter)
+ 
+         self._progress_title = QLabel("Importing entries...")
+         self._progress_title.setStyleSheet(
+@@ -536,12 +321,10 @@ class ImportWizardDialog(QDialog):
+         self._progress_bar.setFixedWidth(400)
+         layout.addWidget(self._progress_bar, alignment=Qt.AlignCenter)
+ 
+-        self._progress_status = QLabel("")
+-        self._progress_status.setStyleSheet(
+-            f"color: {COLORS['text_secondary']}; font-size: 13px;"
+-        )
+-        self._progress_status.setAlignment(Qt.AlignCenter)
+-        layout.addWidget(self._progress_status)
++        # As long as it has to be, and the names in it are text, never markup.
++        self._progress_status = QPlainTextEdit()
++        self._progress_status.setReadOnly(True)
++        layout.addWidget(self._progress_status, 1)
+ 
+         self._stack.addWidget(page)
+ 
+@@ -562,9 +345,7 @@ class ImportWizardDialog(QDialog):
+                 return
+ 
+             # Parse preview
+-            self._load_preview()
+-            if not self._preview_entries:
+-                QMessageBox.warning(self, "No Entries", "No entries found in the selected file.")
++            if not self._load_preview():
+                 return
+ 
+             self._stack.setCurrentIndex(1)
+@@ -619,102 +400,53 @@ class ImportWizardDialog(QDialog):
+ 
+     # ---- Preview ----
+ 
+-    def _load_preview(self):
+-        """Parse the selected file and populate the preview table."""
++    def _load_preview(self) -> bool:
++        """Read the selected file and list its entries. False: there is nothing to import, and the person knows."""
+         fmt_id = self._format_combo.currentData()
+-
++        password = [self._keepass_pw_input.text()] if fmt_id == "keepass" else []
+         try:
+-            if fmt_id == "csv":
+-                self._preview_entries = _parse_csv_preview(self._file_path)
+-            elif fmt_id == "bitwarden":
+-                self._preview_entries = _parse_bitwarden_preview(self._file_path)
+-            elif fmt_id == "onepassword":
+-                self._preview_entries = [{
+-                    "folder": "(1Password)",
+-                    "name": "Preview not available for .1pux archives",
+-                    "fields_count": 0,
+-                    "field_keys": "Will be determined during import",
+-                    "tier": None,
+-                }]
+-            elif fmt_id == "plaintext":
+-                self._preview_entries = _parse_plaintext_preview(self._file_path)
+-            elif fmt_id == "keepass":
+-                # For KeePass, we cannot preview without opening the DB
+-                # Show a placeholder
+-                self._preview_entries = [{
+-                    "folder": "(KeePass)",
+-                    "name": "Preview not available for encrypted databases",
+-                    "fields_count": 0,
+-                    "field_keys": "Will be determined during import",
+-                    "tier": None,
+-                }]
+-            else:
+-                self._preview_entries = []
+-        except Exception as e:
+-            QMessageBox.warning(self, "Parse Error", f"Failed to parse file: {e}")
+-            self._preview_entries = []
+-            return
+-
+-        # Populate table
++            self._items = read_items(fmt_id, self._file_path, *password)
++        except ImportStopped as e:
++            QMessageBox.warning(self, "Parse Error", str(e))
++            return False
++        if not self._items:
++            QMessageBox.warning(self, "No Entries", "No entries found in the selected file.")
++            return False
++
+         default_tier = self._tier_combo.currentData()
+-        self._preview_table.setRowCount(len(self._preview_entries))
+-        for i, entry in enumerate(self._preview_entries):
+-            self._preview_table.setItem(i, 0, QTableWidgetItem(entry.get("folder", "")))
+-            self._preview_table.setItem(i, 1, QTableWidgetItem(entry.get("name", "")))
+-            self._preview_table.setItem(
+-                i, 2, QTableWidgetItem(entry.get("field_keys", ""))
+-            )
+-            tier = entry.get("tier")
+-            tier_str = str(tier) if tier is not None else str(default_tier)
+-            self._preview_table.setItem(i, 3, QTableWidgetItem(f"Tier {tier_str}"))
+-
+-        self._preview_label.setText(f"Preview: {len(self._preview_entries)} entries to import")
++        self._preview_table.setRowCount(len(self._items))
++        for row, item in enumerate(self._items):
++            tier = default_tier if item["tier"] is None else item["tier"]
++            keys = ", ".join(field["key"] for field in item["fields"]) or "name only"
++            for column, text in enumerate(("/".join(item["folder"]), item["name"], keys, f"Tier {tier}")):
++                self._preview_table.setItem(row, column, QTableWidgetItem(text))
++        self._preview_label.setText(f"Preview: {len(self._items)} entries to import")
++        return True
+ 
+     # ---- Import execution ----
+ 
+     def _start_import(self):
+         """Kick off the background import."""
+-        fmt_id = self._format_combo.currentData()
+-        tier = self._tier_combo.currentData()
+-        conflict = self._conflict_combo.currentData()
+-        keepass_pw = self._keepass_pw_input.text() if fmt_id == "keepass" else None
+-
+-        self._progress_bar.setRange(0, 0)  # Indeterminate
+-        self._progress_status.setText("Starting import...")
+-
+         self._worker = _ImportWorker(
+-            vault=self._vault,
+-            file_path=self._file_path,
+-            format_id=fmt_id,
+-            tier=tier,
+-            conflict_mode=conflict,
+-            keepass_password=keepass_pw,
+-        )
++            self._vault, self._items, self._tier_combo.currentData(), self._conflict_combo.currentData())
+         self._worker.finished.connect(self._on_import_finished)
+         self._worker.start()
+         track_worker(self._worker)
+ 
+-    @Slot(int, str)
+-    def _on_import_finished(self, count: int, error: str):
+-        """Handle import completion."""
++    @Slot(object, str)
++    def _on_import_finished(self, report, stopped: str):
++        """Say what went in and what did not. Only an import that left nothing out is called complete."""
++        complete = report is not None and not report.left_out
+         self._progress_bar.setRange(0, 100)
+         self._progress_bar.setValue(100)
+-        self._imported_count = count
+-
+-        if error:
+-            self._progress_title.setText("Import Failed")
+-            self._progress_status.setText(f"Error: {error}")
+-            self._progress_status.setStyleSheet(f"color: {COLORS['error']}; font-size: 13px;")
+-            self._cancel_btn.setVisible(True)
+-            self._cancel_btn.setText("Close")
+-        else:
+-            self._progress_title.setText("Import Complete")
+-            self._progress_status.setText(f"Successfully imported {count} entries.")
+-            self._progress_status.setStyleSheet(
+-                f"color: {COLORS['success']}; font-size: 13px;"
+-            )
+-            # Show done button
+-            self._cancel_btn.setVisible(True)
+-            self._cancel_btn.setText("Done")
+-            self._cancel_btn.clicked.disconnect()
+-            self._cancel_btn.clicked.connect(self.accept)
++        self._progress_title.setText("Import Complete" if complete else "Not Everything Was Imported")
++        self._progress_status.setPlainText(stopped or str(report))
++        self._progress_status.setStyleSheet(
++            f"color: {COLORS['success' if complete else 'error']}; font-size: 13px;")
++        self._cancel_btn.setVisible(True)
++        self._cancel_btn.setText("Done" if complete else "Close")
++
++    def reject(self):
++        """A running import goes on when the window closes, and nobody would see what it leaves out."""
++        if self._worker is None or not self._worker.isRunning():
++            super().reject()
+diff --git a/src/sezam/gui/main_window.py b/src/sezam/gui/main_window.py
+index c0e9397..65a9387 100644
+--- a/src/sezam/gui/main_window.py
++++ b/src/sezam/gui/main_window.py
+@@ -758,9 +758,9 @@ class MainWindow(QMainWindow):
+             return
+         from .import_wizard import ImportWizardDialog
+         dialog = ImportWizardDialog(vault=self._vault, parent=self)
+-        if self._run_dialog(dialog):
+-            count = self._rebuild_tree()
+-            self._statusbar_label.setText(f"  Import complete  |  {count} entries")
++        self._run_dialog(dialog)
++        if self._vault is not None:  # also after an import that stopped: what went in is there
++            self._statusbar_label.setText(f"  {self._rebuild_tree()} entries")
+ 
+     def _show_export_dialog(self):
+         if not self._vault or not self._vault.is_unlocked:
+diff --git a/src/sezam/importers/__init__.py b/src/sezam/importers/__init__.py
+index d523180..5182657 100644
+--- a/src/sezam/importers/__init__.py
++++ b/src/sezam/importers/__init__.py
+@@ -1,57 +1,86 @@
+-"""Import modules for various password manager formats."""
+-
+-
+-def import_entry(
+-    vault,
+-    node_id,
+-    name,
+-    fields,
+-    tier=None,
+-    conflict_mode="duplicate",
+-    tags=None,
+-    claimed=None,
+-) -> bool:
+-    """Create or update one entry according to the import conflict policy.
+-
+-    ``claimed`` (one set per import run) holds the ids this run already
+-    matched or created. An imported item is matched only against an entry
+-    with its name that no earlier item of the run took, so two items with
+-    the same name in one folder never collapse into one entry (lockout
+-    review M3): the second one is created, or matches a second existing
+-    entry of that name.
+-    """
+-    if conflict_mode not in {"skip", "overwrite", "duplicate"}:
+-        raise ValueError(f"Unsupported import conflict mode: {conflict_mode}")
+-    if claimed is None:
+-        claimed = set()
+-    if tier == 2 and vault.takes_no_tier2(node_id) and _closed_to_an_ai(vault, node_id):
+-        tier = None  # a member's file marks what lies in a shared folder: there the folder itself closes it
+-
+-    existing = None
+-    if conflict_mode != "duplicate":
+-        existing = min(
+-            (
+-                entry["id"]
+-                for entry in vault.list_entries(node_id)
+-                if entry["name"].casefold() == name.casefold() and entry["id"] not in claimed
+-            ),
+-            default=None,
+-        )
+-    if existing and conflict_mode == "skip":
+-        claimed.add(existing)
+-        return False
+-    if existing and conflict_mode == "overwrite":
+-        vault.update_entry(existing, name=name, fields=fields, tier=tier, tags=tags)
+-        claimed.add(existing)
+-        return True
+-
+-    claimed.add(vault.create_entry(node_id, name, fields, tier=tier, tags=tags))
+-    return True
+-
+-
+-def _closed_to_an_ai(vault, node_id: str) -> bool:
+-    """Whether an AI agent sees nothing in the folder, whatever an item says for itself."""
+-    from ..mcp.approval import ApprovalManager
+-    from ..mcp.broker import MCPBroker
+-
+-    return MCPBroker(vault, ApprovalManager()).hidden_for_export()(node_id)
++"""Import: a reader for each format turns a file into items, and one function puts them into the vault.
++
++The promise, whatever the format: after an import each item of the file is in the vault with the text the file
++has, or it is named, with the reason and what the person can do. Which is which:
++
++- The file as a whole cannot be trusted (no such format, a damaged row, half a file): nothing is written.
++- The vault refuses one item (into_vault.REFUSALS): it is named, the others go in.
++- Anything else (the disk is full, the vault was locked meanwhile): the import stops there and says so.
++"""
++
 +from __future__ import annotations
-+from tests.test_integration_client_server import _client, server  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+from tests.test_what_is_held_is_listed import tree, _new_device
++
++import json
++from collections import defaultdict
++from dataclasses import dataclass, field
++
++from .bitwarden import read_bitwarden
++from .csv_import import read_csv
++from .keepass import read_keepass
++from .onepassword import read_1password
++from .plaintext import read_plaintext
++
++READERS = {"csv": read_csv, "keepass": read_keepass, "bitwarden": read_bitwarden, "1password": read_1password,
++           "plaintext": read_plaintext}
++CONFLICTS = ("skip", "overwrite", "duplicate")  # what happens to an item whose name is there with another text
 +
 +
-+def test_root(team, tmp_path):  # noqa: F811
-+    t = team
-+    n = t.bob.create_node("New")
-+    p = t.bob.create_personal_folder("P")
-+    s = t.bob.create_node("PSub", p)
-+    s2 = t.bob.create_node("NSub", n)
-+    for f in (n, p, s, s2):
-+        t.bob.create_entry(f, "open", _typed("1"))
-+        t.bob.create_entry(f, "closed", _typed("1"), tier=2)
-+    names = {r["id"]: r["name"] for f in (n, p, s, s2) for r in t.bob.list_entries(f)}
-+    print("BOB", [(names.get(c["id"], c["id"]), c["error"]) for c in t.bobs.push()["conflicts"]], sorted(tree(t.bob, None)))
-+    v, c = _new_device(t.url, tmp_path, "bob", "bob2")
-+    c.pull()
-+    print("NEW DEVICE", sorted(tree(v, None)))
-+    v.lock()
-+    w = t.admin.create_personal_folder("AP")
-+    t.admin.create_entry(w, "closed", _typed("1"), tier=2)
-+    t.admin.create_entry(t.mine, "closed", _typed("1"), tier=2)
-+    t.admin.create_entry(t.admin.db.get_meta("root_node_id"), "rootclosed", _typed("1"), tier=2)
-+    print("ADMIN", t.client.push()["conflicts"])
++class ImportStopped(ValueError):
++    """The import did not get to the end of the file. The message says what went in."""
++
++
++@dataclass
++class Report:
++    imported: int = 0  # items written into the vault
++    there: int = 0  # items the vault has already, with the same text
++    own: list[str] = field(default_factory=list)  # of the imported: the new places of what may not go where it was
++    left_out: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # the reason -> the items
++
++    def __str__(self) -> str:
++        """What the command and the window tell the person."""
++        lines = [f"Imported {self.imported} entries."]
++        if self.there:
++            lines.append(f"{self.there} more are in the vault already, just as the file has them.")
++        if self.own:
++            lines += [f"{len(self.own)} of the imported are in a folder of your own now, for you alone, because you "
++                      "may not write where they were:", *(f"  {name}" for name in self.own)]
++        if self.left_out:
++            lines.append(f"NOT IMPORTED: {sum(map(len, self.left_out.values()))}. Keep the file, it may be the only "
++                         "place that still has:")
++            for why, names in self.left_out.items():
++                lines += [*(f"  {name}" for name in names), f"    {why}"]
++        return "\n".join(lines)
++
++
++def read_items(form: str, source, *password: str) -> list[dict]:
++    """The items of a file (items.item). Whatever is wrong with the file is said here, before anything is written.
++    ``password``: a KeePass database has one."""
++    try:
++        items = list(READERS[form](source, *password))
++        json.dumps(items, ensure_ascii=False).encode("utf-8")  # half a character is no text
++    except UnicodeError as exc:
++        raise ImportStopped(f"Nothing was imported: {source} is not saved as UTF-8 text.") from exc
++    except Exception as exc:
++        raise ImportStopped(
++            f"Nothing was imported: {source} cannot be read as {form}. {str(exc) or type(exc).__name__}") from exc
++    return items
++
++
++def import_items(vault, items: list[dict], tier: int | None = None, conflict_mode: str = "skip") -> Report:
++    """Put ``items`` into the vault. ``tier``: for those the file gives none."""
++    from ..vault.snapshots import SnapshotError, take_snapshot
++    from .into_vault import Import
++
++    report = Report()
++    try:
++        take_snapshot(vault.db, "import")
++        Import(vault, conflict_mode, report).put_all(
++            [{**item, "tier": tier if item["tier"] is None else item["tier"]} for item in items])
++    except SnapshotError as exc:
++        raise ImportStopped(f"Nothing was imported: {exc}") from exc
++    except Exception as exc:
++        raise ImportStopped(
++            f"The import stopped: {str(exc) or type(exc).__name__}\n{report.imported} entries went in, the rest of the "
++            "file did not. Import the file again to go on: what went in is not taken twice. The vault as it was before "
++            "is kept as a snapshot ('sezam snapshot list').") from exc
++    return report
+diff --git a/src/sezam/importers/bitwarden.py b/src/sezam/importers/bitwarden.py
+index c1f7ffb..d1a6beb 100644
+--- a/src/sezam/importers/bitwarden.py
++++ b/src/sezam/importers/bitwarden.py
+@@ -1,123 +1,33 @@
+-"""Bitwarden JSON import.
++"""Bitwarden JSON (.json, not the encrypted one). Spec 10.1.
+ 
+-Spec 10.1: Import from Bitwarden JSON export format.
++A '/' in a folder's name nests folders, as in Bitwarden. '\\/' is a slash in a name, as Sezam exports it.
+ """
+ 
+ from __future__ import annotations
+ 
+ import json
+-from pathlib import Path
+ 
+-from . import import_entry
+-# '/' nests folders as in Bitwarden; '\/' is a slash inside a name, as Sezam
+-# exports it (review d150605 N9).
+-from .csv_import import _ensure_folder_path
++from .csv_import import split_folder_path
++from .items import item
+ 
+ 
+-def import_bitwarden(
+-    vault,
+-    source: str | Path,
+-    tier: int | None = None,
+-    conflict_mode: str = "duplicate",
+-) -> int:
+-    """Import entries from a Bitwarden JSON export.
+-
+-    Returns number of entries imported. Bitwarden writes JSON null for
+-    absent values (folderId, uris, fields, notes, ...), so every lookup
+-    falls back on ``or`` instead of a ``get`` default.
+-    """
+-    with open(source, encoding="utf-8") as f:
++def read_bitwarden(source):
++    """Bitwarden writes null for what is absent, so each lookup falls back on ``or``, not on a default of ``get``."""
++    with open(source, encoding="utf-8-sig") as f:
+         data = json.load(f)
+-
+-    # Build folder lookup
+-    folders: dict[str | None, str] = {}
+-    for folder in data.get("folders") or []:
+-        folders[folder.get("id")] = folder.get("name") or ""
+-
+-    count = 0
+-    claimed: set[str] = set()
+-    for item in data.get("items") or []:
+-        item_type = item.get("type") or 1
+-        if item_type != 1:  # Only login items
+-            continue
+-
+-        name = item.get("name") or "Untitled"
+-        folder_id = item.get("folderId")
+-        folder_name = folders.get(folder_id, "")
+-
+-        login = item.get("login") or {}
+-        fields = []
+-        sort_order = 0
+-
+-        if login.get("username"):
+-            fields.append({
+-                "key": "username",
+-                "value": login["username"],
+-                "sensitive": False,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        if login.get("password"):
+-            fields.append({
+-                "key": "password",
+-                "value": login["password"],
+-                "sensitive": True,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        # URIs
+-        for uri_entry in login.get("uris") or []:
+-            uri = (uri_entry or {}).get("uri") or ""
+-            if uri:
+-                fields.append({
+-                    "key": "url",
+-                    "value": uri,
+-                    "sensitive": False,
+-                    "sort_order": sort_order,
+-                })
+-                sort_order += 1
+-                break  # Only first URI
+-
+-        # TOTP
+-        if login.get("totp"):
+-            fields.append({
+-                "key": "totp_secret",
+-                "value": login["totp"],
+-                "sensitive": True,
+-                "sort_order": sort_order,
+-                "field_type": "totp",
+-            })
+-            sort_order += 1
+-
+-        if item.get("notes"):
+-            fields.append({
+-                "key": "notes",
+-                "value": item["notes"],
+-                "sensitive": False,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        # Custom fields
+-        for custom_field in item.get("fields") or []:
+-            f_name = custom_field.get("name") or "field"
+-            f_value = custom_field.get("value")
+-            f_type = custom_field.get("type") or 0  # 0=text, 1=hidden, 2=boolean
+-
+-            fields.append({
+-                "key": f_name,
+-                "value": "" if f_value is None else str(f_value),
+-                "sensitive": f_type == 1,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        # Review d150605 N9: an item without fields was dropped; Sezam
+-        # exports an entry without fields as one, so it came back missing.
+-        node_id = _ensure_folder_path(vault, folder_name)
+-        if import_entry(vault, node_id, name, fields, tier, conflict_mode, claimed=claimed):
+-            count += 1
+-
+-    return count
++    if not isinstance(data, dict) or "items" not in data or data.get("encrypted"):
++        raise ValueError("Export it from Bitwarden once more, with the file format .json and not .json (Encrypted).")
++    folders = {folder.get("id"): folder.get("name") or "" for folder in data.get("folders") or []}
++    for entry in data["items"] or []:
++        login = entry.get("login") or {}
++        fields = [("username", login.get("username"), False), ("password", login.get("password"), True),
++                  *(("url", (uri or {}).get("uri"), False) for uri in login.get("uris") or []),
++                  ("totp_secret", login.get("totp"), True, "totp"), ("notes", entry.get("notes"), False)]
++        # A card, an identity, an SSH key: what the item is lies in an object of its own, like the login.
++        fields += [(key, value, True) for part in entry.values() if isinstance(part, dict) and part is not login
++                   for key, value in part.items()]
++        custom = [(field.get("name"), field.get("value"), field.get("type") == 1) for field in entry.get("fields") or []]
++        yield item(
++            split_folder_path(folders.get(entry.get("folderId"), "")), entry.get("name"),
++            [field for field in fields if field[1]] + custom,
++            not_taken="Its passkey stays in Bitwarden only: Sezam keeps none." if login.get("fido2Credentials") else "")
+diff --git a/src/sezam/importers/csv_import.py b/src/sezam/importers/csv_import.py
+index 77c3332..4c10215 100644
+--- a/src/sezam/importers/csv_import.py
++++ b/src/sezam/importers/csv_import.py
+@@ -13,10 +13,9 @@ from __future__ import annotations
+ 
+ import csv
+ from collections import defaultdict
+-from pathlib import Path
+ 
+ from ..securefile import csv_unescape
+-from . import import_entry
++from .items import item
+ 
+ _VALID_TIERS = {"0", "1", "2"}
+ 
+@@ -51,108 +50,55 @@ def join_folder_path(parts) -> str:
+     return "/".join(part.replace("\\", "\\\\").replace("/", "\\/") for part in parts)
+ 
+ 
+-def import_csv(
+-    vault,
+-    source: str | Path,
+-    tier: int | None = None,
+-    conflict_mode: str = "duplicate",
+-) -> int:
+-    """Import entries from a Sezam-format CSV file.
+-
+-    Groups rows into entries (see read_csv_entries).
+-    Returns number of entries imported.
+-    """
+-    count = 0
+-    claimed: set[str] = set()
+-    for item in read_csv_entries(source):
+-        # Resolve or create folder path
+-        node_id = _ensure_folder_path(vault, item["folder"])
+-        entry_tier = item["tier"] if item["tier"] is not None else tier
+-        if import_entry(
+-            vault, node_id, item["name"], item["fields"], entry_tier, conflict_mode,
+-            claimed=claimed,
+-        ):
+-            count += 1
+-
+-    return count
+-
+-
+-def read_csv_entries(source: str | Path) -> list[dict]:
+-    """Rows grouped into entries: {folder, name, fields, tier}, in file order.
++def read_csv(source) -> list[dict]:
++    """Rows grouped into entries, in file order. A file with a row that cannot be right is not taken at all: half an
++    entry would be worse than the line to repair.
+ 
+     Rows of one (folder, name) form one entry. Two entries with the same
+     name in one folder (lockout review M3) are told apart by the optional
+     ``entry`` column that ``sezam export --format csv`` writes; without it,
+     a field key that repeats starts the next entry of that name.
+     """
+-    entries: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+-    tiers: dict[tuple[str, str, str], int | None] = {}
+-    occurrence: dict[tuple[str, str], int] = defaultdict(int)
++    entries: dict[tuple, list[tuple]] = defaultdict(list)
++    tiers: dict[tuple, int] = {}
++    occurrence: dict[tuple, int] = defaultdict(int)
++    csv.field_size_limit(2**31 - 1)  # the module's own limit is a note of 128 KiB; an entry may have 1 MiB
+ 
+     with open(source, newline="", encoding="utf-8-sig") as f:
+         reader = csv.DictReader(f)
+-        has_entry_column = "entry" in (reader.fieldnames or [])
+-        for line, row in enumerate(reader, start=2):
+-            folder = join_folder_path(split_folder_path(csv_unescape(row.get("folder") or "")))
+-            name = csv_unescape(row.get("name") or "").strip()
+-            field_key = csv_unescape(row.get("field_key") or "").strip()
+-            field_value = csv_unescape(row.get("field_value") or "")
+-            field_type = csv_unescape(row.get("field_type") or "").strip() or None
+-            sensitive = (row.get("sensitive") or "false").lower() in ("true", "1", "yes")
+-            tier_str = (row.get("tier") or "").strip()
+-            if tier_str and tier_str not in _VALID_TIERS:
++        missing = [name for name in ("name", "field_key", "field_value") if name not in (reader.fieldnames or [])]
++        if missing:
++            raise ValueError(f"Its first line does not name the columns {', '.join(missing)}, separated by commas.")
++        has_entry_column = "entry" in reader.fieldnames
++        for row in reader:
++            repair = "Repair that line, or delete it, and import the file again."
++            if None in row or None in row.values():
++                raise ValueError(f"Line {reader.line_num}: it has more or fewer cells than the first line. {repair}")
++            tier = (row.get("tier") or "").strip()
++            if tier and tier not in _VALID_TIERS:
+                 # A typo must not silently drop a secret to tier 0/inherit,
+                 # nor create a tier nothing else understands.
+-                raise ValueError(f"Line {line}: invalid tier {tier_str!r} (expected 0, 1 or 2)")
+-            row_tier = int(tier_str) if tier_str else None
+-
+-            if not name:
++                raise ValueError(f"Line {reader.line_num}: invalid tier {tier!r} (expected 0, 1 or 2). {repair}")
++            if not (row["name"] or row["field_key"] or row["field_value"]):
+                 continue
++            row = {column: csv_unescape(cell) for column, cell in row.items()}
++            name, field_key = row["name"], row["field_key"]
++            if not has_entry_column:  # written by hand: "folder, name, ..." with a space after the comma
++                name, field_key = name.strip(), field_key.strip()
+ 
++            folder = tuple(split_folder_path(row.get("folder", "")))
+             if has_entry_column:
+-                key = (folder, name, (row.get("entry") or "").strip())
++                key = (folder, name, row["entry"].strip())
+             else:
+                 key = (folder, name, str(occurrence[(folder, name)]))
+-                if field_key and any(f["key"] == field_key for f in entries.get(key, ())):
++                if field_key and any(field[0] == field_key for field in entries.get(key, ())):
+                     occurrence[(folder, name)] += 1
+                     key = (folder, name, str(occurrence[(folder, name)]))
+             fields = entries[key]  # a row without field_key is an entry without fields
+-            if field_key:
+-                field = {
+-                    "key": field_key,
+-                    "value": field_value,
+-                    "sensitive": sensitive,
+-                    "sort_order": len(fields),
+-                }
+-                if field_type:
+-                    field["field_type"] = field_type
+-                fields.append(field)
+-            if row_tier is not None:
+-                tiers[key] = row_tier
+-
+-    return [
+-        {"folder": folder, "name": name, "fields": fields, "tier": tiers.get((folder, name, tag))}
+-        for (folder, name, tag), fields in entries.items()
+-    ]
+-
+-
+-def _ensure_folder_path(vault, folder_path: str) -> str:
+-    """Create folder hierarchy if needed, return leaf node ID."""
+-    if not folder_path:
+-        return vault.db.get_meta("root_node_id")
+-
+-    parts = split_folder_path(folder_path)
+-    current_node = vault.db.get_meta("root_node_id")
+-
+-    for part in parts:
+-        children = vault.list_nodes(current_node)
+-        found = None
+-        for child in children:
+-            if child["name"].lower() == part.lower():
+-                found = child["id"]
+-                break
+-        if found is None:
+-            found = vault.create_node(part, current_node)
+-        current_node = found
+-
+-    return current_node
++            if field_key or row["field_value"]:
++                sensitive = row.get("sensitive", "").lower() in ("true", "1", "yes")
++                fields.append((field_key, row["field_value"], sensitive, row.get("field_type", "").strip() or None))
++            if tier:
++                tiers[key] = int(tier)
++
++    return [item(key[0], key[1], fields, tier=tiers.get(key)) for key, fields in entries.items()]
+diff --git a/src/sezam/importers/into_vault.py b/src/sezam/importers/into_vault.py
+new file mode 100644
+index 0000000..f1242ab
+--- /dev/null
++++ b/src/sezam/importers/into_vault.py
+@@ -0,0 +1,167 @@
++"""Where each item of a file goes in the vault: one rule for every format.
++
++An item that is in its place with the same text stays as it is. Any other goes to its place. Where the person may
++not write (he only reads the shared folder, or a colleague made the item) his copy may be the last one he has: it
++goes into a folder of his own, OWN, below the same path, and the report says so. So what a member still reads in a
++shared folder is never copied.
++"""
++
++from __future__ import annotations
++
++from functools import cache
++
++from .. import teamlog
++from ..mcp.approval import ApprovalManager
++from ..mcp.broker import MCPBroker
++from ..vault.crud import NoWriteAccess, Refused, _sealed_folder_name
++from ..vault.own_text import NOT_OPENED
++from ..vault.personal_root import PREJOIN_ROOT_NAME as OWN, is_personal_root
++from ..vault.reseal_plan import confirmed_team
++from ..vault.sync_limits import SyncUnitTooLarge
++from ..vault.team_log_state import CONFIRMED_GENESIS_META, TeamLogMismatch
++
++# What the vault says about one folder or item before it writes anything of it. Any other error ends the import.
++REFUSALS = (Refused, SyncUnitTooLarge, TeamLogMismatch, teamlog.TeamLogError)
++
++
++def _text(fields: list[dict]) -> list[tuple[str, str]]:
++    """The keys and values: what is lost with an entry. A file of another program has them in another order, leaves
++    out the empty ones and calls a seed of one-time codes "totp"."""
++    return sorted((f["key"].lower().replace("totp_secret", "totp"), f["value"]) for f in fields if f["value"])
++
++
++class Import:
++    """One import. What it asks about a folder or an entry of the vault it asks once."""
++
++    def __init__(self, vault, conflict_mode: str, report):
++        self.vault, self.mode, self.report = vault, conflict_mode, report
++        self.root = vault.db.get_meta("root_node_id")
++        team = confirmed_team(vault.db)
++        # On top a member has folders of his own only, and no items: the server takes nothing else from him there.
++        self.member = vault.db.get_meta(CONFIRMED_GENESIS_META) is not None and (
++            team is None or not teamlog.is_admin(team, vault.db.get_meta("user_id")))
++        self.folders: dict[str, dict[str, list]] = {}  # folder -> name -> (name, id) of the folders in it
++        self.entries: dict[str, dict[str, list]] = {}  # folder -> name -> the entries in it
++        self.taken: set[str] = set()  # the entries an item of the file has taken
++        self.why_closed, self.shared = cache(vault.why_closed), cache(vault.takes_no_tier2)
++        self.hidden_from_ai = MCPBroker(vault, ApprovalManager()).hidden_for_export()
++        self.text = cache(self._text_of)
++        # OWN is what the program calls the top folder of a vault whose owner joins a team.
++        self.own = next((folder for folder in self.at(self.root, (OWN,)) if is_personal_root(
++            vault.db, vault.dek_mgr, folder)), None)
++
++    def put_all(self, items: list[dict]) -> None:
++        # First what is there: of two entries with one name an item takes the one with its text.
++        for item in [item for item in items if not self.is_there(self.root, item)]:
++            try:
++                try:
++                    self.put(self.root, item)
++                except NoWriteAccess:
++                    self.own = self.own or self.new_folder(self.root, OWN)
++                    if not self.is_there(self.own, item):
++                        self.put(self.own, item)
++                        self.report.own.append("/".join((OWN, *item["folder"], item["name"])))
++            except REFUSALS as exc:
++                if self.own is None or not self.is_there(self.own, item):
++                    self.leave_out(item, str(exc))
++        for item in items:
++            if item["not_taken"]:
++                self.leave_out(item, item["not_taken"])
++
++    def leave_out(self, item: dict, why: str) -> None:
++        self.report.left_out[why].append("/".join((*item["folder"], item["name"])))
++
++    def is_there(self, top: str, item: dict) -> bool:
++        for entry in self.namesakes(top, item):
++            if self.same(entry, item) and (self.mode != "overwrite" or item["tier"] in (None, entry["tier"])):
++                self.taken.add(entry["id"])
++                self.report.there += 1
++                return True
++        return False
++
++    def put(self, top: str, item: dict) -> None:
++        text = {"name": item["name"], "fields": item["fields"], "tags": item["tags"]}
++        namesakes = self.namesakes(top, item) if self.mode != "duplicate" else []
++        if not namesakes:
++            folder = self.folder(top, item["folder"])
++            if self.member and folder == self.root:
++                raise NoWriteAccess
++            self.vault.create_entry(folder, tier=self.tier_in(folder, item), **text)
++        else:
++            entry = min(namesakes, key=lambda entry: (not self.same(entry, item), entry["id"]))
++            self.taken.add(entry["id"])
++            if self.mode == "skip":
++                raise Refused("An entry of this name is there and says something else. It was left as it is. Import "
++                              "the file again with 'duplicate' to have both, or with 'overwrite' to have this one.")
++            try:
++                self.vault.update_entry(entry["id"], tier=self.tier_in(entry["node_id"], item), **text)
++            except NoWriteAccess:
++                if not self.same(entry, item):
++                    raise
++                self.report.there += 1
++                return
++        self.report.imported += 1
++
++    # ---- the vault as an import sees it ----
++
++    def at(self, top: str, path: tuple) -> list[str]:
++        """The folders at ``path`` below ``top``. Of several the one spelled the same comes first, then a private
++        one: what the file has is not to reach colleagues by a name."""
++        if not path:
++            return [top]
++        found = []
++        for parent in self.at(top, path[:-1]):
++            if parent not in self.folders:
++                self.folders[parent] = {}
++                for child in self.vault.list_nodes(parent):
++                    self.folders[parent].setdefault(child["name"].lower(), []).append((child["name"], child["id"]))
++            found += self.folders[parent].get(path[-1].lower(), ())
++        if len(found) > 1:
++            found.sort(key=lambda child: (child[0] != path[-1], self.shared(child[1])))
++        return [folder for _name, folder in found]
++
++    def folder(self, top: str, path: tuple) -> str:
++        """The folder at ``path`` below ``top`` that new entries go into. What is missing of the path is made."""
++        there = self.at(top, path)
++        if not there:
++            return self.new_folder(self.folder(top, path[:-1]), path[-1])
++        if self.why_closed(there[0]):
++            raise Refused(self.why_closed(there[0]))
++        return there[0]
++
++    def new_folder(self, parent: str, name: str) -> str:
++        if not (self.member and parent == self.root):
++            made = self.vault.create_node(name, parent)
++        elif name.startswith(_sealed_folder_name("")[:-1]):
++            raise NoWriteAccess  # the stand-in name of a shared folder he does not see any more
++        else:
++            made = self.vault.create_personal_folder(name)
++        self.folders[made], self.entries[made] = {}, {}
++        self.folders[parent].setdefault(name.lower(), []).append((name, made))
++        return made
++
++    def namesakes(self, top: str, item: dict) -> list[dict]:
++        """The entries of the item's name in its place that no other item of the file has taken. One that does not
++        open is none: nobody can say what it is, and the item may be the copy that brings its text back."""
++        found = []
++        for folder in self.at(top, item["folder"]):
++            if folder not in self.entries:
++                self.entries[folder] = {}
++                for entry in self.vault.list_entries(folder):
++                    self.entries[folder].setdefault(entry["name"].casefold(), []).append(entry)
++            found += self.entries[folder].get(item["name"].casefold(), ())
++        return [entry for entry in found if entry["id"] not in self.taken and self.text(entry["id"]) is not None]
++
++    def same(self, entry: dict, item: dict) -> bool:
++        return entry["name"] == item["name"] and self.text(entry["id"]) == _text(item["fields"])
++
++    def _text_of(self, entry_id: str):
++        try:
++            return _text(self.vault.read_entry(entry_id, audit=False)["fields"])
++        except NOT_OPENED:
++            return None
++
++    def tier_in(self, folder: str, item: dict) -> int | None:
++        """A member's file marks what lies in a shared folder as closed to an AI agent (tier 2). A shared folder
++        takes no such item. When it closes what is in it anyway, the item needs no mark of its own."""
++        return None if item["tier"] == 2 and self.shared(folder) and self.hidden_from_ai(folder) else item["tier"]
+diff --git a/src/sezam/importers/items.py b/src/sezam/importers/items.py
+new file mode 100644
+index 0000000..a38d367
+--- /dev/null
++++ b/src/sezam/importers/items.py
+@@ -0,0 +1,15 @@
++"""What a reader of a file gives, one for each entry."""
++
++from __future__ import annotations
++
++
++def item(folder, name, fields, tier: int | None = None, tags=None, not_taken: str = "") -> dict:
++    """``folder``: the names of the folders from the top down. ``fields``: (key, value, sensitive) and, for a seed
++    of one-time codes, "totp". ``not_taken``: what else belongs to the entry in the file and has no place in Sezam."""
++    return {
++        "folder": tuple(part for part in folder if part), "name": str(name or "Untitled"), "tier": tier,
++        "tags": tags, "not_taken": not_taken,
++        "fields": [{"key": str(key or "field"), "value": "" if value is None else str(value),
++                    "sensitive": bool(sensitive), "sort_order": order, "field_type": (*kind, None)[0]}
++                   for order, (key, value, sensitive, *kind) in enumerate(fields)],
++    }
+diff --git a/src/sezam/importers/keepass.py b/src/sezam/importers/keepass.py
+index 5f9200e..2d6f82a 100644
+--- a/src/sezam/importers/keepass.py
++++ b/src/sezam/importers/keepass.py
+@@ -1,132 +1,39 @@
+-"""KeePass .kdbx import.
+-
+-Spec 10.1: Import via pykeepass library.
+-Requires: pip install pykeepass
+-"""
++"""KeePass .kdbx, read with pykeepass. Spec 10.1."""
+ 
+ from __future__ import annotations
+ 
+-import getpass
+-from pathlib import Path
+-
+-from . import import_entry
+-
++from .items import item
+ 
+-def import_keepass(
+-    vault,
+-    source: str | Path,
+-    password: str | None = None,
+-    tier: int | None = None,
+-    conflict_mode: str = "duplicate",
+-) -> int:
+-    """Import entries from a KeePass .kdbx file.
+ 
+-    Returns number of entries imported.
+-    """
++def read_keepass(source, password: str = ""):
+     try:
+         from pykeepass import PyKeePass
+-    except ImportError:
+-        raise ImportError(
+-            "pykeepass is required for KeePass import. "
+-            "Install it with: pip install pykeepass"
+-        )
+-
+-    if password is None:
+-        password = getpass.getpass("KeePass master password: ")
+-
+-    kp = PyKeePass(str(source), password=password)
+-    return _import_database(vault, kp, tier, conflict_mode)
++        from pykeepass.exceptions import CredentialsError
++    except ImportError as exc:
++        raise ImportError("A KeePass file needs pykeepass: pip install pykeepass") from exc
+ 
++    try:
++        database = PyKeePass(str(source), password=password)
++    except CredentialsError as exc:
++        raise ValueError("The KeePass master password is wrong, or the database wants a key file too. Sezam reads none with a key file.") from exc
++    return keepass_items(database)
+ 
+-def _import_database(vault, kp, tier: int | None, conflict_mode: str) -> int:
+-    count = 0
+-    claimed: set[str] = set()
+-    recycle_bin = getattr(kp, "recyclebin_group", None)
+ 
+-    for entry in kp.entries:
+-        if entry.title is None:
+-            continue
++def keepass_items(database):
++    recycle_bin = getattr(database, "recyclebin_group", None)
++    for entry in database.entries:
+         # Deleted entries live on in the recycle bin; they are not live data.
+         if recycle_bin is not None and _in_group(entry.group, recycle_bin):
+             continue
+-
+-        # Build folder path from KeePass group hierarchy
+-        group_path = _group_to_path(entry.group)
+-
+-        fields = []
+-        sort_order = 0
+-
+-        if entry.username:
+-            fields.append({
+-                "key": "username",
+-                "value": entry.username,
+-                "sensitive": False,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        if entry.password:
+-            fields.append({
+-                "key": "password",
+-                "value": entry.password,
+-                "sensitive": True,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        if entry.url:
+-            fields.append({
+-                "key": "url",
+-                "value": entry.url,
+-                "sensitive": False,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        if entry.notes:
+-            fields.append({
+-                "key": "notes",
+-                "value": entry.notes,
+-                "sensitive": False,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+         custom = dict(entry.custom_properties or {})
+-        totp = _extract_totp(entry, custom)
+-        if totp:
+-            fields.append({
+-                "key": "totp_secret",
+-                "value": totp,
+-                "sensitive": True,
+-                "field_type": "totp",
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        # Custom fields
+-        for key, value in custom.items():
+-            if key.startswith("_"):
+-                continue
+-            fields.append({
+-                "key": key,
+-                "value": value or "",
+-                "sensitive": True,
+-                "sort_order": sort_order,
+-            })
+-            sort_order += 1
+-
+-        if not fields:
+-            continue
+-
+-        # Ensure folder exists
+-        node_id = _ensure_folder_path(vault, group_path)
+-        if import_entry(
+-            vault, node_id, entry.title, fields, tier, conflict_mode, claimed=claimed
+-        ):
+-            count += 1
+-
+-    return count
++        fields = [("username", entry.username, False), ("password", entry.password, True), ("url", entry.url, False),
++                  ("notes", entry.notes, False), ("totp_secret", _extract_totp(entry, custom), True, "totp")]
++        files = [file.filename for file in getattr(entry, "attachments", None) or []]
++        yield item(
++            _group_path(entry.group), entry.title,
++            [field for field in fields if field[1]] + [(key, value, True) for key, value in custom.items()],
++            tags=getattr(entry, "tags", None),
++            not_taken=f"Its files ({', '.join(files)}) stay in KeePass only: Sezam keeps no files." if files else "")
+ 
+ 
+ def _in_group(group, ancestor) -> bool:
+@@ -162,10 +69,15 @@ def _extract_totp(entry, custom: dict) -> str | None:
+             if value:
+                 return value
+ 
+-    native = {k[len(_TIMEOTP_PREFIX):]: custom.pop(k) for k in list(custom) if k.startswith(_TIMEOTP_PREFIX)}
+-    secret = _native_secret_base32(native)
++    native = {k[len(_TIMEOTP_PREFIX):]: v for k, v in custom.items() if k.startswith(_TIMEOTP_PREFIX)}
++    try:
++        secret = _native_secret_base32(native)
++    except ValueError:
++        return None  # no seed: what is there stays among the custom fields
+     if not secret:
+         return None
++    for key in native:
++        del custom[_TIMEOTP_PREFIX + key]
+     from urllib.parse import quote, urlencode
+ 
+     params = {"secret": secret}
+@@ -198,35 +110,11 @@ def _native_secret_base32(native: dict) -> str | None:
+     return base64.b32encode(raw).decode("ascii").rstrip("=")
+ 
+ 
+-def _group_to_path(group) -> str:
+-    """Convert KeePass group to folder path."""
++def _group_path(group) -> list[str]:
++    """The names of the groups from the top down, less the database's own top group when it has no name of its own."""
+     parts = []
+-    current = group
+-    while current and current.name:
+-        if current.name not in ("Root", "root", ""):
+-            parts.append(current.name)
+-        current = current.parentgroup
+-    parts.reverse()
+-    return "/".join(parts)
+-
+-
+-def _ensure_folder_path(vault, folder_path: str) -> str:
+-    """Create folder hierarchy if needed."""
+-    if not folder_path:
+-        return vault.db.get_meta("root_node_id")
+-
+-    parts = [p for p in folder_path.split("/") if p]
+-    current_node = vault.db.get_meta("root_node_id")
+-
+-    for part in parts:
+-        children = vault.list_nodes(current_node)
+-        found = None
+-        for child in children:
+-            if child["name"].lower() == part.lower():
+-                found = child["id"]
+-                break
+-        if found is None:
+-            found = vault.create_node(part, current_node)
+-        current_node = found
+-
+-    return current_node
++    while group is not None and group.name:
++        if group.parentgroup is not None or group.name.lower() != "root":
++            parts.insert(0, group.name)
++        group = group.parentgroup
++    return parts
+diff --git a/src/sezam/importers/onepassword.py b/src/sezam/importers/onepassword.py
+new file mode 100644
+index 0000000..fd26b69
+--- /dev/null
++++ b/src/sezam/importers/onepassword.py
+@@ -0,0 +1,49 @@
++"""1Password .1pux: a ZIP archive with the entries in export.data (support.1password.com/1pux-format)."""
++
++from __future__ import annotations
++
++import json
++import zipfile
++
++from .items import item
++
++_SECRET = ("concealed", "totp", "creditCardNumber", "sshKey")  # kinds of a field's value
++
++
++def read_1password(source):
++    with zipfile.ZipFile(source) as archive:
++        data = json.loads(archive.read("export.data"))
++    for account in data["accounts"]:
++        for vault in account.get("vaults") or []:
++            for entry in vault.get("items") or []:
++                if not entry.get("trashed"):
++                    yield _entry(vault.get("attrs", {}).get("name"), entry.get("item") or entry)
++
++
++def _entry(vault_name, entry: dict) -> dict:
++    overview, details = entry.get("overview") or {}, entry.get("details") or {}
++    fields = [(field.get("designation") or field.get("name"), field.get("value"),
++               "password" == field.get("designation") or field.get("fieldType") == "P")
++              for field in details.get("loginFields") or []]
++    fields.append(("password", details.get("password"), True))
++    for section in details.get("sections") or []:
++        for field in section.get("fields") or []:
++            value = field.get("value")
++            kind = next(iter(value), "") if isinstance(value, dict) else ""
++            fields += [(key, text, kind in _SECRET, *(["totp"] if kind == "totp" else []))
++                       for key, text in _texts(field.get("title") or field.get("id") or "field", value)]
++    fields += [("url", url.get("url"), False) for url in overview.get("urls") or []]
++    fields.append(("notes", details.get("notesPlain"), False))
++    file = (details.get("documentAttributes") or (entry.get("file") or {}).get("attrs") or {}).get("fileName")
++    return item([vault_name], overview.get("title"), [field for field in fields if field[1]], tags=overview.get("tags"),
++                not_taken=f"Its file {file} stays in 1Password only: Sezam keeps no files." if file else "")
++
++
++def _texts(title: str, value):
++    """(key, text) of a field. 1Password writes {kind: value}. An address, an e-mail and an SSH key have parts."""
++    if isinstance(value, dict):
++        parts = {part: inner for part, inner in value.items() if inner}
++        for part, inner in parts.items():
++            yield from _texts(title if len(parts) == 1 else f"{title} {part}", inner)
++    elif value:
++        yield title, value
+diff --git a/src/sezam/importers/plaintext.py b/src/sezam/importers/plaintext.py
+new file mode 100644
+index 0000000..bde09b4
+--- /dev/null
++++ b/src/sezam/importers/plaintext.py
+@@ -0,0 +1,37 @@
++"""Plain text, in the two ways people write their passwords down.
++
++A line for each entry::
++
++    mail:me@example.com:secret123
++
++(a line that starts with # is a comment), or a name with its fields below it, up to an empty line::
++
++    SSH server
++    host: 192.168.1.1
++    password: p4ssw0rd
++"""
++
++from __future__ import annotations
++
++import re
++from pathlib import Path
++
++from .items import item
++
++_SECRET = ("password", "secret", "key", "token", "pin", "private")  # a field with one of these in its name
++
++
++def read_plaintext(source):
++    for block in re.split(r"\n\s*\n", Path(source).read_text(encoding="utf-8-sig")):
++        lines = [line.strip() for line in block.splitlines() if line.strip()]
++        # Fields have a space after the colon. A first line with two colons is no name: it is an entry in one line.
++        if any(": " in line for line in lines[1:]) and lines[0].count(":") < 2:
++            fields = [line.partition(":") if ":" in line else ("notes", "", line) for line in lines[1:]]
++            yield item((), lines[0].rstrip(":"), [
++                (key.strip(), value.strip(), any(word in key.lower() for word in _SECRET)) for key, _, value in fields])
++            continue
++        for line in lines:
++            if not line.startswith("#"):
++                name, *login = (part.strip() for part in line.split(":", 2))
++                yield item((), name, [(key, value, key == "password") for key, value in zip(
++                    ("username", "password"), login) if value])
+diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
+index 6ea44d3..cb3be19 100644
+--- a/src/sezam/vault/crud.py
++++ b/src/sezam/vault/crud.py
+@@ -82,7 +82,7 @@ from .team_log_local import (
+     keep_identity_continuation, projected_team_state, publishable_anchor,
+     record_account_anchor, team_folder_at_or_above,
+ )
+-from .team_log_state import SERVER_WRAP_META
++from .team_log_state import SERVER_WRAP_META, TeamLogMismatch
+ from .sync_limits import (
+     MAX_OBJECT_PAYLOAD_BYTES,
+     SyncUnitTooLarge,
+@@ -280,6 +280,15 @@ class VaultLocked(Exception):
+     """Raised when vault operations are attempted while locked."""
+ 
+ 
++class Refused(RuntimeError, ValueError):
++    """The vault does not take this one folder or item, and says why before it writes anything of it. The next one
++    may go in: an import goes on after it, and after no other error (importers)."""
++
++
++class NoWriteAccess(Refused):
++    """Only somebody else may write there: the folder or the item is shared with this account to read."""
++
++
+ class OrgRecoveryExistsError(Exception):
+     """A repeated org-recovery setup was not confirmed (it voids old shares)."""
+ 
+@@ -403,8 +412,8 @@ class Vault:
+         if team is None:
+             # R16-Z SM23c: a pin without its log is not an unconfirmed founder;
+             # the way out is a pull, as the web and the push guard say (INV-7).
+-            raise RuntimeError("The independently confirmed team log is not downloaded yet; pull it first.")
+-        raise RuntimeError(
++            raise Refused("The independently confirmed team log is not downloaded yet; pull it first.")
++        raise Refused(
+             "The team log's founder is not confirmed on this device; "
+             "compare their fingerprint out of band and use 'sezam team-log confirm-founder'."
+         )
+@@ -427,7 +436,7 @@ class Vault:
+         found = state.dek_index.get(row["dek_id"]) if row and row["dek_id"] else None
+         folder = found[0] if found else team_folder_at_or_above(self._db, state, node_id)
+         if folder is not None and not teamlog.may_write(state, folder, self._user_id):
+-            raise RuntimeError("The team log gives this account no write access to this folder")
++            raise NoWriteAccess("The team log gives this account no write access to this folder")
+ 
+     def _require_owner_write(self, object_id: str, node_id: str, delete: bool = False) -> None:
+         """A change to a folder or item another account made needs its
+@@ -452,7 +461,7 @@ class Vault:
+         team = local_team_state(self._db)
+         if team is None or teamlog.is_admin(team, self._user_id):
+             return
+-        raise RuntimeError(
++        raise NoWriteAccess(
+             "Read-only: another account made this and did not share it for editing; "
+             "only they or an admin can change it"
+         )
+@@ -1517,9 +1526,6 @@ class Vault:
+             held_data, fields=self._changed_fields(fields, held_data.fields))
+         require_syncable_entry(entry_meta.to_json(), entry_data.to_json())
+ 
+-        # Create history snapshot before update
+-        self._create_history_snapshot(entry_id)
+-
+         # A tier-2 entry keeps its own DEK; becoming tier 2 creates one, and
+         # leaving tier 2 goes back to the folder's (R11-P2-6n), unless that
+         # gives it new readers (_key_in_place).
+@@ -1532,6 +1538,9 @@ class Vault:
+         if own and dek_id_str == row["dek_id"]:
+             stored_dek_id = dek_id_str  # leaves tier 2 once the folder's key is here
+ 
++        # The history keeps what is there now, once nothing refuses the change any more.
++        self._create_history_snapshot(entry_id)
++
+         encrypted_meta = encrypt(
+             plaintext=entry_meta.to_json(),
+             dek=dek,
+@@ -1623,7 +1632,7 @@ class Vault:
+         """Whether the folder is a shared one or in one (_refuse_tier2_in_team_folder)."""
+         try:
+             self._refuse_tier2_in_team_folder(node_id)
+-        except ValueError:
++        except (Refused, TeamLogMismatch):
+             return True
+         return False
+ 
+@@ -1639,10 +1648,9 @@ class Vault:
+             if current is None:
+                 return
+             if teamlog.is_team_folder(team, current):
+-                raise ValueError(
+-                    "A tier-2 entry cannot be in a shared team folder (its own key is not "
+-                    "in the team log). Keep it in a separate folder with its own key: "
+-                    "your personal folder, or a new team folder shared with whoever may read it."
++                raise Refused(
++                    "A tier-2 entry cannot be in a shared team folder: closed to AI agents, it has a key of its own, "
++                    "and nobody else gets that. Give it a folder of your own, or tier 1 (an agent has to ask first)."
+                 )
+             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
+             current = row["parent_id"] if row else None
+@@ -1884,7 +1892,7 @@ class Vault:
+             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
+             current = row["parent_id"] if row else None
+         if above + below >= MAX_FOLDERS_ABOVE:
+-            raise ValueError(
++            raise Refused(
+                 f"Too deep: the other devices refuse a folder or item with {MAX_FOLDERS_ABOVE} "
+                 "folders or more above it."
+             )
+diff --git a/tests/test_ai_r1_snapshots.py b/tests/test_ai_r1_snapshots.py
+index a5ddfad..8239e8c 100644
+--- a/tests/test_ai_r1_snapshots.py
++++ b/tests/test_ai_r1_snapshots.py
+@@ -348,22 +348,23 @@ def test_gui_server_connect_snapshots_first_and_fails_closed(server, tmp_path, q
+ 
+ def test_gui_import_snapshots_first_and_fails_closed(tmp_path, qapp):
+     from sezam.gui.import_wizard import _ImportWorker
++    from sezam.importers import Report, read_items
+ 
+     def run(vault):
+         done = []
+-        worker = _ImportWorker(vault, str(_csv(tmp_path)), "csv", None, "duplicate")
+-        worker.finished.connect(lambda count, err: done.append((count, err)))
++        worker = _ImportWorker(vault, read_items("csv", _csv(tmp_path)), None, "duplicate")
++        worker.finished.connect(lambda report, err: done.append((report, err)))
+         worker.run()
+         return done[0]
+ 
+     vault = _make_vault(tmp_path / "v")
+-    assert run(vault) == (1, "")
++    assert run(vault) == (Report(imported=1), "")
+     assert _reasons(tmp_path / "v") == ["import"]
+     vault.lock()
+ 
+     broken = _make_vault(tmp_path / "b")
+     _break_snapshots(tmp_path / "b")
+-    count, err = run(broken)
+-    assert count == 0 and "snapshot failed" in err
++    report, err = run(broken)
++    assert report is None and "snapshot failed" in err
+     assert broken.db.fetchone("SELECT COUNT(*) FROM entries")[0] == 1
+     broken.lock()
+diff --git a/tests/test_bitwarden_round_trip_n9.py b/tests/test_bitwarden_round_trip_n9.py
+index bf070c1..a114e72 100644
+--- a/tests/test_bitwarden_round_trip_n9.py
++++ b/tests/test_bitwarden_round_trip_n9.py
+@@ -10,7 +10,7 @@ from __future__ import annotations
+ 
+ from sezam.cli import _export_bitwarden
+ from sezam.crypto.kdf import Argon2Params
+-from sezam.importers.bitwarden import import_bitwarden
++from sezam.importers import Report, import_items, read_items
+ from sezam.vault.crud import Vault
+ 
+ PARAMS = Argon2Params(time_cost=1, memory_cost=8_192, parallelism=1)
+@@ -42,7 +42,7 @@ def test_bitwarden_export_imports_back_as_it_was(tmp_path):
+ 
+     target = Vault.create(tmp_path / "b", "pw-123456789", PARAMS)
+     try:
+-        assert import_bitwarden(target, dest) == 4
++        assert import_items(target, read_items("bitwarden", dest)) == Report(imported=4)
+         assert _tree(target) == before
+     finally:
+         target.lock()
+diff --git a/tests/test_csv_roundtrip_n1.py b/tests/test_csv_roundtrip_n1.py
+index d2db4b5..335baf0 100644
+--- a/tests/test_csv_roundtrip_n1.py
++++ b/tests/test_csv_roundtrip_n1.py
+@@ -8,7 +8,7 @@ came back as 'Prod' inside 'Work'.
+ 
+ from sezam import cli
+ from sezam.crypto.kdf import Argon2Params
+-from sezam.importers.csv_import import import_csv
++from sezam.importers import import_items, read_items
+ from sezam.vault.crud import Vault
+ 
+ PARAMS = Argon2Params(time_cost=1, memory_cost=8_192, parallelism=1)
+@@ -21,7 +21,7 @@ def _roundtrip(tmp_path, build):
+     dest = tmp_path / "out.csv"
+     cli._export_csv(source, str(dest))
+     target = Vault.create(tmp_path / "b", PASSWORD, PARAMS)
+-    import_csv(target, dest)
++    import_items(target, read_items("csv", dest))
+     return target
+ 
+ 
+diff --git a/tests/test_e2e_scenarios.py b/tests/test_e2e_scenarios.py
+index 3ec3469..a65e91b 100644
+--- a/tests/test_e2e_scenarios.py
++++ b/tests/test_e2e_scenarios.py
+@@ -1447,21 +1447,22 @@ class TestImportConflictModes:
+         return [{"key": "password", "value": value, "sensitive": True}]
+ 
+     def test_skip_overwrite_and_duplicate(self, unlocked_vault):
+-        from sezam.importers import import_entry
++        from sezam.importers import Report, import_items
++        from sezam.importers.items import item
++
++        def bring(name, value, tier, mode):
++            return import_items(unlocked_vault, [item((), name, [("password", value, True)])], tier, mode)
+ 
+         root_id = unlocked_vault.db.get_meta("root_node_id")
+         original_id = unlocked_vault.create_entry(
+             root_id, "Example", self._fields("original"), tier=0
+         )
+ 
+-        assert not import_entry(
+-            unlocked_vault, root_id, "example", self._fields("skipped"), 2, "skip"
+-        )
++        skipped = bring("example", "skipped", 2, "skip")
++        assert (skipped.imported, *skipped.left_out.values()) == (0, ["example"])
+         assert unlocked_vault.read_entry(original_id)["fields"][0]["value"] == "original"
+ 
+-        assert import_entry(
+-            unlocked_vault, root_id, "EXAMPLE", self._fields("updated"), 1, "overwrite"
+-        )
++        assert bring("EXAMPLE", "updated", 1, "overwrite") == Report(imported=1)
+         entries = unlocked_vault.list_entries(root_id)
+         assert [entry["id"] for entry in entries] == [original_id]
+         updated = unlocked_vault.read_entry(original_id)
+@@ -1469,15 +1470,13 @@ class TestImportConflictModes:
+         assert updated["tier"] == 1
+         assert updated["fields"][0]["value"] == "updated"
+ 
+-        assert import_entry(
+-            unlocked_vault, root_id, "Example", self._fields("duplicate"), 2, "duplicate"
+-        )
++        assert bring("Example", "duplicate", 2, "duplicate") == Report(imported=1)
+         entries = unlocked_vault.list_entries(root_id)
+         assert len(entries) == 2
+         assert sorted(entry["tier"] for entry in entries) == [1, 2]
+ 
+     def test_csv_embedded_tier_overrides_selected_default(self, unlocked_vault, tmp_path):
+-        from sezam.importers.csv_import import import_csv
++        from sezam.importers import Report, import_items, read_items
+ 
+         source = tmp_path / "entries.csv"
+         source.write_text(
+@@ -1487,7 +1486,7 @@ class TestImportConflictModes:
+             encoding="utf-8",
+         )
+ 
+-        assert import_csv(unlocked_vault, source, tier=2, conflict_mode="duplicate") == 2
++        assert import_items(unlocked_vault, read_items("csv", source), 2, "duplicate") == Report(imported=2)
+         team_id, _ = unlocked_vault.resolve_path("team")
+         imported = {entry["name"]: entry for entry in unlocked_vault.list_entries(team_id)}
+         assert imported["Explicit"]["tier"] == 0
+@@ -1498,7 +1497,7 @@ class TestImportConflictModes:
+     ):
+         import zipfile
+ 
+-        from sezam.cli import _import_1password
++        from sezam.importers import Report, import_items, read_items
+ 
+         source = tmp_path / "vault.1pux"
+         payload = {
+@@ -1523,9 +1522,7 @@ class TestImportConflictModes:
+         with zipfile.ZipFile(source, "w") as archive:
+             archive.writestr("export.data", json.dumps(payload))
+ 
+-        assert _import_1password(
+-            unlocked_vault, str(source), tier=2, conflict_mode="duplicate"
+-        ) == 1
++        assert import_items(unlocked_vault, read_items("1password", source), 2, "duplicate") == Report(imported=1)
+         node_id, _ = unlocked_vault.resolve_path("Imported")
+         imported = unlocked_vault.list_entries(node_id)
+         assert len(imported) == 1
+@@ -1534,9 +1531,7 @@ class TestImportConflictModes:
+         assert entry["tags"] == ["work"]
+         assert entry["fields"][0]["value"] == "secret"
+ 
+-        assert _import_1password(
+-            unlocked_vault, str(source), tier=0, conflict_mode="skip"
+-        ) == 0
++        assert import_items(unlocked_vault, read_items("1password", source), 0, "skip") == Report(there=1)
+         assert len(unlocked_vault.list_entries(node_id)) == 1
+ 
+     def test_gui_worker_wires_tier_and_conflict_to_all_formats(self):
+@@ -1550,9 +1545,8 @@ class TestImportConflictModes:
+             / "import_wizard.py"
+         ).read_text(encoding="utf-8")
+ 
+-        assert "self._file_path, self._tier, self._conflict_mode" in source
+-        assert "tier=self._tier" in source
+-        assert "conflict_mode=self._conflict_mode" in source
+-        assert source.count("if import_entry(") == 1
++        # One call for every format, with what the person chose; test_an_import_names_what_it_leaves_out.py runs it.
++        assert "self._items, self._tier_combo.currentData(), self._conflict_combo.currentData()" in source
++        assert "import_items(*self._import)" in source
++        assert source.count("import_items(") == source.count("read_items(") == 1
+         assert "1Password (.1pux)" in source
+-        assert "from ..cli import _import_1password" in source
+diff --git a/tests/test_import_duplicates_review_m3.py b/tests/test_import_duplicates_review_m3.py
+index 1818e9e..afec0e0 100644
+--- a/tests/test_import_duplicates_review_m3.py
++++ b/tests/test_import_duplicates_review_m3.py
+@@ -15,8 +15,7 @@ import json
+ import pytest
+ 
+ from sezam import cli
+-from sezam.importers.bitwarden import import_bitwarden
+-from sezam.importers.csv_import import import_csv
++from sezam.importers import Report, import_items, read_items
+ from tests.test_integration_client_server import _vault
+ 
+ 
+@@ -53,19 +52,20 @@ def _bitwarden(tmp_path, *passwords: str):
+ @pytest.mark.parametrize("mode", ["skip", "overwrite"])
+ def test_two_same_name_items_of_one_import_both_survive(vault, tmp_path, mode):
+     source = _bitwarden(tmp_path, "work-pw", "home-pw")
+-    assert import_bitwarden(vault, source, conflict_mode=mode) == 2
++    assert import_items(vault, read_items("bitwarden", source), conflict_mode=mode) == Report(imported=2)
+     assert _passwords(vault, "Mail", "Gmail") == ["home-pw", "work-pw"]
+ 
+ 
+ def test_reimport_matches_each_existing_entry_once(vault, tmp_path):
+-    import_bitwarden(vault, _bitwarden(tmp_path, "work-pw", "home-pw"))
++    import_items(vault, read_items("bitwarden", _bitwarden(tmp_path, "work-pw", "home-pw")))
+ 
+-    assert import_bitwarden(vault, _bitwarden(tmp_path, "a", "b"), conflict_mode="skip") == 0
++    report = import_items(vault, read_items("bitwarden", _bitwarden(tmp_path, "a", "b")), conflict_mode="skip")
++    assert (report.imported, *report.left_out.values()) == (0, ["Mail/Gmail", "Mail/Gmail"])
+     assert _passwords(vault, "Mail", "Gmail") == ["home-pw", "work-pw"]
+ 
+-    assert import_bitwarden(
+-        vault, _bitwarden(tmp_path, "new-1", "new-2"), conflict_mode="overwrite"
+-    ) == 2
++    assert import_items(
++        vault, read_items("bitwarden", _bitwarden(tmp_path, "new-1", "new-2")), conflict_mode="overwrite"
++    ) == Report(imported=2)
+     assert _passwords(vault, "Mail", "Gmail") == ["new-1", "new-2"]
+ 
+ 
+@@ -78,7 +78,7 @@ def test_csv_export_round_trip_keeps_same_name_entries_apart(vault, tmp_path):
+ 
+     target = _vault(tmp_path / "target", "admin")
+     try:
+-        assert import_csv(target, dest, conflict_mode="skip") == 2
++        assert import_items(target, read_items("csv", dest), conflict_mode="skip") == Report(imported=2)
+         assert _passwords(target, "Mail", "Gmail") == ["home-pw", "work-pw"]
+     finally:
+         target.lock()
+@@ -94,5 +94,5 @@ def test_csv_without_entry_column_splits_on_a_repeated_field_key(vault, tmp_path
+         "Mail,Gmail,password,home-pw,true,\n",
+         encoding="utf-8",
+     )
+-    assert import_csv(vault, source) == 2
++    assert import_items(vault, read_items("csv", source)) == Report(imported=2)
+     assert _passwords(vault, "Mail", "Gmail") == ["home-pw", "work-pw"]
+diff --git a/tests/test_review_cli_mcp_medium.py b/tests/test_review_cli_mcp_medium.py
+index 16b1d1a..22594cf 100644
+--- a/tests/test_review_cli_mcp_medium.py
++++ b/tests/test_review_cli_mcp_medium.py
+@@ -11,7 +11,7 @@ import pytest
+ 
+ from sezam import autotype
+ from sezam.cli import _export_bitwarden, _export_csv
+-from sezam.importers.csv_import import import_csv
++from sezam.importers import import_items, read_items
+ from sezam.mcp.approval import ApprovalManager
+ from sezam.mcp.broker import MCPBroker
+ from sezam.securefile import csv_escape, csv_unescape
+@@ -94,7 +94,7 @@ def test_csv_export_has_no_live_formulas_and_round_trips(export_vault, tmp_path)
+ 
+     target = Vault.create(tmp_path / "re", "pw", FAST_PARAMS)
+     try:
+-        assert import_csv(target, dest) >= 1
++        assert import_items(target, read_items("csv", dest)).imported >= 1
+         entry = target.find_entry_by_path('Sheet/=HYPERLINK("evil")')
+         values = {f["key"]: f["value"] for f in entry["fields"]}
+         assert values == {"password": "-2+3", "note": "'quoted", "plain": "hello"}
+@@ -119,7 +119,7 @@ def test_csv_import_rejects_invalid_tier(ssh_vault, tmp_path, tier):
+         encoding="utf-8",
+     )
+     with pytest.raises(ValueError, match="tier"):
+-        import_csv(ssh_vault, src)
++        import_items(ssh_vault, read_items("csv", src))
+     assert ssh_vault.search("Entry") == []
+ 
+ 
+diff --git a/tests/test_review_gui_import_medium.py b/tests/test_review_gui_import_medium.py
+index 537c16d..77b0246 100644
+--- a/tests/test_review_gui_import_medium.py
++++ b/tests/test_review_gui_import_medium.py
+@@ -99,7 +99,8 @@ def _kp_entry(title, group, otp=None, custom=None):
+ 
+ 
+ def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
+-    from sezam.importers.keepass import _import_database
++    from sezam.importers import Report, import_items
++    from sezam.importers.keepass import keepass_items
+ 
+     root = _group("Root")
+     work = _group("Work", root)
+@@ -121,7 +122,7 @@ def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
+         ],
+     )
+ 
+-    assert _import_database(vault, kp, None, "duplicate") == 2
++    assert import_items(vault, list(keepass_items(kp)), conflict_mode="duplicate") == Report(imported=2)
+     entries = _entries(vault)
+     assert set(entries) == {"XC", "Native"}
+ 
+@@ -143,7 +144,7 @@ def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
+ 
+ 
+ def test_g3_bitwarden_import_tolerates_json_nulls(vault, tmp_path):
+-    from sezam.importers.bitwarden import import_bitwarden
++    from sezam.importers import Report, import_items, read_items
+ 
+     export = {
+         "folders": None,
+@@ -159,7 +160,7 @@ def test_g3_bitwarden_import_tolerates_json_nulls(vault, tmp_path):
+     source = tmp_path / "bw.json"
+     source.write_text(json.dumps(export), encoding="utf-8")
+ 
+-    assert import_bitwarden(vault, source) >= 1
++    assert import_items(vault, read_items("bitwarden", source)) == Report(imported=2)
+     assert "Nully" in _entries(vault)
+ 
+ 
+diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
+index b8ba247..688deb0 100644
+--- a/tests/test_what_is_held_is_listed.py
++++ b/tests/test_what_is_held_is_listed.py
+@@ -344,7 +344,7 @@ def test_an_export_and_import_opens_nothing_to_an_ai_agent(team, tmp_path):  # n
+     left in a deleted folder, which had closed it, came back open. So did, on 62c4924 too, what lies in a shared
+     folder, for the member: he cannot read the admin's rule for it, so his agent sees nothing there."""
+     from sezam import cli
+-    from sezam.importers.csv_import import import_csv
++    from sezam.importers import import_items, read_items
+     from sezam.mcp.approval import ApprovalManager
+     from sezam.mcp.broker import MCPBroker
+ 
+@@ -379,7 +379,7 @@ def test_an_export_and_import_opens_nothing_to_an_ai_agent(team, tmp_path):  # n
+         assert agent_sees(vault) == sees
+         cli._export_csv(vault, str(tmp_path / "export.csv"), allow_incomplete=True)
+         fresh = _vault(tmp_path / f"fresh {len(sees)}", "fresh")
+-        import_csv(fresh, tmp_path / "export.csv")
++        assert not import_items(fresh, read_items("csv", tmp_path / "export.csv")).left_out
+         assert (items(fresh), agent_sees(fresh)) == (items(vault), sees)
+         fresh.lock()
+ 
+@@ -819,7 +819,7 @@ def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
+     """Bob writes in Ops. He saves his vault, deletes an item of his own and one of Ops by mistake and takes the
+     file back. It stopped at the first item of Ops, which stands first in the file, and brought nothing."""
+     from sezam import cli
+-    from sezam.importers.csv_import import import_csv
++    from sezam.importers import import_items, read_items
+ 
+     t = team
+     his = t.bob.create_personal_folder("His")
+@@ -828,7 +828,7 @@ def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
+     before, seen = tree(t.bob, None), _seen_by_an_agent(t.bob)
+     cli._export_csv(t.bob, str(tmp_path / "x.csv"))
+     t.bob.delete_entry(bank), t.bob.delete_entry(t.x)
+-    import_csv(t.bob, tmp_path / "x.csv", conflict_mode=conflict)
++    assert not import_items(t.bob, read_items("csv", tmp_path / "x.csv"), conflict_mode=conflict).left_out
+     assert tree(t.bob, None) == before and _seen_by_an_agent(t.bob) == seen
+     assert t.bobs.push()["conflicts"] == []
+     t.client.pull()
+@@ -838,7 +838,7 @@ def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
+ def test_the_admin_takes_back_a_shared_folder_closed_to_an_ai_agent(team, tmp_path):  # noqa: F811
+     """Red on 62c4924 too: the folder's rule stands with each item in the file, and stopped the import."""
+     from sezam import cli
+-    from sezam.importers.csv_import import import_csv
++    from sezam.importers import import_items, read_items
+ 
+     t = team
+     fin = t.admin.create_node("Fin", tier=2)
+@@ -847,20 +847,21 @@ def test_the_admin_takes_back_a_shared_folder_closed_to_an_ai_agent(team, tmp_pa
+     _share_with_logged_member(t.url, t.admin, t.carol_id, fin, "read")
+     cli._export_csv(t.admin, str(tmp_path / "x.csv"))
+     t.admin.delete_entry(item)
+-    import_csv(t.admin, tmp_path / "x.csv", conflict_mode="skip")
++    assert not import_items(t.admin, read_items("csv", tmp_path / "x.csv"), conflict_mode="skip").left_out
+     assert "Fin/salary" in tree(t.admin, None) and "Fin/salary" not in _seen_by_an_agent(t.admin)
+ 
+ 
+ def test_an_item_closed_to_an_ai_agent_does_not_come_back_open(team, tmp_path):  # noqa: F811
+     """The file says "closed", and Ops is a shared folder an agent sees. The item does not go in without a word."""
+-    from sezam.importers.csv_import import import_csv
++    from sezam.importers import import_items, read_items
+ 
+     t = team
+     assert "Ops/x" in _seen_by_an_agent(t.admin)
+     before = tree(t.admin, None)
+     (tmp_path / "x.csv").write_text("folder,name,field_key,field_value,sensitive,tier\nOps,card,pin,1234,1,2\n")
+-    with pytest.raises(ValueError, match="cannot be in a shared team folder"):
+-        import_csv(t.admin, tmp_path / "x.csv")
++    report = import_items(t.admin, read_items("csv", tmp_path / "x.csv"))
++    [(why, named)] = report.left_out.items()
++    assert "cannot be in a shared team folder" in why and named == ["Ops/card"] and report.imported == 0
+     assert tree(t.admin, None) == before
+ 
+ 
