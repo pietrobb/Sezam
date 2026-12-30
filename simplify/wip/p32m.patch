@@ -1,14 +1,27 @@
+diff --git a/docs/AUTHORITY_MAP.md b/docs/AUTHORITY_MAP.md
+index b71cc0e..941791b 100644
+--- a/docs/AUTHORITY_MAP.md
++++ b/docs/AUTHORITY_MAP.md
+@@ -314,6 +314,7 @@ Keyed `module:function` under `sezam.vault`.
+ | `ai_access:seal_new_vault` | the AI switch of a vault imported under a new KEK | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:import_key` |
+ | `ai_access:settle_marker` | writes an 'off' only the marker holds into the vault rows (R11-P0-5) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.mcp.control:settle_after_brake` |
+ | `ai_access:verified_on_epoch` | — | — | — | test_review9_ai_snapshot_switch.py |
++| `crud:_sealed_folder_name` | — | — | — | test_what_is_held_is_listed.py |
+ | `crud:open_server_keypair` | — | — | — | test_account_anchor_bundle.py |
+ | `crud:recover_refusal` | — | — | — | test_recover_refusal_v2.py |
+ | `crud:recover_with_password` | replaces this device's keys with the account's (password recovery) | whoever knows the account password | `POST /api/auth/recover` | test_legacy_account_kdf_review_n2.py |
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 2186f7b..024a401 100644
+index 2186f7b..f3f4eeb 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
-@@ -713,6 +713,12 @@ Konflikty a neodoslané zmeny:
+@@ -713,6 +713,13 @@ Konflikty a neodoslané zmeny:
  
  Presúvanie a zdieľanie:
  
 +- Podpriečinky, ktoré vznikli, kým bol priečinok súkromný, majú vlastný kľúč. Keď
-+  taký priečinok zdieľate, člen ich vidí s poznámkou „(does not open)“; na stránke
-+  zavreté, na telefóne vôbec. Zdieľajte mu každý z nich.
++  taký priečinok zdieľate, člen ich na desktope vidí s poznámkou „(does not open)“;
++  stránka ukáže ich položky ako zašifrované, telefón ich neukáže. Zdieľajte mu každý
++  z nich.
 +- Čo niekto vložil do priečinka, ktorý iný medzitým zmazal, ukazuje desktop navrchu.
 +  Stránka takú položku neukáže, telefón ju má medzi všetkými položkami, ale upraviť
 +  ju nedá. Na desktope ju presuňte, kam patrí.
@@ -263,6 +276,18 @@ index dfbb47a..c829a69 100644
  def _apply(work: Path, mutant: Mutant) -> bytes:
      """The file's bytes before the mutant (b'' when it no longer fits). Its
      line endings are kept: a checkout with CRLF matches the mutant on LF and
+diff --git a/src/sezam/authority.py b/src/sezam/authority.py
+index 9690703..e762125 100644
+--- a/src/sezam/authority.py
++++ b/src/sezam/authority.py
+@@ -270,6 +270,7 @@ FUNCTIONS: dict[str, Op] = {
+     "ai_access:remote_applied_epoch": read(part_of=("sezam.mcp.remote_policy:apply_policy",)),
+     "ai_access:seal_new_vault": local("the AI switch of a vault imported under a new KEK", part_of=("sezam.cli:import_key",)),
+     "ai_access:verified_on_epoch": read("tests/test_review9_ai_snapshot_switch.py"),
++    "crud:_sealed_folder_name": read("tests/test_what_is_held_is_listed.py"),
+     "crud:open_server_keypair": read("tests/test_account_anchor_bundle.py"),
+     "crud:recover_refusal": read("tests/test_recover_refusal_v2.py"),
+     "crud:recover_with_password": Op("replaces this device's keys with the account's (password recovery)",
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
 index c6ca224..782902b 100644
 --- a/src/sezam/cli.py
@@ -698,10 +723,10 @@ index afe382f..a360614 100644
 +    assert "ops-pw" in text and "b-pw" in text
 diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
 new file mode 100644
-index 0000000..4c92ca0
+index 0000000..2284565
 --- /dev/null
 +++ b/tests/test_what_is_held_is_listed.py
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,587 @@
 +"""A folder that is not shown is a lost folder for a person.
 +
 +Two promises, looked at through the tree a person sees:
@@ -944,6 +969,7 @@ index 0000000..4c92ca0
 +
 +
 +def _name(kind, object_id):
++    """The stand-in name, as crud._sealed_folder_name and _sealed_item_name write it."""
 +    return f"({kind} {object_id[-8:]})"
 +
 +

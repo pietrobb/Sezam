@@ -1276,7 +1276,7 @@ index 8ec9d44..d4deb8a 100644
  ///   the export becomes a separate copy so neither edit is lost.
  ///
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index 6ea9e75..0c8f4ea 100644
+index 6ea9e75..82a2fee 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -2303,19 +2303,6 @@ class VaultService {
@@ -1299,14 +1299,6 @@ index 6ea9e75..0c8f4ea 100644
    /// Conflict "keep mine": this device's change builds on the server version
    /// the dialog named, and the sender puts it on top. Nothing is opened or
    /// sealed here, so it needs no key. False when that is not the version held
-@@ -2450,7 +2437,6 @@ class VaultService {
-     var kept = true;
-     if (own != null) {
-       final row = (await _db.getObject(objectId))!;
--      await noteStateBeforeKeep(db, objectId, own, await _counted(row));
-       await _db.buildOnNamedCopy(objectId, own);
-     } else if (await _db.getSyncConflict(objectId) != null) {
-       // A server copy the pull took and held aside: kept on top of it.
 diff --git a/mobile/test/core_differential_test.dart b/mobile/test/core_differential_test.dart
 index 4ea6129..ddffa31 100644
 --- a/mobile/test/core_differential_test.dart
@@ -1411,6 +1403,74 @@ index 35079c8..0000000
 -    timeout: const Timeout(Duration(minutes: 5)),
 -  );
 -}
+diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
+index 4fb6db1..0db6829 100644
+--- a/mobile/test/phone_unsent_edit_test.dart
++++ b/mobile/test/phone_unsent_edit_test.dart
+@@ -1069,6 +1069,22 @@ void main() {
+       expect([form['version'], form['base_version']], [6, 5]);
+     });
+ 
++    test('goes above a stranger\'s of the same number and bytes', () async {
++      await vault.deleteEntry(x);
++      final now = await row(x);
++      final theirs = (version: 2, hash: now['payload_hash'] as String);
++      expect(now['version'], theirs.version);
++      // The pulls refused his and mine was built on it; then the phone was
++      // closed, and they refused another one. It goes above his all the same.
++      await db.buildOnNamedCopy(x, theirs);
++      final form = await goesOut(x);
++      expect(
++        [form['is_deleted'], form['version'], form['base_version']],
++        [1, 3, 2],
++      );
++      expect(form['payload'], now['payload']);
++    });
++
+     test('kept over a colleague\'s change carries hers', () async {
+       final old = await says(await row(x), first);
+       await vault.deleteEntry(x);
+diff --git a/mobile/test/push_edit_during_push_test.dart b/mobile/test/push_edit_during_push_test.dart
+index c2d18e3..cf421ca 100644
+--- a/mobile/test/push_edit_during_push_test.dart
++++ b/mobile/test/push_edit_during_push_test.dart
+@@ -10,7 +10,6 @@ import 'dart:typed_data';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:sezam_mobile/services/below_refused.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+-import 'package:sezam_mobile/services/sync_service.dart';
+ import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/push_only_phone.dart';
+@@ -80,8 +79,8 @@ void main() {
+     await allArrived();
+   });
+ 
+-  test('gone from the server, and its copy was one the pulls refused: the '
+-      'user is asked, nothing is put on top by itself', () async {
++  test('refused for a copy the pulls refused too: the user is asked, and '
++      'nothing is put on top by itself', () async {
+     final hash = 'c' * 64;
+     for (final asks in [false, true]) {
+       final id = await phone.newItem();
+@@ -89,7 +88,6 @@ void main() {
+       await phone.edit(id, 'two');
+       phone.refuses[id] = {
+         'error': 'conflict',
+-        'code': collectedObjectCode,
+         'server_version': 5,
+         'server_payload_hash': hash,
+       };
+@@ -102,8 +100,7 @@ void main() {
+         );
+       }
+       await phone.sync.push();
+-      final base = (await db.getObject(id))!['base_version'];
+-      expect(base, asks ? 1 : 5);
++      expect((await db.getObject(id))!['base_version'], 1);
+       expect([
+         for (final c in await db.getSyncConflicts()) c['object_id'],
+       ], asks ? [id] : isEmpty);
 diff --git a/mobile/test/r11_phone_gc_410_test.dart b/mobile/test/r11_phone_gc_410_test.dart
 deleted file mode 100644
 index 737d968..0000000
@@ -1647,24 +1707,27 @@ index cd34e76..74eb4a8 100644
    });
  }
 diff --git a/mobile/test/sync_core_test.dart b/mobile/test/sync_core_test.dart
-index d71d880..4654632 100644
+index d71d880..8ba6455 100644
 --- a/mobile/test/sync_core_test.dart
 +++ b/mobile/test/sync_core_test.dart
-@@ -38,12 +38,7 @@ void main() {
+@@ -37,15 +37,7 @@ void main() {
+   });
  
    test('the bundled core answers', () {
-     expect(
+-    expect(
 -      syncCore('next_cursor', {
 -        'last_seq': 0,
 -        'max_commit_seq': 7,
 -        'gc_floor_seq': 10,
 -        'head_commit_seq': 9,
 -      }),
-+      syncCore('next_cursor', {'last_seq': 9, 'max_commit_seq': 7}),
-       9,
-     );
+-      9,
+-    );
++    expect(syncCore('next_cursor', {'last_seq': 9, 'max_commit_seq': 7}), 9);
      expect(
-@@ -68,15 +63,9 @@ void main() {
+       syncCore('decide_pulled', {
+         'unsent': {
+@@ -68,15 +60,9 @@ void main() {
    // Review c78fd19: the core rejects an older copy and tells equivocation;
    // a security field left out is refused, not read as false.
    test('older copies and equivocation; strict input', () {
@@ -1681,6 +1744,21 @@ index d71d880..4654632 100644
          'items': [
            {
              'held': held5(),
+diff --git a/mobile/test/unsent_changes_m4_test.dart b/mobile/test/unsent_changes_m4_test.dart
+index 51a7acc..8f2f712 100644
+--- a/mobile/test/unsent_changes_m4_test.dart
++++ b/mobile/test/unsent_changes_m4_test.dart
+@@ -132,8 +132,8 @@ void main() {
+ 
+     test('the same number with other content is another version', () {
+       // Stateful seed run 44260509986: the entry the edit was made on (v4)
+-      // was deleted and collected by tombstone GC; another device's older
+-      // edit came back as a new v4. commit_seq could not tell; the hash does.
++      // was gone from the server, and another device's older edit came back as
++      // a new v4. commit_seq could not tell; the hash does.
+       final plan = planUnsentReapply(
+         [_obj('E1', 'entry', version: 5, base: _v4)],
+         liveNodeIds: {},
 diff --git a/pyproject.toml b/pyproject.toml
 index ea35bd5..871c897 100644
 --- a/pyproject.toml
@@ -1695,7 +1773,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 6ce1628..933cb05 100644
+index 6ce1628..b01bab1 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -874,14 +874,6 @@ MUTANTS = (
@@ -1851,16 +1929,17 @@ index 6ce1628..933cb05 100644
          '      await noteStateBeforeKeep(db, objectId, own, await _counted(row));\n',
          '',
 -        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
-+        ('tests/test_phone_edit_of_a_deleted_item.py::test_a_lied_answer_holds_nothing_else_back',),
-         'a change built on a collected copy and refused closes the next pull (STATE MISMATCH)',
-     ),
+-        'a change built on a collected copy and refused closes the next pull (STATE MISMATCH)',
+-    ),
 -    Mutant(
 -        "SE38", 'branch', 'mobile/lib/services/sync_service.dart',
 -        "        if (c['code'] != collectedObjectCode ||\n",
 -        "        if (",
 -        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_conflict_the_phone_shows_stays_the_users_choice',),
 -        'any refused change is built on what an unsigned answer names, without the user',
--    ),
++        (PHONE_R3 + "::test_a_change_kept_on_a_refused_copy_that_does_not_go_out_stops_no_pull",),
++        'a change kept on a copy the pulls refused, and not taken by the server, stops every pull (STATE MISMATCH)',
+     ),
      Mutant(
          "SE45", 'revert', 'mobile/lib/services/vault_service.dart',
          "    final entryRows = await _db.getObjectsByType('entry');\n    for (final row in entryRows) {\n      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;\n",
@@ -1888,15 +1967,17 @@ index 6ce1628..933cb05 100644
          "a refusal the server answers for an item that is not here is not shown",
      ),
      Mutant(
-@@ -15001,7 +14939,7 @@ MUTANTS += (
+@@ -15001,8 +14939,8 @@ MUTANTS += (
          "US39", "branch", "mobile/lib/services/vault_service.dart",
          "          row['is_deleted'] != 1 &&\n          version == base &&\n",
          "          version == base &&\n",
 -        ("tests/test_r13_phone_edit_of_a_collected_item.py",),
-+        ("tests/test_phone_edit_of_a_deleted_item.py",),
-         "a delete with the bytes and the number of its base counts as nothing typed: it never lands",
+-        "a delete with the bytes and the number of its base counts as nothing typed: it never lands",
++        (PHONE_RULES,),
++        "a delete with the bytes and the number of its base (a stranger's delete) counts as nothing typed: it never lands",
      ),
      Mutant(
+         "US40", "branch", "mobile/lib/services/vault_service.dart",
 diff --git a/server/app/unsigned_fields.py b/server/app/unsigned_fields.py
 index 1aa75b3..ba17ba5 100644
 --- a/server/app/unsigned_fields.py
@@ -4281,6 +4362,68 @@ index 3a9b20a..0000000
 -    names = set((tmp_path / "phone" / "names.txt").read_text(encoding="utf-8").splitlines())
 -    assert {"a", "b", "c", "Whole", "later"} <= names, names
 -    laptop.lock()
+diff --git a/tests/test_r13_phone_keep_below_refused_review3.py b/tests/test_r13_phone_keep_below_refused_review3.py
+index 41c6c9b..6d8c99e 100644
+--- a/tests/test_r13_phone_keep_below_refused_review3.py
++++ b/tests/test_r13_phone_keep_below_refused_review3.py
+@@ -12,7 +12,8 @@ services (tests/phone_device.py).
+   the server refuses (426) for the whole request: every later Sync failed
+   and nothing was sent. And no Keep queues a rebase without a hash.
+ * B3: Carol re-signs x in place (no folder above refused): the phone's edit
+-  conflicted on every push and nothing named it.
++  conflicted on every push and nothing named it. Kept and refused once
++  more, it does not stop the pulls.
+ * B4: 'Use the server's version' of an honest edit (the admin's laptop)
+   below a folder Carol re-signed in place raised KeepMineRequired, and Keep,
+   the only choice left, overwrote the laptop's edit. The pull judged copies
+@@ -33,7 +34,7 @@ from sezam.vault.revocation import grant_member
+ from tests.phone_device import PhoneDevice
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_phone_conflict_below_refused_folder import _parent, _phone, _saved_in_fin, _value
+-from tests.test_r13_phone_state_hash_queued_change import _honest
++from tests.test_r13_phone_state_hash_queued_change import _honest, _Refusing
+ from tests.test_r13_web_rebase_over_a_forged_move import _forge, _key_of, _reads
+ from tests.test_r13_web_refused_copies_apart import _team
+ from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object
+@@ -163,6 +164,38 @@ def test_an_item_forged_in_place_is_a_conflict_keep_ends_saved(server, tmp_path,
+     assert _reads(t["alice"], url, t["x"]) == "phone-edit"
+ 
+ 
++def test_a_change_kept_on_a_refused_copy_that_does_not_go_out_stops_no_pull(server, tmp_path, monkeypatch):  # noqa: F811
++    """Carol re-signs x in place, and the user keeps the phone's edit: it
++    builds on her copy now. Then the server refuses it a few times. A pull
++    that finds nothing new passes all the same (counted with its new base,
++    the vault looked changed: STATE MISMATCH on every Sync), and once the
++    server takes the edit it is saved."""
++    url, db = server
++    t = _team(url, tmp_path)
++    refusing = _Refusing(monkeypatch)
++    phone = _honest(url, tmp_path)
++    try:
++        _forge_in_place(db, t, t["x"], t["sub"])
++        assert phone.do("pull")["error"] is None
++        assert phone.do("edit_entry", id=t["x"], name="x", value="phone-edit")["error"] is None
++        r = phone.do("push")  # refused: the server's x is Carol's
++        assert r["view"]["conflicts"] == [t["x"]], r
++        assert phone.do("keep", id=t["x"], server_version=_server_object(db, t["x"])["version"])["error"] is None
++        refusing.on = True
++        for _ in range(2):
++            r = phone.do("sync", keep="mine")
++            assert r["error"] == f"push: {t['x']}: refused by this server", r
++            r = phone.do("pull")
++            assert r["error"] is None and r["view"]["dirty"] == [t["x"]], r
++        refusing.on = False
++        r = phone.do("sync", keep="mine")
++        assert r["error"] is None and r["view"]["dirty"] == [], r
++    finally:
++        phone.close()
++    assert _server_object(db, t["x"])["signature_user_id"] == _admin(t)
++    assert _reads(t["alice"], url, t["x"]) == "phone-edit"
++
++
+ @pytest.mark.parametrize("keep", ["server", "mine"])
+ def test_an_honest_edit_below_a_folder_refused_in_place_is_a_conflict_either_way(server, tmp_path, keep):  # noqa: F811
+     """Carol re-signs Sub in place (the log refuses it); then the admin's
 diff --git a/tests/test_r13_saved_copy_restores_in_one_step.py b/tests/test_r13_saved_copy_restores_in_one_step.py
 index 588228f..4f3d85e 100644
 --- a/tests/test_r13_saved_copy_restores_in_one_step.py
@@ -4713,6 +4856,227 @@ index 9af3de9..61cfe55 100644
              if n % 8 == 0:
                  machine.web_create_entry(_Scripted(folder=folder), "before")  # queued in the page
                  machine.create_entry(_Scripted(device="A", folder=folder))
+diff --git a/tests/test_the_old_recovery_is_gone.py b/tests/test_the_old_recovery_is_gone.py
+index e0a6d42..b590a24 100644
+--- a/tests/test_the_old_recovery_is_gone.py
++++ b/tests/test_the_old_recovery_is_gone.py
+@@ -4,10 +4,10 @@ The old recovery after a loss goes in many small commits. Each of them adds
+ here the test, or the line of SEARCHES, that was red before it.
+ 
+ L1-3: the server clears no delete mark (since 50f5213), so no test may make a
+-server that did. The programs read what such a server said until L1-6; the
+-tests that hold how they read it are named in UNTIL_L1_6 and go or change with
+-that commit, together with tests/cleared_marks_until_l1_6.py.
++server that did.
+ L1-5: the server neither says nor remembers what an older one had cleared.
++L1-6: and no program asks: not the shared core, the desktop, the page or the
++phone. The core refuses a field it does not know, so they went all at once.
+ """
+ 
+ from __future__ import annotations
+@@ -24,25 +24,16 @@ from tests.test_integration_client_server import PASSWORD, _client, _vault, serv
+ from tests.test_sync_state_machine import SecondAdminMachine, _Scripted, loopback_server  # noqa: F401  (fixture)
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+-UNTIL_L1_6 = {
+-    "tests/cleared_marks_until_l1_6.py",
+-    "tests/test_r11_phone_gc_410.py",
+-    "tests/test_r11_rollback_one_reply.py",
+-    "tests/test_r11_web_rollback_one_reply.py",
+-    "tests/test_r12_410_pull_learns_the_server.py",
+-    "tests/test_r12_n1_from_zero_omits.py",
+-    "tests/test_r13_phone_edit_of_a_collected_item.py",
+-    "tests/test_r13_saved_copy_restores_in_one_step.py",
+-    "tests/test_review8_full_snapshot_below_gc_floor.py",
+-    "tests/test_review8_phone_snapshot_below_gc_floor.py",
+-}
+ # (commit, what no line holds any more, in which files, the files that still may)
+ SEARCHES = [
+     ("L1-3: a server cleared of its delete marks", r"legacy_gc|gc_tombstones|clear_marks|cleared_marks_until",
+-     ("tests/*.py", "scripts/*.py"), UNTIL_L1_6),
+-    # unsigned_fields.py says what the phone still makes of the word collected_object.
++     ("tests/*.py", "scripts/*.py"), set()),
+     ("L1-5: a server that knows of cleared marks", r"(?i)gc_floor|gc_clock|collected_object|\bcollected\[",
+-     ("server/**/*.py",), {"server/app/unsigned_fields.py"}),
++     ("server/**/*.py",), set()),
++    ("L1-6: a program that asks for them",
++     r"(?i)gc_?floor|collected_?object|live_?state_?hash|liveSyncObjects|gc_explains|rebased_?on_?collected|tombstone.gc",
++     ("core/*/src/*.rs", "core/src/**/*.rs", "core/*.py", "src/sezam/**/*.py", "web/static/js/**/*.js",
++      "mobile/lib/**/*.dart", "docs/CORE_CALLS.json", "tests/vectors/*.json"), set()),
+ ]
+ 
+ 
+diff --git a/tests/test_web_checkpoint_of_a_full_list.py b/tests/test_web_checkpoint_of_a_full_list.py
+new file mode 100644
+index 0000000..32d3ae8
+--- /dev/null
++++ b/tests/test_web_checkpoint_of_a_full_list.py
+@@ -0,0 +1,67 @@
++"""The page checks the whole list it pulls after a load (review d150605 #4).
++
++After every load the page asks for everything and compares it with the note of
++its last sync, its checkpoint: the same number must mean the same content, and
++the server must not be behind that number. The server keeps the mark of every
++deleted item, so the page need not excuse a list that has fewer of them, as it
++did while servers threw marks away (until L1-6): a mark that is missing is a
++server that went back, like a missing item.
++"""
++
++from __future__ import annotations
++
++from tests.test_review_web import APP, _run, pytestmark  # noqa: F401
++
++FUNCTIONS = ["checkPulledStateAgainstCheckpoint", "syncPositionAfter", "computeWebStateHash"]
++
++SCRIPT = """
++(async () => {
++    const _sodium = sodium;
++    const obj = (id, version, deleted, payload) => ({
++        id: id.padEnd(26, '0'), version, is_deleted: deleted ? 1 : 0, object_type: 'node',
++        payload: Buffer.from(payload).toString('base64'),
++    });
++    const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
++    async function checkpointOf(objects, seq) {
++        return {
++            state_v: 3,  // R11 part 3: an older checkpoint is refused
++            last_sync_seq: seq,
++            state_hash: await computeWebStateHash(objects, _sodium),
++        };
++    }
++    async function attempt(checkpoint, objects, responseSeq) {
++        const pulled = { responseSeq, stateHash: await computeWebStateHash(objects, _sodium) };
++        try {
++            checkPulledStateAgainstCheckpoint(checkpoint, pulled);
++            return syncPositionAfter(0, pulled);
++        } catch (err) {
++            return err.message.split(':')[0];
++        }
++    }
++    const A = obj('A', 1, false, 'a');
++    const B = obj('B', 1, false, 'b');
++    const T = obj('T', 2, true, 't');
++    const live = await checkpointOf(map(A, B), 2);
++    const marked = await checkpointOf(map(T, B), 2);
++    return {
++        same: await attempt(live, map(A, B), 2),
++        more: await attempt(live, map(A, B, T), 3),
++        hidden: await attempt(live, map(A), 1),
++        changed: await attempt(live, map(A, obj('B', 1, false, 'x')), 2),
++        lastMark: await attempt(await checkpointOf(map(A, T), 2), map(A), 1),
++        otherMark: await attempt(marked, map(B), 2),
++        withMarks: await attempt(marked, map(T, B), 2),
++    };
++})()
++"""
++
++
++def test_a_full_list_passes_only_with_all_the_page_has_seen():
++    result = _run(FUNCTIONS, SCRIPT)
++    assert (result["same"], result["withMarks"], result["more"]) == (2, 2, 3)  # and where the next pull starts
++    assert result["hidden"] == result["lastMark"] == "ROLLBACK DETECTED"
++    assert result["changed"] == result["otherMark"] == "STATE MISMATCH at seq 2"
++
++
++def test_the_checkpoint_keeps_where_the_next_pull_starts():
++    assert "last_sync_seq: syncPosition" in APP
+diff --git a/tests/test_web_gc_checkpoint_r5v4.py b/tests/test_web_gc_checkpoint_r5v4.py
+deleted file mode 100644
+index 271dacb..0000000
+--- a/tests/test_web_gc_checkpoint_r5v4.py
++++ /dev/null
+@@ -1,92 +0,0 @@
+-"""Review d150605 #4: the web logs in again after tombstone GC on a quiet vault.
+-
+-After every page load the web pulls everything and checks it against its
+-stored checkpoint. When GC collected a tombstone the checkpoint covered and
+-nothing else changed, the check failed with STATE MISMATCH (or ROLLBACK
+-DETECTED when the tombstone held the highest seq) on every login, so a
+-web-only user who deleted something and then only read for three months was
+-locked out. The server then reported its GC floor and head, and the web accepts
+-a pull where only collected tombstones are missing (the live objects still
+-match exactly) and resumes deltas from the floor. The server clears nothing any
+-more and names no floor (L1-5); the page reads one until L1-6.
+-"""
+-
+-from __future__ import annotations
+-
+-from tests.test_review_web import _run, pytestmark  # noqa: F401
+-
+-FUNCTIONS = [
+-    "liveSyncObjects", "checkPulledStateAgainstCheckpoint", "syncPositionAfter",
+-    "computeWebStateHash",
+-]
+-
+-SCRIPT = """
+-(async () => {
+-    const _sodium = sodium;
+-    const obj = (id, version, deleted, payload) => ({
+-        id: id.padEnd(26, '0'), version, is_deleted: deleted ? 1 : 0, object_type: 'node',
+-        payload: Buffer.from(payload).toString('base64'),
+-    });
+-    const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
+-    async function checkpointOf(objects, seq) {
+-        return {
+-            state_v: 3,  // R11 part 3: an older checkpoint is refused
+-            last_sync_seq: seq,
+-            state_hash: await computeWebStateHash(objects, _sodium),
+-            live_state_hash: await computeWebStateHash(liveSyncObjects(objects), _sodium),
+-        };
+-    }
+-    async function attempt(checkpoint, objects, seqs) {
+-        const pulled = {
+-            ...seqs,
+-            stateHash: await computeWebStateHash(objects, _sodium),
+-            liveStateHash: await computeWebStateHash(liveSyncObjects(objects), _sodium),
+-        };
+-        try {
+-            checkPulledStateAgainstCheckpoint(checkpoint, pulled);
+-            return syncPositionAfter(0, pulled);
+-        } catch (err) {
+-            return err.message.split(':')[0];
+-        }
+-    }
+-    const A = obj('A', 1, false, 'a');
+-    const B = obj('B', 1, false, 'b');
+-    const T = obj('T', 2, true, 't');
+-
+-    // The deleted item's tombstone held the highest seq; GC took it.
+-    const lastIsTomb = await checkpointOf(map(A, T), 2);
+-    const gcLast = await attempt(lastIsTomb, map(A), { responseSeq: 1, headSeq: 2, gcFloor: 2 });
+-    // A tombstone below the head; GC took it.
+-    const midTomb = await checkpointOf(map(T, B), 2);
+-    const gcMid = await attempt(midTomb, map(B), { responseSeq: 2, headSeq: 2, gcFloor: 1 });
+-    // The server hides a live object and claims GC: still refused.
+-    const live = await checkpointOf(map(A, B), 2);
+-    const hidden = await attempt(live, map(A), { responseSeq: 1, headSeq: 2, gcFloor: 2 });
+-    // No GC on the server and the state differs.
+-    const changed = await attempt(live, map(A, obj('B', 1, false, 'x')),
+-        { responseSeq: 2, headSeq: 2, gcFloor: 0 });
+-    // The server's head went back behind the checkpoint.
+-    const back = await attempt(live, map(A), { responseSeq: 1, headSeq: 1, gcFloor: 2 });
+-    // Unchanged vault, no GC.
+-    const same = await attempt(live, map(A, B), { responseSeq: 2, headSeq: 2, gcFloor: 0 });
+-    return { gcLast, gcMid, hidden, changed, back, same };
+-})()
+-"""
+-
+-
+-def test_a_pull_missing_only_collected_tombstones_passes_the_checkpoint():
+-    result = _run(FUNCTIONS, SCRIPT)
+-    assert result["gcLast"] == 2  # deltas resume at the floor, not a 410
+-    assert result["gcMid"] == 2
+-    assert result["same"] == 2
+-    assert result["hidden"] == "ROLLBACK DETECTED"
+-    assert result["changed"] == "STATE MISMATCH at seq 2"
+-    assert result["back"] == "ROLLBACK DETECTED"
+-
+-
+-def test_the_checkpoint_keeps_the_live_hash_and_the_pull_uses_the_server_floor():
+-    from tests.test_review_web import APP
+-
+-    assert "live_state_hash: liveStateHash" in APP
+-    assert "gcFloor: Number(data.gc_floor_seq)" in APP
+-    assert "last_sync_seq: syncPosition" in APP
 diff --git a/tests/vectors/next_cursor.json b/tests/vectors/next_cursor.json
 index e10cec4..e8d07ba 100644
 --- a/tests/vectors/next_cursor.json
