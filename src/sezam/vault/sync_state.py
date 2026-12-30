@@ -573,12 +573,17 @@ class SyncStateMixin:
                 f"SELECT e.node_id AS p FROM entries e WHERE {outbox.queued('e')} "
                 "AND e.is_deleted = 0 AND e.node_id IS NOT NULL UNION "
                 f"SELECT c.parent_id AS p FROM nodes c WHERE {outbox.queued('c')} "
-                "AND c.is_deleted = 0 AND c.parent_id IS NOT NULL"
+                "AND c.is_deleted = 0 AND c.parent_id IS NOT NULL UNION "
+                # Also above a folder that lives on in a deleted one: what is typed in
+                # it was refused on every push ("sealed with another folder's team key").
+                "SELECT f.parent_id FROM up JOIN nodes f ON f.id = up.p "
+                "WHERE f.is_deleted = 0 AND f.parent_id IS NOT NULL"
             )
             rows = {row["id"]: row for row in self._db.fetchall(
                 "SELECT n.id, n.encrypted_meta, n.version, "
                 "(SELECT MAX(version) FROM object_sent_version s WHERE s.object_id = n.id) AS sent "
-                f"FROM nodes n WHERE n.is_deleted = 1 AND n.id IN ({parents})"
+                f"FROM nodes n WHERE n.is_deleted = 1 AND n.id IN "
+                f"(WITH RECURSIVE up(p) AS ({parents}) SELECT p FROM up)"
             ) if row["id"] not in unopened}
             work_in = list(rows)  # the deleted ones among the parents of queued work
             # docs/CORE_UNIFICATION.md U7e: which come back, at which version

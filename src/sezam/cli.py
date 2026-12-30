@@ -28,7 +28,7 @@ from .password import estimate_strength, generate_passphrase, generate_password
 from .securefile import csv_escape, private_output
 from .usernames import normalize_username
 from .vault import ai_access, oplock
-from .vault.crud import DOES_NOT_OPEN, Vault, require_usable_password
+from .vault.crud import DOES_NOT_OPEN, Vault, _sealed_folder_name, require_usable_password
 from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
 from .vault.dek import KeyDoesNotOpen
 
@@ -1221,7 +1221,7 @@ def list_tree(path: str):
     elif not lines:
         click.echo("(empty)")
     elif any(line.endswith(DOES_NOT_OPEN) for line in lines):
-        click.echo("'sezam status' says why a folder does not open and what brings it back.", err=True)
+        click.echo("'sezam status' says why something does not open and what brings it back.", err=True)
 
     vault.lock()
 
@@ -2220,7 +2220,8 @@ def _collect_all_entries(
     live = vault.db.fetchone(
         "SELECT COUNT(*) FROM entries WHERE node_id = ? AND is_deleted = 0", (node_id,)
     )[0]
-    skipped["entries"] += live - len(entries)
+    # The root also lists what was left in deleted folders (Vault._same_place).
+    skipped["entries"] += live - sum(1 for entry in entries if entry["node_id"] == node_id)
     for entry_meta in entries:
         try:
             entry = vault.read_entry(entry_meta["id"])
@@ -2251,6 +2252,10 @@ def _collect_all_entries(
         child_tier = folder_tier
         if folder_tier != 2 and child.get("tier") is not None:
             child_tier = child["tier"]
+        if child["name"] == _sealed_folder_name(child["id"], shared=False):
+            # What opens in it goes along. Its name does not, and its rule for an AI may have hidden it.
+            skipped["folders"] += 1
+            child_tier = 2
         results.extend(_collect_all_entries(
             vault, child["id"], child_path, folder_parts + (child["name"],), child_tier,
             skipped,

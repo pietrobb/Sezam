@@ -173,7 +173,6 @@ def test_a_private_folder_in_a_shared_one_waits_whatever_is_moved_above_it(  # n
     who = {"home": [], "to where they are": ["bob", "carol"], "Sub to another shared folder": ["carol"]}[last]
     assert readers(requests, bob=t.bob, carol=t.carol) == who
     t.second_client.pull(), t.bobs.pull(), carols.pull()
-    carols.pull()  # she had "Taken out" before; what is new in it shows after her next sync
     for name, vault in (("me", t.second), ("bob", t.bob), ("carol", t.carol)):
         assert {shown(vault, i) for i in texts} == {TEXT if name in ["me", *who] else None}, name
 

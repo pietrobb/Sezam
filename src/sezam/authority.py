@@ -270,6 +270,7 @@ FUNCTIONS: dict[str, Op] = {
     "ai_access:remote_applied_epoch": read(part_of=("sezam.mcp.remote_policy:apply_policy",)),
     "ai_access:seal_new_vault": local("the AI switch of a vault imported under a new KEK", part_of=("sezam.cli:import_key",)),
     "ai_access:verified_on_epoch": read("tests/test_review9_ai_snapshot_switch.py"),
+    "crud:_sealed_folder_name": read("tests/test_what_is_held_is_listed.py"),
     "crud:open_server_keypair": read("tests/test_account_anchor_bundle.py"),
     "crud:recover_refusal": read("tests/test_recover_refusal_v2.py"),
     "crud:recover_with_password": Op("replaces this device's keys with the account's (password recovery)",

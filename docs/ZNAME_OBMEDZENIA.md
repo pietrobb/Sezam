@@ -710,6 +710,13 @@ Konflikty a neodoslané zmeny:
 
 Presúvanie a zdieľanie:
 
+- Podpriečinky, ktoré vznikli, kým bol priečinok súkromný, majú vlastný kľúč. Keď
+  taký priečinok zdieľate, člen ich na desktope vidí s poznámkou „(does not open)“;
+  stránka ukáže ich položky ako zašifrované, telefón ich neukáže. Zdieľajte mu každý
+  z nich.
+- Čo niekto vložil do priečinka, ktorý iný medzitým zmazal, ukazuje desktop navrchu.
+  Stránka takú položku neukáže, telefón ju má medzi všetkými položkami, ale upraviť
+  ju nedá. Na desktope ju presuňte, kam patrí.
 - Keď jedno zariadenie presúva priečinok do tímového priečinka a stránka alebo
   telefón doň práve píše, nové zariadenia tú položku neukážu, alebo sa vráti do
   pôvodného priečinka.

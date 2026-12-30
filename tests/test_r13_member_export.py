@@ -73,4 +73,5 @@ def test_a_shared_folder_no_longer_hides_a_folder_left_out(member, tmp_path, fmt
     assert result.exit_code == 0, result.output
     assert "INCOMPLETE" in result.output
     text = dest.read_text(encoding="utf-8")
-    assert "ops-pw" in text and "b-pw" not in text
+    # The folder has lost its name, not its item: that opens, so it is in the file (62c4924 left it out).
+    assert "ops-pw" in text and "b-pw" in text

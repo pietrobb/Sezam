@@ -446,7 +446,7 @@ class MainWindow(QMainWindow):
 
     def _populate_tree_node(self, parent_item, node_id: str) -> int:
         nodes = self._vault.list_nodes(node_id)
-        entries = self._vault.list_entries(node_id)
+        entries = self._vault.list_entries(node_id, closed=True)
         count = 0
 
         for node in nodes:

@@ -182,7 +182,8 @@ def test_what_was_not_typed_here_stays_shut(typed, state):
     with pytest.raises(NOT_OPENED):
         vault.read_node(typed.quiet)
     assert _named(vault.list_entries(typed.ops)) == {"typed x", "restored"}
-    assert _named(vault.list_nodes(typed.ops)) == {"typed Sub"}
+    # Quiet is held, so it is listed, without its name (tests/test_what_is_held_is_listed.py).
+    assert _named(vault.list_nodes(typed.ops)) == {"typed Sub", f"(folder {typed.quiet[-8:]})"}
     assert _named(vault.search("still")) == set()
     if state != "new_key_here":  # a folder with nothing of mine lists nothing and says that it does not open
         assert vault.list_entries(typed.quiet) == []

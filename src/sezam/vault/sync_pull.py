@@ -24,7 +24,7 @@ from .sealed import open_sealed
 from .rekey_trash import conflicts_below_refused, resolve_below_refused
 from .second_pass import answer_what_says_the_same
 from .sync_writers import WRITES_AUDITED_META
-from .team_log_state import log_retired_signing_keys
+from .team_log_state import log_retired_signing_keys, team_folder_at_or_above
 
 from .sync_common import (
     server_error,
@@ -930,6 +930,7 @@ class PullMixin:
                 )
         if team is not None:
             self._bind_team_keys_held_by_now(team)
+            self._folders_leave_a_strangers_key(team, foreign)
         self._retire_keys_taken_for_tier2()
 
     def _bind_team_keys_held_by_now(self, team) -> None:
@@ -952,6 +953,25 @@ class PullMixin:
                 continue
             if self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):
                 self._bind_team_folder_dek(team, folder, current, node["dek_id"])
+
+    def _folders_leave_a_strangers_key(self, team, foreign: set[str]) -> None:
+        """A folder in a shared one has that one's key, never one of somebody
+        else's: its owner's devices take a key of its own off it when it is
+        moved there (moved_subtree_keys).
+
+        Every member's device holds the rows of the others' private folders and
+        of their keys. One of those folders was moved into a shared one: its
+        owner sealed all of it again for the readers, but the row here stayed on
+        the private key, its own or that of the folder it came from. The member
+        saw the folder "(does not open)" and none of its subfolders, and could
+        make nothing in it, however often he synced."""
+        for row in self._db.fetchall("SELECT id, parent_id, dek_id FROM nodes"):
+            if row["dek_id"] in foreign and row["id"] not in team.folders:
+                shared = team_folder_at_or_above(self._db, team, row["parent_id"])
+                if shared is not None:
+                    self._db.execute(
+                        "UPDATE nodes SET dek_id = (SELECT dek_id FROM nodes WHERE id = ?) WHERE id = ?",
+                        (shared, row["id"]))
 
     def _retire_keys_taken_for_tier2(self) -> None:
         """A folder's old key, taken for a tier-2 key, is retired once its archive arrives.

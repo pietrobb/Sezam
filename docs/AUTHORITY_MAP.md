@@ -314,6 +314,7 @@ Keyed `module:function` under `sezam.vault`.
 | `ai_access:seal_new_vault` | the AI switch of a vault imported under a new KEK | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:import_key` |
 | `ai_access:settle_marker` | writes an 'off' only the marker holds into the vault rows (R11-P0-5) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.mcp.control:settle_after_brake` |
 | `ai_access:verified_on_epoch` | — | — | — | test_review9_ai_snapshot_switch.py |
+| `crud:_sealed_folder_name` | — | — | — | test_what_is_held_is_listed.py |
 | `crud:open_server_keypair` | — | — | — | test_account_anchor_bundle.py |
 | `crud:recover_refusal` | — | — | — | test_recover_refusal_v2.py |
 | `crud:recover_with_password` | replaces this device's keys with the account's (password recovery) | whoever knows the account password | `POST /api/auth/recover` | test_legacy_account_kdf_review_n2.py |

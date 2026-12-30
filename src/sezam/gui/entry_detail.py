@@ -392,7 +392,7 @@ class EntryDetailWidget(QWidget):
         self._header.setVisible(True)
         self._scroll.setVisible(True)
 
-        entries = vault.list_entries(node_id)
+        entries = vault.list_entries(node_id, closed=True)
         children = vault.list_nodes(node_id)
 
         # Get folder name from tree
