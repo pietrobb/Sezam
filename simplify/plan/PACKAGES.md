@@ -142,3 +142,8 @@ Each needs a test on all three programs: both folders stand at the top with all 
 - 5.3: TECHNICKA_DOKUMENTACIA.md 1015, 1292; SYNC_SINGLE_SOURCE.md 48, 65, 131, 352, 481, 537 still tell of the clearing.
 - L2: server/app/unsigned_fields.py says the page reads no error or code of a push result; it does.
 - 5.2: test_phone_dead_own_key "an item with a key of its own" [folder] failed once in a long run, 5 of 5 alone.
+
+## Notes of the import package (imp.md, 30 December), older faults
+- **4.2a a2 (server), required test, a lost text:** a member closes an entry to AI agents (tier 2) on top of his vault or in an ordinary folder there. The server refuses it on every push ("invalid personal DEK metadata"); a new folder with such an entry is refused with everything in it. The entry never leaves the device. In a folder made with "create-personal" it arrives. Test: every place of a member x every AI rule x new and old folder: after one push a second device has it.
+- 5.3 or after the release: CSV and Bitwarden exports have no empty folders, tags, AI rules or allowed actions (say so at the export). History passwords in files of other programs are neither imported nor named.
+- 4.5 or 5.3: a member with 200 private folders on top waits 49 s for an import of 2,000 entries (the vault looks at each folder for every entry).
