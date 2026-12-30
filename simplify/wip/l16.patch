@@ -3462,9 +3462,18 @@ index dda669f..9f3ac07 100644
 +    laptop.lock()
 +    phone.lock()
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
-index 8bb2399..a65db62 100644
+index 8bb2399..f7cdc4f 100644
 --- a/tests/test_crypto.py
 +++ b/tests/test_crypto.py
+@@ -1896,7 +1896,7 @@ class TestExplicitFullResync:
+ 
+         def request(method, path, **kwargs):
+             requested_paths.append(path)
+-            return {"objects": [], "max_commit_seq": 100}
++            return {"objects": [], "max_commit_seq": 100, "head_commit_seq": 0}
+ 
+         client._request = request
+         export_path = tmp_path / "before-resync.db"
 @@ -1956,9 +1956,9 @@ class TestExplicitFullResync:
          assert [obj["id"] for obj in result["objects"]] == ["first", "second"]
          assert result["max_commit_seq"] == 500
@@ -3507,6 +3516,14 @@ index 8bb2399..a65db62 100644
          assert "exportWebDirtyObjects(outbox)" in src
          assert "state.outbox[id] = vaultObj" in src
          assert "delete state.outbox[sent.id]" not in src  # package 3.2: only a pull ends it
+@@ -2948,6 +2946,7 @@ class TestPasswordChangeRecovery:
+         client._request = lambda *args, **kwargs: {
+             "objects": [],
+             "max_commit_seq": 0,
++            "head_commit_seq": 0,
+             "key_epoch": 1,
+         }
+ 
 diff --git a/tests/test_handover_rekey_deleted_folder_in_the_trash_sm18.py b/tests/test_handover_rekey_deleted_folder_in_the_trash_sm18.py
 index c2f5b59..8ff7a7c 100644
 --- a/tests/test_handover_rekey_deleted_folder_in_the_trash_sm18.py
@@ -5053,6 +5070,31 @@ index 418facb..6d0cc74 100644
    started from nothing, so it took an older version of an item this browser
    held, as a delta pull never does (webPulledIsStale).
  * Two saves in one tab: the queue record written by the first was put back
+diff --git a/tests/test_review2_web_rotation.py b/tests/test_review2_web_rotation.py
+index d464270..494c086 100644
+--- a/tests/test_review2_web_rotation.py
++++ b/tests/test_review2_web_rotation.py
+@@ -27,7 +27,7 @@ vm.runInContext(require('fs').readFileSync(process.argv[2], 'utf8'), context);
+ vm.runInContext(require('fs').readFileSync(0, 'utf8'), context);
+ context.state = input.state;
+ context.ensureSodium = async () => ({});
+-context.apiFetch = async () => ({ objects: [], key_epoch: input.serverEpoch, max_commit_seq: 3 });
++context.apiFetch = async () => ({ objects: [], key_epoch: input.serverEpoch, max_commit_seq: 3, head_commit_seq: 0 });
+ context.t = key => key;
+ context.endSessionForKeyEpochChange = () => { context.ended = true; };
+ (async () => {
+diff --git a/tests/test_review6_web_same_epoch_new_keys_sm80.py b/tests/test_review6_web_same_epoch_new_keys_sm80.py
+index 0dc567c..d65a216 100644
+--- a/tests/test_review6_web_same_epoch_new_keys_sm80.py
++++ b/tests/test_review6_web_same_epoch_new_keys_sm80.py
+@@ -33,6 +33,7 @@ context.state = input.state;
+ context.ensureSodium = async () => ({});
+ context.apiFetch = async () => ({
+   objects: [], key_epoch: input.serverEpoch, key_material_hash: input.serverHash, max_commit_seq: 3,
++  head_commit_seq: 0,
+ });
+ context.t = key => key;
+ context.endSessionForKeyEpochChange = () => { context.ended = true; };
 diff --git a/tests/test_review7_full_resync_keeps_dek_wrap_h1.py b/tests/test_review7_full_resync_keeps_dek_wrap_h1.py
 index a9eff29..755f6f6 100644
 --- a/tests/test_review7_full_resync_keeps_dek_wrap_h1.py
@@ -5183,6 +5225,19 @@ index 69d24c5..0000000
 -        "later": lambda: add("Later"),
 -    }, PHONE_TEST)
 -    laptop.lock()
+diff --git a/tests/test_review_data_loss.py b/tests/test_review_data_loss.py
+index fc343cb..2fc8b55 100644
+--- a/tests/test_review_data_loss.py
++++ b/tests/test_review_data_loss.py
+@@ -84,7 +84,7 @@ def test_rebind_then_initial_push_uploads_pre_connect_audit(tmp_path, recovery):
+             if "/keys" in path:
+                 raise RuntimeError("404 unknown user")
+             if method == "GET":  # a joined account is pulled before the first push (R15)
+-                return {"objects": [], "max_commit_seq": 0, "has_more": False, "next_cursor": None}
++                return {"objects": [], "max_commit_seq": 0, "head_commit_seq": 0, "has_more": False, "next_cursor": None}
+             pushed.extend(body["objects"])
+             return {"accepted": [{"id": o["id"], "commit_seq": i + 1}
+                                  for i, o in enumerate(body["objects"])],
 diff --git a/tests/test_rollback_gate_vectors.py b/tests/test_rollback_gate_vectors.py
 index fe3e6c0..7cd055d 100644
 --- a/tests/test_rollback_gate_vectors.py
