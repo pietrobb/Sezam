@@ -16,7 +16,7 @@ index 2186f7b..024a401 100644
    telefón doň práve píše, nové zariadenia tú položku neukážu, alebo sa vráti do
    pôvodného priečinka.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index dfbb47a..ee9ef90 100644
+index dfbb47a..c829a69 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -16839,7 +16839,7 @@ MUTANTS += (
@@ -24,7 +24,7 @@ index dfbb47a..ee9ef90 100644
      Mutant(
          "DK21", "revert", "src/sezam/vault/crud.py",
 -        '                if row["id"] in shared_tops or self.does_not_open(row["parent_id"] or row["id"]):\n',
-+        '                if row["id"] in shared_tops or self._shown_closed(row, parent_id):\n',
++        '                if row["id"] in shared_tops or self._has_a_line(row["id"], mine):\n',
          '                if row["id"] in shared_tops:\n',
          (DOKF + "test_the_right_password_opens_everything_else[root-another password]",),
          "below a top folder that does not open every folder disappears",
@@ -39,7 +39,7 @@ index dfbb47a..ee9ef90 100644
          (DOKF + "test_the_old_top_folder_is_seen_when_its_key_opens_again",),
          "everything below the account's first top folder is out of sight for good once its key opens again",
      ),
-@@ -17268,6 +17268,202 @@ MUTANTS += (
+@@ -17268,6 +17268,223 @@ MUTANTS += (
      ),
  )
  
@@ -73,7 +73,7 @@ index dfbb47a..ee9ef90 100644
 +        '        return folder_id != self._db.get_meta("root_node_id") or header_key(\n',
 +        '        return self.does_not_open(folder_id) or folder_id == self._db.get_meta("root_node_id") and header_key(\n',
 +        (HELD + "test_what_does_not_open_stands_in_the_list_without_its_name",),
-+        'a folder whose name does not open is left out without a word, with all in it that opens',
++        'an item that does not open is left out without a word, in every folder but the root',
 +    ),
 +    Mutant(
 +        "WL5", "open", "src/sezam/vault/crud.py",
@@ -98,143 +98,164 @@ index dfbb47a..ee9ef90 100644
 +    ),
 +    Mutant(
 +        "WL8", "branch", "src/sezam/vault/crud.py",
-+        '                if closed_in and missing is None and self._shown_closed(row, closed_in):\n',
-+        '                if closed_in and self._shown_closed(row, closed_in):\n',
++        '                if closed and missing is None and self._shown_closed(row, node_id):\n',
++        '                if closed and self._shown_closed(row, node_id):\n',
 +        (HELD + "test_a_subfolder_with_a_key_of_its_own_stands_closed_until_it_is_shared_too",),
 +        'each item in a folder that does not open is told once more, one line each',
 +    ),
 +    Mutant(
-+        "WL9", "branch", "src/sezam/vault/crud.py",
-+        '                if closed_in and missing is None and self._shown_closed(row, closed_in):\n',
-+        '                if closed_in and missing is None and self._shown_closed(row, node_id):\n',
-+        (HELD + "test_somebody_elses_item_left_in_a_deleted_folder_is_not_listed",),
-+        "what is left of somebody else's private folder stands in the root as an item that does not open",
-+    ),
-+    Mutant(
-+        "WL10", "revert", "src/sezam/gui/main_window.py",
++        "WL9", "revert", "src/sezam/gui/main_window.py",
 +        '        entries = self._vault.list_entries(node_id, closed=True)\n',
 +        '        entries = self._vault.list_entries(node_id)\n',
 +        (HELD + "test_the_window_shows_what_does_not_open",),
 +        'the tree of the window leaves out an item that does not open',
 +    ),
 +    Mutant(
-+        "WL11", "revert", "src/sezam/gui/entry_detail.py",
++        "WL10", "revert", "src/sezam/gui/entry_detail.py",
 +        '        entries = vault.list_entries(node_id, closed=True)\n',
 +        '        entries = vault.list_entries(node_id)\n',
 +        (HELD + "test_the_window_shows_what_does_not_open",),
 +        'the window counts one item less in the folder than it holds',
 +    ),
 +    Mutant(
-+        "WL12", "revert", "src/sezam/vault/crud.py",
++        "WL11", "revert", "src/sezam/vault/crud.py",
 +        '        return [folder_id, *(row["id"] for row in left), *(',
 +        '        return [folder_id, *(',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[an item-moved]",),
 +        'an item somebody put into a folder while it was deleted elsewhere stands in no tree',
 +    ),
 +    Mutant(
-+        "WL13", "branch", "src/sezam/vault/crud.py",
++        "WL12", "branch", "src/sezam/vault/crud.py",
 +        '            extra = sorted((own_tops | shared_tops) - {root_id} - {row["id"] for row in rows})\n',
 +        '            extra = sorted((own_tops | shared_tops) - {root_id})\n',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[a folder-moved]",),
 +        'a folder that lives on in a deleted one is listed twice',
 +    ),
 +    Mutant(
-+        "WL14", "branch", "src/sezam/vault/crud.py",
++        "WL13", "branch", "src/sezam/vault/crud.py",
 +        '            if row is None or row["is_deleted"]:  # what is left in a deleted folder stands in the root\n',
 +        '            if row is None:\n',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[an item-moved]",),
 +        'the search gives a path that leads nowhere for what was left in a deleted folder',
 +    ),
 +    Mutant(
-+        "WL15", "revert", "src/sezam/vault/crud.py",
++        "WL14", "revert", "src/sezam/vault/crud.py",
 +        '                    parts.append(_sealed_folder_name(current, shared_top))  # as list_nodes names it\n',
 +        '                    parts.append(_sealed_folder_name(current) if shared_top else "?")\n',
 +        (HELD + "test_what_does_not_open_stands_in_the_list_without_its_name",),
 +        'the search gives a path that leads nowhere for an item in a folder whose name does not open',
 +    ),
 +    Mutant(
-+        "WL16", "revert", "src/sezam/vault/crud.py",
-+        '                and not self._has_a_line(r["parent_id"], mine)]\n',
-+        '                and not self._opens_node(r["parent_id"]) and not self.does_not_open(r["parent_id"])]\n',
++        "WL15", "revert", "src/sezam/vault/crud.py",
++        ' and not self._has_a_line(r["parent_id"], mine)]\n',
++        ' and not self._opens_node(r["parent_id"]) and not self.does_not_open(r["parent_id"])]\n',
 +        (HELD + "test_a_folder_in_one_that_does_not_open_is_listed_once",),
 +        'a folder in one that does not open is listed twice, there and in the root',
 +    ),
 +    Mutant(
-+        "WL17", "open", "src/sezam/vault/crud.py",
-+        '                return self._shown_closed(row, root_id)\n            folder_id',
-+        '                return True\n            folder_id',
++        "WL16", "open", "src/sezam/vault/crud.py",
++        ' if below is None else self._shown_closed(below, root_id)\n',
++        ' if below is None else True\n',
 +        (HELD + "test_a_strangers_folder_hung_in_the_root_is_not_listed",),
 +        "a shared folder in somebody else's folder that hangs in the root stands nowhere",
 +    ),
 +    Mutant(
-+        "WL18", "open", "src/sezam/vault/crud.py",
-+        '            if row is None or row["is_deleted"]:\n                return False\n            if folder_id in mine',
-+        '            if row is None:\n                return False\n            if folder_id in mine',
++        "WL17", "open", "src/sezam/vault/crud.py",
++        '            if folder_id == root_id or row["is_deleted"]:  #',
++        '            if folder_id == root_id:  #',
 +        (HELD + "test_what_lives_on_with_a_key_of_its_own_below_a_deleted_folder_is_seen",),
 +        'a shared folder that lives on in a deleted one whose key is not here stands nowhere',
 +    ),
 +    Mutant(
-+        "WL19", "revert", "src/sezam/vault/crud.py",
++        "WL18", "revert", "src/sezam/vault/crud.py",
 +        '        while folder_id not in seen:\n            seen.add(folder_id)\n            row = self._db.fetchone("SELECT parent_id, encrypted_meta, is_deleted',
 +        '        while True:\n            seen.add(folder_id)\n            row = self._db.fetchone("SELECT parent_id, encrypted_meta, is_deleted',
 +        (HELD + "test_folders_that_lie_in_each_other_end_no_listing",),
 +        'two folders that lie in each other hang the list for good',
 +    ),
 +    Mutant(
-+        "WL20", "revert", "src/sezam/vault/crud.py",
++        "WL19", "revert", "src/sezam/vault/crud.py",
 +        '        } | {folder for folder in (team.folders if team is not None else ()) if me in teamlog.readers(team, folder)}\n',
 +        '        }\n',
 +        (HELD + "test_a_shared_folder_that_waits_for_its_key_does_not_vanish[nothing typed]",),
 +        'a shared folder vanishes from the tree of a member while its new key is on the way',
 +    ),
 +    Mutant(
-+        "WL21", "open", "src/sezam/vault/crud.py",
++        "WL20", "open", "src/sezam/vault/crud.py",
 +        'if me in teamlog.readers(team, folder)}\n',
 +        '}\n',
 +        (HELD + "test_a_folder_of_the_team_he_may_not_read_is_no_business_of_his",),
 +        "every folder of the team stands in everybody's tree",
 +    ),
 +    Mutant(
-+        "WL22", "revert", "src/sezam/vault/crud.py",
++        "WL21", "revert", "src/sezam/vault/crud.py",
 +        '            f"SELECT node_id FROM entries t WHERE is_deleted = 0 AND {outbox.queued(\'t\')} "\n',
 +        '            f"SELECT node_id FROM entries t WHERE 0 AND {outbox.queued(\'t\')} "\n',
 +        (HELD + "test_what_he_typed_is_seen_while_the_log_of_the_team_is_refused[an item]",),
 +        'an item typed in a shared folder and not sent stands nowhere while the log of the team is refused',
 +    ),
 +    Mutant(
-+        "WL23", "revert", "src/sezam/vault/crud.py",
-+        '            f"UNION SELECT parent_id FROM nodes t WHERE is_deleted = 0 AND {outbox.queued(\'t\')}")\n',
++        "WL22", "revert", "src/sezam/vault/crud.py",
++        '            f"UNION SELECT id FROM nodes t WHERE is_deleted = 0 AND {outbox.queued(\'t\')}")\n',
 +        '            )\n',
 +        (HELD + "test_what_he_typed_is_seen_while_the_log_of_the_team_is_refused[a folder]",),
 +        'a folder made in a shared one and not sent stands nowhere while the log of the team is refused',
 +    ),
 +    Mutant(
-+        "WL24", "branch", "src/sezam/cli.py",
++        "WL23", "branch", "src/sezam/cli.py",
 +        '    skipped["entries"] += live - sum(1 for entry in entries if entry["node_id"] == node_id)\n',
 +        '    skipped["entries"] += live - len(entries)\n',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[an item-moved]",),
 +        'what was left in a deleted folder hides from the export that something else does not open',
 +    ),
 +    Mutant(
-+        "WL25", "revert", "src/sezam/vault/sync_state.py",
++        "WL24", "revert", "src/sezam/vault/sync_state.py",
 +        '                "WHERE f.is_deleted = 0 AND f.parent_id IS NOT NULL"\n',
 +        '                "WHERE 0"\n',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[a folder-typed on]",),
 +        'what is typed in a folder that lives on in a deleted one is refused on every push',
 +    ),
 +    Mutant(
-+        "WL26", "open", "src/sezam/cli.py",
++        "WL25", "open", "src/sezam/cli.py",
 +        '            skipped["folders"] += 1\n            child_tier = 2\n',
 +        '            child_tier = 2\n',
 +        ("tests/test_r13_member_export.py::test_a_shared_folder_no_longer_hides_a_folder_left_out[csv]",),
 +        'an export that lost the name of a folder says that it is complete',
 +    ),
 +    Mutant(
-+        "WL27", "open", "src/sezam/cli.py",
++        "WL26", "open", "src/sezam/cli.py",
 +        '            skipped["folders"] += 1\n            child_tier = 2\n',
 +        '            skipped["folders"] += 1\n',
 +        (HELD + "test_what_does_not_open_stands_in_the_list_without_its_name",),
 +        'an AI agent may see, after an import, what a folder hid from it whose name and rule are lost',
++    ),
++    Mutant(
++        "WL27", "open", "src/sezam/vault/crud.py",
++        '            f"UNION SELECT id FROM nodes t WHERE',
++        '            f"UNION SELECT parent_id FROM nodes t WHERE',
++        (HELD + "test_a_strangers_folder_hung_in_the_root_is_not_listed",),
++        "while a shared folder waits to be sent, the private folder of somebody else's it lies in gets a line",
++    ),
++    Mutant(
++        "WL28", "open", "src/sezam/vault/crud.py",
++        '            if self._opens_node(folder_id) or folder_id in mine():\n                return True\n',
++        '            if folder_id in mine():\n                return True\n',
++        (HELD + "test_a_members_private_folder_moved_into_a_shared_one_is_in_the_admins_tree[he syncs after it only]",),
++        "each folder in a member's private one is listed twice, there and in the root",
++    ),
++    Mutant(
++        "WL29", "open", "src/sezam/vault/crud.py",
++        ') if (self._opens_node(r["id"]) or r["id"] in mine()) and',
++        ') if self._opens_node(r["id"]) and',
++        (HELD + "test_a_shared_folder_that_waits_for_its_key_does_not_vanish[something typed]",),
++        "a shared folder whose new key is on the way vanishes, with what was typed in it",
++    ),
++    Mutant(
++        "WL30", "revert", "src/sezam/vault/crud.py",
++        '                    shared_top = bool(parent_id) and self._has_a_line(',
++        '                    shared_top = False and self._has_a_line(',
++        (HELD + "test_a_strangers_folder_hung_in_the_root_is_not_listed",),
++        "the search gives a path that leads nowhere for an item in a folder shared out of a private one",
 +    ),
 +)
 +
@@ -312,7 +333,7 @@ index b3ca27e..c0e9397 100644
  
          for node in nodes:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index 10126ff..93d0e67 100644
+index 10126ff..2167e88 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -11,6 +11,7 @@ import sqlite3
@@ -398,7 +419,7 @@ index 10126ff..93d0e67 100644
      @oplock.writes  # R16-M1: the version read is the one replaced (a pull's apply waits)
      def rename_node(self, node_id: str, new_name: str) -> None:
          """Rename a folder node (re-encrypt meta with new name)."""
-@@ -1912,13 +1930,19 @@ class Vault:
+@@ -1912,13 +1930,18 @@ class Vault:
              current = row["parent_id"]
          return False
  
@@ -413,21 +434,20 @@ index 10126ff..93d0e67 100644
 +        they stay out: its own line says so for all of them."""
          self._require_unlocked()
 -        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place)]
-+        found = [entry for place in self._same_place(node_id)
-+                 for entry in self._entries_in(place, node_id if closed else None)]
++        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place, closed)]
          return sorted(found, key=lambda x: x["name"].lower())
  
 -    def _entries_in(self, node_id: str) -> list[dict]:
-+    def _entries_in(self, node_id: str, closed_in: Optional[str]) -> list[dict]:
++    def _entries_in(self, node_id: str, closed: bool) -> list[dict]:
          rows = self._db.fetchall(
              "SELECT id, node_id, encrypted_meta, dek_id, version "
              "FROM entries WHERE node_id = ? AND is_deleted = 0",
-@@ -1950,16 +1974,28 @@ class Vault:
+@@ -1950,16 +1973,28 @@ class Vault:
                      "ai_read_secret": meta.ai_read_secret,
                  })
              except Exception:
 -                continue
-+                if closed_in and missing is None and self._shown_closed(row, closed_in):
++                if closed and missing is None and self._shown_closed(row, node_id):
 +                    results.append({
 +                        "id": row["id"], "node_id": row["node_id"], "name": _sealed_item_name(row["id"]),
 +                        "tier": None, "tags": [], "ai_read_secret": None,
@@ -454,7 +474,7 @@ index 10126ff..93d0e67 100644
              "SELECT n.id FROM nodes n JOIN deks d ON d.id = n.dek_id AND d.scope = 'root' "
              "WHERE n.parent_id IS NULL AND n.is_deleted = 0 AND n.id != ? ORDER BY n.id", (folder_id,))
              if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]
-@@ -3553,7 +3589,7 @@ class Vault:
+@@ -3553,7 +3588,7 @@ class Vault:
  
          lines = []
          children = self.list_nodes(node_id)
@@ -463,7 +483,7 @@ index 10126ff..93d0e67 100644
          all_items = (
              [(c["name"] + (DOES_NOT_OPEN if self.why_closed(c["id"]) else ""), c["id"], True) for c in children]
              + [(e["name"], e["id"], False) for e in entries]
-@@ -3643,16 +3679,45 @@ class Vault:
+@@ -3643,16 +3678,45 @@ class Vault:
              return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
          return None
  
@@ -517,7 +537,7 @@ index 10126ff..93d0e67 100644
  
      def locked_by(self, dek_id: str) -> Optional[str]:
          """What a key locks, as a person knows it; None when nothing (a folder's earlier key)."""
-@@ -3683,22 +3748,24 @@ class Vault:
+@@ -3683,22 +3747,24 @@ class Vault:
          row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
          return row is not None and self.dek_mgr.does_not_open(row["dek_id"])
  
@@ -546,7 +566,7 @@ index 10126ff..93d0e67 100644
                  break
  
              parent_id = row["parent_id"]
-@@ -3707,13 +3774,11 @@ class Vault:
+@@ -3707,13 +3773,11 @@ class Vault:
                  try:
                      parts.append(self._open_node({**dict(row), "id": current}).name)
                  except Exception:
@@ -565,7 +585,7 @@ index 10126ff..93d0e67 100644
  
              current = parent_id
  
-@@ -3733,11 +3798,13 @@ class Vault:
+@@ -3733,11 +3797,13 @@ class Vault:
              "FROM entries e WHERE e.is_deleted = 0"
          )
  
@@ -678,10 +698,10 @@ index afe382f..a360614 100644
 +    assert "ops-pw" in text and "b-pw" in text
 diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
 new file mode 100644
-index 0000000..fc66964
+index 0000000..4c92ca0
 --- /dev/null
 +++ b/tests/test_what_is_held_is_listed.py
-@@ -0,0 +1,581 @@
+@@ -0,0 +1,586 @@
 +"""A folder that is not shown is a lost folder for a person.
 +
 +Two promises, looked at through the tree a person sees:
@@ -833,6 +853,8 @@ index 0000000..fc66964
 +    assert t.bobs.push()["conflicts"] == []
 +    everybody = {"admin": (t.admin, t.client), "his other": (t.second, t.second_client), "Carol": (t.carol, carols)}
 +    seen = {who: tree(vault, None) for who, (vault, _client_of) in everybody.items()}
++    ops = _name("shared folder", t.ops)
++    assert tree(t.bob, None) == {f"{ops}/", f"{ops}/Sub/", f"{ops}/x", "His/", "His/Box/", "His/Box/Inner/", "His/Box/Inner/item"}
 +    if synced:
 +        for who, (vault, client) in everybody.items():
 +            client.pull()
@@ -1081,6 +1103,9 @@ index 0000000..fc66964
 +    t.bobs.pull()
 +    before, line = tree(t.bob, None), _name("shared folder", his)
 +    assert line + "/for bob" in before
++    t.bob._rebuild_search_index()
++    assert [hit["path"] for hit in t.bob.search("bob")] == [line]
++    assert t.bob.find_entry_by_path(f"{line}/for bob")["name"] == "for bob"
 +    assert t.bob.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (inner,))
 +    outbox.queue_write(t.bob.db, his)  # as after a loss of the server, when it is sent again
 +    assert tree(t.bob, None) == before
