@@ -132,7 +132,7 @@ index c0b8eff..b0a930e 100644
  ## Appendix D: Čo blokuje vydanie a čo čaká
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 2186f7b..b7adf74 100644
+index 26688c0..3b25709 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -178,7 +178,7 @@ Známe pády hĺbkového testu v tejto oblasti:
@@ -176,7 +176,7 @@ index 2186f7b..b7adf74 100644
  
  Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
  nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
-@@ -833,6 +827,9 @@ Kľúč ani obsah tým nikto nezíska, ak nie je uvedené inak.
+@@ -836,6 +830,9 @@ Kľúč ani obsah tým nikto nezíska, ak nie je uvedené inak.
    spôsobí, že „Ponechať moje zmeny“ pri jednej položke nič neurobí; vtedy pomôže
    verzia zo servera, vaša zmena sa predtým uloží do súboru.
  - Server môže spomaliť synchronizáciu veľkého trezora.
@@ -207,7 +207,7 @@ index 86ef003..33036c6 100644
  <h3>Idempotent retry</h3>
  <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index ef1108a..6ce1628 100644
+index 5c55b28..362c86c 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -110,9 +110,7 @@ RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
@@ -440,7 +440,7 @@ index ef1108a..6ce1628 100644
      # R13 i14: a DEK wrap that does not open, after the server went back.
      Mutant(
          "WO6", "open", "tests/test_sync_state_machine.py",
-@@ -6845,18 +6720,11 @@ MUTANTS = (
+@@ -6846,18 +6721,11 @@ MUTANTS = (
      ),
      Mutant(
          "DBW11", "open", WHOLE,
@@ -461,7 +461,7 @@ index ef1108a..6ce1628 100644
      Mutant(
          "DBW13", "open", WHOLE,
          '    if lost := (senders | owners) - accounts:\n',
-@@ -11854,7 +11722,7 @@ MUTANTS += (
+@@ -11855,7 +11723,7 @@ MUTANTS += (
          "            if folders[pair[0]] not in moves:\n",
          "            if True:\n",
          ("tests/test_r13_d15_sa_lost_rekey_record.py::"
@@ -470,7 +470,7 @@ index ef1108a..6ce1628 100644
          "the key a lost re-key replaced is sealed again just before that re-key is put back",
      ),
      Mutant(
-@@ -14727,16 +14595,9 @@ MUTANTS += (
+@@ -14728,16 +14596,9 @@ MUTANTS += (
          "one change numbers a row so high that nobody can change it any more",
      ),
      Mutant(

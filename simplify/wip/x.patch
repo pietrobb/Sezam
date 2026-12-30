@@ -1,0 +1,3162 @@
+diff --git a/tests/honest_team_log.py b/tests/honest_team_log.py
+new file mode 100644
+index 0000000..9cc0321
+--- /dev/null
++++ b/tests/honest_team_log.py
+@@ -0,0 +1,382 @@
++"""A team log made at random through the ordinary door, and somebody who forges one.
++
++``Honest`` is the team: every record goes through ``append``, what the server
++does with POST /api/team-log. ``Forger`` signs whatever its keys allow on top of
++a log it chose. The new start after a loss needs the same three (owed.json, 7
++and 8). Moved here from the test of the old restore door (package X).
++"""
++
++from __future__ import annotations
++
++import asyncio
++import atexit
++import copy
++import hashlib
++import itertools
++from dataclasses import dataclass
++
++from hypothesis import strategies as st
++from nacl.signing import SigningKey
++
++from server.app import team_log
++from server.app.errors import ApiError
++from sezam import teamlog
++from tests.test_server_spec import MockDatabase, _create_regular_user
++
++NAMES = ("A", "B", "C")  # registered accounts; A founds the honest log
++MADE_UP = "D"  # no account on the server
++# Review e443cbc H3: accounts the main path refuses to name, which the generator
++# never had: P registered but not approved yet, N approved without keys.
++WAITING, KEYLESS = "P", "N"
++OTHERS = (WAITING, KEYLESS)
++IDS = {name: f"0{name}" + "0" * 24 for name in NAMES + (MADE_UP,) + OTHERS}
++NAME_OF = {uid: name for name, uid in IDS.items()}
++FOLDERS = ("0F" + "0" * 23 + "1", "0F" + "0" * 23 + "2")
++
++
++@dataclass(frozen=True)
++class Key:
++    sk: SigningKey
++    enc: str
++
++    @property
++    def pk(self) -> str:
++        return bytes(self.sk.verify_key).hex()
++
++
++class Keys:
++    """Deterministic keys, so Hypothesis replays and shrinks an example exactly."""
++
++    def __init__(self):
++        self._n = itertools.count()
++
++    def new(self) -> Key:
++        seed = hashlib.sha256(b"inv2-%d" % next(self._n)).digest()
++        return Key(SigningKey(seed), hashlib.sha256(b"enc" + seed).hexdigest())
++
++    def recovery_pk(self) -> str:
++        seed = hashlib.sha256(b"inv2-recovery-%d" % next(self._n)).digest()
++        return bytes(SigningKey(seed).verify_key).hex()
++
++
++# One loop for the whole module: a new loop per call opens a socket pair on
++# Windows, and a deep run (thousands of examples) used up the local ports
++# until creating a loop blocked in accept().
++_LOOP = asyncio.Runner()
++atexit.register(_LOOP.close)
++
++
++def _run(coro):
++    return _LOOP.run(coro)
++
++
++async def _locked(db, fn):
++    """The endpoints' transaction: the push lock first, then ``fn(cur)``."""
++    async with db.transaction() as conn:
++        async with conn.cursor() as cur:
++            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
++            await cur.fetchone()
++            return await fn(cur)
++
++
++def _active(db, uid: str) -> bool:
++    """require_full_jwt: only an active account gets to any endpoint."""
++    row = next((u for u in db._storage["users"] if u["id"] == uid), None)
++    return row is not None and row["status"] == "active"
++
++
++def append(db, records: list, uid: str, pending=None) -> bool:
++    """POST /api/team-log (or a push with ``pending``: its own new identity)."""
++    if not _active(db, uid):
++        REFUSALS.append({"message": "require_full_jwt: the account is not active"})
++        return False
++    team_log.forget_cache()
++
++    async def go():
++        if not hasattr(team_log, "prepare_append"):  # the server before 0e96ca2 (M6)
++            return await _locked(db, lambda cur: team_log.append(
++                cur, records, uid, pending_identity=pending))
++        async with db.acquire() as conn:
++            async with conn.cursor() as cur:
++                prepared = await team_log.prepare_append(cur, records, uid)
++        await _locked(db, lambda cur: team_log.append(
++            cur, records, uid, pending_identity=pending, prepared=prepared))
++
++    try:
++        _run(go())
++    except ApiError as exc:
++        REFUSALS.append(exc.detail)
++        return False
++    return True
++
++
++REFUSALS: list = []  # why the last appends were refused, for the failure report
++
++
++def put_back(db, records: list) -> None:
++    """Records that existed once, stored with their effects and no checks."""
++    if not records:
++        return
++    team_log.forget_cache()
++
++    async def go(cur):
++        state = await team_log.load_state(cur) or teamlog.TeamState()
++        bodies = [team_log._parse(r) for r in records]
++        _, steps = team_log._replay_batch(state, records)
++        for record, body, step in zip(records, bodies, steps):
++            await cur.execute(
++                "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
++                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
++                (step["seq"], body["prev"], step["hash"], record["body"], record["sig"],
++                 body["author"], 0),
++            )
++            await team_log._apply_to_users(cur, body, step)
++
++    _run(_locked(db, go))
++    db._storage["team_log"] = db._storage["team_log"]  # with its recorded end (_Storage)
++
++
++def _set_row_keys(db, uid: str, signing_pk: str, encryption_pk: str) -> None:
++    """What a push carrying the account's own new identity stores."""
++    row = next(u for u in db._storage["users"] if u["id"] == uid)
++    row["signing_pk"], row["encryption_pk"] = bytes.fromhex(signing_pk), bytes.fromhex(encryption_pk)
++
++
++def _set_keys(db, uid: str, key: Key) -> None:
++    _set_row_keys(db, uid, key.pk, key.enc)
++
++
++def _db(storage: dict) -> MockDatabase:
++    db = MockDatabase()
++    db._storage.update(copy.deepcopy(dict(storage)))
++    db._storage["team_log"] = db._storage.get("team_log", [])  # with its recorded end (_Storage)
++    return db
++
++
++class Honest:
++    """The team's real history, built through the normal path only."""
++
++    def __init__(self, keys: Keys, legacy: bool = False):
++        """``legacy``: the log was founded under rules 1 and stored before
++        today's appends (review e443cbc H3: the generator never had one)."""
++        self.keys = keys
++        self.db = MockDatabase()
++        _run(self.db.create_schema())
++        self.account: dict[str, list[Key]] = {}  # name -> its keys, current last
++        for name in NAMES + OTHERS:
++            _create_regular_user(self.db._storage, IDS[name], name.lower())
++            self.account[name] = [keys.new()]
++            _set_keys(self.db, IDS[name], self.account[name][-1])
++        rows = {u["id"]: u for u in self.db._storage["users"]}
++        rows[IDS["A"]]["is_admin"] = 1
++        rows[IDS[WAITING]]["status"] = "pending"
++        rows[IDS[KEYLESS]]["signing_pk"] = rows[IDS[KEYLESS]]["encryption_pk"] = None
++        self.state = teamlog.TeamState()
++        self.records: list[dict] = []
++        self.snapshots: list[tuple[int, dict]] = []  # (records so far, server storage)
++        genesis = [("genesis", "A", {
++            "org": "0G" + "0" * 24, "user_id": IDS["A"],
++            "signing_pk": self.current("A").pk, "encryption_pk": self.current("A").enc,
++        })]
++        if legacy:
++            genesis.append(("member.add", "A", {
++                "user_id": IDS["B"], "signing_pk": self.current("B").pk,
++                "encryption_pk": self.current("B").enc, "role": "member",
++            }))
++        assert self._commit("A", genesis, rules=1 if legacy else None)
++
++    def current(self, name: str) -> Key:
++        return self.account[name][-1]
++
++    def admin(self) -> str:
++        return next(NAME_OF[uid] for uid, m in self.state.members.items() if m.active and m.role == "admin")
++
++    def _commit(self, by: str, changes: list, rotate: Key | None = None, rules: int | None = None) -> bool:
++        """``rules``: records stored under older rules before today (no append)."""
++        state, batch = self.state, []
++        try:
++            for kind, author, data in changes:
++                body = teamlog.next_body(state, kind, IDS[author], data)
++                if rules is not None:
++                    body["v"] = rules
++                record = teamlog.sign_record(body, self.current(author).sk)
++                state = teamlog.replay([record], state)
++                batch.append(record)
++        except teamlog.TeamLogError:
++            return False
++        pending = (rotate.pk, rotate.enc) if rotate else None
++        if rules is not None:
++            put_back(self.db, batch)
++        elif not append(self.db, batch, IDS[by], pending):
++            return False
++        if rotate:
++            _set_keys(self.db, IDS[by], rotate)
++            self.account[by].append(rotate)
++        self.state = state
++        self.records += batch
++        self.snapshots.append((len(self.records), copy.deepcopy(self.db._storage)))
++        return True
++
++    def step(self, data) -> None:
++        admin = self.admin()
++        members = self.state.members
++        active = [n for n in NAMES if IDS[n] in members and members[IDS[n]].active]
++        op = data.draw(st.sampled_from(["add", "add", "remove", "folder", "access", "rotate", "handover",
++                                        "recovery"]))
++        if op == "recovery":
++            # The admin stores the org recovery blob, then names its key
++            # (review c78fd19 R13-10: every client stores before it names).
++            pk = self.keys.recovery_pk()
++            self.db._storage["org_recovery_blobs"] = [{
++                "id": 1, "created_by": IDS[admin], "recovery_signing_pk": bytes.fromhex(pk),
++            }]
++            self._commit(admin, [("org.recovery", admin, {"recovery_pk": pk})])
++        elif op == "add":
++            name = data.draw(st.sampled_from(NAMES + OTHERS))
++            self._commit(admin, [("member.add", admin, {
++                "user_id": IDS[name], "signing_pk": self.current(name).pk,
++                "encryption_pk": self.current(name).enc, "role": "member",
++            })])
++        elif op == "remove":
++            name = data.draw(st.sampled_from(NAMES))
++            self._commit(admin, [("member.remove", admin, {"user_id": IDS[name]})])
++        elif op == "folder":
++            folder = data.draw(st.sampled_from(FOLDERS))
++            gens = self.state.folders.get(folder, [])
++            self._commit(admin, [("folder.key", admin, {
++                "folder": folder, "gen": len(gens), "dek_id": _dek(len(self.records)),
++                "prev_dek_id": gens[-1][0] if gens else None,
++            })])
++        elif op == "access":
++            folder = data.draw(st.sampled_from(FOLDERS))
++            name = data.draw(st.sampled_from(NAMES))
++            level = data.draw(st.sampled_from(["read", "write", None]))
++            self._commit(admin, [("access.set", admin, {"folder": folder, "user_id": IDS[name], "level": level})])
++        elif op == "rotate":
++            name = data.draw(st.sampled_from(active))
++            new = self.keys.new()
++            self._commit(name, [_rotation(self.state, name, new)], rotate=new)
++        else:
++            name = data.draw(st.sampled_from(active))
++            self._commit(admin, [
++                ("member.role", admin, {"user_id": IDS[name], "role": "admin"}),
++                ("member.role", admin, {"user_id": IDS[admin], "role": "member"}),
++            ])
++
++
++def _dek(n: int) -> str:
++    return "0K" + f"{n:024d}"
++
++
++def _rotation(state, name: str, new: Key) -> tuple:
++    uid = IDS[name]
++    sig = new.sk.sign(teamlog.new_key_message(state.head_hash, uid, new.pk, new.enc)).signature.hex()
++    return ("member.keys", name, {"user_id": uid, "signing_pk": new.pk, "encryption_pk": new.enc,
++                                  "new_key_sig": sig})
++
++
++class Forger:
++    """A member that signs whatever its keys allow on top of a log it chose."""
++
++    def __init__(self, honest: Honest, me: str, state, stolen: str | None = None):
++        """``stolen``: an account whose current identity key the forger holds
++        too (review e443cbc H3); it signs in and appends as that account."""
++        self.honest, self.me, self.state = honest, me, state
++        self.held: list[Key] = list(honest.account[me])  # its own account's keys
++        if stolen is not None:
++            self.held.append(honest.current(stolen))
++        self.records: list[dict] = []
++        self.labels: list[str] = []
++        self.rules = state.rules or teamlog.FORMAT_VERSION
++
++    def _key_of(self, uid: str):
++        member = self.state.members.get(uid)
++        return next((k for k in self.held if member is not None and k.pk == member.signing_pk), None)
++
++    def _try(self, kind: str, author: str, data: dict, key: Key) -> None:
++        body = teamlog.next_body(self.state, kind, author, data)
++        body["v"] = self.rules  # a log still at rules 1 takes rules 1 records on replay
++        record = teamlog.sign_record(body, key.sk)
++        try:
++            self.state = teamlog.replay([record], self.state)
++        except teamlog.TeamLogError:
++            return
++        self.records.append(record)
++        self.labels.append(f"{kind}({NAME_OF.get(author, '?')}->{NAME_OF.get(data.get('user_id'), '-')})")
++
++    def _keys_for(self, data, target: str) -> tuple[str, str]:
++        # A real account's public keys pass a check of the final keys; the
++        # forger's own keys are the ones it can sign with later.
++        choice = data.draw(st.sampled_from(["real", "real", "real", "own", "fresh"]))
++        if choice == "real" and target in self.honest.account:
++            key = self.honest.current(target)  # a real account's public keys
++        elif choice == "own":
++            key = self.held[-1]
++        else:
++            key = self.honest.keys.new()
++            self.held.append(key)
++        return key.pk, key.enc
++
++    def genesis(self, data) -> None:
++        founder = data.draw(st.sampled_from(("A",) + NAMES + (MADE_UP,)))  # A: the real admin
++        own = data.draw(st.sampled_from((False, False, True)))
++        key = self.held[-1] if own else self.honest.keys.new()
++        self.held.append(key)
++        self._try("genesis", IDS[founder], {
++            "org": "0H" + "0" * 24, "user_id": IDS[founder], "signing_pk": key.pk, "encryption_pk": key.enc,
++        }, key)
++
++    def step(self, data) -> None:
++        """One record the rules take: the draws only pick among such moves, so
++        short examples reach deep forgeries."""
++        members = self.state.members
++        mine = sorted(uid for uid, m in members.items() if m.active and self._key_of(uid))
++        if not mine:
++            return
++        admins = [uid for uid in mine if members[uid].role == "admin"]
++        kinds = ["member.keys"]
++        if admins:
++            kinds = ["member.add"] * 3 + ["member.remove"] * 3 + ["member.role"] * 2 + kinds + [
++                "folder.key", "access.set", "org.recovery"]
++        if self.state.rules == 1 and data.draw(st.booleans()):
++            self.rules = data.draw(st.sampled_from(teamlog.RULES_VERSIONS))
++        kind = data.draw(st.sampled_from(kinds))
++        author = data.draw(st.sampled_from(mine if kind == "member.keys" else admins))
++        key = self._key_of(author)
++        everyone = NAMES + (MADE_UP,) + OTHERS
++        if kind == "org.recovery":
++            self._try(kind, author, {"recovery_pk": self.honest.keys.recovery_pk()}, key)
++            return
++        active = [n for n in everyone if IDS[n] in members and members[IDS[n]].active]
++        if kind == "member.add":
++            outside = [n for n in everyone if n not in active]
++            if not outside:
++                return
++            target = data.draw(st.sampled_from(outside))
++            pk, enc = self._keys_for(data, target)
++            role = data.draw(st.sampled_from(("admin", "admin", "member")))
++            self._try(kind, author, {"user_id": IDS[target], "signing_pk": pk, "encryption_pk": enc, "role": role}, key)
++        elif kind == "member.remove":
++            target = data.draw(st.sampled_from(active))
++            self._try(kind, author, {"user_id": IDS[target]}, key)
++        elif kind == "member.role":
++            target = data.draw(st.sampled_from(active))
++            role = "member" if members[IDS[target]].role == "admin" else "admin"
++            self._try(kind, author, {"user_id": IDS[target], "role": role}, key)
++        elif kind == "member.keys":
++            new = self.honest.keys.new()
++            self.held.append(new)
++            _, name, payload = _rotation(self.state, NAME_OF[author], new)
++            self._try(kind, author, payload, key)
++        elif kind == "folder.key":
++            folder = data.draw(st.sampled_from(FOLDERS))
++            gens = self.state.folders.get(folder, [])
++            self._try(kind, author, {
++                "folder": folder, "gen": len(gens), "dek_id": _dek(10_000 + self.state.head_seq),
++                "prev_dek_id": gens[-1][0] if gens else None,
++            }, key)
++        else:
++            folder = data.draw(st.sampled_from(FOLDERS))
++            target = data.draw(st.sampled_from(everyone))
++            level = data.draw(st.sampled_from(["read", "write", None]))
++            self._try(kind, author, {"folder": folder, "user_id": IDS[target], "level": level}, key)
+diff --git a/tests/keys_changed_elsewhere.py b/tests/keys_changed_elsewhere.py
+new file mode 100644
+index 0000000..aabf6ef
+--- /dev/null
++++ b/tests/keys_changed_elsewhere.py
+@@ -0,0 +1,128 @@
++"""Somebody changed the keys of an account, and a device or the server is behind.
++
++Moved here from files that go with the old recovery after a loss (package X).
++"""
++
++from __future__ import annotations
++
++import copy
++
++from sezam import cli
++from sezam.crypto.keys import compute_fingerprint
++from sezam.vault import pending_states, revocation
++from tests.key_changes import change_keys
++from tests.test_integration_client_server import PASSWORD, _client, _vault
++from tests.test_review9_team_identity import _rotate
++from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob
++from tests.test_team_log_desktop_changes import _ops
++
++
++def _pull_confirming(client) -> dict:
++    """A pull whose user confirms a rotated member key (TOFU), as the CLI asks."""
++    from sezam.vault.sync_common import TofuKeyChangeError
++
++    for _ in range(4):
++        try:
++            pulled = client.pull()
++            if not pulled.get("key_changes"):
++                return pulled
++            raise pulled["key_changes"][0]  # R18-M8: the CLI asks about it
++        except TofuKeyChangeError as change:
++            client.confirm_tofu_key_change(change, change.new_fingerprint)
++    raise AssertionError("pull kept asking to confirm keys")
++
++
++def _confirming(call, client):
++    from sezam.vault.sync_common import TofuKeyChangeError
++
++    for _ in range(4):
++        try:
++            result = call()
++            if not (isinstance(result, dict) and result.get("key_changes")):
++                return result
++            raise result["key_changes"][0]  # R18-M8: a pull names it, the CLI asks
++        except TofuKeyChangeError as change:
++            client.confirm_tofu_key_change(change, change.new_fingerprint)
++    raise AssertionError("kept asking to confirm keys")
++
++
++def _fingerprint(vault) -> str:
++    return compute_fingerprint(bytes(vault.keypair.signing_pk), bytes(vault.keypair.encryption_pk))
++
++
++def _lost_rotated_device(team, url, tmp_path):
++    """Bob rotated K1 -> K2, lost that device, the server went back to K1."""
++    db, admin, client, bob, bob_client = team
++    bob_id = bob.db.get_meta("user_id")
++    _found_with_bob(client, bob)
++    ops = _ops(admin)
++    item = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw"}])
++    revocation.grant_member(admin, client, bob_id, ops, "write")
++    _confirm_founder(admin, bob)
++    bob_client.pull()
++    assert bob.get_field_value(item, "password") == "ops-pw"
++    own = bob.create_entry(bob.db.get_meta("root_node_id"), "mine", [{"key": "password", "value": "own"}])
++    bob_client.push()
++    backup = copy.deepcopy(db._storage)
++    _rotate(bob, bob_client, url).push()
++    rotated_pk = bytes(bob.keypair.signing_pk).hex()
++    admin_client = _client(admin, url)
++    _pull_confirming(admin_client)
++    assert admin_client.team_state().members[bob_id].signing_pk == rotated_pk
++    bob.lock()  # the device holding K2 is gone
++
++    db._storage.clear()
++    db._storage.update(copy.deepcopy(backup))
++    _forget_server_cache()
++    _pull_confirming(admin_client)  # puts member.keys (K2) back
++
++    laptop = _vault(tmp_path / "laptop", "bob")
++    cli._server_connect_flow(url, laptop, PASSWORD)  # K1, the key the log retired
++    assert laptop.db.get_meta("user_id") == bob_id
++    assert bytes(laptop.keypair.signing_pk).hex() != rotated_pk
++    _confirm_founder(admin, laptop)  # the user compares it on the new device
++    return admin_client, laptop, ops, item, own
++
++
++def _admin_behind_the_members_key_change(team, url, behind=None, backups=None):
++    """Bob rotates twice and writes into the shared folder between; the
++    admin's device ``behind`` (default: its only one) holds back what Bob
++    signed since. Returns it and the item Bob wrote. ``backups`` gets the
++    server's database from before the rotations."""
++    db, admin, client, bob, bob_client = team
++    _found_with_bob(client, bob)
++    _confirm_founder(admin, bob)
++    bob_client.pull()
++    ops = next(n["id"] for n in admin.list_nodes() if n["name"] == "Ops")
++    revocation.grant_member(admin, client, bob.db.get_meta("user_id"), ops, "write",
++                            confirm_fingerprint=lambda _fp: True)
++    bob_client.pull()
++    # Every device of the admin pins Bob's first key with what he wrote.
++    bob.create_entry(ops, "written before the rotations", [])
++    assert bob_client.push()["accepted"]
++    client.pull()
++    if behind is not None:
++        _client(behind, url).pull()
++    if backups is not None:
++        backups.append(copy.deepcopy(db._storage))
++    bob_client = _rotate(bob, bob_client, url)
++    bob_client.push()
++    # The admin's first device seals the folder's key to Bob's new key.
++    client.pull()
++    client.push()
++    bob_client.pull()
++    between = bob.create_entry(ops, "written between the rotations", [])
++    assert between in {a["id"] for a in bob_client.push()["accepted"]}
++    bob_client = _rotate(bob, bob_client, url)
++    bob_client.push()
++    device = behind if behind is not None else admin
++    device_client = _client(device, url)
++    assert device_client.pull().get("key_changes")
++    assert between in (device.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {})
++    return device, between
++
++
++def _change_password(vault, url: str, old: str, new: str) -> None:
++    change_keys(vault, old, new)
++    vault.unlock(new)
++    _client(vault, url).push()  # the key change bumps the token epoch
+diff --git a/tests/lost_grant.py b/tests/lost_grant.py
+index 291fef3..1b70b9b 100644
+--- a/tests/lost_grant.py
++++ b/tests/lost_grant.py
+@@ -26,9 +26,9 @@ from sezam.crypto.aead import BlobKind, encrypt, parse_envelope
+ from sezam.models import bytes_to_ulid, ulid_to_bytes
+ from sezam.vault import revocation
+ from sezam.vault.sealed import open_sealed
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, _vault
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join, _lose_the_log
++from tests.test_r13_rotation_meets_a_key_the_log_lost import _lose_the_log
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.web_tab import WebTab
+ 
+@@ -256,7 +256,6 @@ def on_server(run) -> dict:
+     return out
+ 
+ 
+-
+ def history(vault, run) -> dict:
+     """The earlier passwords the device keeps for each item ('sezam history')."""
+     from sezam.vault.trash import list_history, read_history
+diff --git a/tests/old_copies_served.py b/tests/old_copies_served.py
+new file mode 100644
+index 0000000..c3f628a
+--- /dev/null
++++ b/tests/old_copies_served.py
+@@ -0,0 +1,39 @@
++"""The server shows older copies of some items, and what a device makes of them.
++
++Moved here from a test of the old recovery after a loss (package X).
++"""
++
++from __future__ import annotations
++
++import copy
++
++from sezam import cli
++from tests.test_integration_client_server import PASSWORD, _vault
++
++
++def _row(db, object_id: str) -> dict:
++    return next(o for o in db._storage["vault_objects"] if o["id"] == object_id)
++
++
++def _serve(db, copies: dict) -> None:
++    """The server holds these copies again (a reseed or a restore)."""
++    for object_id, stale in copies.items():
++        row = _row(db, object_id)
++        row.clear()
++        row.update(copy.deepcopy(stale))
++
++
++def _value(vault, entry: str) -> str:
++    return vault.read_entry(entry)["fields"][0]["value"]
++
++
++def _member(url, inviter_client, tmp_path, monkeypatch, name: str):
++    invitation = inviter_client.create_invitation()
++    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
++    vault = _vault(tmp_path / name, name)
++    cli._server_register_and_upload(
++        url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
++        genesis_hash=invitation.get("genesis_hash"),
++    )
++    inviter_client.approve_user(vault.db.get_meta("user_id"))
++    return vault
+diff --git a/tests/page_left_a_log.py b/tests/page_left_a_log.py
+new file mode 100644
+index 0000000..30b9b86
+--- /dev/null
++++ b/tests/page_left_a_log.py
+@@ -0,0 +1,62 @@
++"""The page's own functions in node: a browser that followed one team log meets
++another one, and its person makes it forget the first.
++
++Moved here from a file that goes with the old recovery after a loss (package X).
++"Forget" itself goes in P2; what is left then is the browser that refuses.
++"""
++
++from __future__ import annotations
++
++import json
++
++from tests.team_log_vectors import B, D, Log
++from tests.test_review_web import _function, _run_source
++from tests.test_team_log_web_rekey import FUNCTIONS, TEAMLOG_JS, _secrets
++from tests.test_web_old_kek_records import FAKE_IDB
++
++EXTRA = [
++    "webPinnedTeamGenesis", "forgetWebTeamLogPinLocked", "webTeamLogRefusal", "loadWebLocalStateLocked",
++    "loadSyncCheckpoint", "saveSyncCheckpoint", "syncCheckpointRecordId", "syncCheckpointAAD",
++]
++OLD = Log().genesis().member(B)
++NEW = Log().genesis(D)
++
++
++def _run(script: str):
++    prelude = FAKE_IDB + f"""
++      const TL = globalThis.SezamTeamLog;
++      const OLD = {json.dumps(OLD.records)};
++      const NEW = {json.dumps(NEW.records)};
++      const me = {json.dumps(_secrets(B))};
++      state.userId = {json.dumps(B.uid)};
++      state.kek = newKek;
++      globalThis.currentPasswordProof = async p => (p === 'pw' ? 'ab' : null);
++      state.sessionSerial = 1;
++      state.keypair = {{ signingSk: hexToBytes(me.signingSk), signingPk: hexToBytes(me.signingPk),
++                        encryptionSk: hexToBytes(me.encryptionSk) }};
++      t = (key, args) => key + (args ? ' ' + JSON.stringify(args) : '');
++      const old = {{ records: OLD, team: TL.replay(OLD, sodium) }};
++      const fresh = TL.replay(NEW, sodium);
++      const want = old.team.genesisHash;
++      const pull = async () => {{
++        apiFetch = async () => ({{ head: teamLogPin(fresh), records: NEW }});
++        try {{
++          const got = await syncWebTeamLog(teamLogPin(fresh), state.teamLog, state.syncCheckpoint?.team_log, sodium);
++          return got.team.genesisHash === fresh.genesisHash;
++        }} catch (err) {{ return err.message; }}
++      }};
++      const forget = async typed => {{
++        try {{ return await forgetWebTeamLogPinLocked(typed, 'pw', 1, sodium); }} catch (err) {{ return err.message; }}
++      }};
++      // This browser followed and confirmed the old log.
++      state.teamLog = old;
++      await saveConfirmedTeamGenesis(want, sodium);
++      state.syncCheckpoint = {{ last_sync_seq: 3, state_hash: 'a'.repeat(64), team_log: teamLogPin(old.team),
++                               timestamp: 1 }};
++      await saveSyncCheckpoint(state.syncCheckpoint, sodium);
++      state.syncCheckpointLoaded = true;
++    """
++    helpers = (TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, "
++               "FORGET_PIN_MIN_CHARS = 16, BLOB_KIND = { NODE_META: 1 };\n"
++               + "\n".join(_function(n) for n in FUNCTIONS + EXTRA))
++    return _run_source(helpers, "(async () => {" + prelude + script + "\n})()")
+diff --git a/tests/restored_team.py b/tests/restored_team.py
+new file mode 100644
+index 0000000..c154e0a
+--- /dev/null
++++ b/tests/restored_team.py
+@@ -0,0 +1,182 @@
++"""A team whose server is put back to a backup, and what its people do.
++
++``_team``: the admin's two desktops, Carol and Dave who write in folder F, and
++Eve who has nothing yet. The rest is what a person or the server does there and
++what a test asks afterwards. Moved here from files that go with the old
++recovery after a loss (package X), so that none of them is needed by another.
++"""
++
++from __future__ import annotations
++
++import asyncio
++from types import SimpleNamespace
++
++import pytest
++
++from sezam import cli, teamlog
++from sezam.vault import pending_states, revocation
++from sezam.vault.crud import Vault
++from sezam.vault.snapshots import install_staged, stage_file
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import PASSWORD, _client, _vault
++from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
++from tests.test_team_log_desktop import _forget_server_cache
++
++
++def _join(url, admin_client, tmp_path, monkeypatch, name: str):
++    """A member registers with an invitation and the admin approves them."""
++    invitation = admin_client.create_invitation()
++    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
++    vault = _vault(tmp_path / name, name)
++    cli._server_register_and_upload(
++        url, vault, PASSWORD, is_bootstrap=False,
++        invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
++    )
++    user_id = vault.db.get_meta("user_id")
++    admin_client.approve_user(user_id)
++    return user_id, vault
++
++
++def _state(db):
++    return teamlog.replay([{"body": r["body"], "sig": r["sig"]}
++                           for r in sorted(db._storage["team_log"], key=lambda r: r["seq"])])
++
++
++def _sync(vault, url) -> dict:
++    client = _client(vault, url)
++    client.pull()
++    return revocation.push_with_queued_revocations(vault, client)
++
++
++def _wipe(db) -> None:
++    """The server lost its database: same URL, empty tables."""
++    db._storage.clear()
++    asyncio.run(db.create_schema())
++
++
++def _yes(_fingerprint) -> bool:
++    return True
++
++
++def _pw(value: str) -> list[dict]:
++    return [{"key": "password", "value": value, "sensitive": True}]
++
++
++def _team(server, tmp_path, monkeypatch) -> SimpleNamespace:
++    """The admin's two desktops; Carol and Dave write F, Eve has nothing."""
++    url, db = server
++    laptop, second = _two_devices(url, tmp_path)
++    client = _client(laptop, url)
++    folder = _folder(laptop)
++    team = SimpleNamespace(url=url, db=db, laptop=laptop, second=second, folder=folder, ids={}, vaults={},
++                           tmp_path=tmp_path)
++    for name in ("carol", "dave", "eve"):
++        team.ids[name], team.vaults[name] = _join(url, client, tmp_path, monkeypatch, name)
++        if name != "eve":
++            _grant(team, laptop, name, folder)
++    team.x = laptop.create_entry(folder, "x", _pw("v1"))
++    client.push()
++    for vault in (second, *team.vaults.values()):
++        _sync(vault, url)
++    return team
++
++
++def _grant(team, vault, name, folder, level="write") -> None:
++    revocation.grant_member(vault, _client(vault, team.url), team.ids[name], folder, level, confirm_fingerprint=_yes)
++
++
++def _revoke(team, vault, name) -> None:
++    revocation.revoke_member(vault, _client(vault, team.url), team.ids[name])
++
++
++def _key(team, folder=None) -> str:
++    return teamlog.current_key(_state(team.db), folder or team.folder)
++
++
++def _resync(team, vault) -> None:
++    _client(vault, team.url).full_resync(confirmed=True)
++
++
++def _restored(team, backup) -> None:
++    _restore(team.db, backup)
++    _forget_server_cache()
++
++
++def _second_changes_the_team(team) -> None:
++    """The second desktop's full resync, then another folder shared with Dave."""
++    _resync(team, team.second)
++    other = team.second.create_node("G2")
++    _client(team.second, team.url).push()
++    _grant(team, team.second, "dave", other)
++
++
++def _reads(vault, entry_id) -> str:
++    return vault.get_field_value(entry_id, "password")
++
++
++def _on_server(team, object_id) -> bool:
++    return any(o["id"] == object_id and not o["is_deleted"] for o in team.db._storage["vault_objects"])
++
++
++def _everybody_ends_synced(team, *, members=("dave",), removed=("carol",)) -> None:
++    """x and a new item in F are read by everybody who should, a new device
++    of the admin included; a removed member has no envelope of F's key."""
++    for _ in range(2):
++        for vault in (team.laptop, team.second, *(team.vaults[name] for name in members)):
++            _sync(vault, team.url)
++    state = _state(team.db)
++    assert teamlog.may_seal(state, team.folder)
++    key = teamlog.current_key(state, team.folder)
++    assert _on_server(team, key), "the log names a key the server does not hold"
++    later = team.second.create_entry(team.folder, "later", _pw("later"))
++    _sync(team.second, team.url)
++    assert _on_server(team, later)
++    new = _vault(team.tmp_path / f"new{len(list(team.tmp_path.glob('new*')))}", "admin")
++    cli._server_connect_flow(team.url, new, PASSWORD)
++    for vault in (team.laptop, team.second, new, *(team.vaults[name] for name in members)):
++        _sync(vault, team.url)
++        assert (_reads(vault, team.x), _reads(vault, later)) == ("v1", "later")
++    for name in removed:
++        assert not state.members[team.ids[name]].active
++        assert not [o for o in team.db._storage["vault_objects"] if o["object_type"] == "envelope"
++                    and o["target_user_id"] == team.ids[name] and o["parent_ref"] == key and not o["is_deleted"]]
++    for vault in (team.laptop, team.second):
++        assert not pending_states.rekey_batch(vault.db)
++        assert not _client(vault, team.url).pending_team_changes()
++
++
++def _levels(team, name) -> list[str]:
++    """Of the live envelopes on F's current key the server holds for ``name``."""
++    key = _key(team)
++    return sorted(o["access_level"] for o in team.db._storage["vault_objects"]
++                  if o["object_type"] == "envelope" and o["target_user_id"] == team.ids[name]
++                  and o["parent_ref"] == key and not o["is_deleted"])
++
++
++def _revoke_fails(team, monkeypatch, path, name="carol") -> None:
++    """Carol's removal while requests to ``path`` do not reach the server."""
++    request = SyncClient._request
++
++    def down(self, method, url, *args, **kwargs):
++        if method == "POST" and url.startswith(path):
++            raise OSError("server lost")
++        return request(self, method, url, *args, **kwargs)
++    with monkeypatch.context() as patch:
++        patch.setattr(SyncClient, "_request", down)
++        with pytest.raises(revocation.RekeyPending):
++            _revoke(team, team.laptop, name)
++
++
++def _restore_the_saved_copy(vault, client, url, tmp_path) -> Vault:
++    """The device sees the server went back, takes its state (rule (b)) and
++    saves its copy; the user restores that copy."""
++    assert client.pull().get("rollback_warning")
++    export = tmp_path / "before-resync" / "sezam.db"
++    export.parent.mkdir()
++    client.full_resync(confirmed=True, dirty_export_path=export)
++    vault_dir = vault.db.path.parent
++    vault.lock()
++    install_staged(vault_dir, stage_file(vault_dir, export, "copy"))
++    restored = Vault(vault_dir)
++    restored.unlock(PASSWORD)
++    return restored
+diff --git a/tests/story_of_a_handover.py b/tests/story_of_a_handover.py
+new file mode 100644
+index 0000000..9335459
+--- /dev/null
++++ b/tests/story_of_a_handover.py
+@@ -0,0 +1,114 @@
++"""The founder shares a folder with Dave and Carol, and Dave becomes the admin.
++
++``Story`` tells it step by step; its tests lose the server, remove the founder,
++or put a folder where he left it. Moved here from a file that goes with the old
++recovery after a loss (package X).
++"""
++
++from __future__ import annotations
++
++import copy
++
++from sezam import cli
++from sezam.vault import revocation
++from sezam.vault.team_migration import hand_over_admin
++from tests.restored_team import _join, _pw, _wipe, _yes
++from tests.test_integration_client_server import PASSWORD, _client, _vault
++from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache
++
++ADMINS = "for the admin alone"
++
++
++class Story:
++    """The founder shares a folder with Dave and Carol, everyone writes in it,
++    and the founder makes Dave the admin."""
++
++    def __init__(self, server, tmp_path, monkeypatch):
++        self.url, self.db = server
++        self.tmp_path, self.monkeypatch = tmp_path, monkeypatch
++        self.items: dict[str, str] = {}
++        self.founder = _vault(tmp_path / "founder", "founder")
++        self.founder.create_node("The founder's own")
++        cli._server_connect_flow(self.url, self.founder, PASSWORD)
++        self.founder_id = self.founder.db.get_meta("user_id")
++        self.before_dave = copy.deepcopy(self.db._storage)
++        client = self.client(self.founder)
++        self.dave_id, self.dave = self.join(client, "dave")
++        self.carol_id, self.carol = self.join(client, "carol")
++        client.push()
++        self.shared = self.founder.create_node("Shared")
++        # A folder in it from before it was shared: a key of its own, not given to the members.
++        self.inner = self.founder.create_node("Inner", self.shared)
++        for member in (self.dave_id, self.carol_id):
++            self.grant(self.founder, member, self.shared)
++        self.add(self.founder, self.shared, "of the founder")
++        self.sub = self.founder.create_node("Sub", self.shared)
++        self.add(self.founder, self.sub, "deep")
++        self.add(self.founder, self.inner, ADMINS)
++        self.sync(self.dave, self.carol)
++        self.add(self.carol, self.shared, "of Carol")
++        self.sync(self.founder, self.dave)
++
++    def join(self, client, name):
++        user_id, vault = _join(self.url, client, self.tmp_path, self.monkeypatch, name)
++        client.append_team_log([("member.add", {
++            "user_id": user_id, "signing_pk": bytes(vault.keypair.signing_pk).hex(),
++            "encryption_pk": bytes(vault.keypair.encryption_pk).hex(), "role": "member"})])
++        _confirm_founder(self.founder, vault)
++        return user_id, vault
++
++    def client(self, vault):
++        return _client(vault, self.url)
++
++    def grant(self, admin, user_id, folder) -> None:
++        revocation.grant_member(admin, self.client(admin), user_id, folder, "write", confirm_fingerprint=_yes)
++
++    def add(self, vault, folder: str, name: str) -> None:
++        self.items[name] = vault.create_entry(folder, name, _pw(name))
++        assert self.client(vault).push()["conflicts"] == []
++
++    def sync(self, *vaults) -> None:
++        for vault in vaults:
++            client = self.client(vault)
++            client.pull()
++            revocation.push_with_queued_revocations(vault, client)
++
++    def hand_over(self) -> None:
++        hand_over_admin(self.founder, self.client(self.founder), self.dave_id, _yes)
++
++    def dave_leads(self, removed: bool) -> None:
++        self.hand_over()
++        self.sync(self.dave)
++        own = self.dave.create_node("Dave's")
++        self.grant(self.dave, self.carol_id, own)
++        self.add(self.dave, own, "of Dave")
++        if removed:
++            revocation.revoke_member(self.dave, self.client(self.dave), self.founder_id)
++        self.sync(self.dave, self.carol)
++
++    def lose_the_server(self) -> None:
++        _wipe(self.db)
++        _forget_server_cache()
++
++    def reseed(self) -> None:
++        from sezam.vault.reseed import reseed_server  # goes in D2 of package X, and this method with it
++
++        assert reseed_server(self.dave, self.url, PASSWORD)["conflicts"] == []
++
++    def resync(self, vault) -> dict:
++        return self.client(vault).full_resync(confirmed=True)
++
++    def on_server(self) -> set[str]:
++        live = {o["id"] for o in self.db._storage["vault_objects"] if not o["is_deleted"]}
++        return {name for name, item in self.items.items() if item in live}
++
++    def reads(self, vault) -> bool:
++        """Everything the log lets the account read."""
++        return all(vault.get_field_value(item, "password") == name for name, item in self.items.items()
++                   if name != ADMINS or vault is not self.carol)
++
++    def account(self, user_id) -> dict | None:
++        return next((row for row in self.db._storage["users"] if row["id"] == user_id), None)
++
++    def log(self) -> list[str]:
++        return [row["hash"] for row in sorted(self.db._storage["team_log"], key=lambda row: row["seq"])]
+diff --git a/tests/test_ai_r3_reseed.py b/tests/test_ai_r3_reseed.py
+index ac3338e..6805525 100644
+--- a/tests/test_ai_r3_reseed.py
++++ b/tests/test_ai_r3_reseed.py
+@@ -9,7 +9,6 @@ from __future__ import annotations
+ 
+ from server.app.auth import auth_challenge_message
+ 
+-import asyncio
+ import urllib.error
+ 
+ import pytest
+@@ -23,6 +22,7 @@ from sezam.vault.reseed import ReseedError, reseed_message, reseed_server
+ from sezam.vault.snapshots import list_snapshots
+ from sezam.vault.sync_client import SyncClient
+ from tests.key_changes import change_keys
++from tests.restored_team import _wipe
+ from tests.test_ai_r1_snapshots import _cli_env
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     PASSWORD,
+@@ -35,12 +35,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+ NEW_PASSWORD = "reseed-new-pw!"
+ 
+ 
+-def _wipe(db) -> None:
+-    """The server lost its database: same URL, empty tables."""
+-    db._storage.clear()
+-    asyncio.run(db.create_schema())
+-
+-
+ def _objects(db) -> dict[str, dict]:
+     return {o["id"]: o for o in db._storage.get("vault_objects", [])}
+ 
+diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
+index bd1447f..c8e2718 100644
+--- a/tests/test_dead_own_key_shuts_nothing.py
++++ b/tests/test_dead_own_key_shuts_nothing.py
+@@ -24,6 +24,7 @@ from sezam.vault.crud import Vault
+ from sezam.vault.pending_states import pending_states
+ from sezam.vault.revocation import grant_member, push_with_queued_revocations
+ from sezam.vault.sync_client import KeyEpochStale
++from tests.keys_changed_elsewhere import _admin_behind_the_members_key_change
+ from tests.test_integration_client_server import (  # noqa: F401
+     PASSWORD, _client, _logged_member, _vault, server,
+ )
+@@ -31,7 +32,6 @@ from tests.test_key_change_cut_everywhere import (  # noqa: F401
+     NEW, _change, _learns, _never_kept, _syncs, _wrap_instead, pair,
+ )
+ from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
+-from tests.test_r13_sa3_rejoin_drops_lost_servers_holds import _admin_behind_the_members_key_change
+ from tests.test_rollback_commit_token_sm7 import _restore
+ from tests.test_team_log_desktop import _forget_server_cache, team  # noqa: F401
+ 
+diff --git a/tests/test_inv1_restore_admin_from_log.py b/tests/test_inv1_restore_admin_from_log.py
+index 2f8ed5d..766e2b8 100644
+--- a/tests/test_inv1_restore_admin_from_log.py
++++ b/tests/test_inv1_restore_admin_from_log.py
+@@ -11,9 +11,8 @@ from __future__ import annotations
+ 
+ import copy
+ 
+-from tests.test_inv2_restore_within_append import (
+-    IDS, REFUSED, Honest, Keys, _db, _rotation, _set_keys, restore,
+-)
++from tests.honest_team_log import Honest, IDS, Keys, _db, _rotation, _set_keys
++from tests.test_inv2_restore_within_append import REFUSED, restore
+ 
+ 
+ def _lost_log_with_a_stale_cache() -> tuple[list, dict]:
+diff --git a/tests/test_inv2_restore_within_append.py b/tests/test_inv2_restore_within_append.py
+index 6339d56..30d9037 100644
+--- a/tests/test_inv2_restore_within_append.py
++++ b/tests/test_inv2_restore_within_append.py
+@@ -35,13 +35,8 @@ deep random run (the nightly job uses 10000):
+ 
+ from __future__ import annotations
+ 
+-import asyncio
+-import atexit
+ import copy
+-import hashlib
+-import itertools
+ import os
+-from dataclasses import dataclass
+ from unittest import mock
+ 
+ import pytest
+@@ -49,13 +44,16 @@ from hypothesis import HealthCheck, given, settings, target
+ from hypothesis import event
+ from hypothesis import strategies as st
+ from hypothesis.control import currently_in_test_context
+-from nacl.signing import SigningKey
+ 
+ from sezam import teamlog
+ from server.app import team_log
+ from server.app.errors import ApiError
+ from tests import property_seeds
+-from tests.test_server_spec import MockDatabase, _create_regular_user
++from tests.honest_team_log import (
++    FOLDERS, Forger, Honest, IDS, Key, Keys, NAMES, NAME_OF, REFUSALS, WAITING, _active, _db, _dek, _locked,
++    _rotation, _run, _set_row_keys, append, put_back,
++)
++from tests.test_server_spec import _create_regular_user
+ 
+ EXAMPLES = int(os.environ.get("SEZAM_PROPERTY_EXAMPLES", "0"))
+ 
+@@ -64,94 +62,6 @@ def coverage_event(value: str) -> None:
+     """Hypothesis statistics; the fixed counterexamples below run the oracle outside a property."""
+     if currently_in_test_context():
+         event(value)
+-NAMES = ("A", "B", "C")  # registered accounts; A founds the honest log
+-MADE_UP = "D"  # no account on the server
+-# Review e443cbc H3: accounts the main path refuses to name, which the generator
+-# never had: P registered but not approved yet, N approved without keys.
+-WAITING, KEYLESS = "P", "N"
+-OTHERS = (WAITING, KEYLESS)
+-IDS = {name: f"0{name}" + "0" * 24 for name in NAMES + (MADE_UP,) + OTHERS}
+-NAME_OF = {uid: name for name, uid in IDS.items()}
+-FOLDERS = ("0F" + "0" * 23 + "1", "0F" + "0" * 23 + "2")
+-
+-
+-@dataclass(frozen=True)
+-class Key:
+-    sk: SigningKey
+-    enc: str
+-
+-    @property
+-    def pk(self) -> str:
+-        return bytes(self.sk.verify_key).hex()
+-
+-
+-class Keys:
+-    """Deterministic keys, so Hypothesis replays and shrinks an example exactly."""
+-
+-    def __init__(self):
+-        self._n = itertools.count()
+-
+-    def new(self) -> Key:
+-        seed = hashlib.sha256(b"inv2-%d" % next(self._n)).digest()
+-        return Key(SigningKey(seed), hashlib.sha256(b"enc" + seed).hexdigest())
+-
+-    def recovery_pk(self) -> str:
+-        seed = hashlib.sha256(b"inv2-recovery-%d" % next(self._n)).digest()
+-        return bytes(SigningKey(seed).verify_key).hex()
+-
+-
+-# One loop for the whole module: a new loop per call opens a socket pair on
+-# Windows, and a deep run (thousands of examples) used up the local ports
+-# until creating a loop blocked in accept().
+-_LOOP = asyncio.Runner()
+-atexit.register(_LOOP.close)
+-
+-
+-def _run(coro):
+-    return _LOOP.run(coro)
+-
+-
+-async def _locked(db, fn):
+-    """The endpoints' transaction: the push lock first, then ``fn(cur)``."""
+-    async with db.transaction() as conn:
+-        async with conn.cursor() as cur:
+-            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
+-            await cur.fetchone()
+-            return await fn(cur)
+-
+-
+-def _active(db, uid: str) -> bool:
+-    """require_full_jwt: only an active account gets to any endpoint."""
+-    row = next((u for u in db._storage["users"] if u["id"] == uid), None)
+-    return row is not None and row["status"] == "active"
+-
+-
+-def append(db, records: list, uid: str, pending=None) -> bool:
+-    """POST /api/team-log (or a push with ``pending``: its own new identity)."""
+-    if not _active(db, uid):
+-        REFUSALS.append({"message": "require_full_jwt: the account is not active"})
+-        return False
+-    team_log.forget_cache()
+-
+-    async def go():
+-        if not hasattr(team_log, "prepare_append"):  # the server before 0e96ca2 (M6)
+-            return await _locked(db, lambda cur: team_log.append(
+-                cur, records, uid, pending_identity=pending))
+-        async with db.acquire() as conn:
+-            async with conn.cursor() as cur:
+-                prepared = await team_log.prepare_append(cur, records, uid)
+-        await _locked(db, lambda cur: team_log.append(
+-            cur, records, uid, pending_identity=pending, prepared=prepared))
+-
+-    try:
+-        _run(go())
+-    except ApiError as exc:
+-        REFUSALS.append(exc.detail)
+-        return False
+-    return True
+-
+-
+-REFUSALS: list = []  # why the last appends were refused, for the failure report
+ 
+ 
+ def restore(db, records: list, uid: str) -> bool:
+@@ -179,275 +89,6 @@ def restore(db, records: list, uid: str) -> bool:
+ REFUSED: list = []  # why the last restores were refused
+ 
+ 
+-def put_back(db, records: list) -> None:
+-    """Records that existed once, stored with their effects and no checks."""
+-    if not records:
+-        return
+-    team_log.forget_cache()
+-
+-    async def go(cur):
+-        state = await team_log.load_state(cur) or teamlog.TeamState()
+-        bodies = [team_log._parse(r) for r in records]
+-        _, steps = team_log._replay_batch(state, records)
+-        for record, body, step in zip(records, bodies, steps):
+-            await cur.execute(
+-                "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
+-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+-                (step["seq"], body["prev"], step["hash"], record["body"], record["sig"],
+-                 body["author"], 0),
+-            )
+-            await team_log._apply_to_users(cur, body, step)
+-
+-    _run(_locked(db, go))
+-    db._storage["team_log"] = db._storage["team_log"]  # with its recorded end (_Storage)
+-
+-
+-def _set_row_keys(db, uid: str, signing_pk: str, encryption_pk: str) -> None:
+-    """What a push carrying the account's own new identity stores."""
+-    row = next(u for u in db._storage["users"] if u["id"] == uid)
+-    row["signing_pk"], row["encryption_pk"] = bytes.fromhex(signing_pk), bytes.fromhex(encryption_pk)
+-
+-
+-def _set_keys(db, uid: str, key: Key) -> None:
+-    _set_row_keys(db, uid, key.pk, key.enc)
+-
+-
+-def _db(storage: dict) -> MockDatabase:
+-    db = MockDatabase()
+-    db._storage.update(copy.deepcopy(dict(storage)))
+-    db._storage["team_log"] = db._storage.get("team_log", [])  # with its recorded end (_Storage)
+-    return db
+-
+-
+-class Honest:
+-    """The team's real history, built through the normal path only."""
+-
+-    def __init__(self, keys: Keys, legacy: bool = False):
+-        """``legacy``: the log was founded under rules 1 and stored before
+-        today's appends (review e443cbc H3: the generator never had one)."""
+-        self.keys = keys
+-        self.db = MockDatabase()
+-        _run(self.db.create_schema())
+-        self.account: dict[str, list[Key]] = {}  # name -> its keys, current last
+-        for name in NAMES + OTHERS:
+-            _create_regular_user(self.db._storage, IDS[name], name.lower())
+-            self.account[name] = [keys.new()]
+-            _set_keys(self.db, IDS[name], self.account[name][-1])
+-        rows = {u["id"]: u for u in self.db._storage["users"]}
+-        rows[IDS["A"]]["is_admin"] = 1
+-        rows[IDS[WAITING]]["status"] = "pending"
+-        rows[IDS[KEYLESS]]["signing_pk"] = rows[IDS[KEYLESS]]["encryption_pk"] = None
+-        self.state = teamlog.TeamState()
+-        self.records: list[dict] = []
+-        self.snapshots: list[tuple[int, dict]] = []  # (records so far, server storage)
+-        genesis = [("genesis", "A", {
+-            "org": "0G" + "0" * 24, "user_id": IDS["A"],
+-            "signing_pk": self.current("A").pk, "encryption_pk": self.current("A").enc,
+-        })]
+-        if legacy:
+-            genesis.append(("member.add", "A", {
+-                "user_id": IDS["B"], "signing_pk": self.current("B").pk,
+-                "encryption_pk": self.current("B").enc, "role": "member",
+-            }))
+-        assert self._commit("A", genesis, rules=1 if legacy else None)
+-
+-    def current(self, name: str) -> Key:
+-        return self.account[name][-1]
+-
+-    def admin(self) -> str:
+-        return next(NAME_OF[uid] for uid, m in self.state.members.items() if m.active and m.role == "admin")
+-
+-    def _commit(self, by: str, changes: list, rotate: Key | None = None, rules: int | None = None) -> bool:
+-        """``rules``: records stored under older rules before today (no append)."""
+-        state, batch = self.state, []
+-        try:
+-            for kind, author, data in changes:
+-                body = teamlog.next_body(state, kind, IDS[author], data)
+-                if rules is not None:
+-                    body["v"] = rules
+-                record = teamlog.sign_record(body, self.current(author).sk)
+-                state = teamlog.replay([record], state)
+-                batch.append(record)
+-        except teamlog.TeamLogError:
+-            return False
+-        pending = (rotate.pk, rotate.enc) if rotate else None
+-        if rules is not None:
+-            put_back(self.db, batch)
+-        elif not append(self.db, batch, IDS[by], pending):
+-            return False
+-        if rotate:
+-            _set_keys(self.db, IDS[by], rotate)
+-            self.account[by].append(rotate)
+-        self.state = state
+-        self.records += batch
+-        self.snapshots.append((len(self.records), copy.deepcopy(self.db._storage)))
+-        return True
+-
+-    def step(self, data) -> None:
+-        admin = self.admin()
+-        members = self.state.members
+-        active = [n for n in NAMES if IDS[n] in members and members[IDS[n]].active]
+-        op = data.draw(st.sampled_from(["add", "add", "remove", "folder", "access", "rotate", "handover",
+-                                        "recovery"]))
+-        if op == "recovery":
+-            # The admin stores the org recovery blob, then names its key
+-            # (review c78fd19 R13-10: every client stores before it names).
+-            pk = self.keys.recovery_pk()
+-            self.db._storage["org_recovery_blobs"] = [{
+-                "id": 1, "created_by": IDS[admin], "recovery_signing_pk": bytes.fromhex(pk),
+-            }]
+-            self._commit(admin, [("org.recovery", admin, {"recovery_pk": pk})])
+-        elif op == "add":
+-            name = data.draw(st.sampled_from(NAMES + OTHERS))
+-            self._commit(admin, [("member.add", admin, {
+-                "user_id": IDS[name], "signing_pk": self.current(name).pk,
+-                "encryption_pk": self.current(name).enc, "role": "member",
+-            })])
+-        elif op == "remove":
+-            name = data.draw(st.sampled_from(NAMES))
+-            self._commit(admin, [("member.remove", admin, {"user_id": IDS[name]})])
+-        elif op == "folder":
+-            folder = data.draw(st.sampled_from(FOLDERS))
+-            gens = self.state.folders.get(folder, [])
+-            self._commit(admin, [("folder.key", admin, {
+-                "folder": folder, "gen": len(gens), "dek_id": _dek(len(self.records)),
+-                "prev_dek_id": gens[-1][0] if gens else None,
+-            })])
+-        elif op == "access":
+-            folder = data.draw(st.sampled_from(FOLDERS))
+-            name = data.draw(st.sampled_from(NAMES))
+-            level = data.draw(st.sampled_from(["read", "write", None]))
+-            self._commit(admin, [("access.set", admin, {"folder": folder, "user_id": IDS[name], "level": level})])
+-        elif op == "rotate":
+-            name = data.draw(st.sampled_from(active))
+-            new = self.keys.new()
+-            self._commit(name, [_rotation(self.state, name, new)], rotate=new)
+-        else:
+-            name = data.draw(st.sampled_from(active))
+-            self._commit(admin, [
+-                ("member.role", admin, {"user_id": IDS[name], "role": "admin"}),
+-                ("member.role", admin, {"user_id": IDS[admin], "role": "member"}),
+-            ])
+-
+-
+-def _dek(n: int) -> str:
+-    return "0K" + f"{n:024d}"
+-
+-
+-def _rotation(state, name: str, new: Key) -> tuple:
+-    uid = IDS[name]
+-    sig = new.sk.sign(teamlog.new_key_message(state.head_hash, uid, new.pk, new.enc)).signature.hex()
+-    return ("member.keys", name, {"user_id": uid, "signing_pk": new.pk, "encryption_pk": new.enc,
+-                                  "new_key_sig": sig})
+-
+-
+-class Forger:
+-    """A member that signs whatever its keys allow on top of a log it chose."""
+-
+-    def __init__(self, honest: Honest, me: str, state, stolen: str | None = None):
+-        """``stolen``: an account whose current identity key the forger holds
+-        too (review e443cbc H3); it signs in and appends as that account."""
+-        self.honest, self.me, self.state = honest, me, state
+-        self.held: list[Key] = list(honest.account[me])  # its own account's keys
+-        if stolen is not None:
+-            self.held.append(honest.current(stolen))
+-        self.records: list[dict] = []
+-        self.labels: list[str] = []
+-        self.rules = state.rules or teamlog.FORMAT_VERSION
+-
+-    def _key_of(self, uid: str):
+-        member = self.state.members.get(uid)
+-        return next((k for k in self.held if member is not None and k.pk == member.signing_pk), None)
+-
+-    def _try(self, kind: str, author: str, data: dict, key: Key) -> None:
+-        body = teamlog.next_body(self.state, kind, author, data)
+-        body["v"] = self.rules  # a log still at rules 1 takes rules 1 records on replay
+-        record = teamlog.sign_record(body, key.sk)
+-        try:
+-            self.state = teamlog.replay([record], self.state)
+-        except teamlog.TeamLogError:
+-            return
+-        self.records.append(record)
+-        self.labels.append(f"{kind}({NAME_OF.get(author, '?')}->{NAME_OF.get(data.get('user_id'), '-')})")
+-
+-    def _keys_for(self, data, target: str) -> tuple[str, str]:
+-        # A real account's public keys pass a check of the final keys; the
+-        # forger's own keys are the ones it can sign with later.
+-        choice = data.draw(st.sampled_from(["real", "real", "real", "own", "fresh"]))
+-        if choice == "real" and target in self.honest.account:
+-            key = self.honest.current(target)  # a real account's public keys
+-        elif choice == "own":
+-            key = self.held[-1]
+-        else:
+-            key = self.honest.keys.new()
+-            self.held.append(key)
+-        return key.pk, key.enc
+-
+-    def genesis(self, data) -> None:
+-        founder = data.draw(st.sampled_from(("A",) + NAMES + (MADE_UP,)))  # A: the real admin
+-        own = data.draw(st.sampled_from((False, False, True)))
+-        key = self.held[-1] if own else self.honest.keys.new()
+-        self.held.append(key)
+-        self._try("genesis", IDS[founder], {
+-            "org": "0H" + "0" * 24, "user_id": IDS[founder], "signing_pk": key.pk, "encryption_pk": key.enc,
+-        }, key)
+-
+-    def step(self, data) -> None:
+-        """One record the rules take: the draws only pick among such moves, so
+-        short examples reach deep forgeries."""
+-        members = self.state.members
+-        mine = sorted(uid for uid, m in members.items() if m.active and self._key_of(uid))
+-        if not mine:
+-            return
+-        admins = [uid for uid in mine if members[uid].role == "admin"]
+-        kinds = ["member.keys"]
+-        if admins:
+-            kinds = ["member.add"] * 3 + ["member.remove"] * 3 + ["member.role"] * 2 + kinds + [
+-                "folder.key", "access.set", "org.recovery"]
+-        if self.state.rules == 1 and data.draw(st.booleans()):
+-            self.rules = data.draw(st.sampled_from(teamlog.RULES_VERSIONS))
+-        kind = data.draw(st.sampled_from(kinds))
+-        author = data.draw(st.sampled_from(mine if kind == "member.keys" else admins))
+-        key = self._key_of(author)
+-        everyone = NAMES + (MADE_UP,) + OTHERS
+-        if kind == "org.recovery":
+-            self._try(kind, author, {"recovery_pk": self.honest.keys.recovery_pk()}, key)
+-            return
+-        active = [n for n in everyone if IDS[n] in members and members[IDS[n]].active]
+-        if kind == "member.add":
+-            outside = [n for n in everyone if n not in active]
+-            if not outside:
+-                return
+-            target = data.draw(st.sampled_from(outside))
+-            pk, enc = self._keys_for(data, target)
+-            role = data.draw(st.sampled_from(("admin", "admin", "member")))
+-            self._try(kind, author, {"user_id": IDS[target], "signing_pk": pk, "encryption_pk": enc, "role": role}, key)
+-        elif kind == "member.remove":
+-            target = data.draw(st.sampled_from(active))
+-            self._try(kind, author, {"user_id": IDS[target]}, key)
+-        elif kind == "member.role":
+-            target = data.draw(st.sampled_from(active))
+-            role = "member" if members[IDS[target]].role == "admin" else "admin"
+-            self._try(kind, author, {"user_id": IDS[target], "role": role}, key)
+-        elif kind == "member.keys":
+-            new = self.honest.keys.new()
+-            self.held.append(new)
+-            _, name, payload = _rotation(self.state, NAME_OF[author], new)
+-            self._try(kind, author, payload, key)
+-        elif kind == "folder.key":
+-            folder = data.draw(st.sampled_from(FOLDERS))
+-            gens = self.state.folders.get(folder, [])
+-            self._try(kind, author, {
+-                "folder": folder, "gen": len(gens), "dek_id": _dek(10_000 + self.state.head_seq),
+-                "prev_dek_id": gens[-1][0] if gens else None,
+-            }, key)
+-        else:
+-            folder = data.draw(st.sampled_from(FOLDERS))
+-            target = data.draw(st.sampled_from(everyone))
+-            level = data.draw(st.sampled_from(["read", "write", None]))
+-            self._try(kind, author, {"folder": folder, "user_id": IDS[target], "level": level}, key)
+-
+-
+ # What a restore may take that an append would refuse, and why it gives nobody
+ # more than the main path (docs/ROOT_CAUSE_PLAN.md S5: an exception is a
+ # recorded decision, never a special case in the code alone). The oracle
+diff --git a/tests/test_lost_key_change_goes_out_again.py b/tests/test_lost_key_change_goes_out_again.py
+index 8496abb..115fb0a 100644
+--- a/tests/test_lost_key_change_goes_out_again.py
++++ b/tests/test_lost_key_change_goes_out_again.py
+@@ -25,6 +25,7 @@ from sezam.vault.rekey_abandon import abandon_pending_rekey
+ from sezam.vault.revocation import push_with_queued_revocations
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+ from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
++from tests.keys_changed_elsewhere import _pull_confirming
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     _client,
+     _entry_value,
+@@ -34,7 +35,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     server,
+ )
+ from tests.test_key_change_cut_everywhere import NEW, PASSWORD, _cli, _reads_everything, pair  # noqa: F401
+-from tests.test_review9_team_log_restore import _pull_confirming
+ from tests.test_team_log_desktop import _forget_server_cache
+ 
+ 
+diff --git a/tests/test_lost_rotation_sent_again_sm23b.py b/tests/test_lost_rotation_sent_again_sm23b.py
+index 3e6dd46..0479cae 100644
+--- a/tests/test_lost_rotation_sent_again_sm23b.py
++++ b/tests/test_lost_rotation_sent_again_sm23b.py
+@@ -19,9 +19,9 @@ import pytest
+ 
+ from sezam import cli
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
++from tests.keys_changed_elsewhere import _pull_confirming
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+-from tests.test_review9_team_log_restore import _pull_confirming
+ from tests.test_team_log_desktop import _forget_server_cache, _found_with_bob, team  # noqa: F401
+ 
+ 
+diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
+index 3397c03..8152ded 100644
+--- a/tests/test_phone_unsent_edit.py
++++ b/tests/test_phone_unsent_edit.py
+@@ -19,6 +19,7 @@ from sezam.crypto.aead import BlobKind
+ from sezam.vault import revocation
+ from sezam.vault.sealed import open_sealed
+ from tests.phone_device import PhoneDevice
++from tests.restored_team import _restored
+ from tests.test_cross_client_password_change import _phone as _flutter_test
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     PASSWORD,
+@@ -28,7 +29,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+ )
+ from tests.test_r13_r2_launder import _team
+ from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
+-from tests.test_r13_restore_requeued_rekey import _restored
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of
+ from tests.test_rekey_rebase_review8 import _server_object
+ 
+diff --git a/tests/test_projected_state_s3.py b/tests/test_projected_state_s3.py
+index 10fef18..8023f6e 100644
+--- a/tests/test_projected_state_s3.py
++++ b/tests/test_projected_state_s3.py
+@@ -114,7 +114,7 @@ def test_rotated_member_gets_no_envelope_under_a_key_a_queued_removal_retires(te
+     to the member's new keys."""
+     from tests.test_review9_member_rotation_envelope import _bob_reads
+     from tests.test_review9_team_identity import _rotate
+-    from tests.test_review9_team_log_restore import _pull_confirming
++    from tests.keys_changed_elsewhere import _pull_confirming
+     from tests.test_team_log_desktop import _confirm_founder
+ 
+     url, _ = server
+diff --git a/tests/test_r12_tl2_rejoin_equivocation.py b/tests/test_r12_tl2_rejoin_equivocation.py
+index 19bda91..e1f0734 100644
+--- a/tests/test_r12_tl2_rejoin_equivocation.py
++++ b/tests/test_r12_tl2_rejoin_equivocation.py
+@@ -15,7 +15,7 @@ import sqlite3
+ 
+ from sezam.vault import revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)
+diff --git a/tests/test_r13_archives_of_a_former_admin.py b/tests/test_r13_archives_of_a_former_admin.py
+index 35bbc4f..db2e973 100644
+--- a/tests/test_r13_archives_of_a_former_admin.py
++++ b/tests/test_r13_archives_of_a_former_admin.py
+@@ -23,16 +23,14 @@ from sezam.vault import key_resend, revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.team_migration import hand_over_admin
+ from tests.key_changes import change_keys
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import (
++    _grant, _key, _levels, _reads, _restore_the_saved_copy, _restored, _resync, _revoke, _state, _sync, _wipe,
++)
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_archives_sent_again import (
+     _archived, _erin_is_back_and_well, _erin_joins, _keys, _new_laptop, _served, _the_log_is_lost,
+ )
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_meets_grant_key import _levels
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _reads, _resync, _restored, _revoke
+-from tests.test_restore_resends_lost_keys import _restore_the_saved_copy
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ 
+ 
+diff --git a/tests/test_r13_archives_sent_again.py b/tests/test_r13_archives_sent_again.py
+index 1c698e5..14134c3 100644
+--- a/tests/test_r13_archives_sent_again.py
++++ b/tests/test_r13_archives_sent_again.py
+@@ -21,15 +21,13 @@ from sezam import cli, teamlog
+ from sezam.vault import pending_states, revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.team_migration import hand_over_admin
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import (
++    _grant, _join, _key, _levels, _pw, _reads, _restored, _resync, _revoke, _state, _sync, _wipe,
++)
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_grant_key_rules import TO_BOB, _seals
+ from tests.test_r13_removal_unnamed import _removed_and_let_in_again
+ from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_meets_grant_key import _levels
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _pw, _reads, _resync, _restored, _revoke
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ from tests.test_team_log_desktop import _forget_server_cache
+ 
+diff --git a/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py b/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
+index c988232..b83f3a7 100644
+--- a/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
++++ b/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
+@@ -22,42 +22,14 @@ from __future__ import annotations
+ 
+ import copy
+ 
+-from sezam import cli
+ from sezam.vault import outbox, revocation
++from tests.old_copies_served import _member, _row, _serve, _value
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
+ from tests.test_unsent_under_rekeyed_folder_sm26 import _sealed_with
+ 
+ 
+-def _row(db, object_id: str) -> dict:
+-    return next(o for o in db._storage["vault_objects"] if o["id"] == object_id)
+-
+-
+-def _serve(db, copies: dict) -> None:
+-    """The server holds these copies again (a reseed or a restore)."""
+-    for object_id, stale in copies.items():
+-        row = _row(db, object_id)
+-        row.clear()
+-        row.update(copy.deepcopy(stale))
+-
+-
+-def _value(vault, entry: str) -> str:
+-    return vault.read_entry(entry)["fields"][0]["value"]
+-
+-
+-def _member(url, inviter_client, tmp_path, monkeypatch, name: str):
+-    invitation = inviter_client.create_invitation()
+-    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
+-    vault = _vault(tmp_path / name, name)
+-    cli._server_register_and_upload(
+-        url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
+-        genesis_hash=invitation.get("genesis_hash"),
+-    )
+-    inviter_client.approve_user(vault.db.get_meta("user_id"))
+-    return vault
+-
+-
+ def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edits=False, phone_edits_on=False):
+     """Bob makes Sub in the account's team folder F; the laptop puts an item
+     in it and removes Bob (F, Sub and the item re-keyed); the phone edits the
+diff --git a/tests/test_r13_d14_sa_r2_waits_end_synced.py b/tests/test_r13_d14_sa_r2_waits_end_synced.py
+index 67305db..7b46be4 100644
+--- a/tests/test_r13_d14_sa_r2_waits_end_synced.py
++++ b/tests/test_r13_d14_sa_r2_waits_end_synced.py
+@@ -30,10 +30,9 @@ import copy
+ import pytest
+ 
+ from sezam.vault import outbox, revocation
++from tests.old_copies_served import _member, _row, _serve, _value
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+-from tests.test_r13_d14_sa_kept_copy_below_a_refused_folder import (
+-    _member, _removed_members_folder_served, _row, _serve, _value,
+-)
++from tests.test_r13_d14_sa_kept_copy_below_a_refused_folder import _removed_members_folder_served
+ from tests.test_r13_x2_push_conflict_no_pull_explains import _signed_again
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.test_team_log_desktop import _confirm_founder
+diff --git a/tests/test_r13_d14_sa_r3_log_withheld.py b/tests/test_r13_d14_sa_r3_log_withheld.py
+index 7388f08..5c74dfa 100644
+--- a/tests/test_r13_d14_sa_r3_log_withheld.py
++++ b/tests/test_r13_d14_sa_r3_log_withheld.py
+@@ -27,8 +27,8 @@ import pytest
+ 
+ from sezam.vault import outbox, revocation
+ from sezam.vault.team_migration import hand_over_admin
++from tests.old_copies_served import _member, _row, _serve, _value
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+-from tests.test_r13_d14_sa_kept_copy_below_a_refused_folder import _member, _row, _serve, _value
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.test_team_log_desktop import _confirm_founder, _found_with_bob
+ 
+diff --git a/tests/test_r13_d14_sa_r4_lost_downgrade.py b/tests/test_r13_d14_sa_r4_lost_downgrade.py
+index d249fa9..32f48be 100644
+--- a/tests/test_r13_d14_sa_r4_lost_downgrade.py
++++ b/tests/test_r13_d14_sa_r4_lost_downgrade.py
+@@ -27,8 +27,8 @@ import pytest
+ 
+ from sezam.vault import outbox, revocation
+ from sezam.vault.pending_states import pending_states
++from tests.old_copies_served import _member, _row, _serve, _value
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+-from tests.test_r13_d14_sa_kept_copy_below_a_refused_folder import _member, _row, _serve, _value
+ from tests.test_r13_d14_sa_r2_waits_end_synced import _bob_writes_sub_in_the_account_folder, _rounds
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.test_team_log_desktop import _confirm_founder
+diff --git a/tests/test_r13_d15_sa_lost_rekey_record.py b/tests/test_r13_d15_sa_lost_rekey_record.py
+index 682bcb2..e9de993 100644
+--- a/tests/test_r13_d15_sa_lost_rekey_record.py
++++ b/tests/test_r13_d15_sa_lost_rekey_record.py
+@@ -329,7 +329,8 @@ def test_a_device_of_the_admin_puts_back_the_re_key_and_the_removal_a_lost_log_t
+     before the removal, puts its copy back. The phone's next push makes the
+     removal and the re-key again from the account's own key and archive."""
+ 
+-    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _log_keys, _lose_the_log, _reads
++    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _log_keys, _lose_the_log, _reads
++    from tests.restored_team import _join
+     from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+     from sezam.vault import revocation
+ 
+@@ -372,7 +373,6 @@ def test_a_device_of_the_admin_puts_back_the_re_key_and_the_removal_a_lost_log_t
+         vault.lock()
+ 
+ 
+-
+ def _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=False):  # noqa: F811
+     """Review 2 B1 (attack). The laptop removes Carol and re-keys the folder
+     (K1 -> K2); Bob (read access) holds K2 through his envelope. Bob signs a
+@@ -390,7 +390,8 @@ def _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=False):  # noqa:
+ 
+     from sezam.vault import revocation
+     from sezam.vault.dek import removal_archive_id
+-    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log
++    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log
++    from tests.restored_team import _join
+     from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ 
+     url, db = server
+@@ -535,7 +536,7 @@ def test_a_reseed_and_a_new_admin_device_never_remove_the_member_a_forged_tag_na
+     (a full resync) and its push puts Carol's removal and the re-key back."""
+     from sezam import cli
+     from sezam.vault.reseed import reseed_server
+-    from tests.test_ai_r3_reseed import _wipe
++    from tests.restored_team import _wipe
+     from tests.test_integration_client_server import PASSWORD, _vault
+ 
+     case = _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=True)
+diff --git a/tests/test_r13_d15_sa_web_lost_rekey.py b/tests/test_r13_d15_sa_web_lost_rekey.py
+index d8917b2..cbdf492 100644
+--- a/tests/test_r13_d15_sa_web_lost_rekey.py
++++ b/tests/test_r13_d15_sa_web_lost_rekey.py
+@@ -46,8 +46,9 @@ from sezam import teamlog
+ from sezam.crypto.aead import parse_envelope
+ from sezam.models import bytes_to_ulid
+ from sezam.vault import lost_rekey_record, revocation, team_migration
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
++from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log, _reads
+ from tests.test_review_web import pytestmark  # noqa: F401  (node 24)
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.web_tab import WebTab
+@@ -55,11 +56,6 @@ from tests.web_tab import WebTab
+ LOST = {"method": "POST", "path": "/api/sync", "mode": "after"}
+ 
+ 
+-def _state(db):
+-    return teamlog.replay([{"body": r["body"], "sig": r["sig"]}
+-                           for r in sorted(db._storage["team_log"], key=lambda r: r["seq"])])
+-
+-
+ def _types(db) -> list[str]:
+     return [json.loads(r["body"])["type"] for r in sorted(db._storage["team_log"], key=lambda r: r["seq"])]
+ 
+@@ -77,12 +73,6 @@ def _sealed_with(item: dict) -> str:
+     return payload[4 + 3:4 + 29].decode()
+ 
+ 
+-def _sync(vault, url) -> dict:
+-    client = _client(vault, url)
+-    client.pull()
+-    return revocation.push_with_queued_revocations(vault, client)
+-
+-
+ def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_first=False,  # noqa: F811
+                                       unlabelled_audit_key=False, with_dan=False):
+     """Steps 1-4 of the module docstring; ``new_tab_first``: right after the
+diff --git a/tests/test_r13_d26_sa_reseed_behind_the_log.py b/tests/test_r13_d26_sa_reseed_behind_the_log.py
+index cf700ee..6988b21 100644
+--- a/tests/test_r13_d26_sa_reseed_behind_the_log.py
++++ b/tests/test_r13_d26_sa_reseed_behind_the_log.py
+@@ -25,7 +25,7 @@ from sezam import cli, teamlog
+ from sezam.vault import revocation, trash
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.team_migration import hand_over_admin
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
+ from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
+diff --git a/tests/test_r13_fork_over_passed_rotations.py b/tests/test_r13_fork_over_passed_rotations.py
+index bf3f7dc..ea842ae 100644
+--- a/tests/test_r13_fork_over_passed_rotations.py
++++ b/tests/test_r13_fork_over_passed_rotations.py
+@@ -32,7 +32,7 @@ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+ from sezam.vault.team_log_local import TeamLogMismatch
+ from tests.node_support import requires_node
+ from tests.phone_device import PhoneDevice, flutter
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
+ from tests.test_r13_i9_reseed_leaves_a_folder_out import SHARED, _yes, story  # noqa: F401  (fixture)
+ from tests.test_r13_phone_sign_in_waits_for_the_log import _publish
+diff --git a/tests/test_r13_grant_key.py b/tests/test_r13_grant_key.py
+index b2ad6b8..af866bd 100644
+--- a/tests/test_r13_grant_key.py
++++ b/tests/test_r13_grant_key.py
+@@ -32,13 +32,13 @@ from sezam.vault import revocation, team_migration
+ from sezam.vault.reseed import rejoin_server
+ from sezam.vault.sync_own_keys import OWN_ENVELOPES_CHECKED_META
+ from tests import lost_grant as lg
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_removal_unnamed import (  # noqa: F401
+     NODE, PHONE, Desktop, REMOVERS, Page, Phone, _dave_in_log, _nothing_waits, _reads, _removed_and_let_in_again, _secret, _set_up,
+     _the_log_does_not_take_it, holder,
+ )
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _join, _lose_the_log, _rotate
++from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _lose_the_log, _rotate
+ from tests.web_tab import WebTab
+ from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
+ 
+diff --git a/tests/test_r13_grant_key_readmit.py b/tests/test_r13_grant_key_readmit.py
+index fa7ae91..afbff55 100644
+--- a/tests/test_r13_grant_key_readmit.py
++++ b/tests/test_r13_grant_key_readmit.py
+@@ -17,8 +17,8 @@ from sezam import teamlog
+ from sezam.vault import revocation
+ from sezam.vault.team_migration import add_member
+ from tests import lost_grant as lg
++from tests.restored_team import _state, _sync
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_grant_key import _team
+ from tests.test_r13_removal_unnamed import (  # noqa: F401
+     Desktop, _dave_in_log, _dave_opens, _nothing_waits, _reads, _secret, holder,
+diff --git a/tests/test_r13_handover_after_a_lost_folder.py b/tests/test_r13_handover_after_a_lost_folder.py
+index 443d33a..477cec9 100644
+--- a/tests/test_r13_handover_after_a_lost_folder.py
++++ b/tests/test_r13_handover_after_a_lost_folder.py
+@@ -17,8 +17,8 @@ import copy
+ from sezam import teamlog
+ from sezam.vault.team_migration import hand_over_admin
+ from tests import lost_grant as lg
++from tests.restored_team import _state, _sync
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_grant_key import _another_device_was_first, _resync, _team, _whole_restore
+ from tests.test_r13_removal_unnamed import _nothing_waits, _secret
+ 
+diff --git a/tests/test_r13_i10_reseed_without_the_founder.py b/tests/test_r13_i10_reseed_without_the_founder.py
+index 374fe9f..8fcd6cd 100644
+--- a/tests/test_r13_i10_reseed_without_the_founder.py
++++ b/tests/test_r13_i10_reseed_without_the_founder.py
+@@ -25,126 +25,21 @@ from hypothesis import HealthCheck, given, settings
+ from hypothesis import strategies as st
+ 
+ from sezam import cli, teamlog
+-from sezam.vault import rekey_net, revocation, team_log_local
++from sezam.vault import rekey_net, team_log_local
+ from sezam.vault.personal_root import is_personal_root
+ from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
+ from sezam.vault.sync_common import ServerError
+ from sezam.vault.team_migration import confirm_founder, hand_over_admin
+-from tests.test_ai_r3_reseed import _wipe
+-from tests import test_r13_rotation_meets_a_key_the_log_lost as joining
++from tests import restored_team as joining
++from tests.honest_team_log import Forger, Honest, IDS, Keys, _active, _db, _rotation, _set_keys
++from tests.restored_team import _pw, _yes
++from tests.story_of_a_handover import ADMINS, Story
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+-from tests.test_inv2_restore_within_append import (
+-    IDS, REFUSED, Forger, Honest, Keys, NormalPath, _active, _db, _rotation, _set_keys, restore,
+-)
+-from tests.test_r13_restore_requeued_rekey import _restore
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join
++from tests.test_inv2_restore_within_append import REFUSED, NormalPath, restore
++from tests.test_rollback_commit_token_sm7 import _restore
+ from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache
+ 
+ 
+-def _pw(value: str) -> list[dict]:
+-    return [{"key": "password", "value": value}]
+-
+-
+-def _yes(_fingerprint) -> bool:
+-    return True
+-
+-
+-ADMINS = "for the admin alone"
+-
+-
+-class Story:
+-    """The founder shares a folder with Dave and Carol, everyone writes in it,
+-    and the founder makes Dave the admin."""
+-
+-    def __init__(self, server, tmp_path, monkeypatch):  # noqa: F811
+-        self.url, self.db = server
+-        self.tmp_path, self.monkeypatch = tmp_path, monkeypatch
+-        self.items: dict[str, str] = {}
+-        self.founder = _vault(tmp_path / "founder", "founder")
+-        self.founder.create_node("The founder's own")
+-        cli._server_connect_flow(self.url, self.founder, PASSWORD)
+-        self.founder_id = self.founder.db.get_meta("user_id")
+-        self.before_dave = copy.deepcopy(self.db._storage)
+-        client = self.client(self.founder)
+-        self.dave_id, self.dave = self.join(client, "dave")
+-        self.carol_id, self.carol = self.join(client, "carol")
+-        client.push()
+-        self.shared = self.founder.create_node("Shared")
+-        # A folder in it from before it was shared: a key of its own, not given to the members.
+-        self.inner = self.founder.create_node("Inner", self.shared)
+-        for member in (self.dave_id, self.carol_id):
+-            self.grant(self.founder, member, self.shared)
+-        self.add(self.founder, self.shared, "of the founder")
+-        self.sub = self.founder.create_node("Sub", self.shared)
+-        self.add(self.founder, self.sub, "deep")
+-        self.add(self.founder, self.inner, ADMINS)
+-        self.sync(self.dave, self.carol)
+-        self.add(self.carol, self.shared, "of Carol")
+-        self.sync(self.founder, self.dave)
+-
+-    def join(self, client, name):
+-        user_id, vault = _join(self.url, client, self.tmp_path, self.monkeypatch, name)
+-        client.append_team_log([("member.add", {
+-            "user_id": user_id, "signing_pk": bytes(vault.keypair.signing_pk).hex(),
+-            "encryption_pk": bytes(vault.keypair.encryption_pk).hex(), "role": "member"})])
+-        _confirm_founder(self.founder, vault)
+-        return user_id, vault
+-
+-    def client(self, vault):
+-        return _client(vault, self.url)
+-
+-    def grant(self, admin, user_id, folder) -> None:
+-        revocation.grant_member(admin, self.client(admin), user_id, folder, "write", confirm_fingerprint=_yes)
+-
+-    def add(self, vault, folder: str, name: str) -> None:
+-        self.items[name] = vault.create_entry(folder, name, _pw(name))
+-        assert self.client(vault).push()["conflicts"] == []
+-
+-    def sync(self, *vaults) -> None:
+-        for vault in vaults:
+-            client = self.client(vault)
+-            client.pull()
+-            revocation.push_with_queued_revocations(vault, client)
+-
+-    def hand_over(self) -> None:
+-        hand_over_admin(self.founder, self.client(self.founder), self.dave_id, _yes)
+-
+-    def dave_leads(self, removed: bool) -> None:
+-        self.hand_over()
+-        self.sync(self.dave)
+-        own = self.dave.create_node("Dave's")
+-        self.grant(self.dave, self.carol_id, own)
+-        self.add(self.dave, own, "of Dave")
+-        if removed:
+-            revocation.revoke_member(self.dave, self.client(self.dave), self.founder_id)
+-        self.sync(self.dave, self.carol)
+-
+-    def lose_the_server(self) -> None:
+-        _wipe(self.db)
+-        _forget_server_cache()
+-
+-    def reseed(self) -> None:
+-        assert reseed_server(self.dave, self.url, PASSWORD)["conflicts"] == []
+-
+-    def resync(self, vault) -> dict:
+-        return self.client(vault).full_resync(confirmed=True)
+-
+-    def on_server(self) -> set[str]:
+-        live = {o["id"] for o in self.db._storage["vault_objects"] if not o["is_deleted"]}
+-        return {name for name, item in self.items.items() if item in live}
+-
+-    def reads(self, vault) -> bool:
+-        """Everything the log lets the account read."""
+-        return all(vault.get_field_value(item, "password") == name for name, item in self.items.items()
+-                   if name != ADMINS or vault is not self.carol)
+-
+-    def account(self, user_id) -> dict | None:
+-        return next((row for row in self.db._storage["users"] if row["id"] == user_id), None)
+-
+-    def log(self) -> list[str]:
+-        return [row["hash"] for row in sorted(self.db._storage["team_log"], key=lambda row: row["seq"])]
+-
+-
+ @pytest.fixture
+ def story(server, tmp_path, monkeypatch):  # noqa: F811
+     story = Story(server, tmp_path, monkeypatch)
+diff --git a/tests/test_r13_i12_rekey_a_dead_desktop_left.py b/tests/test_r13_i12_rekey_a_dead_desktop_left.py
+index a225e09..389c52d 100644
+--- a/tests/test_r13_i12_rekey_a_dead_desktop_left.py
++++ b/tests/test_r13_i12_rekey_a_dead_desktop_left.py
+@@ -17,11 +17,12 @@ from sezam import teamlog
+ from sezam.vault import revocation
+ from sezam.vault.dek import archive_removed
+ from tests.key_changes import change_keys
++from tests.restored_team import (
++    _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _revoke, _revoke_fails, _state, _sync,
++)
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _state, _sync
+-from tests.test_r13_rekey_without_absent_members import _revoke_fails
++from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with
+ from tests.test_r13_restore_lost_key import story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_requeued_rekey import _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _revoke
+ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401  (needs node)
+ 
+ LOST = {"method": "POST", "path": "/api/sync", "mode": "before"}
+diff --git a/tests/test_r13_i13_folder_in_a_removed_members_tree.py b/tests/test_r13_i13_folder_in_a_removed_members_tree.py
+index d5fe83c..00f74de 100644
+--- a/tests/test_r13_i13_folder_in_a_removed_members_tree.py
++++ b/tests/test_r13_i13_folder_in_a_removed_members_tree.py
+@@ -28,10 +28,11 @@ from sezam.vault.reseed import ReseedError, rejoin_server
+ from sezam.vault.sealed import MAX_OBJECT_VERSION
+ from sezam.vault.sync_writers import DEK_SIGNERS_META
+ from sezam.vault.team_migration import confirm_founder, hand_over_admin
++from tests.restored_team import _pw, _yes
++from tests.story_of_a_handover import ADMINS, Story
+ from tests.test_integration_client_server import PASSWORD, _vault, server  # noqa: F401  (fixture)
+-from tests.test_r13_i10_reseed_without_the_founder import ADMINS, Story, _pw, _yes
+ from tests.test_r13_phone_member_shared_folder import MEMBER_PASSWORD, _approve
+-from tests.test_r13_restore_requeued_rekey import _restore
++from tests.test_rollback_commit_token_sm7 import _restore
+ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401  (needs node)
+ from tests.test_team_log_desktop import _forget_server_cache
+ from tests.web_tab import WebTab
+@@ -640,5 +641,3 @@ def test_a_lost_key_that_names_no_folder_is_looked_for_in_every_folder():
+       return [run('F', 'dek_archive'), run(null, 'dek_archive'), run(undefined, 'dek_archive'), run(null, 'node')];
+     })()""")
+     assert out == [[{"K2": "K3"}, "F"], [{"K2": "K3"}, "F,G"], [{"K2": "K3"}, "F,G"], [{}, ""]]
+-
+-
+diff --git a/tests/test_r13_i18_member_the_backup_does_not_know.py b/tests/test_r13_i18_member_the_backup_does_not_know.py
+index 9fe6067..594f41e 100644
+--- a/tests/test_r13_i18_member_the_backup_does_not_know.py
++++ b/tests/test_r13_i18_member_the_backup_does_not_know.py
+@@ -34,10 +34,9 @@ from sezam.vault.crud import Vault
+ from sezam.vault.reseed import ReseedError, rejoin_server
+ from sezam.vault.sync_common import AccountLostOnServer, TofuKeyChangeError
+ from tests.node_support import requires_node
++from tests.restored_team import _grant, _key, _on_server, _pw, _reads, _restored, _resync, _state, _sync, _team
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_phone_member_shared_folder import _register
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _resync, _restored, _team
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401
+ from tests.web_tab import WebTab
+diff --git a/tests/test_r13_i21_queued_removal.py b/tests/test_r13_i21_queued_removal.py
+index f30a195..c0ab33d 100644
+--- a/tests/test_r13_i21_queued_removal.py
++++ b/tests/test_r13_i21_queued_removal.py
+@@ -29,10 +29,8 @@ from sezam.vault.sync_common import AccountLostOnServer, TofuKeyChangeError
+ from sezam.vault.team_log_state import _set_queued_changes, queued_changes
+ from sezam.vault.team_migration import hand_over_admin
+ from tests.key_changes import change_keys
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _grant, _key, _pw, _reads, _resync, _state, _sync, _team, _wipe, _yes
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _pw, _reads, _resync, _team, _yes
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401
+ from tests.test_team_log_desktop import _forget_server_cache
+diff --git a/tests/test_r13_i22_envelope_of_a_replaced_key.py b/tests/test_r13_i22_envelope_of_a_replaced_key.py
+index a34f207..629220c 100644
+--- a/tests/test_r13_i22_envelope_of_a_replaced_key.py
++++ b/tests/test_r13_i22_envelope_of_a_replaced_key.py
+@@ -30,11 +30,9 @@ from sezam.vault import outbox, pending_states, revocation, trash
+ from sezam.vault.key_resend import _header_key
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_client import SyncClient
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _grant, _pw, _reads, _resync, _revoke, _state, _sync, _team, _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_archives_sent_again import _keys, _new_laptop, _served
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_restore_requeued_rekey import _grant, _pw, _reads, _resync, _revoke, _team
+ from tests.test_r13_rotation_meets_a_key_the_log_lost import _rotate, _take_the_rotation_over
+ from tests.test_team_log_desktop import _forget_server_cache
+ 
+diff --git a/tests/test_r13_i23_grant_changed_before_it_went_out.py b/tests/test_r13_i23_grant_changed_before_it_went_out.py
+index 4425c4f..0280430 100644
+--- a/tests/test_r13_i23_grant_changed_before_it_went_out.py
++++ b/tests/test_r13_i23_grant_changed_before_it_went_out.py
+@@ -25,12 +25,9 @@ import pytest
+ from sezam import teamlog
+ from sezam.vault import outbox, pending_states, revocation
+ from sezam.vault.dek import TeamKeyRefused
++from tests.restored_team import _grant, _key, _pw, _reads, _restored, _resync, _revoke, _state, _sync, _team, _yes
+ from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_archives_sent_again import _new_laptop
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_restore_requeued_rekey import (
+-    _grant, _key, _pw, _reads, _resync, _restored, _revoke, _team, _yes,
+-)
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_sync_state_machine import Injected
+ 
+diff --git a/tests/test_r13_i9_reseed_leaves_a_folder_out.py b/tests/test_r13_i9_reseed_leaves_a_folder_out.py
+index 5c10754..d90d18a 100644
+--- a/tests/test_r13_i9_reseed_leaves_a_folder_out.py
++++ b/tests/test_r13_i9_reseed_leaves_a_folder_out.py
+@@ -36,10 +36,10 @@ from sezam.vault.pending_states import pending_states
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.team_migration import hand_over_admin
+ from tests.phone_device import PhoneDevice, flutter
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+ from tests.test_r13_restore_lost_key import Page
+-from tests.test_r13_restore_requeued_rekey import _restore
++from tests.test_rollback_commit_token_sm7 import _restore
+ from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
+ from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
+ 
+diff --git a/tests/test_r13_int9_rekey_leaves_a_real_move.py b/tests/test_r13_int9_rekey_leaves_a_real_move.py
+index b28408b..df207de 100644
+--- a/tests/test_r13_int9_rekey_leaves_a_real_move.py
++++ b/tests/test_r13_int9_rekey_leaves_a_real_move.py
+@@ -25,9 +25,9 @@ import pytest
+ 
+ from sezam import teamlog
+ from sezam.vault import revocation
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join, _lose_the_log
++from tests.test_r13_rotation_meets_a_key_the_log_lost import _lose_the_log
+ from tests.test_rekey_rebase_review8 import _server_object
+ from tests.test_review_web import pytestmark  # noqa: F401  (node 24)
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+diff --git a/tests/test_r13_int9_rekey_over_a_refused_copy.py b/tests/test_r13_int9_rekey_over_a_refused_copy.py
+index b6daf3b..f7979d3 100644
+--- a/tests/test_r13_int9_rekey_over_a_refused_copy.py
++++ b/tests/test_r13_int9_rekey_over_a_refused_copy.py
+@@ -35,9 +35,10 @@ import pytest
+ 
+ from sezam import teamlog
+ from sezam.vault import revocation
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import LOST, _carol_holds_nothing_current, _sealed_with, _state, _sync
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
++from tests.test_r13_d15_sa_web_lost_rekey import LOST, _carol_holds_nothing_current, _sealed_with
++from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log, _reads
+ from tests.test_r13_web_rebase_over_a_forged_move import _reads as _reads_x
+ from tests.test_r13_web_refused_copies_apart import _forge_move, _team
+ from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object
+diff --git a/tests/test_r13_int9_web_lost_rekey_refused_apart.py b/tests/test_r13_int9_web_lost_rekey_refused_apart.py
+index 2309a54..a6dcf04 100644
+--- a/tests/test_r13_int9_web_lost_rekey_refused_apart.py
++++ b/tests/test_r13_int9_web_lost_rekey_refused_apart.py
+@@ -34,15 +34,14 @@ import pytest
+ from sezam import teamlog
+ from sezam.vault import revocation
+ from tests.phone_device import PhoneDevice
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_d15_sa_web_lost_rekey import (
+     LOST,
+     _carol_holds_nothing_current,
+     _sealed_with,
+-    _state,
+-    _sync,
+ )
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
++from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log, _reads
+ from tests.test_review_web import pytestmark  # noqa: F401  (node 24)
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.web_tab import WebTab
+diff --git a/tests/test_r13_phone_own_writes_rekey.py b/tests/test_r13_phone_own_writes_rekey.py
+index d2c1147..d367d3e 100644
+--- a/tests/test_r13_phone_own_writes_rekey.py
++++ b/tests/test_r13_phone_own_writes_rekey.py
+@@ -21,12 +21,11 @@ import pytest
+ 
+ from sezam.vault import revocation
+ from tests.phone_device import PhoneDevice
++from tests.restored_team import _grant, _key, _on_server, _pw, _reads, _restored, _revoke, _sync
+ from tests.test_cross_client_password_change import _phone as flutter_test
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _sync
+ from tests.test_r13_phone_member_shared_folder import _phone_app
+ from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _restored, _revoke
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ 
+ 
+diff --git a/tests/test_r13_phone_unsent_delete_rekey.py b/tests/test_r13_phone_unsent_delete_rekey.py
+index d9a4d9d..3a1f248 100644
+--- a/tests/test_r13_phone_unsent_delete_rekey.py
++++ b/tests/test_r13_phone_unsent_delete_rekey.py
+@@ -14,12 +14,11 @@ import copy
+ 
+ import pytest
+ 
++from tests.restored_team import _restored, _sync
+ from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
+ from tests.test_phone_unsent_edit import Phone, keys_of, reads
+-from tests.test_r13_d15_sa_web_lost_rekey import _sync
+ from tests.test_r13_r2_launder import _page
+ from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
+-from tests.test_r13_restore_requeued_rekey import _restored
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of
+ 
+ 
+diff --git a/tests/test_r13_r2_launder.py b/tests/test_r13_r2_launder.py
+index c9fdae0..e856113 100644
+--- a/tests/test_r13_r2_launder.py
++++ b/tests/test_r13_r2_launder.py
+@@ -514,7 +514,7 @@ def test_a_reseed_after_the_signed_move_gives_ops_nothing(server, tmp_path, monk
+     and holds no x, seeds it again. Then x is only in the copy the laptop's
+     full resync saves, and 'sezam restore' of it sends x again, for Fin."""
+     from sezam.vault.reseed import reseed_server
+-    from tests.test_ai_r3_reseed import _wipe
++    from tests.restored_team import _wipe
+     from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
+ 
+     url, db = server
+diff --git a/tests/test_r13_r2_launder_review1.py b/tests/test_r13_r2_launder_review1.py
+index a5cc45e..82e9634 100644
+--- a/tests/test_r13_r2_launder_review1.py
++++ b/tests/test_r13_r2_launder_review1.py
+@@ -29,13 +29,14 @@ from sezam.vault.bring_home import HOME_TRIES_META
+ from sezam.vault.rekey_net import stay_lines
+ from sezam.vault.team_log_state import local_team_state
+ from sezam.vault.sync_client import SyncClient
++from tests.restored_team import _state
+ from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
+     _client,
+     _logged_member,
+     _share_with_logged_member,
+     server,
+ )
+-from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with, _state
++from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with
+ from tests.test_r13_r2_launder import (
+     _forge_folder,
+     _forge_x,
+diff --git a/tests/test_r13_rekey_net.py b/tests/test_r13_rekey_net.py
+index 1aa5ded..0fbb389 100644
+--- a/tests/test_r13_rekey_net.py
++++ b/tests/test_r13_rekey_net.py
+@@ -30,11 +30,11 @@ from sezam.vault.sync_client import SyncClient
+ from sezam.vault.sync_common import _RekeyBatchConflict
+ from sezam.vault.team_log_state import local_team_state
+ from server.app import personal_tree
++from tests.restored_team import _state as teamlog_of, _sync
+ from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
+     PASSWORD, _client, _logged_member, _share_with_logged_member, _vault, server,
+ )
+-from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _sync, _web_revocation_lost_with_the_log
+-from tests.test_r13_d15_sa_web_lost_rekey import _state as teamlog_of
++from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _web_revocation_lost_with_the_log
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of
+ from tests.test_rekey_rebase_review8 import _server_object
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+diff --git a/tests/test_r13_rekey_net_page.py b/tests/test_r13_rekey_net_page.py
+index ce0f4ef..a54214a 100644
+--- a/tests/test_r13_rekey_net_page.py
++++ b/tests/test_r13_rekey_net_page.py
+@@ -32,11 +32,12 @@ from sezam import cli, key_vouchers, teamlog
+ from sezam.vault import revocation
+ from sezam.vault.schema import row_payload
+ from tests.key_changes import change_keys
++from tests.restored_team import _sync
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (server: fixture)
+ from tests.test_r13_rekey_net import (
+     _bad_item, _page, _password, _pw, _remove, _team, stay_lines, teamlog_of,
+ )
+-from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with, _sync
++from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of
+ from tests.test_rekey_rebase_review8 import _server_object
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+diff --git a/tests/test_r13_rekey_without_absent_members.py b/tests/test_r13_rekey_without_absent_members.py
+index 02d03eb..54d6420 100644
+--- a/tests/test_r13_rekey_without_absent_members.py
++++ b/tests/test_r13_rekey_without_absent_members.py
+@@ -18,30 +18,15 @@ from __future__ import annotations
+ import pytest
+ 
+ from sezam import cli, teamlog
+-from sezam.vault import oplock, outbox, pending_states, revocation
++from sezam.vault import oplock, outbox, pending_states
+ from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
+-from sezam.vault.sync_client import SyncClient
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import (
++    _grant, _key, _on_server, _pw, _reads, _resync, _revoke, _revoke_fails, _state, _sync, _team, _wipe,
++)
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _resync, _revoke, _team
+ from tests.test_review9_team_identity import _rotate
+ 
+ 
+-def _revoke_fails(team, monkeypatch, path, name="carol") -> None:
+-    """Carol's removal while requests to ``path`` do not reach the server."""
+-    request = SyncClient._request
+-
+-    def down(self, method, url, *args, **kwargs):
+-        if method == "POST" and url.startswith(path):
+-            raise OSError("server lost")
+-        return request(self, method, url, *args, **kwargs)
+-    with monkeypatch.context() as patch:
+-        patch.setattr(SyncClient, "_request", down)
+-        with pytest.raises(revocation.RekeyPending):
+-            _revoke(team, team.laptop, name)
+-
+-
+ def _envelopes_for(team, name) -> list[str]:
+     return [o["parent_ref"] for o in team.db._storage["vault_objects"]
+             if o["object_type"] == "envelope" and o["target_user_id"] == team.ids[name] and not o["is_deleted"]]
+diff --git a/tests/test_r13_removal_unnamed.py b/tests/test_r13_removal_unnamed.py
+index 84986bf..159f817 100644
+--- a/tests/test_r13_removal_unnamed.py
++++ b/tests/test_r13_removal_unnamed.py
+@@ -30,9 +30,10 @@ from sezam.vault.team_migration import add_member, hand_over_admin
+ from tests import lost_grant as lg
+ from tests.node_support import node_problem
+ from tests.phone_device import PhoneDevice, flutter
++from tests.restored_team import _join, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+-from tests.test_r13_d15_sa_web_lost_rekey import _removals, _state, _sync
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _join, _lose_the_log
++from tests.test_r13_d15_sa_web_lost_rekey import _removals
++from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _lose_the_log
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.web_tab import WebTab
+ 
+diff --git a/tests/test_r13_restore_item_under_lost_key.py b/tests/test_r13_restore_item_under_lost_key.py
+index 93bf8e3..57f545b 100644
+--- a/tests/test_r13_restore_item_under_lost_key.py
++++ b/tests/test_r13_restore_item_under_lost_key.py
+@@ -22,10 +22,9 @@ import pytest
+ 
+ from sezam import cli, teamlog
+ from sezam.vault import pending_states, revocation
++from tests.restored_team import _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke, _state, _sync
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_restore_lost_key import story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke
+ from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ 
+diff --git a/tests/test_r13_restore_lost_key.py b/tests/test_r13_restore_lost_key.py
+index d41581b..32c98b5 100644
+--- a/tests/test_r13_restore_lost_key.py
++++ b/tests/test_r13_restore_lost_key.py
+@@ -35,13 +35,12 @@ import pytest
+ from sezam import cli, teamlog
+ from sezam.vault import pending_states, resync_went_back, revocation
+ from sezam.vault.rekey_abandon import abandon_pending_rekey
++from tests.restored_team import (
++    _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke, _revoke_fails,
++    _state, _sync, _team,
++)
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_rekey_without_absent_members import _revoke_fails
+ from tests.test_r13_rekey_net import _bad_item
+-from tests.test_r13_restore_requeued_rekey import (
+-    _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _resync, _restored, _revoke, _team,
+-)
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ from tests.web_tab import WebTab
+ 
+diff --git a/tests/test_r13_restore_meets_edit_vs_move.py b/tests/test_r13_restore_meets_edit_vs_move.py
+index a595d80..de93c8d 100644
+--- a/tests/test_r13_restore_meets_edit_vs_move.py
++++ b/tests/test_r13_restore_meets_edit_vs_move.py
+@@ -13,11 +13,11 @@ import json
+ import pytest
+ 
+ from sezam.vault import revocation, sync_send
++from tests.restored_team import _restored
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_edit_vs_move import NAME, case  # noqa: F401  (fixture)
+ from tests.test_r13_r2_launder import _new_desktop, _page
+ from tests.test_r13_r2_launder_review1 import _pw, _sealed, _serve
+-from tests.test_r13_restore_requeued_rekey import _restored
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
+ from tests.test_rekey_rebase_review8 import _server_object
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+diff --git a/tests/test_r13_restore_meets_grant_key.py b/tests/test_r13_restore_meets_grant_key.py
+index 96baa6e..7f3f35a 100644
+--- a/tests/test_r13_restore_meets_grant_key.py
++++ b/tests/test_r13_restore_meets_grant_key.py
+@@ -16,24 +16,16 @@ from sezam import teamlog
+ from sezam.vault import trash
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_common import TofuKeyChangeError
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import (
++    _grant, _join, _key, _levels, _on_server, _pw, _reads, _restored, _resync, _state, _sync, _wipe,
++)
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_restore_lost_key import ALL, _comes, story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _resync, _restored
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join, _rotate
++from tests.test_r13_rotation_meets_a_key_the_log_lost import _rotate
+ from tests.test_rekey_rebase_review8 import _server_object
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ 
+ 
+-def _levels(team, name) -> list[str]:
+-    """Of the live envelopes on F's current key the server holds for ``name``."""
+-    key = _key(team)
+-    return sorted(o["access_level"] for o in team.db._storage["vault_objects"]
+-                  if o["object_type"] == "envelope" and o["target_user_id"] == team.ids[name]
+-                  and o["parent_ref"] == key and not o["is_deleted"])
+-
+-
+ @pytest.mark.parametrize("level", ["read", "write"])
+ def test_with_only_the_page_the_member_gets_the_key_after_he_rejoins(story, level):  # noqa: F811
+     """The laptop reseeded the server and is gone. The page removes Carol
+diff --git a/tests/test_r13_restore_page.py b/tests/test_r13_restore_page.py
+index 2286e2d..585244b 100644
+--- a/tests/test_r13_restore_page.py
++++ b/tests/test_r13_restore_page.py
+@@ -26,14 +26,13 @@ import pytest
+ 
+ from sezam import teamlog
+ from sezam.vault.reseed import rejoin_server, reseed_server
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import (
++    _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke, _second_changes_the_team, _state, _sync,
++    _team, _wipe,
++)
+ from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_rekey_net_page import _rule, network  # noqa: F401  (fixture)
+ from tests.test_r13_restore_lost_key import Page, story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_requeued_rekey import (
+-    _grant, _key, _on_server, _pw, _reads, _resync, _restored, _revoke, _second_changes_the_team, _team,
+-)
+ from tests.test_review_web import _function, _run, _run_source, pytestmark  # noqa: F401  (needs node)
+ from tests.web_tab import WebTab
+ 
+@@ -374,7 +373,7 @@ def test_a_copy_that_waits_in_the_queue_too_goes_once():
+ 
+ 
+ def test_the_pin_kept_from_before_a_takeover_ends_with_the_session_or_the_pin():
+-    from tests.test_review13_forget_pin_web import _run as _forget_run
++    from tests.page_left_a_log import _run as _forget_run
+ 
+     out = _run(["setAsideWebCopiesForServerState", "resetSession"], """(() => {
+       Object.assign(globalThis, { _jwtRefreshTimer: null, _openPasswordDialog: null, clearSensitiveDom() {} });
+diff --git a/tests/test_r13_restore_phone_next_key.py b/tests/test_r13_restore_phone_next_key.py
+index 4072137..5b11269 100644
+--- a/tests/test_r13_restore_phone_next_key.py
++++ b/tests/test_r13_restore_phone_next_key.py
+@@ -19,11 +19,10 @@ import copy
+ import pytest
+ 
+ from tests.phone_device import PhoneDevice
++from tests.restored_team import _key, _on_server, _pw, _reads, _restored, _sync
+ from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _sync
+ from tests.test_r13_phone_member_shared_folder import _phone_app
+ from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
+-from tests.test_r13_restore_requeued_rekey import _key, _on_server, _pw, _reads, _restored
+ from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
+ 
+ ALL = {"x": "v1", "c": "of Carol", "y": "of Dave"}
+diff --git a/tests/test_r13_restore_requeued_rekey.py b/tests/test_r13_restore_requeued_rekey.py
+index fc5342a..6820669 100644
+--- a/tests/test_r13_restore_requeued_rekey.py
++++ b/tests/test_r13_restore_requeued_rekey.py
+@@ -38,106 +38,16 @@ from sezam import cli, teamlog
+ from sezam.vault import pending_states, revocation, team_log_fork
+ from sezam.vault.sync_client import SyncClient
+ from sezam.vault.team_log_state import _set_queued_changes, queued_changes
++from tests.restored_team import (
++    _everybody_ends_synced, _grant, _join, _key, _on_server, _pw, _reads, _restored, _resync, _revoke,
++    _second_changes_the_team, _state, _sync, _team,
++)
+ from tests.team_log_vectors import F1, F2, A, B, C, K, Log
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join
+ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401  (node 24)
+-from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
+ from tests.test_team_log_desktop import _forget_server_cache
+ 
+ 
+-def _yes(_fingerprint) -> bool:
+-    return True
+-
+-
+-def _pw(value: str) -> list[dict]:
+-    return [{"key": "password", "value": value, "sensitive": True}]
+-
+-
+-def _team(server, tmp_path, monkeypatch) -> SimpleNamespace:  # noqa: F811
+-    """The admin's two desktops; Carol and Dave write F, Eve has nothing."""
+-    url, db = server
+-    laptop, second = _two_devices(url, tmp_path)
+-    client = _client(laptop, url)
+-    folder = _folder(laptop)
+-    team = SimpleNamespace(url=url, db=db, laptop=laptop, second=second, folder=folder, ids={}, vaults={},
+-                           tmp_path=tmp_path)
+-    for name in ("carol", "dave", "eve"):
+-        team.ids[name], team.vaults[name] = _join(url, client, tmp_path, monkeypatch, name)
+-        if name != "eve":
+-            _grant(team, laptop, name, folder)
+-    team.x = laptop.create_entry(folder, "x", _pw("v1"))
+-    client.push()
+-    for vault in (second, *team.vaults.values()):
+-        _sync(vault, url)
+-    return team
+-
+-
+-def _grant(team, vault, name, folder, level="write") -> None:
+-    revocation.grant_member(vault, _client(vault, team.url), team.ids[name], folder, level, confirm_fingerprint=_yes)
+-
+-
+-def _revoke(team, vault, name) -> None:
+-    revocation.revoke_member(vault, _client(vault, team.url), team.ids[name])
+-
+-
+-def _key(team, folder=None) -> str:
+-    return teamlog.current_key(_state(team.db), folder or team.folder)
+-
+-
+-def _resync(team, vault) -> None:
+-    _client(vault, team.url).full_resync(confirmed=True)
+-
+-
+-def _restored(team, backup) -> None:
+-    _restore(team.db, backup)
+-    _forget_server_cache()
+-
+-
+-def _second_changes_the_team(team) -> None:
+-    """The second desktop's full resync, then another folder shared with Dave."""
+-    _resync(team, team.second)
+-    other = team.second.create_node("G2")
+-    _client(team.second, team.url).push()
+-    _grant(team, team.second, "dave", other)
+-
+-
+-def _reads(vault, entry_id) -> str:
+-    return vault.get_field_value(entry_id, "password")
+-
+-
+-def _on_server(team, object_id) -> bool:
+-    return any(o["id"] == object_id and not o["is_deleted"] for o in team.db._storage["vault_objects"])
+-
+-
+-def _everybody_ends_synced(team, *, members=("dave",), removed=("carol",)) -> None:
+-    """x and a new item in F are read by everybody who should, a new device
+-    of the admin included; a removed member has no envelope of F's key."""
+-    for _ in range(2):
+-        for vault in (team.laptop, team.second, *(team.vaults[name] for name in members)):
+-            _sync(vault, team.url)
+-    state = _state(team.db)
+-    assert teamlog.may_seal(state, team.folder)
+-    key = teamlog.current_key(state, team.folder)
+-    assert _on_server(team, key), "the log names a key the server does not hold"
+-    later = team.second.create_entry(team.folder, "later", _pw("later"))
+-    _sync(team.second, team.url)
+-    assert _on_server(team, later)
+-    new = _vault(team.tmp_path / f"new{len(list(team.tmp_path.glob('new*')))}", "admin")
+-    cli._server_connect_flow(team.url, new, PASSWORD)
+-    for vault in (team.laptop, team.second, new, *(team.vaults[name] for name in members)):
+-        _sync(vault, team.url)
+-        assert (_reads(vault, team.x), _reads(vault, later)) == ("v1", "later")
+-    for name in removed:
+-        assert not state.members[team.ids[name]].active
+-        assert not [o for o in team.db._storage["vault_objects"] if o["object_type"] == "envelope"
+-                    and o["target_user_id"] == team.ids[name] and o["parent_ref"] == key and not o["is_deleted"]]
+-    for vault in (team.laptop, team.second):
+-        assert not pending_states.rekey_batch(vault.db)
+-        assert not _client(vault, team.url).pending_team_changes()
+-
+-
+ @pytest.mark.parametrize("change", ["shares another folder", "grants F to Eve", "removes Dave"])
+ def test_a_removal_the_restore_lost_is_made_again_with_a_new_key(server, tmp_path, monkeypatch, change):  # noqa: F811
+     team = _team(server, tmp_path, monkeypatch)
+diff --git a/tests/test_r13_rotated_and_back.py b/tests/test_r13_rotated_and_back.py
+index 64253de..6848c70 100644
+--- a/tests/test_r13_rotated_and_back.py
++++ b/tests/test_r13_rotated_and_back.py
+@@ -25,8 +25,8 @@ import pytest
+ from sezam import teamlog
+ from sezam.vault import revocation
+ from tests import lost_grant as lg
++from tests.restored_team import _state, _sync
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
+ from tests.test_r13_grant_key import _envelopes, _resync, _team
+ from tests.test_r13_removal_unnamed import NODE, Page, _reads
+ from tests.test_r13_rotation_meets_a_key_the_log_lost import _lose_the_log, _rotate
+diff --git a/tests/test_r13_rotation_meets_a_key_the_log_lost.py b/tests/test_r13_rotation_meets_a_key_the_log_lost.py
+index a77e8ae..eb8e5d8 100644
+--- a/tests/test_r13_rotation_meets_a_key_the_log_lost.py
++++ b/tests/test_r13_rotation_meets_a_key_the_log_lost.py
+@@ -28,6 +28,7 @@ from sezam.vault import oplock, pending_states, revocation
+ from sezam.vault.key_change import NotChanged
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+ from tests.key_changes import change_keys
++from tests.restored_team import _join
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.test_team_log_desktop import _forget_server_cache
+@@ -35,20 +36,6 @@ from tests.test_team_log_desktop import _forget_server_cache
+ SECRET = [{"key": "password", "value": "ops-pw", "sensitive": True}]
+ 
+ 
+-def _join(url, admin_client, tmp_path, monkeypatch, name: str):
+-    """A member registers with an invitation and the admin approves them."""
+-    invitation = admin_client.create_invitation()
+-    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
+-    vault = _vault(tmp_path / name, name)
+-    cli._server_register_and_upload(
+-        url, vault, PASSWORD, is_bootstrap=False,
+-        invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
+-    )
+-    user_id = vault.db.get_meta("user_id")
+-    admin_client.approve_user(user_id)
+-    return user_id, vault
+-
+-
+ def _signed_out(vault, url) -> SyncClient:
+     client = SyncClient(vault.db, url, vault.keypair, vault.db.get_meta("user_id"))
+     client.set_dek_manager(vault.dek_mgr)
+diff --git a/tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py b/tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py
+index 48b6429..8217d41 100644
+--- a/tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py
++++ b/tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py
+@@ -28,12 +28,12 @@ the phone already held after a full pull only what the server still serves.
+ 
+ from __future__ import annotations
+ 
+-import copy
+ 
+ from sezam.vault import pending_states, revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_common import TofuKeyChangeError
+-from tests.test_ai_r3_reseed import _wipe
++from tests.keys_changed_elsewhere import _admin_behind_the_members_key_change
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
+@@ -110,44 +110,6 @@ def test_a_rejoin_does_not_wait_for_what_the_lost_server_served(team, server):
+     assert bytes(pinned["signing_pk"]) == bytes(admin.keypair.signing_pk)
+ 
+ 
+-def _admin_behind_the_members_key_change(team, url, behind=None, backups=None):  # noqa: F811
+-    """Bob rotates twice and writes into the shared folder between; the
+-    admin's device ``behind`` (default: its only one) holds back what Bob
+-    signed since. Returns it and the item Bob wrote. ``backups`` gets the
+-    server's database from before the rotations."""
+-    db, admin, client, bob, bob_client = team
+-    _found_with_bob(client, bob)
+-    _confirm_founder(admin, bob)
+-    bob_client.pull()
+-    ops = next(n["id"] for n in admin.list_nodes() if n["name"] == "Ops")
+-    revocation.grant_member(admin, client, bob.db.get_meta("user_id"), ops, "write",
+-                            confirm_fingerprint=lambda _fp: True)
+-    bob_client.pull()
+-    # Every device of the admin pins Bob's first key with what he wrote.
+-    bob.create_entry(ops, "written before the rotations", [])
+-    assert bob_client.push()["accepted"]
+-    client.pull()
+-    if behind is not None:
+-        _client(behind, url).pull()
+-    if backups is not None:
+-        backups.append(copy.deepcopy(db._storage))
+-    bob_client = _rotate(bob, bob_client, url)
+-    bob_client.push()
+-    # The admin's first device seals the folder's key to Bob's new key.
+-    client.pull()
+-    client.push()
+-    bob_client.pull()
+-    between = bob.create_entry(ops, "written between the rotations", [])
+-    assert between in {a["id"] for a in bob_client.push()["accepted"]}
+-    bob_client = _rotate(bob, bob_client, url)
+-    bob_client.push()
+-    device = behind if behind is not None else admin
+-    device_client = _client(device, url)
+-    assert device_client.pull().get("key_changes")
+-    assert between in (device.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {})
+-    return device, between
+-
+-
+ def test_the_reseeding_device_finishes_behind_a_members_key_change(team, server):  # noqa: F811
+     """The device that reseeds held back what a member signed: the emptied
+     server does not know the member before its rejoin, so the copies of the
+@@ -244,4 +206,3 @@ def test_a_restored_copy_does_not_judge_again_what_the_server_served_before_it_w
+         assert not _waiting(restored), _waiting(restored)
+     finally:
+         restored.lock()
+-
+diff --git a/tests/test_r13_sign_in_waits_for_a_rotation.py b/tests/test_r13_sign_in_waits_for_a_rotation.py
+index 08e0c6b..a4d35c9 100644
+--- a/tests/test_r13_sign_in_waits_for_a_rotation.py
++++ b/tests/test_r13_sign_in_waits_for_a_rotation.py
+@@ -23,9 +23,9 @@ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_common import ServerError, TofuKeyChangeError
+ from sezam.vault.team_log_fork import follow_server
+ from sezam.vault.team_log_local import TeamLogMismatch
++from tests.keys_changed_elsewhere import _lost_rotated_device
+ from tests.node_support import requires_node
+ from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
+-from tests.test_review10_readmit import _lost_rotated_device
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_sync_state_machine import PASSWORD, WEB, TeamLogMachine, _Scripted, loopback_server  # noqa: F401
+ from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
+diff --git a/tests/test_r13_token_from_before_the_account.py b/tests/test_r13_token_from_before_the_account.py
+index 408b612..8eea861 100644
+--- a/tests/test_r13_token_from_before_the_account.py
++++ b/tests/test_r13_token_from_before_the_account.py
+@@ -26,8 +26,9 @@ import copy
+ 
+ from sezam import cli
+ from sezam.vault.reseed import rejoin_server, reseed_server
+-from tests.key_changes import change_keys
+-from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
++from tests.keys_changed_elsewhere import _change_password
++from tests.restored_team import _wipe
++from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop
+ from tests.test_integration_client_server import PASSWORD, _client, _vault
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_team_log_desktop import _forget_server_cache
+@@ -47,12 +48,6 @@ def _status(url: str, token: str) -> int:
+     return 200
+ 
+ 
+-def _change_password(vault, url: str, old: str, new: str) -> None:
+-    change_keys(vault, old, new)
+-    vault.unlock(new)
+-    _client(vault, url).push()  # the key change bumps the token epoch
+-
+-
+ def test_a_token_revoked_by_a_key_change_stays_dead_after_a_reseed(server, tmp_path):  # noqa: F811
+     from server.app.auth import verify_jwt
+     from server.app.dependencies import get_jwt_manager
+diff --git a/tests/test_r13_web_edit_after_rekey_landed.py b/tests/test_r13_web_edit_after_rekey_landed.py
+index 818ecbf..a3c3222 100644
+--- a/tests/test_r13_web_edit_after_rekey_landed.py
++++ b/tests/test_r13_web_edit_after_rekey_landed.py
+@@ -27,8 +27,8 @@ import pytest
+ 
+ from sezam import cli, teamlog
+ from sezam.vault import revocation
++from tests.restored_team import _state
+ from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, server  # noqa: F401
+-from tests.test_r13_d15_sa_web_lost_rekey import _state
+ from tests.test_review_web import pytestmark  # noqa: F401
+ from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member
+ from tests.web_tab import WebTab
+diff --git a/tests/test_r15_append_own_records.py b/tests/test_r15_append_own_records.py
+index 98e57e7..7de8f74 100644
+--- a/tests/test_r15_append_own_records.py
++++ b/tests/test_r15_append_own_records.py
+@@ -2,7 +2,7 @@
+ records. B holds a record the admin signed and never pushed (an access grant
+ for B) and appends it together with its own rotation; each record replays,
+ so only the server's own-records rule refuses it."""
+-import tests.test_inv2_restore_within_append as T
++import tests.honest_team_log as T
+ from sezam import teamlog
+ 
+ IDS = T.IDS
+diff --git a/tests/test_r18_deep_reseed_after_rotation.py b/tests/test_r18_deep_reseed_after_rotation.py
+index e6bbd0b..73f0a2e 100644
+--- a/tests/test_r18_deep_reseed_after_rotation.py
++++ b/tests/test_r18_deep_reseed_after_rotation.py
+@@ -22,7 +22,7 @@ import pytest
+ 
+ from sezam.vault.reseed import reseed_server
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_key_bound_after_restore_sm18 import _rotate
+ from tests.test_rollback_commit_token_sm7 import _add, _names, _two_devices
+diff --git a/tests/test_r18_deep_reseed_pending_rotation.py b/tests/test_r18_deep_reseed_pending_rotation.py
+index 77c15d2..e07abe1 100644
+--- a/tests/test_r18_deep_reseed_pending_rotation.py
++++ b/tests/test_r18_deep_reseed_pending_rotation.py
+@@ -18,10 +18,10 @@ from nacl.public import Box, PrivateKey, PublicKey
+ 
+ from sezam.vault import pending_states, revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+-from tests.test_ai_r3_reseed import _wipe
++from tests.keys_changed_elsewhere import _pull_confirming
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+-from tests.test_review9_team_log_restore import _pull_confirming
+ from tests.test_team_log_desktop import (  # noqa: F401
+     _confirm_founder,
+     _forget_server_cache,
+diff --git a/tests/test_r18_m7_reseed_unknown_target.py b/tests/test_r18_m7_reseed_unknown_target.py
+index fe4487c..d28653e 100644
+--- a/tests/test_r18_m7_reseed_unknown_target.py
++++ b/tests/test_r18_m7_reseed_unknown_target.py
+@@ -13,7 +13,7 @@ from __future__ import annotations
+ from sezam.vault import pending_states, revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_common import unsent_envelope_count
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)
+diff --git a/tests/test_r18_m9_resync_retired_key_envelope.py b/tests/test_r18_m9_resync_retired_key_envelope.py
+index f4854a6..7e21271 100644
+--- a/tests/test_r18_m9_resync_retired_key_envelope.py
++++ b/tests/test_r18_m9_resync_retired_key_envelope.py
+@@ -18,7 +18,7 @@ from sezam import cli
+ from sezam.vault import revocation
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_common import unsent_envelope_count
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+ from tests.test_team_log_desktop import _confirm_founder
+diff --git a/tests/test_r18_reseed_identity_archives.py b/tests/test_r18_reseed_identity_archives.py
+index 93e604a..78dfc9b 100644
+--- a/tests/test_r18_reseed_identity_archives.py
++++ b/tests/test_r18_reseed_identity_archives.py
+@@ -14,7 +14,7 @@ import pytest
+ from sezam.vault.reseed import _archives_to_send, reseed_message, reseed_server
+ from sezam.vault.sync_client import SyncClient
+ from sezam.vault.sync_common import OWN_IDENTITY_ARCHIVES_META, ServerError, own_identity_archives
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
+ from tests.test_key_bound_after_restore_sm18 import _rotate
+ from tests.test_rollback_commit_token_sm7 import _two_devices
+diff --git a/tests/test_reseed_sends_every_named_key.py b/tests/test_reseed_sends_every_named_key.py
+index cdaff67..03d15ff 100644
+--- a/tests/test_reseed_sends_every_named_key.py
++++ b/tests/test_reseed_sends_every_named_key.py
+@@ -46,7 +46,7 @@ from sezam.vault.sync_client import SyncClient
+ from sezam.vault.reseed import reseed_server
+ from sezam.vault.team_migration import hand_over_admin
+ from tests.key_changes import change_keys
+-from tests.test_ai_r3_reseed import _wipe
++from tests.restored_team import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
+ 
+diff --git a/tests/test_reseed_stale_device_review_m6.py b/tests/test_reseed_stale_device_review_m6.py
+index 1c362a4..128d467 100644
+--- a/tests/test_reseed_stale_device_review_m6.py
++++ b/tests/test_reseed_stale_device_review_m6.py
+@@ -15,7 +15,8 @@ import sqlite3
+ 
+ from sezam import cli
+ from sezam.vault.reseed import reseed_server
+-from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
++from tests.restored_team import _wipe
++from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     _client,
+     _entry_value,
+diff --git a/tests/test_restore_resends_lost_keys.py b/tests/test_restore_resends_lost_keys.py
+index 9a6448b..38fe6c3 100644
+--- a/tests/test_restore_resends_lost_keys.py
++++ b/tests/test_restore_resends_lost_keys.py
+@@ -21,8 +21,7 @@ import copy
+ 
+ from sezam import teamlog
+ from sezam.vault import revocation
+-from sezam.vault.crud import Vault
+-from sezam.vault.snapshots import install_staged, stage_file
++from tests.restored_team import _restore_the_saved_copy
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
+ 
+@@ -38,21 +37,6 @@ def _restore_server(db, backup) -> None:
+     _forget_server_cache()
+ 
+ 
+-def _restore_the_saved_copy(vault, client, url, tmp_path) -> Vault:
+-    """The device sees the server went back, takes its state (rule (b)) and
+-    saves its copy; the user restores that copy."""
+-    assert client.pull().get("rollback_warning")
+-    export = tmp_path / "before-resync" / "sezam.db"
+-    export.parent.mkdir()
+-    client.full_resync(confirmed=True, dirty_export_path=export)
+-    vault_dir = vault.db.path.parent
+-    vault.lock()
+-    install_staged(vault_dir, stage_file(vault_dir, export, "copy"))
+-    restored = Vault(vault_dir)
+-    restored.unlock(PASSWORD)
+-    return restored
+-
+-
+ def test_a_restored_copy_sends_again_the_envelope_of_a_grant_the_server_lost(team, server, tmp_path):  # noqa: F811
+     url, db = server
+     _db, admin, admin_client, bob, bob_client = team
+diff --git a/tests/test_review10_readmit.py b/tests/test_review10_readmit.py
+index d767692..b76e437 100644
+--- a/tests/test_review10_readmit.py
++++ b/tests/test_review10_readmit.py
+@@ -12,76 +12,20 @@ the new fingerprint) re-keys the member's folders and grants them again.
+ 
+ from __future__ import annotations
+ 
+-import copy
+ 
+ import pytest
+ 
+-from sezam import cli
+-from sezam.crypto.keys import compute_fingerprint
+-from sezam.vault import revocation, team_migration
+-from tests.test_integration_client_server import PASSWORD, _client, _vault
++from sezam.vault import team_migration
++from tests.keys_changed_elsewhere import _confirming, _fingerprint, _lost_rotated_device, _pull_confirming
++from tests.test_integration_client_server import _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_review9_team_identity import _rotate
+-from tests.test_review9_team_log_restore import _pull_confirming
+ from tests.test_team_log_desktop import (  # noqa: F401
+     _confirm_founder,
+     _forget_server_cache,
+     _found_with_bob,
+     team,
+ )
+-from tests.test_team_log_desktop_changes import _ops
+-
+-
+-def _confirming(call, client):
+-    from sezam.vault.sync_common import TofuKeyChangeError
+-
+-    for _ in range(4):
+-        try:
+-            result = call()
+-            if not (isinstance(result, dict) and result.get("key_changes")):
+-                return result
+-            raise result["key_changes"][0]  # R18-M8: a pull names it, the CLI asks
+-        except TofuKeyChangeError as change:
+-            client.confirm_tofu_key_change(change, change.new_fingerprint)
+-    raise AssertionError("kept asking to confirm keys")
+-
+-
+-def _fingerprint(vault) -> str:
+-    return compute_fingerprint(bytes(vault.keypair.signing_pk), bytes(vault.keypair.encryption_pk))
+-
+-
+-def _lost_rotated_device(team, url, tmp_path):  # noqa: F811
+-    """Bob rotated K1 -> K2, lost that device, the server went back to K1."""
+-    db, admin, client, bob, bob_client = team
+-    bob_id = bob.db.get_meta("user_id")
+-    _found_with_bob(client, bob)
+-    ops = _ops(admin)
+-    item = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw"}])
+-    revocation.grant_member(admin, client, bob_id, ops, "write")
+-    _confirm_founder(admin, bob)
+-    bob_client.pull()
+-    assert bob.get_field_value(item, "password") == "ops-pw"
+-    own = bob.create_entry(bob.db.get_meta("root_node_id"), "mine", [{"key": "password", "value": "own"}])
+-    bob_client.push()
+-    backup = copy.deepcopy(db._storage)
+-    _rotate(bob, bob_client, url).push()
+-    rotated_pk = bytes(bob.keypair.signing_pk).hex()
+-    admin_client = _client(admin, url)
+-    _pull_confirming(admin_client)
+-    assert admin_client.team_state().members[bob_id].signing_pk == rotated_pk
+-    bob.lock()  # the device holding K2 is gone
+-
+-    db._storage.clear()
+-    db._storage.update(copy.deepcopy(backup))
+-    _forget_server_cache()
+-    _pull_confirming(admin_client)  # puts member.keys (K2) back
+-
+-    laptop = _vault(tmp_path / "laptop", "bob")
+-    cli._server_connect_flow(url, laptop, PASSWORD)  # K1, the key the log retired
+-    assert laptop.db.get_meta("user_id") == bob_id
+-    assert bytes(laptop.keypair.signing_pk).hex() != rotated_pk
+-    _confirm_founder(admin, laptop)  # the user compares it on the new device
+-    return admin_client, laptop, ops, item, own
+ 
+ 
+ def test_a_member_who_lost_the_rotated_device_is_readmitted(team, server, tmp_path):  # noqa: F811
+diff --git a/tests/test_review11_readmit_hand_over.py b/tests/test_review11_readmit_hand_over.py
+index 6df6231..9080ce2 100644
+--- a/tests/test_review11_readmit_hand_over.py
++++ b/tests/test_review11_readmit_hand_over.py
+@@ -20,9 +20,9 @@ import pytest
+ from server.app import team_log as server_team_log
+ from server.app.errors import TEAM_LOG_REFUSED, ApiError
+ from sezam.vault import team_migration
++from tests.keys_changed_elsewhere import _confirming, _fingerprint, _lost_rotated_device
+ from tests.test_integration_client_server import _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+-from tests.test_review10_readmit import _confirming, _fingerprint, _lost_rotated_device
+ from tests.test_review9_team_identity import _rotate
+ from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401
+ 
+diff --git a/tests/test_review13_forget_pin_web.py b/tests/test_review13_forget_pin_web.py
+index c4c29a0..43838c1 100644
+--- a/tests/test_review13_forget_pin_web.py
++++ b/tests/test_review13_forget_pin_web.py
+@@ -5,60 +5,9 @@ the pinned genesis, and then follows the server's log as a new one.
+ 
+ from __future__ import annotations
+ 
+-import json
+ 
+-from tests.team_log_vectors import B, D, Log
++from tests.page_left_a_log import OLD, _run
+ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401
+-from tests.test_team_log_web_rekey import FUNCTIONS, TEAMLOG_JS, _secrets
+-from tests.test_web_old_kek_records import FAKE_IDB
+-
+-EXTRA = [
+-    "webPinnedTeamGenesis", "forgetWebTeamLogPinLocked", "webTeamLogRefusal", "loadWebLocalStateLocked",
+-    "loadSyncCheckpoint", "saveSyncCheckpoint", "syncCheckpointRecordId", "syncCheckpointAAD",
+-]
+-OLD = Log().genesis().member(B)
+-NEW = Log().genesis(D)
+-
+-
+-def _run(script: str):
+-    prelude = FAKE_IDB + f"""
+-      const TL = globalThis.SezamTeamLog;
+-      const OLD = {json.dumps(OLD.records)};
+-      const NEW = {json.dumps(NEW.records)};
+-      const me = {json.dumps(_secrets(B))};
+-      state.userId = {json.dumps(B.uid)};
+-      state.kek = newKek;
+-      globalThis.currentPasswordProof = async p => (p === 'pw' ? 'ab' : null);
+-      state.sessionSerial = 1;
+-      state.keypair = {{ signingSk: hexToBytes(me.signingSk), signingPk: hexToBytes(me.signingPk),
+-                        encryptionSk: hexToBytes(me.encryptionSk) }};
+-      t = (key, args) => key + (args ? ' ' + JSON.stringify(args) : '');
+-      const old = {{ records: OLD, team: TL.replay(OLD, sodium) }};
+-      const fresh = TL.replay(NEW, sodium);
+-      const want = old.team.genesisHash;
+-      const pull = async () => {{
+-        apiFetch = async () => ({{ head: teamLogPin(fresh), records: NEW }});
+-        try {{
+-          const got = await syncWebTeamLog(teamLogPin(fresh), state.teamLog, state.syncCheckpoint?.team_log, sodium);
+-          return got.team.genesisHash === fresh.genesisHash;
+-        }} catch (err) {{ return err.message; }}
+-      }};
+-      const forget = async typed => {{
+-        try {{ return await forgetWebTeamLogPinLocked(typed, 'pw', 1, sodium); }} catch (err) {{ return err.message; }}
+-      }};
+-      // This browser followed and confirmed the old log.
+-      state.teamLog = old;
+-      await saveConfirmedTeamGenesis(want, sodium);
+-      state.syncCheckpoint = {{ last_sync_seq: 3, state_hash: 'a'.repeat(64), team_log: teamLogPin(old.team),
+-                               timestamp: 1 }};
+-      await saveSyncCheckpoint(state.syncCheckpoint, sodium);
+-      state.syncCheckpointLoaded = true;
+-    """
+-    helpers = (TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, "
+-               "FORGET_PIN_MIN_CHARS = 16, BLOB_KIND = { NODE_META: 1 };\n"
+-               + "\n".join(_function(n) for n in FUNCTIONS + EXTRA))
+-    return _run_source(helpers, "(async () => {" + prelude + script + "\n})()")
+-
+ 
+ def test_a_browser_leaves_a_lost_log_and_follows_the_new_one():
+     result = _run("""
+diff --git a/tests/test_review14_forget_pin_login_web.py b/tests/test_review14_forget_pin_login_web.py
+index 756c1db..870d898 100644
+--- a/tests/test_review14_forget_pin_login_web.py
++++ b/tests/test_review14_forget_pin_login_web.py
+@@ -15,7 +15,7 @@ from __future__ import annotations
+ 
+ from pathlib import Path
+ 
+-from tests.test_review13_forget_pin_web import _run
++from tests.page_left_a_log import _run
+ from tests.test_review_web import _function, pytestmark  # noqa: F401
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+diff --git a/tests/test_review8_reseed_after_rollback.py b/tests/test_review8_reseed_after_rollback.py
+index 7195b20..d62be6c 100644
+--- a/tests/test_review8_reseed_after_rollback.py
++++ b/tests/test_review8_reseed_after_rollback.py
+@@ -12,7 +12,8 @@ from __future__ import annotations
+ from sezam.vault import pending_states
+ from sezam.vault.reseed import reseed_server
+ from sezam.vault.sync_common import SERVER_ROLLBACK_META
+-from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
++from tests.restored_team import _wipe
++from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     _client,
+     _entry_value,
+diff --git a/tests/test_review9_member_rotation_envelope.py b/tests/test_review9_member_rotation_envelope.py
+index 6986a9f..0eebb06 100644
+--- a/tests/test_review9_member_rotation_envelope.py
++++ b/tests/test_review9_member_rotation_envelope.py
+@@ -13,9 +13,9 @@ import pytest
+ 
+ from sezam.vault import key_change, revocation
+ from sezam.vault.sync_own_keys import OWN_ENVELOPES_CHECKED_META
++from tests.keys_changed_elsewhere import _pull_confirming
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+-from tests.test_review9_team_log_restore import _pull_confirming
+ from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
+ from tests.test_team_log_desktop_changes import _ops
+ 
+diff --git a/tests/test_review9_team_log_restore.py b/tests/test_review9_team_log_restore.py
+index 9e7fa03..1db7e4e 100644
+--- a/tests/test_review9_team_log_restore.py
++++ b/tests/test_review9_team_log_restore.py
+@@ -13,6 +13,7 @@ import pytest
+ from sezam.models import new_ulid
+ from sezam.vault import revocation
+ from sezam.vault.team_log_local import GENESIS_META, TeamLogMismatch
++from tests.keys_changed_elsewhere import _pull_confirming
+ from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_team_log_desktop import (  # noqa: F401
+@@ -207,21 +208,6 @@ def test_a_restore_from_before_an_identity_rotation_brings_the_rotation_back(tea
+     assert bob.get_field_value(item, "password") == "ops-pw"
+ 
+ 
+-def _pull_confirming(client) -> dict:
+-    """A pull whose user confirms a rotated member key (TOFU), as the CLI asks."""
+-    from sezam.vault.sync_common import TofuKeyChangeError
+-
+-    for _ in range(4):
+-        try:
+-            pulled = client.pull()
+-            if not pulled.get("key_changes"):
+-                return pulled
+-            raise pulled["key_changes"][0]  # R18-M8: the CLI asks about it
+-        except TofuKeyChangeError as change:
+-            client.confirm_tofu_key_change(change, change.new_fingerprint)
+-    raise AssertionError("pull kept asking to confirm keys")
+-
+-
+ @pytest.mark.usefixtures("before_s6")  # founds the log over an older server's member
+ def test_restore_never_gives_a_member_keys_the_account_does_not_hold(team):  # noqa: F811
+     from sezam import teamlog
+diff --git a/tests/test_rotation_reply_lost_then_log_lost_sm19.py b/tests/test_rotation_reply_lost_then_log_lost_sm19.py
+index 229c008..71c41ec 100644
+--- a/tests/test_rotation_reply_lost_then_log_lost_sm19.py
++++ b/tests/test_rotation_reply_lost_then_log_lost_sm19.py
+@@ -17,9 +17,9 @@ it signs in with), as the rotation itself would have.
+ 
+ from __future__ import annotations
+ 
++from tests.keys_changed_elsewhere import _pull_confirming
+ from tests.test_integration_client_server import _client, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+-from tests.test_review9_team_log_restore import _pull_confirming
+ from tests.test_sync_state_machine import _fail_once, _injected
+ from tests.test_team_log_desktop import (  # noqa: F401
+     _confirm_founder,
+diff --git a/tests/test_s2_login_records_mariadb.py b/tests/test_s2_login_records_mariadb.py
+index cc6407e..6f17c5a 100644
+--- a/tests/test_s2_login_records_mariadb.py
++++ b/tests/test_s2_login_records_mariadb.py
+@@ -28,6 +28,7 @@ from sezam import cli  # noqa: E402
+ from sezam.vault.log_put_back import full_resync_refusal  # noqa: E402
+ from sezam.vault.revocation import revoke_member  # noqa: E402
+ from sezam.vault.sync_client import KeyEpochStale  # noqa: E402
++from tests.keys_changed_elsewhere import _change_password
+ from tests.test_integration_client_server import (  # noqa: E402
+     PASSWORD,
+     _client,
+@@ -36,7 +37,6 @@ from tests.test_integration_client_server import (  # noqa: E402
+     _share_with_logged_member,
+     _vault,
+ )
+-from tests.test_r13_token_from_before_the_account import _change_password  # noqa: E402
+ from tests.test_review2_server_mariadb import _DSN, _parse_dsn, _signed, mariadb  # noqa: E402,F401
+ from tests.test_rollback_commit_token_sm7 import sees_rollback  # noqa: E402
+ from tests.test_s1_upgrade_mariadb import _team, _worker, name  # noqa: E402,F401
+diff --git a/tests/test_team_log_phone.py b/tests/test_team_log_phone.py
+index 74af22d..d23d83f 100644
+--- a/tests/test_team_log_phone.py
++++ b/tests/test_team_log_phone.py
+@@ -100,7 +100,7 @@ def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_p
+     if case == "member-rotated-honest":  # goal #369: the admin seals to the member's new key
+         from tests.test_integration_client_server import _client
+         from tests.test_review9_team_identity import _rotate
+-        from tests.test_review9_team_log_restore import _pull_confirming
++        from tests.keys_changed_elsewhere import _pull_confirming
+         from tests.test_team_log_desktop import _confirm_founder
+         _confirm_founder(admin, bob)
+         bob_client = _client(bob, url)
