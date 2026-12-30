@@ -1285,7 +1285,7 @@ MUTANTS = (
         "TL2", "open", "src/sezam/vault/sync_client.py",
         "                raise KeyEpochStale() from exc\n            if server_error(exc, 401):\n",
         "                raise\n            if server_error(exc, 401):\n",
-        ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
+        ("tests/test_identity_rotation.py::test_another_desktop_of_the_account_takes_the_new_identity_over",),
         "a device whose key a sibling's rotation retired is not told to take the keys over",
     ),
     # R12 seed 120504 TL-f: the oracle excuses a refused rejoin only for a
@@ -1556,14 +1556,14 @@ MUTANTS = (
         "        return {}\n"
         "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
         "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
-        ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
+        ("tests/test_full_resync_ends_a_hold.py::test_a_saved_copy_brought_back_asks_the_server_too",),
         "R13 sa3: a pull from checkpoint 0 judges again the unverified copies another server state had served",
     ),
     Mutant(
         "LS1r", "revert", "src/sezam/vault/sync_resync.py",
         "            self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, {})\n",
         "",
-        ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
+        ("tests/test_full_resync_ends_a_hold.py::test_after_the_servers_state_nothing_comes_out_of_the_corner",),
         "R13 sa3: a full resync keeps what waited for a key change though the server no longer serves it",
     ),
     Mutant(
@@ -1669,14 +1669,14 @@ MUTANTS = (
         "EH2", "revert", "src/sezam/vault/sync_writers.py",
         "            and (to_removed(obj) or (target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
         "            and ((target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
-        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
+        ("tests/test_guard_removals.py::test_a_share_a_stand_in_never_saw_is_taken_back",),
         "r12 sa: a kept envelope of this account's is not judged again once the log removed its member",
     ),
     Mutant(
         "EH3", "branch", "src/sezam/vault/sync_writers.py",
         "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\") or to_removed(obj)\n",
         "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\")\n",
-        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
+        ("tests/test_guard_removals.py::test_a_share_a_stand_in_never_saw_is_taken_back",),
         "r12 sa: a removed member's kept envelope is dropped, not withdrawn, once another account re-keyed its folder",
     ),
     Mutant(
@@ -2205,7 +2205,7 @@ MUTANTS = (
         "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== "
         "'entry'));\n"
         "    if (queued.length || conflicts.length)",
-        ("tests/test_r11_web_restore_export.py", "tests/test_r13_d13_sae1_saved_copy_holds_it.py"),
+        ("tests/test_r11_web_restore_export.py",),
         "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
         "its entries out; the state machine counts them exported (_check_web_takeover_download)",
     ),
@@ -2213,7 +2213,7 @@ MUTANTS = (
         "TE1", "revert", "server/app/dependencies.py",
         "    if issued_before_account(payload, current_user[6]):\n",
         "    if False:\n",
-        ("tests/test_r13_token_from_before_the_account.py",),
+        ("tests/test_guard_on_the_server.py::test_a_sign_in_older_than_its_account_is_refused",),
         "R13 reseed-authority (d13-tle1): a reseed or rejoin makes the account row again and a token revoked "
         "before the loss matches its epoch again",
     ),
@@ -2259,7 +2259,7 @@ MUTANTS = (
         "RL1", "revert", "src/sezam/vault/sync_rekey.py",
         "            if row[\"mine\"] or cand.logged(found[0]):\n",
         "            if row[\"mine\"]:\n",
-        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+        ("tests/test_reseal_ownership_rules.py",),
         "R13 d12-sa1: another writer's item counts as replaced only by the re-key's archive (dek_archive), "
         "which a full resync prunes",
     ),
@@ -2267,7 +2267,7 @@ MUTANTS = (
         "RL2", "revert", "src/sezam/vault/reseal_plan.py",
         "        named = self.logged(bytes_to_ulid(dek_id), tomb)\n",
         "        named = None\n",
-        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+        ("tests/test_reseal_ownership_rules.py",),
         "R13 d12-sa1: the reseal's candidates come from the mirror again (deks rows bound to no folder)",
     ),
     Mutant(
@@ -2295,7 +2295,7 @@ MUTANTS = (
         "RL9", "revert", "src/sezam/vault/reseal_plan.py",
         "        return current_held and mine and unsent\n",
         "        return False\n",
-        ("tests/test_reseal_ownership_rules.py", "tests/test_reseed_sends_every_named_key.py"),
+        ("tests/test_reseal_ownership_rules.py",),
         "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
     ),
     Mutant(
@@ -2324,15 +2324,14 @@ MUTANTS = (
         "RL8", "revert", "src/sezam/vault/sync_resync.py",
         "        held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {\n",
         "        held = {row[\"id\"] for row in self._db.fetchall(\"SELECT id FROM deks\")} if True else {\n",
-        ("tests/test_reseal_after_archive_pruned.py",),
+        ("tests/test_guard_held_back.py::test_a_whole_list_without_his_newest_key_takes_nothing_from_a_reader",),
         "R13 d12-sa1: a full resync's 'held' comes from the mirror it prunes, not from what the device opens",
     ),
     Mutant(
         "GW1", "revert", "src/sezam/vault/sync_pull.py",
         "            answer_what_says_the_same(self)\n",
         "",
-        ("tests/test_reseal_after_archive_pruned.py",
-         "tests/test_reseal_ownership_rules.py"),
+        ("tests/test_only_the_sender_gives_the_key.py::test_everything_that_waits_goes_out_once",),
         "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
     ),
     Mutant(
@@ -2569,7 +2568,8 @@ MUTANTS = (
         "sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
         "sent, objects: Object.fromEntries(Object.entries(objects).filter(([, o]) => o.object_type "
         "!== 'entry')) };\n",
-        (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
+        (
+            "tests/test_guard_after_a_backup.py::test_what_waited_on_the_page_under_the_old_password_is_sent_after_the_loss",),
         "R13 set-aside-check: the page's set-aside record drops the edit it set aside (the restore cannot "
         "give it back)",
     ),
@@ -2577,7 +2577,8 @@ MUTANTS = (
         "SA4", "revert", "web/static/js/app.js",
         "    await withWebSyncLock(async () => {\n        const outbox = { ...restored, ...state.outbox };\n",
         "    await withWebSyncLock(async () => {\n        const outbox = { ...state.outbox };\n",
-        (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
+        (
+            "tests/test_guard_after_a_backup.py::test_what_waited_on_the_page_under_the_old_password_is_sent_after_the_loss",),
         "R13 set-aside-check: restoring the set-aside changes discards the record without queueing them",
     ),
     Mutant(
@@ -2877,8 +2878,8 @@ MUTANTS = (
         "            lost_grant_keys.note_dropped_envelopes(\n"
         "                self._db, self._user_id, set(ids_by_type[\"envelope\"]) | set(log_named_envelopes))\n",
         "",
-        ("tests/test_r13_lost_grant_key_rekeyed.py::test_the_full_resync_notes_the_key_of_an_envelope_the_restore_took",
-         "tests/test_r13_d13_sae1_saved_copy_holds_it.py::test_no_member_the_log_removed_holds_the_key_of_a_live_object"),
+        ("tests/test_r13_lost_grant_key_rekeyed.py::"
+         "test_the_full_resync_notes_the_key_of_an_envelope_the_restore_took",),
         "R13 removed-holds-key: the full resync drops an envelope the server lost without a trace; the member "
         "removed then (or before) keeps the folder's current key, nothing re-keys it",
     ),
@@ -12074,8 +12075,7 @@ MUTANTS += (
         "MD1", "revert", GK_PY,
         "shown |= set(range(at + 1, keys.index(new) + 1))",
         "shown |= {keys.index(new)}",
-        (GKU + "test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop",
-         MDG + "[laptop]"),
+        (GKU + "test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop",),
         "a key the server lost holds the next one back from every member who has none, for good",
     ),
     Mutant(
@@ -12089,7 +12089,7 @@ MUTANTS += (
         "MD3", "revert", RU_JS,
         "!webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)",
         "true",
-        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back", MDG + "[page]"),
+        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back",),
         "page: a key the server lost holds the next one back from every member who has none, for good",
     ),
     Mutant(
@@ -16453,8 +16453,7 @@ MUTANTS += (
         "DC14", "revert", "src/sezam/vault/sync_collect.py",
         'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
         "carried is None or (",
-        ("tests/test_r13_i22_envelope_of_a_replaced_key.py",
-         "tests/test_reseed_sends_every_named_key.py"),
+        ("tests/test_r13_i22_envelope_of_a_replaced_key.py",),
         "a delete sent again after the server lost it stays on a key nobody else has",
     ),
     Mutant(
@@ -17512,6 +17511,189 @@ MUTANTS += (
         '        _encryptionSecretKey != null &&\n        _encryptionPublicKey != null) {\n',
         ("tests/test_the_founder_is_not_the_admin.py::test_a_founder_reads_what_the_next_admin_seals_for_her[phone]",),
         "the phone of who founded the team opens no folder whose key another admin sealed for her",
+    ),
+)
+
+# Guards for package X (docs/SIMPLIFICATION.md, step 4): stories a person lives
+# through, green before and after the old recovery after a loss is taken out.
+# Each of these breaks the one line its guard is about.
+GX_H = "tests/test_guard_held_back.py::"
+GX_R = "tests/test_guard_removals.py::"
+GX_B = "tests/test_guard_after_a_backup.py::"
+GX_S = "tests/test_guard_on_the_server.py::"
+
+MUTANTS += (
+    Mutant(
+        "GX1", "revert", "src/sezam/vault/sync_apply.py",
+        'if not dek_id or not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):',
+        "if not dek_id:",
+        (GX_H + "test_a_share_whose_key_is_kept_back_stops_no_pull",),
+        "a share that comes without its key stops the whole pull",
+    ),
+    Mutant(
+        "GX2", "revert", "src/sezam/vault/sync_rekey.py",
+        ' or row["id"] in not_served):',
+        "):",
+        (GX_H + "test_a_folder_left_out_of_the_whole_list_starts_nothing",),
+        "the desktop seals a folder again that the server only left out of its list",
+    ),
+    Mutant(
+        "GX3", "revert", "src/sezam/vault/sync_writers.py",
+        "if obj_id not in in_batch and _sealing_dek_id(obj) in team.dek_index",
+        "if False",
+        (GX_H + "test_a_folder_that_comes_before_the_log_names_its_key_shows_by_itself[desktop]",),
+        "desktop: what came before the log named its key stays hidden until everything is downloaded again",
+    ),
+    Mutant(
+        "GX4", "revert", "mobile/lib/services/team_log_client.dart",
+        " ||\n        _keyNowKnown(Map<String, dynamic>.from(obj), team))",
+        ")",
+        (GX_H + "test_a_folder_that_comes_before_the_log_names_its_key_shows_by_itself[phone]",),
+        "phone: what came before the log named its key stays hidden until everything is downloaded again",
+    ),
+    Mutant(
+        "GX5", "revert", "web/static/js/app.js",
+        "        plan = webTeamRekeyPlan(team, revokedUserId, _sodium, true);\n",
+        "",
+        (GX_R + "test_an_account_the_log_never_named_stays_out[page]",),
+        "page: somebody removed before the log named him is let in by another computer later",
+    ),
+    Mutant(
+        "GX23", "open", "src/sezam/vault/revocation.py",
+        "            _remove_unnamed(vault, client, team, user_id)\n",
+        "            client.revoke_user(user_id)\n",
+        (GX_R + "test_an_account_the_log_never_named_stays_out[desktop]",),
+        "desktop: somebody removed before the log named him is let in by another computer later",
+    ),
+    Mutant(
+        "GX6", "revert", "src/sezam/vault/sync_resync.py",
+        """            for table, kept in resync_went_back.keep_of_a_writer_out(
+                    self, accepted, unauthorized, server_copies).items():
+""",
+        "            for table, kept in ():\n",
+        (GX_R + "test_what_a_removed_writer_sent_last_stays_with_whoever_took_it[desktop]",),
+        "desktop: what a colleague typed just before the removal is gone for everybody",
+    ),
+    Mutant(
+        "GX7", "revert", "web/static/js/app.js",
+        "    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut(_sodium))) {\n",
+        "    if (await sendItemsAfterTheirKeys(_sodium, [])) {\n",
+        (GX_R + "test_what_a_removed_writer_sent_last_stays_with_whoever_took_it[page]",),
+        "page: what a colleague typed just before the removal is gone for everybody",
+    ),
+    Mutant(
+        "GX8", "revert", "server/app/team_log.py",
+        '        if not step["readded"]:\n',
+        "        if True:\n",
+        (GX_S + "test_somebody_let_in_again_keeps_his_public_links",),
+        "somebody let in again in one step loses the links he sent to customers",
+    ),
+    Mutant(
+        "GX9", "open", "server/app/team_log.py",
+        '        if not step["readded"]:\n',
+        "        if False:\n",
+        (GX_S + "test_somebody_let_in_again_keeps_his_public_links",),
+        "the public links of somebody removed for good still open",
+    ),
+    Mutant(
+        "GX10", "open", "src/sezam/vault/pending_states.py",
+        "    outbox.replace_items(db, outbox.REVOKE, [(user_id, None) for user_id in queue])\n",
+        "    outbox.replace_items(db, outbox.REVOKE, [])\n",
+        (GX_B + "test_a_removal_that_was_not_finished_is_finished_after_the_loss[drops the re-key]",),
+        "a removal cut before the folder's new key is forgotten: the removed person keeps the folder's key",
+    ),
+    Mutant(
+        "GX11", "revert", "src/sezam/vault/crud.py",
+        "            self.dek_mgr.rewrap_all_deks(new_kek, bump_version=key_epoch is None)\n            from ..crypto.aead",
+        "            from ..crypto.aead",
+        (GX_B + "test_connect_after_a_lost_change_of_keys_shuts_nobody_out",),
+        "'connect' after a lost change of keys: the folder keys stay under a password key this computer no longer has",
+    ),
+    Mutant(
+        "GX12", "revert", "src/sezam/vault/snapshots.py",
+        '        staged.set_meta(RESEND_LOST_META, "1")\n',
+        "",
+        (GX_B + "test_a_copy_saved_after_the_loss_can_be_restored",),
+        "a saved copy taken back after a loss never goes out, and the next download drops what is in it",
+    ),
+    Mutant(
+        "GX13", "revert", "mobile/lib/services/sync_service.dart",
+        "        ? const <Uint8List>[]\n        : await _accountSigningKeys();\n    final held = [",
+        "        ? const <Uint8List>[]\n        : [_vault.signingPublicKey!];\n    final held = [",
+        (GX_B + "test_the_phones_saved_copy_has_what_an_earlier_key_signed",),
+        "the file the phone saves before it takes the server's state lacks what an earlier key signed",
+    ),
+)
+
+
+GX_P = "tests/test_guard_server_put_back.py::"
+GX_W = "tests/test_guard_an_ordinary_week.py::"
+
+MUTANTS += (
+    Mutant(
+        "GX14", "revert", "src/sezam/vault/sync_push.py",
+        '            body["check_token"] = anchor_token\n',
+        '            del body["check_seq"]\n',
+        (GX_P + "test_a_device_says_it_opens_and_keeps_what_was_typed[desktop-items]",),
+        "desktop: the first change sent after a loss goes on top of the older data, and nobody notices the loss",
+    ),
+    Mutant(
+        "GX15", "revert", "src/sezam/vault/sync_resync.py",
+        "        self._db.backup(exported)\n        logger.warning(\"Full resync: this device's copy saved to %s\", exported)\n",
+        "",
+        (GX_P + "test_a_device_says_it_opens_and_keeps_what_was_typed[desktop-items]",),
+        "desktop: 'take the server's state' saves no copy, and what was typed is gone",
+    ),
+    Mutant(
+        "GX16", "revert", "mobile/lib/services/sync_service.dart",
+        "    if (!fullResync && gate == 'head_behind') {\n",
+        "    if (!fullResync && gate == 'head_ahead') {\n",
+        (GX_P + "test_a_device_says_it_opens_and_keeps_what_was_typed[phone-items]",),
+        "phone: it takes a server that lost data for a good one and says nothing",
+    ),
+    Mutant(
+        "GX17", "revert", "src/sezam/vault/crud.py",
+        "            self.dek_mgr.rewrap_all_deks(new_kek, bump_version=key_epoch is None)\n            from ..crypto.aead",
+        "            from ..crypto.aead",
+        (GX_P + "test_a_password_changed_since_the_backup_shuts_nobody_out[desktop]",),
+        "desktop: once the server's older password is taken over, nothing in the vault opens",
+    ),
+    Mutant(
+        "GX18", "revert", "web/static/js/app.js",
+        "        encrypted_dirty_state: bytesToHex(packed), kdf: state.kdf || null,\n",
+        "        encrypted_dirty_state: '', kdf: state.kdf || null,\n",
+        (GX_P + "test_a_member_the_backup_does_not_know_keeps_what_was_typed[page]",),
+        "page: what waited is not in the browser any more after it was closed",
+    ),
+    Mutant(
+        "GX19", "revert", "src/sezam/vault/team_log_state.py",
+        "        confirmed_genesis=db.get_meta(CONFIRMED_GENESIS_META),\n        user_id=user_id,\n",
+        "        confirmed_genesis=None,\n        user_id=user_id,\n",
+        (GX_P + "test_a_new_device_has_the_state_of_the_backup_and_goes_on[desktop]",),
+        "a new computer of a member does not trust the team's log, and shows him nothing of the team",
+    ),
+    Mutant(
+        "GX20", "revert", "server/app/routers/sync.py",
+        "                    accepted.append(PushObjectResult(id=obj.id, commit_seq=None))\n\n                else:\n",
+        "                    conflicts.append(PushObjectResult(id=obj.id, error=\"conflict\", server_version=existing[0],\n"
+        "                                                      server_payload_hash=existing[1]))\n\n                else:\n",
+        (GX_W + "test_an_ordinary_week",),
+        "a change whose answer got lost is a question when it is sent again",
+    ),
+    Mutant(
+        "GX21", "revert", "server/app/routers/sync.py",
+        "                    accepted.append(PushObjectResult(id=obj.id, commit_seq=None))\n\n                else:\n",
+        "                    conflicts.append(PushObjectResult(id=obj.id, error=\"conflict\", server_version=existing[0],\n"
+        "                                                      server_payload_hash=existing[1]))\n\n                else:\n",
+        (GX_W + "test_the_admin_role_goes_to_a_colleague_for_a_week_and_comes_back",),
+        "the same in a week with a stand-in admin",
+    ),
+    Mutant(
+        "GX22", "open", "src/sezam/vault/sync_apply.py",
+        "                own_to_removed = unnamed_removal.goes_with_their_rekey(self, team, created_by, user_id, dek_id)\n",
+        "                own_to_removed = False\n",
+        (GX_R + "test_her_other_computer_finishes_the_removal",),
+        "a removal cut short on one computer is not finished by the other: the removed person keeps the folder's key",
     ),
 )
 

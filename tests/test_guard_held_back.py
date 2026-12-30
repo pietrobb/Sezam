@@ -201,3 +201,29 @@ def test_a_folder_left_out_of_the_whole_list_starts_nothing(team, anna):  # noqa
         assert items_on(team.db) == on_the_server
         page.sign_in()
         assert page.shown() == in_both | {("note", "2")}
+
+
+def test_a_whole_list_without_his_newest_key_takes_nothing_from_a_reader(team, anna):  # noqa: F811
+    """Dana is removed, so Servers has a new key, and Bob has it. Then the server
+    shows what it had before that, beside today's log of the team: the items
+    under the old key, and no new key for Bob. He takes this state, once and
+    again. He still holds both keys, so he goes on seeing what is in Servers."""
+    from server.app import team_log
+
+    team.joins("dana")
+    with closing(team.device("desktop", "bob", name="bobs")) as bob:
+        bob.sign_in()
+        before = backup_of(team.db)
+        revocation.revoke_member(anna.vault, _client(anna.vault, team.url), _id_of(team, "dana"))
+        assert anna.sync() is None
+        assert bob.sync() is None
+        assert bob.shown() == {("db01", "old")}
+        log = team.db._storage["team_log"]
+        put_back(team.db, before)
+        team.db._storage["team_log"] = log
+        team_log.forget_cache()
+
+        assert bob.sync() is not None, "the laptop noticed nothing"
+        for _again in range(2):  # the first time drops the note of the new key, the second reads without it
+            assert bob.take_the_servers_state() is None
+            assert bob.shown() == {("db01", "old")}
