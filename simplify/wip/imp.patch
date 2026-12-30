@@ -100,19 +100,17 @@ index 33036c6..04967ed 100644
  
  <h3>Export</h3>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 580d92a..e05b8ff 100644
+index 580d92a..205ccea 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -161,7 +161,8 @@ WEB_DEEP_CHAIN = "tests/test_r13_web_forged_deep_chain.py"
- PHONE_DEEP_CHAIN = "tests/test_r13_phone_forged_deep_chain.py"
- DESK_DEEP_CHAIN = "tests/test_r13_desktop_forged_deep_chain.py"
- # web-p7 review 5: the desktop's audit and a copy it never applied (B1); held-back moves (B2).
--DESK_AUDIT_NOT_HELD = "tests/test_r13_desktop_audit_copy_not_held.py"
-+DESK_AUDIT_NOT_IMP = "tests/test_an_import_names_what_it_leaves_out.py::"
-+HELD = "tests/test_r13_desktop_audit_copy_not_held.py"
- PHONE_DELETE_R4 = "tests/test_r13_phone_delete_keep_review4.py"
- # web-p7 review 7: a member who may not write the tree a forged move put her folder in (B1-B3).
- DESK_DROP = "tests/test_r13_desktop_member_drops_refused_change.py"
+@@ -17174,6 +17174,7 @@ MUTANTS += (
+     ),
+ )
+ 
++IMP = "tests/test_an_import_names_what_it_leaves_out.py::"
+ HELD = "tests/test_what_is_held_is_listed.py::"
+ 
+ MUTANTS += (
 @@ -17467,17 +17468,17 @@ MUTANTS += (
          "a folder whose key is dead stands nowhere once the folder it lies in is deleted",
      ),
@@ -209,7 +207,7 @@ index 580d92a..e05b8ff 100644
 +        "IMP10", "revert", "src/sezam/importers/into_vault.py",
 +        '            if self.member and folder == self.root:\n',
 +        '            if False:\n',
-+        (IMP + "test_a_list_of_passwords_goes_to_the_top_or_into_a_members_own_folder[skip-writes]",),
++        (IMP + "test_a_list_of_passwords_goes_to_the_top_or_into_a_members_own_folder[writes-skip]",),
 +        "a member's entry goes to the top of the vault, where no server takes it",
 +    ),
 +    Mutant(
@@ -2669,10 +2667,10 @@ index a5ddfad..8239e8c 100644
      broken.lock()
 diff --git a/tests/test_an_import_names_what_it_leaves_out.py b/tests/test_an_import_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..d424e62
+index 0000000..50c5ffb
 --- /dev/null
 +++ b/tests/test_an_import_names_what_it_leaves_out.py
-@@ -0,0 +1,887 @@
+@@ -0,0 +1,891 @@
 +"""A backup that cannot be taken back is a lost backup.
 +
 +The promise, for every format, for everybody and for each of the three ways to treat a conflict: after 'sezam import'
@@ -2687,6 +2685,7 @@ index 0000000..d424e62
 +
 +import json
 +import sys
++import time
 +import types
 +import zipfile
 +from copy import deepcopy
@@ -3141,23 +3140,23 @@ index 0000000..d424e62
 +    assert {e["name"] for e in t.admin.list_entries(own)} == {"seen", "new"}
 +
 +
-+def test_an_entry_that_does_not_open_does_not_stand_in_the_way_of_its_copy(alone):
++@pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
++def test_an_entry_that_does_not_open_does_not_stand_in_the_way_of_its_copy(alone, conflict):
 +    """The vault has an entry of the name and cannot open it. The file may be the way to have its text again."""
 +    work = alone.vault.create_node("Work")
 +    dead = alone.vault.create_entry(work, "mail", _typed("x"), tier=2)
-+    other = alone.vault.create_entry(work, "shop", _typed("here"))
-+    key = alone.vault.db.fetchone("SELECT dek_id FROM entries WHERE id = ?", (dead,))["dek_id"]
-+    _kill(alone.vault, key)
-+    for conflict in ("skip", "overwrite"):
-+        code, said = alone.put("csv", HEAD + GOOD, "--on-conflict", conflict)
-+        assert (code, said.splitlines()[0]) == (0, f"Imported {int(conflict == 'skip')} entries."), said
++    torn = alone.vault.create_entry(work, "bill", _typed("y"))  # its name opens, its text does not
++    alone.vault.create_entry(work, "shop", _typed("here"))
++    alone.vault.db.execute("UPDATE entries SET encrypted_data = zeroblob(200) WHERE id = ?", (torn,))
++    _kill(alone.vault, alone.vault.db.fetchone("SELECT dek_id FROM entries WHERE id = ?", (dead,))["dek_id"])
++    file = HEAD + GOOD + f"Work,bill,password,{SECRET} bill,1,0\n"
++    assert alone.put("csv", file, "--on-conflict", conflict) == (0, "Imported 2 entries.\n")
++    assert alone.put("csv", file, "--on-conflict", conflict)[1] == (
++        "Imported 0 entries.\nIn the vault already, with the same text: 2.\n")
 +    alone.vault.unlock(PASSWORD)
-+    assert held_that_opens(alone.vault, work) == {"mail": f"{SECRET} mail", "shop": "here"} and other
-+
-+
-+def held_that_opens(vault, folder):
-+    return {e["name"]: vault.get_field_value(e["id"], "password") for e in vault.list_entries(folder)
-+            if "does not open" not in e["name"]}
++    opens = [entry for entry in alone.vault.list_entries(work) if entry["id"] != torn]
++    assert {entry["name"]: alone.vault.get_field_value(entry["id"], "password") for entry in opens} == {
++        "mail": f"{SECRET} mail", "bill": f"{SECRET} bill", "shop": "here"}
 +
 +
 +def test_two_entries_with_one_name_stay_two_and_each_finds_its_own(alone):
@@ -3204,7 +3203,7 @@ index 0000000..d424e62
 +    """Bitwarden has the fields in another order, leaves out the empty ones and calls the seed of the codes "totp"."""
 +    alone.vault.create_entry(alone.vault.create_node("Work"), "mail", [
 +        {"key": "Notes", "value": "n"}, {"key": "TOTP", "value": "JBSWY3DPEHPK3PXP", "sensitive": True, "field_type": "totp"},
-+        {"key": "empty", "value": ""}, *_typed(SECRET), {"key": "username", "value": "me"}])
++        {"key": "username", "value": ""}, *_typed(SECRET), {"key": "door", "value": "left"}])
 +    before = held(alone.vault)
 +    cli._export_bitwarden(alone.vault, str(tmp_path / "x"))
 +    for conflict in ("skip", "overwrite", "duplicate"):
@@ -3339,6 +3338,7 @@ index 0000000..d424e62
 +def test_everything_in_a_csv_file_comes_in(alone):
 +    """A note longer than the csv module's own limit stopped the import, a line without a name or a key was left out
 +    without a word, and the blanks around a name of a file Sezam wrote itself were cut off."""
++    assert alone.put("csv", HEAD + ",,,,,\nWork,,,,,\n") == (0, "Imported 0 entries.\n")
 +    long = "x" * 200_000
 +    assert alone.put("csv", HEAD + f" Work , mail , password ,{SECRET},yes,\n,,,,,\nWork,mail,note,{long},no,\n"
 +                     f",,pin,{SECRET},1,\nWork,name only,,,,\nWork,mail,,no key,,\nWork,mail,note,again,,\n") == (
@@ -3409,7 +3409,9 @@ index 0000000..d424e62
 +        window.show()
 +        window.reject()
 +        assert window.isVisible()  # not while it runs: what it leaves out would never be seen
++        end = time.monotonic() + 30
 +        while window._worker is not None:
++            assert time.monotonic() < end, "the window waits for ever"
 +            app.processEvents()
 +        window.told = window._progress_status.toPlainText()
 +        window.titles = {window._title_label.text(), window._progress_title.text()}
