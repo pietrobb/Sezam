@@ -69,6 +69,12 @@ class Whose:
             return HIS  # and nothing here opens it
         return THE_TEAMS if named else NOBODY_KNOWS
 
+    def _opens_by_itself(self, folder_id: str) -> bool:
+        """A folder with a key of its own that opens here is his: what is in it opens."""
+        own = self._db.fetchone(
+            "SELECT d.id FROM nodes n JOIN deks d ON d.id = n.dek_id AND d.node_id = n.id WHERE n.id = ?", (folder_id,))
+        return own is not None and self._key(own["id"]) == HIS
+
     def anothers_alone(self, row, folder_id: Optional[str]) -> bool:
         """Whether nothing is to be said of ``row``, a folder or item in
         ``folder_id`` whose name does not open here: it is somebody else's.
@@ -89,5 +95,6 @@ class Whose:
         """
         whose, in_root = self._key(header_key(row["encrypted_meta"])), folder_id == self._db.get_meta("root_node_id")
         if whose == NOBODY_KNOWS:  # damaged, or the server left the key out
-            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})
+            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (
+                not self._opens_by_itself(row["id"]))
         return whose == ANOTHERS or whose == THE_TEAMS and in_root

@@ -1619,6 +1619,14 @@ class Vault:
         new_dek_id, _ = self.dek_mgr.create_dek("tier2", node_id)
         return new_dek_id
 
+    def _takes_no_tier2(self, node_id: str) -> bool:
+        """Whether the folder is a shared one or in one (_refuse_tier2_in_team_folder)."""
+        try:
+            self._refuse_tier2_in_team_folder(node_id)
+        except ValueError:
+            return True
+        return False
+
     def _refuse_tier2_in_team_folder(self, node_id: str) -> None:
         """TL7 (docs/DESIGN_TEAM_LOG.md §10): a tier-2 entry's own key is not in
         the team log, so in a team folder nobody else could read it and the

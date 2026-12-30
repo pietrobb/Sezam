@@ -2228,7 +2228,9 @@ def _collect_all_entries(
         "SELECT COUNT(*) FROM entries WHERE node_id = ? AND is_deleted = 0", (node_id,)
     )[0]
     # The root also lists what was left in deleted folders (Vault._same_place).
-    skipped["entries"] += live - sum(1 for entry in entries if entry["node_id"] == node_id)
+    at_the_top = vault.list_entries(node_id, closed=True) if node_id == vault.db.get_meta("root_node_id") else []
+    left_there = sum(1 for entry in at_the_top if entry["node_id"] != node_id)
+    skipped["entries"] += live + left_there - len(entries)
     for entry_meta in entries:
         try:
             entry = vault.read_entry(entry_meta["id"])

@@ -802,3 +802,114 @@ def test_what_lives_on_with_a_key_of_its_own_below_a_deleted_folder_is_seen(team
     _key_waits(t.bob, t.ops)
     t.bob.db.execute("UPDATE nodes SET is_deleted = 1 WHERE id IN (?, ?)", (t.ops, t.sub))
     assert tree(t.bob, None) == {f"{_name('shared folder', apart)}/", f"{_name('shared folder', apart)}/item"}
+
+
+# ---- what a person saved comes back ----
+
+
+def _seen_by_an_agent(vault):
+    from sezam.mcp.approval import ApprovalManager
+    from sezam.mcp.broker import MCPBroker
+
+    return {row["path"] for row in MCPBroker(vault, ApprovalManager()).access_overview()}
+
+
+@pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
+def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
+    """Bob writes in Ops. He saves his vault, deletes an item of his own and one of Ops by mistake and takes the
+    file back. It stopped at the first item of Ops, which stands first in the file, and brought nothing."""
+    from sezam import cli
+    from sezam.importers.csv_import import import_csv
+
+    t = team
+    his = t.bob.create_personal_folder("His")
+    bank = t.bob.create_entry(his, "bank", _typed("pin"))
+    assert t.bobs.push()["conflicts"] == []
+    before, seen = tree(t.bob, None), _seen_by_an_agent(t.bob)
+    cli._export_csv(t.bob, str(tmp_path / "x.csv"))
+    t.bob.delete_entry(bank), t.bob.delete_entry(t.x)
+    import_csv(t.bob, tmp_path / "x.csv", conflict_mode=conflict)
+    assert tree(t.bob, None) == before and _seen_by_an_agent(t.bob) == seen
+    assert t.bobs.push()["conflicts"] == []
+    t.client.pull()
+    assert "Ops/x" in tree(t.admin, None)
+
+
+def test_the_admin_takes_back_a_shared_folder_closed_to_an_ai_agent(team, tmp_path):  # noqa: F811
+    """Red on 62c4924 too: the folder's rule stands with each item in the file, and stopped the import."""
+    from sezam import cli
+    from sezam.importers.csv_import import import_csv
+
+    t = team
+    fin = t.admin.create_node("Fin", tier=2)
+    item = t.admin.create_entry(fin, "salary", _typed("1"))
+    assert t.client.push()["conflicts"] == []
+    _share_with_logged_member(t.url, t.admin, t.carol_id, fin, "read")
+    cli._export_csv(t.admin, str(tmp_path / "x.csv"))
+    t.admin.delete_entry(item)
+    import_csv(t.admin, tmp_path / "x.csv", conflict_mode="skip")
+    assert "Fin/salary" in tree(t.admin, None) and "Fin/salary" not in _seen_by_an_agent(t.admin)
+
+
+def test_an_item_closed_to_an_ai_agent_does_not_come_back_open(team, tmp_path):  # noqa: F811
+    """The file says "closed", and Ops is a shared folder an agent sees. The item does not go in without a word."""
+    from sezam.importers.csv_import import import_csv
+
+    t = team
+    assert "Ops/x" in _seen_by_an_agent(t.admin)
+    before = tree(t.admin, None)
+    (tmp_path / "x.csv").write_text("folder,name,field_key,field_value,sensitive,tier\nOps,card,pin,1234,1,2\n")
+    with pytest.raises(ValueError, match="cannot be in a shared team folder"):
+        import_csv(t.admin, tmp_path / "x.csv")
+    assert tree(t.admin, None) == before
+
+
+def test_the_export_counts_what_does_not_open_in_a_deleted_folder(team, tmp_path):  # noqa: F811
+    """The list has a line for it, and the export said that nothing is missing."""
+    from sezam import cli
+
+    t = team
+    left = t.admin.create_entry(t.sub, "left", _typed("x"))
+    t.admin.db.execute("UPDATE nodes SET is_deleted = 1 WHERE id = ?", (t.sub,))
+    assert cli._export_csv(t.admin, str(tmp_path / "whole.csv")) == {"folders": 0, "entries": 0}
+    _damage(t.admin, "entries", left)
+    assert _name("item", left) + DOES_NOT_OPEN in tree(t.admin, None)
+    assert cli._export_csv(t.admin, str(tmp_path / "x.csv"), allow_incomplete=True) == {"folders": 0, "entries": 1}
+
+
+def test_an_item_of_the_team_that_does_not_open_has_a_line_in_a_folder_that_does(team):  # noqa: F811
+    """A colleague moved it here from a folder Bob does not read, and it is not sealed anew yet."""
+    t = team
+    fin = t.admin.create_node("Fin")
+    assert t.client.push()["conflicts"] == []
+    _share_with_logged_member(t.url, t.admin, t.carol_id, fin, "read")
+    item = t.admin.create_entry(fin, "item", _typed("x"))
+    assert t.client.push()["conflicts"] == []
+    t.bobs.pull()
+    t.bob.db.execute("UPDATE entries SET node_id = ? WHERE id = ?", (t.ops, item))
+    assert _name("item", item) + DOES_NOT_OPEN in tree(t.bob, t.ops)
+
+
+def test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out(team, monkeypatch):  # noqa: F811
+    """X has a key of its own. The server leaves out P, the folder above it, and the key of P. A new desktop opens
+    all that is in X, the search found it, and no line of the tree said where it is."""
+    t = team
+    above = t.admin.create_node("P")
+    x = t.admin.create_node("X", parent_id=above)
+    t.admin.create_entry(x, "deep", _typed("kept"))
+    assert t.client.push()["conflicts"] == []
+    left_out = {above, t.admin.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (above,))[0]}
+    fetch = SyncClient._fetch_pull_pages
+
+    def without(self, *args, **kwargs):
+        out = fetch(self, *args, **kwargs)
+        out["objects"] = [obj for obj in out["objects"] if obj["id"] not in left_out]
+        return out
+
+    monkeypatch.setattr(SyncClient, "_fetch_pull_pages", without)
+    third, client = _new_desktop(t.url, t.tmp_path, "third")
+    client.pull()
+    third.lock(), third.unlock(PASSWORD)
+    lines, found = tree(third, None), [hit["path"] for hit in third.search("deep")]
+    third.lock()
+    assert f"{_name('folder', x)}/deep" in lines and found == [_name("folder", x)]
