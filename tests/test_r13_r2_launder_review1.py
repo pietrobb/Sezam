@@ -29,13 +29,14 @@ from sezam.vault.bring_home import HOME_TRIES_META
 from sezam.vault.rekey_net import stay_lines
 from sezam.vault.team_log_state import local_team_state
 from sezam.vault.sync_client import SyncClient
+from tests.restored_team import _state
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     _client,
     _logged_member,
     _share_with_logged_member,
     server,
 )
-from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with, _state
+from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with
 from tests.test_r13_r2_launder import (
     _forge_folder,
     _forge_x,

@@ -28,6 +28,7 @@ from sezam import cli  # noqa: E402
 from sezam.vault.log_put_back import full_resync_refusal  # noqa: E402
 from sezam.vault.revocation import revoke_member  # noqa: E402
 from sezam.vault.sync_client import KeyEpochStale  # noqa: E402
+from tests.keys_changed_elsewhere import _change_password
 from tests.test_integration_client_server import (  # noqa: E402
     PASSWORD,
     _client,
@@ -36,7 +37,6 @@ from tests.test_integration_client_server import (  # noqa: E402
     _share_with_logged_member,
     _vault,
 )
-from tests.test_r13_token_from_before_the_account import _change_password  # noqa: E402
 from tests.test_review2_server_mariadb import _DSN, _parse_dsn, _signed, mariadb  # noqa: E402,F401
 from tests.test_rollback_commit_token_sm7 import sees_rollback  # noqa: E402
 from tests.test_s1_upgrade_mariadb import _team, _worker, name  # noqa: E402,F401

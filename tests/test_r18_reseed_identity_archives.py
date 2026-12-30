@@ -14,7 +14,7 @@ import pytest
 from sezam.vault.reseed import _archives_to_send, reseed_message, reseed_server
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_common import OWN_IDENTITY_ARCHIVES_META, ServerError, own_identity_archives
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
 from tests.test_key_bound_after_restore_sm18 import _rotate
 from tests.test_rollback_commit_token_sm7 import _two_devices

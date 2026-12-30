@@ -12,7 +12,8 @@ from __future__ import annotations
 from sezam.vault import pending_states
 from sezam.vault.reseed import reseed_server
 from sezam.vault.sync_common import SERVER_ROLLBACK_META
-from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
+from tests.restored_team import _wipe
+from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _client,
     _entry_value,

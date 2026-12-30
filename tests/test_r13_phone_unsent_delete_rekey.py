@@ -14,12 +14,11 @@ import copy
 
 import pytest
 
+from tests.restored_team import _restored, _sync
 from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
 from tests.test_phone_unsent_edit import Phone, keys_of, reads
-from tests.test_r13_d15_sa_web_lost_rekey import _sync
 from tests.test_r13_r2_launder import _page
 from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
-from tests.test_r13_restore_requeued_rekey import _restored
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of
 
 

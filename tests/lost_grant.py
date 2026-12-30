@@ -26,9 +26,9 @@ from sezam.crypto.aead import BlobKind, encrypt, parse_envelope
 from sezam.models import bytes_to_ulid, ulid_to_bytes
 from sezam.vault import revocation
 from sezam.vault.sealed import open_sealed
+from tests.restored_team import _join, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, _vault
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join, _lose_the_log
+from tests.test_r13_rotation_meets_a_key_the_log_lost import _lose_the_log
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.web_tab import WebTab
 
@@ -254,7 +254,6 @@ def on_server(run) -> dict:
         out[name] = [f"v{obj['version']}", who.get(obj["signature_user_id"], "admin"), label,
                      run.folders.get(obj["parent_ref"], obj["parent_ref"]), "deleted" if obj["is_deleted"] else "live"]
     return out
-
 
 
 def history(vault, run) -> dict:

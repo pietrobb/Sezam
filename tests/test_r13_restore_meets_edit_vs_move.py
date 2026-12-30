@@ -13,11 +13,11 @@ import json
 import pytest
 
 from sezam.vault import revocation, sync_send
+from tests.restored_team import _restored
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_edit_vs_move import NAME, case  # noqa: F401  (fixture)
 from tests.test_r13_r2_launder import _new_desktop, _page
 from tests.test_r13_r2_launder_review1 import _pw, _sealed, _serve
-from tests.test_r13_restore_requeued_rekey import _restored
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
 from tests.test_rekey_rebase_review8 import _server_object
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)

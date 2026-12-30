@@ -38,104 +38,14 @@ from sezam import cli, teamlog
 from sezam.vault import pending_states, revocation, team_log_fork
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.team_log_state import _set_queued_changes, queued_changes
+from tests.restored_team import (
+    _everybody_ends_synced, _grant, _join, _key, _on_server, _pw, _reads, _restored, _resync, _revoke,
+    _second_changes_the_team, _state, _sync, _team,
+)
 from tests.team_log_vectors import F1, F2, A, B, C, K, Log
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join
 from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401  (node 24)
-from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
 from tests.test_team_log_desktop import _forget_server_cache
-
-
-def _yes(_fingerprint) -> bool:
-    return True
-
-
-def _pw(value: str) -> list[dict]:
-    return [{"key": "password", "value": value, "sensitive": True}]
-
-
-def _team(server, tmp_path, monkeypatch) -> SimpleNamespace:  # noqa: F811
-    """The admin's two desktops; Carol and Dave write F, Eve has nothing."""
-    url, db = server
-    laptop, second = _two_devices(url, tmp_path)
-    client = _client(laptop, url)
-    folder = _folder(laptop)
-    team = SimpleNamespace(url=url, db=db, laptop=laptop, second=second, folder=folder, ids={}, vaults={},
-                           tmp_path=tmp_path)
-    for name in ("carol", "dave", "eve"):
-        team.ids[name], team.vaults[name] = _join(url, client, tmp_path, monkeypatch, name)
-        if name != "eve":
-            _grant(team, laptop, name, folder)
-    team.x = laptop.create_entry(folder, "x", _pw("v1"))
-    client.push()
-    for vault in (second, *team.vaults.values()):
-        _sync(vault, url)
-    return team
-
-
-def _grant(team, vault, name, folder, level="write") -> None:
-    revocation.grant_member(vault, _client(vault, team.url), team.ids[name], folder, level, confirm_fingerprint=_yes)
-
-
-def _revoke(team, vault, name) -> None:
-    revocation.revoke_member(vault, _client(vault, team.url), team.ids[name])
-
-
-def _key(team, folder=None) -> str:
-    return teamlog.current_key(_state(team.db), folder or team.folder)
-
-
-def _resync(team, vault) -> None:
-    _client(vault, team.url).full_resync(confirmed=True)
-
-
-def _restored(team, backup) -> None:
-    _restore(team.db, backup)
-    _forget_server_cache()
-
-
-def _second_changes_the_team(team) -> None:
-    """The second desktop's full resync, then another folder shared with Dave."""
-    _resync(team, team.second)
-    other = team.second.create_node("G2")
-    _client(team.second, team.url).push()
-    _grant(team, team.second, "dave", other)
-
-
-def _reads(vault, entry_id) -> str:
-    return vault.get_field_value(entry_id, "password")
-
-
-def _on_server(team, object_id) -> bool:
-    return any(o["id"] == object_id and not o["is_deleted"] for o in team.db._storage["vault_objects"])
-
-
-def _everybody_ends_synced(team, *, members=("dave",), removed=("carol",)) -> None:
-    """x and a new item in F are read by everybody who should, a new device
-    of the admin included; a removed member has no envelope of F's key."""
-    for _ in range(2):
-        for vault in (team.laptop, team.second, *(team.vaults[name] for name in members)):
-            _sync(vault, team.url)
-    state = _state(team.db)
-    assert teamlog.may_seal(state, team.folder)
-    key = teamlog.current_key(state, team.folder)
-    assert _on_server(team, key), "the log names a key the server does not hold"
-    later = team.second.create_entry(team.folder, "later", _pw("later"))
-    _sync(team.second, team.url)
-    assert _on_server(team, later)
-    new = _vault(team.tmp_path / f"new{len(list(team.tmp_path.glob('new*')))}", "admin")
-    cli._server_connect_flow(team.url, new, PASSWORD)
-    for vault in (team.laptop, team.second, new, *(team.vaults[name] for name in members)):
-        _sync(vault, team.url)
-        assert (_reads(vault, team.x), _reads(vault, later)) == ("v1", "later")
-    for name in removed:
-        assert not state.members[team.ids[name]].active
-        assert not [o for o in team.db._storage["vault_objects"] if o["object_type"] == "envelope"
-                    and o["target_user_id"] == team.ids[name] and o["parent_ref"] == key and not o["is_deleted"]]
-    for vault in (team.laptop, team.second):
-        assert not pending_states.rekey_batch(vault.db)
-        assert not _client(vault, team.url).pending_team_changes()
 
 
 @pytest.mark.parametrize("change", ["shares another folder", "grants F to Eve", "removes Dave"])

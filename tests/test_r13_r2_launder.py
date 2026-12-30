@@ -514,7 +514,7 @@ def test_a_reseed_after_the_signed_move_gives_ops_nothing(server, tmp_path, monk
     and holds no x, seeds it again. Then x is only in the copy the laptop's
     full resync saves, and 'sezam restore' of it sends x again, for Fin."""
     from sezam.vault.reseed import reseed_server
-    from tests.test_ai_r3_reseed import _wipe
+    from tests.restored_team import _wipe
     from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
 
     url, db = server

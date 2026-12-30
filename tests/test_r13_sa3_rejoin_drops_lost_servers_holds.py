@@ -28,12 +28,12 @@ the phone already held after a full pull only what the server still serves.
 
 from __future__ import annotations
 
-import copy
 
 from sezam.vault import pending_states, revocation
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_common import TofuKeyChangeError
-from tests.test_ai_r3_reseed import _wipe
+from tests.keys_changed_elsewhere import _admin_behind_the_members_key_change
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
@@ -108,44 +108,6 @@ def test_a_rejoin_does_not_wait_for_what_the_lost_server_served(team, server):  
     pinned = bob.db.fetchone("SELECT signing_pk FROM known_keys WHERE user_id = ?",
                              (admin.db.get_meta("user_id"),))
     assert bytes(pinned["signing_pk"]) == bytes(admin.keypair.signing_pk)
-
-
-def _admin_behind_the_members_key_change(team, url, behind=None, backups=None):  # noqa: F811
-    """Bob rotates twice and writes into the shared folder between; the
-    admin's device ``behind`` (default: its only one) holds back what Bob
-    signed since. Returns it and the item Bob wrote. ``backups`` gets the
-    server's database from before the rotations."""
-    db, admin, client, bob, bob_client = team
-    _found_with_bob(client, bob)
-    _confirm_founder(admin, bob)
-    bob_client.pull()
-    ops = next(n["id"] for n in admin.list_nodes() if n["name"] == "Ops")
-    revocation.grant_member(admin, client, bob.db.get_meta("user_id"), ops, "write",
-                            confirm_fingerprint=lambda _fp: True)
-    bob_client.pull()
-    # Every device of the admin pins Bob's first key with what he wrote.
-    bob.create_entry(ops, "written before the rotations", [])
-    assert bob_client.push()["accepted"]
-    client.pull()
-    if behind is not None:
-        _client(behind, url).pull()
-    if backups is not None:
-        backups.append(copy.deepcopy(db._storage))
-    bob_client = _rotate(bob, bob_client, url)
-    bob_client.push()
-    # The admin's first device seals the folder's key to Bob's new key.
-    client.pull()
-    client.push()
-    bob_client.pull()
-    between = bob.create_entry(ops, "written between the rotations", [])
-    assert between in {a["id"] for a in bob_client.push()["accepted"]}
-    bob_client = _rotate(bob, bob_client, url)
-    bob_client.push()
-    device = behind if behind is not None else admin
-    device_client = _client(device, url)
-    assert device_client.pull().get("key_changes")
-    assert between in (device.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {})
-    return device, between
 
 
 def test_the_reseeding_device_finishes_behind_a_members_key_change(team, server):  # noqa: F811
@@ -244,4 +206,3 @@ def test_a_restored_copy_does_not_judge_again_what_the_server_served_before_it_w
         assert not _waiting(restored), _waiting(restored)
     finally:
         restored.lock()
-

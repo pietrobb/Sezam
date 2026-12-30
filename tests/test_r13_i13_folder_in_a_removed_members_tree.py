@@ -28,10 +28,11 @@ from sezam.vault.reseed import ReseedError, rejoin_server
 from sezam.vault.sealed import MAX_OBJECT_VERSION
 from sezam.vault.sync_writers import DEK_SIGNERS_META
 from sezam.vault.team_migration import confirm_founder, hand_over_admin
+from tests.restored_team import _pw, _yes
+from tests.story_of_a_handover import ADMINS, Story
 from tests.test_integration_client_server import PASSWORD, _vault, server  # noqa: F401  (fixture)
-from tests.test_r13_i10_reseed_without_the_founder import ADMINS, Story, _pw, _yes
 from tests.test_r13_phone_member_shared_folder import MEMBER_PASSWORD, _approve
-from tests.test_r13_restore_requeued_rekey import _restore
+from tests.test_rollback_commit_token_sm7 import _restore
 from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401  (needs node)
 from tests.test_team_log_desktop import _forget_server_cache
 from tests.web_tab import WebTab
@@ -640,5 +641,3 @@ def test_a_lost_key_that_names_no_folder_is_looked_for_in_every_folder():
       return [run('F', 'dek_archive'), run(null, 'dek_archive'), run(undefined, 'dek_archive'), run(null, 'node')];
     })()""")
     assert out == [[{"K2": "K3"}, "F"], [{"K2": "K3"}, "F,G"], [{"K2": "K3"}, "F,G"], [{}, ""]]
-
-

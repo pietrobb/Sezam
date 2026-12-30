@@ -13,7 +13,7 @@ from __future__ import annotations
 from sezam.vault import pending_states, revocation
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_common import unsent_envelope_count
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)

@@ -23,9 +23,9 @@ from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_common import ServerError, TofuKeyChangeError
 from sezam.vault.team_log_fork import follow_server
 from sezam.vault.team_log_local import TeamLogMismatch
+from tests.keys_changed_elsewhere import _lost_rotated_device
 from tests.node_support import requires_node
 from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
-from tests.test_review10_readmit import _lost_rotated_device
 from tests.test_review9_team_identity import _rotate
 from tests.test_sync_state_machine import PASSWORD, WEB, TeamLogMachine, _Scripted, loopback_server  # noqa: F401
 from tests.test_team_log_desktop import team  # noqa: F401  (fixture)

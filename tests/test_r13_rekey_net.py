@@ -30,11 +30,11 @@ from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_common import _RekeyBatchConflict
 from sezam.vault.team_log_state import local_team_state
 from server.app import personal_tree
+from tests.restored_team import _state as teamlog_of, _sync
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     PASSWORD, _client, _logged_member, _share_with_logged_member, _vault, server,
 )
-from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _sync, _web_revocation_lost_with_the_log
-from tests.test_r13_d15_sa_web_lost_rekey import _state as teamlog_of
+from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _web_revocation_lost_with_the_log
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of
 from tests.test_rekey_rebase_review8 import _server_object
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)

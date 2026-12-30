@@ -16,22 +16,14 @@ from sezam import teamlog
 from sezam.vault import trash
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_common import TofuKeyChangeError
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import (
+    _grant, _join, _key, _levels, _on_server, _pw, _reads, _restored, _resync, _state, _sync, _wipe,
+)
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_restore_lost_key import ALL, _comes, story  # noqa: F401  (fixture)
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _resync, _restored
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join, _rotate
+from tests.test_r13_rotation_meets_a_key_the_log_lost import _rotate
 from tests.test_rekey_rebase_review8 import _server_object
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
-
-
-def _levels(team, name) -> list[str]:
-    """Of the live envelopes on F's current key the server holds for ``name``."""
-    key = _key(team)
-    return sorted(o["access_level"] for o in team.db._storage["vault_objects"]
-                  if o["object_type"] == "envelope" and o["target_user_id"] == team.ids[name]
-                  and o["parent_ref"] == key and not o["is_deleted"])
 
 
 @pytest.mark.parametrize("level", ["read", "write"])

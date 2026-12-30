@@ -19,11 +19,10 @@ import copy
 import pytest
 
 from tests.phone_device import PhoneDevice
+from tests.restored_team import _key, _on_server, _pw, _reads, _restored, _sync
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _sync
 from tests.test_r13_phone_member_shared_folder import _phone_app
 from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
-from tests.test_r13_restore_requeued_rekey import _key, _on_server, _pw, _reads, _restored
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
 
 ALL = {"x": "v1", "c": "of Carol", "y": "of Dave"}

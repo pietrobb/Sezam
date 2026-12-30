@@ -25,6 +25,7 @@ from sezam.vault.rekey_abandon import abandon_pending_rekey
 from sezam.vault.revocation import push_with_queued_revocations
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
 from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
+from tests.keys_changed_elsewhere import _pull_confirming
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _client,
     _entry_value,
@@ -34,7 +35,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 from tests.test_key_change_cut_everywhere import NEW, PASSWORD, _cli, _reads_everything, pair  # noqa: F401
-from tests.test_review9_team_log_restore import _pull_confirming
 from tests.test_team_log_desktop import _forget_server_cache
 
 

@@ -114,7 +114,7 @@ def test_rotated_member_gets_no_envelope_under_a_key_a_queued_removal_retires(te
     to the member's new keys."""
     from tests.test_review9_member_rotation_envelope import _bob_reads
     from tests.test_review9_team_identity import _rotate
-    from tests.test_review9_team_log_restore import _pull_confirming
+    from tests.keys_changed_elsewhere import _pull_confirming
     from tests.test_team_log_desktop import _confirm_founder
 
     url, _ = server

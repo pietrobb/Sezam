@@ -34,10 +34,9 @@ from sezam.vault.crud import Vault
 from sezam.vault.reseed import ReseedError, rejoin_server
 from sezam.vault.sync_common import AccountLostOnServer, TofuKeyChangeError
 from tests.node_support import requires_node
+from tests.restored_team import _grant, _key, _on_server, _pw, _reads, _restored, _resync, _state, _sync, _team
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_phone_member_shared_folder import _register
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _resync, _restored, _team
 from tests.test_review9_team_identity import _rotate
 from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401
 from tests.web_tab import WebTab

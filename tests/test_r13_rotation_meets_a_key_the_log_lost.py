@@ -28,25 +28,12 @@ from sezam.vault import oplock, pending_states, revocation
 from sezam.vault.key_change import NotChanged
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
 from tests.key_changes import change_keys
+from tests.restored_team import _join
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.test_team_log_desktop import _forget_server_cache
 
 SECRET = [{"key": "password", "value": "ops-pw", "sensitive": True}]
-
-
-def _join(url, admin_client, tmp_path, monkeypatch, name: str):
-    """A member registers with an invitation and the admin approves them."""
-    invitation = admin_client.create_invitation()
-    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
-    vault = _vault(tmp_path / name, name)
-    cli._server_register_and_upload(
-        url, vault, PASSWORD, is_bootstrap=False,
-        invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
-    )
-    user_id = vault.db.get_meta("user_id")
-    admin_client.approve_user(user_id)
-    return user_id, vault
 
 
 def _signed_out(vault, url) -> SyncClient:

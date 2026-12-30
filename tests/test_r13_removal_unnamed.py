@@ -30,9 +30,10 @@ from sezam.vault.team_migration import add_member, hand_over_admin
 from tests import lost_grant as lg
 from tests.node_support import node_problem
 from tests.phone_device import PhoneDevice, flutter
+from tests.restored_team import _join, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
-from tests.test_r13_d15_sa_web_lost_rekey import _removals, _state, _sync
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _join, _lose_the_log
+from tests.test_r13_d15_sa_web_lost_rekey import _removals
+from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _lose_the_log
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.web_tab import WebTab
 

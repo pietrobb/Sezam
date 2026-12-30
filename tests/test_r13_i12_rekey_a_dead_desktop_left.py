@@ -17,11 +17,12 @@ from sezam import teamlog
 from sezam.vault import revocation
 from sezam.vault.dek import archive_removed
 from tests.key_changes import change_keys
+from tests.restored_team import (
+    _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _revoke, _revoke_fails, _state, _sync,
+)
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _state, _sync
-from tests.test_r13_rekey_without_absent_members import _revoke_fails
+from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with
 from tests.test_r13_restore_lost_key import story  # noqa: F401  (fixture)
-from tests.test_r13_restore_requeued_rekey import _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _revoke
 from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401  (needs node)
 
 LOST = {"method": "POST", "path": "/api/sync", "mode": "before"}

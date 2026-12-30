@@ -26,8 +26,9 @@ import copy
 
 from sezam import cli
 from sezam.vault.reseed import rejoin_server, reseed_server
-from tests.key_changes import change_keys
-from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
+from tests.keys_changed_elsewhere import _change_password
+from tests.restored_team import _wipe
+from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop
 from tests.test_integration_client_server import PASSWORD, _client, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _forget_server_cache
@@ -45,12 +46,6 @@ def _status(url: str, token: str) -> int:
     except ServerError as exc:
         return exc.status
     return 200
-
-
-def _change_password(vault, url: str, old: str, new: str) -> None:
-    change_keys(vault, old, new)
-    vault.unlock(new)
-    _client(vault, url).push()  # the key change bumps the token epoch
 
 
 def test_a_token_revoked_by_a_key_change_stays_dead_after_a_reseed(server, tmp_path):  # noqa: F811

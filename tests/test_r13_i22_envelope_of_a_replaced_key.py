@@ -30,11 +30,9 @@ from sezam.vault import outbox, pending_states, revocation, trash
 from sezam.vault.key_resend import _header_key
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_client import SyncClient
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _grant, _pw, _reads, _resync, _revoke, _state, _sync, _team, _wipe
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_archives_sent_again import _keys, _new_laptop, _served
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_restore_requeued_rekey import _grant, _pw, _reads, _resync, _revoke, _team
 from tests.test_r13_rotation_meets_a_key_the_log_lost import _rotate, _take_the_rotation_over
 from tests.test_team_log_desktop import _forget_server_cache
 

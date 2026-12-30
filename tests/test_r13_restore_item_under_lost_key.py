@@ -22,10 +22,9 @@ import pytest
 
 from sezam import cli, teamlog
 from sezam.vault import pending_states, revocation
+from tests.restored_team import _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_restore_lost_key import story  # noqa: F401  (fixture)
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke
 from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
 

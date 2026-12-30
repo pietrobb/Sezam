@@ -18,28 +18,13 @@ from __future__ import annotations
 import pytest
 
 from sezam import cli, teamlog
-from sezam.vault import oplock, outbox, pending_states, revocation
+from sezam.vault import oplock, outbox, pending_states
 from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
-from sezam.vault.sync_client import SyncClient
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import (
+    _grant, _key, _on_server, _pw, _reads, _resync, _revoke, _revoke_fails, _state, _sync, _team, _wipe,
+)
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _resync, _revoke, _team
 from tests.test_review9_team_identity import _rotate
-
-
-def _revoke_fails(team, monkeypatch, path, name="carol") -> None:
-    """Carol's removal while requests to ``path`` do not reach the server."""
-    request = SyncClient._request
-
-    def down(self, method, url, *args, **kwargs):
-        if method == "POST" and url.startswith(path):
-            raise OSError("server lost")
-        return request(self, method, url, *args, **kwargs)
-    with monkeypatch.context() as patch:
-        patch.setattr(SyncClient, "_request", down)
-        with pytest.raises(revocation.RekeyPending):
-            _revoke(team, team.laptop, name)
 
 
 def _envelopes_for(team, name) -> list[str]:

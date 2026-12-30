@@ -35,13 +35,12 @@ import pytest
 from sezam import cli, teamlog
 from sezam.vault import pending_states, resync_went_back, revocation
 from sezam.vault.rekey_abandon import abandon_pending_rekey
-from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_rekey_without_absent_members import _revoke_fails
-from tests.test_r13_rekey_net import _bad_item
-from tests.test_r13_restore_requeued_rekey import (
-    _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _resync, _restored, _revoke, _team,
+from tests.restored_team import (
+    _everybody_ends_synced, _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke, _revoke_fails,
+    _state, _sync, _team,
 )
+from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+from tests.test_r13_rekey_net import _bad_item
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
 from tests.web_tab import WebTab
 

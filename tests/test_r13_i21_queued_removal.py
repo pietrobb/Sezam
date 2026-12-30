@@ -29,10 +29,8 @@ from sezam.vault.sync_common import AccountLostOnServer, TofuKeyChangeError
 from sezam.vault.team_log_state import _set_queued_changes, queued_changes
 from sezam.vault.team_migration import hand_over_admin
 from tests.key_changes import change_keys
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _grant, _key, _pw, _reads, _resync, _state, _sync, _team, _wipe, _yes
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _pw, _reads, _resync, _team, _yes
 from tests.test_review9_team_identity import _rotate
 from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401
 from tests.test_team_log_desktop import _forget_server_cache

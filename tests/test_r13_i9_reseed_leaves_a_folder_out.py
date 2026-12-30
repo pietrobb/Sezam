@@ -36,10 +36,10 @@ from sezam.vault.pending_states import pending_states
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.team_migration import hand_over_admin
 from tests.phone_device import PhoneDevice, flutter
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 from tests.test_r13_restore_lost_key import Page
-from tests.test_r13_restore_requeued_rekey import _restore
+from tests.test_rollback_commit_token_sm7 import _restore
 from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
 

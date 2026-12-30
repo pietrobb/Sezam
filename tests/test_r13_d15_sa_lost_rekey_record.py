@@ -329,7 +329,8 @@ def test_a_device_of_the_admin_puts_back_the_re_key_and_the_removal_a_lost_log_t
     before the removal, puts its copy back. The phone's next push makes the
     removal and the re-key again from the account's own key and archive."""
 
-    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _log_keys, _lose_the_log, _reads
+    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _log_keys, _lose_the_log, _reads
+    from tests.restored_team import _join
     from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
     from sezam.vault import revocation
 
@@ -372,7 +373,6 @@ def test_a_device_of_the_admin_puts_back_the_re_key_and_the_removal_a_lost_log_t
         vault.lock()
 
 
-
 def _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=False):  # noqa: F811
     """Review 2 B1 (attack). The laptop removes Carol and re-keys the folder
     (K1 -> K2); Bob (read access) holds K2 through his envelope. Bob signs a
@@ -390,7 +390,8 @@ def _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=False):  # noqa: 
 
     from sezam.vault import revocation
     from sezam.vault.dek import removal_archive_id
-    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log
+    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log
+    from tests.restored_team import _join
     from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
     url, db = server
@@ -535,7 +536,7 @@ def test_a_reseed_and_a_new_admin_device_never_remove_the_member_a_forged_tag_na
     (a full resync) and its push puts Carol's removal and the re-key back."""
     from sezam import cli
     from sezam.vault.reseed import reseed_server
-    from tests.test_ai_r3_reseed import _wipe
+    from tests.restored_team import _wipe
     from tests.test_integration_client_server import PASSWORD, _vault
 
     case = _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=True)

@@ -23,16 +23,14 @@ from sezam.vault import key_resend, revocation
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.team_migration import hand_over_admin
 from tests.key_changes import change_keys
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import (
+    _grant, _key, _levels, _reads, _restore_the_saved_copy, _restored, _resync, _revoke, _state, _sync, _wipe,
+)
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_archives_sent_again import (
     _archived, _erin_is_back_and_well, _erin_joins, _keys, _new_laptop, _served, _the_log_is_lost,
 )
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
-from tests.test_r13_restore_meets_grant_key import _levels
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _reads, _resync, _restored, _revoke
-from tests.test_restore_resends_lost_keys import _restore_the_saved_copy
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
 
 

@@ -32,11 +32,12 @@ from sezam import cli, key_vouchers, teamlog
 from sezam.vault import revocation
 from sezam.vault.schema import row_payload
 from tests.key_changes import change_keys
+from tests.restored_team import _sync
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (server: fixture)
 from tests.test_r13_rekey_net import (
     _bad_item, _page, _password, _pw, _remove, _team, stay_lines, teamlog_of,
 )
-from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with, _sync
+from tests.test_r13_d15_sa_web_lost_rekey import _sealed_with
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of
 from tests.test_rekey_rebase_review8 import _server_object
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)

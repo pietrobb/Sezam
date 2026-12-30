@@ -46,18 +46,14 @@ from sezam import teamlog
 from sezam.crypto.aead import parse_envelope
 from sezam.models import bytes_to_ulid
 from sezam.vault import lost_rekey_record, revocation, team_migration
+from tests.restored_team import _join, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
+from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log, _reads
 from tests.test_review_web import pytestmark  # noqa: F401  (node 24)
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.web_tab import WebTab
 
 LOST = {"method": "POST", "path": "/api/sync", "mode": "after"}
-
-
-def _state(db):
-    return teamlog.replay([{"body": r["body"], "sig": r["sig"]}
-                           for r in sorted(db._storage["team_log"], key=lambda r: r["seq"])])
 
 
 def _types(db) -> list[str]:
@@ -75,12 +71,6 @@ def _sealed_with(item: dict) -> str:
     payload = item["payload"]
     payload = base64.b64decode(payload) if isinstance(payload, str) else bytes(payload)
     return payload[4 + 3:4 + 29].decode()
-
-
-def _sync(vault, url) -> dict:
-    client = _client(vault, url)
-    client.pull()
-    return revocation.push_with_queued_revocations(vault, client)
 
 
 def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_first=False,  # noqa: F811

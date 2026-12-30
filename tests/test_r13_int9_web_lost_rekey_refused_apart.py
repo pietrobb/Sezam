@@ -34,15 +34,14 @@ import pytest
 from sezam import teamlog
 from sezam.vault import revocation
 from tests.phone_device import PhoneDevice
+from tests.restored_team import _join, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_d15_sa_web_lost_rekey import (
     LOST,
     _carol_holds_nothing_current,
     _sealed_with,
-    _state,
-    _sync,
 )
-from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
+from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log, _reads
 from tests.test_review_web import pytestmark  # noqa: F401  (node 24)
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.web_tab import WebTab

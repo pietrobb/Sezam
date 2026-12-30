@@ -21,12 +21,11 @@ import pytest
 
 from sezam.vault import revocation
 from tests.phone_device import PhoneDevice
+from tests.restored_team import _grant, _key, _on_server, _pw, _reads, _restored, _revoke, _sync
 from tests.test_cross_client_password_change import _phone as flutter_test
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _sync
 from tests.test_r13_phone_member_shared_folder import _phone_app
 from tests.test_r13_restore_lost_key import _comes, story  # noqa: F401  (fixture)
-from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw, _reads, _restored, _revoke
 from tests.test_review_web import pytestmark  # noqa: F401  (needs node)
 
 

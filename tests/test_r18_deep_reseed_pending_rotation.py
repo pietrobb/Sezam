@@ -18,10 +18,10 @@ from nacl.public import Box, PrivateKey, PublicKey
 
 from sezam.vault import pending_states, revocation
 from sezam.vault.reseed import rejoin_server, reseed_server
-from tests.test_ai_r3_reseed import _wipe
+from tests.keys_changed_elsewhere import _pull_confirming
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
-from tests.test_review9_team_log_restore import _pull_confirming
 from tests.test_team_log_desktop import (  # noqa: F401
     _confirm_founder,
     _forget_server_cache,

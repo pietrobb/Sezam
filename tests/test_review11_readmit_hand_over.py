@@ -20,9 +20,9 @@ import pytest
 from server.app import team_log as server_team_log
 from server.app.errors import TEAM_LOG_REFUSED, ApiError
 from sezam.vault import team_migration
+from tests.keys_changed_elsewhere import _confirming, _fingerprint, _lost_rotated_device
 from tests.test_integration_client_server import _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
-from tests.test_review10_readmit import _confirming, _fingerprint, _lost_rotated_device
 from tests.test_review9_team_identity import _rotate
 from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401
 

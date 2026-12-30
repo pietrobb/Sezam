@@ -24,6 +24,7 @@ from sezam.vault.crud import Vault
 from sezam.vault.pending_states import pending_states
 from sezam.vault.revocation import grant_member, push_with_queued_revocations
 from sezam.vault.sync_client import KeyEpochStale
+from tests.keys_changed_elsewhere import _admin_behind_the_members_key_change
 from tests.test_integration_client_server import (  # noqa: F401
     PASSWORD, _client, _logged_member, _vault, server,
 )
@@ -31,7 +32,6 @@ from tests.test_key_change_cut_everywhere import (  # noqa: F401
     NEW, _change, _learns, _never_kept, _syncs, _wrap_instead, pair,
 )
 from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
-from tests.test_r13_sa3_rejoin_drops_lost_servers_holds import _admin_behind_the_members_key_change
 from tests.test_rollback_commit_token_sm7 import _restore
 from tests.test_team_log_desktop import _forget_server_cache, team  # noqa: F401
 

@@ -100,7 +100,7 @@ def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_p
     if case == "member-rotated-honest":  # goal #369: the admin seals to the member's new key
         from tests.test_integration_client_server import _client
         from tests.test_review9_team_identity import _rotate
-        from tests.test_review9_team_log_restore import _pull_confirming
+        from tests.keys_changed_elsewhere import _pull_confirming
         from tests.test_team_log_desktop import _confirm_founder
         _confirm_founder(admin, bob)
         bob_client = _client(bob, url)

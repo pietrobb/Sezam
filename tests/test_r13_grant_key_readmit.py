@@ -17,8 +17,8 @@ from sezam import teamlog
 from sezam.vault import revocation
 from sezam.vault.team_migration import add_member
 from tests import lost_grant as lg
+from tests.restored_team import _state, _sync
 from tests.test_integration_client_server import _client, server  # noqa: F401
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_grant_key import _team
 from tests.test_r13_removal_unnamed import (  # noqa: F401
     Desktop, _dave_in_log, _dave_opens, _nothing_waits, _reads, _secret, holder,

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from server.app.auth import auth_challenge_message
 
-import asyncio
 import urllib.error
 
 import pytest
@@ -23,6 +22,7 @@ from sezam.vault.reseed import ReseedError, reseed_message, reseed_server
 from sezam.vault.snapshots import list_snapshots
 from sezam.vault.sync_client import SyncClient
 from tests.key_changes import change_keys
+from tests.restored_team import _wipe
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -33,12 +33,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 )
 
 NEW_PASSWORD = "reseed-new-pw!"
-
-
-def _wipe(db) -> None:
-    """The server lost its database: same URL, empty tables."""
-    db._storage.clear()
-    asyncio.run(db.create_schema())
 
 
 def _objects(db) -> dict[str, dict]:

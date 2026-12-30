@@ -26,14 +26,13 @@ import pytest
 
 from sezam import teamlog
 from sezam.vault.reseed import rejoin_server, reseed_server
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import (
+    _grant, _key, _on_server, _pw, _reads, _restored, _resync, _revoke, _second_changes_the_team, _state, _sync,
+    _team, _wipe,
+)
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_rekey_net_page import _rule, network  # noqa: F401  (fixture)
 from tests.test_r13_restore_lost_key import Page, story  # noqa: F401  (fixture)
-from tests.test_r13_restore_requeued_rekey import (
-    _grant, _key, _on_server, _pw, _reads, _resync, _restored, _revoke, _second_changes_the_team, _team,
-)
 from tests.test_review_web import _function, _run, _run_source, pytestmark  # noqa: F401  (needs node)
 from tests.web_tab import WebTab
 
@@ -374,7 +373,7 @@ def test_a_copy_that_waits_in_the_queue_too_goes_once():
 
 
 def test_the_pin_kept_from_before_a_takeover_ends_with_the_session_or_the_pin():
-    from tests.test_review13_forget_pin_web import _run as _forget_run
+    from tests.page_left_a_log import _run as _forget_run
 
     out = _run(["setAsideWebCopiesForServerState", "resetSession"], """(() => {
       Object.assign(globalThis, { _jwtRefreshTimer: null, _openPasswordDialog: null, clearSensitiveDom() {} });

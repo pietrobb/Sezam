@@ -17,8 +17,8 @@ import copy
 from sezam import teamlog
 from sezam.vault.team_migration import hand_over_admin
 from tests import lost_grant as lg
+from tests.restored_team import _state, _sync
 from tests.test_integration_client_server import _client, server  # noqa: F401
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_grant_key import _another_device_was_first, _resync, _team, _whole_restore
 from tests.test_r13_removal_unnamed import _nothing_waits, _secret
 

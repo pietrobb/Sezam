@@ -17,9 +17,9 @@ it signs in with), as the rotation itself would have.
 
 from __future__ import annotations
 
+from tests.keys_changed_elsewhere import _pull_confirming
 from tests.test_integration_client_server import _client, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
-from tests.test_review9_team_log_restore import _pull_confirming
 from tests.test_sync_state_machine import _fail_once, _injected
 from tests.test_team_log_desktop import (  # noqa: F401
     _confirm_founder,

@@ -46,7 +46,7 @@ from sezam.vault.sync_client import SyncClient
 from sezam.vault.reseed import reseed_server
 from sezam.vault.team_migration import hand_over_admin
 from tests.key_changes import change_keys
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
 

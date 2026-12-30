@@ -25,7 +25,7 @@ from sezam import cli, teamlog
 from sezam.vault import revocation, trash
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.team_migration import hand_over_admin
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401

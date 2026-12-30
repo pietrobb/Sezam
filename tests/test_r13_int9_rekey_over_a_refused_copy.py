@@ -35,9 +35,10 @@ import pytest
 
 from sezam import teamlog
 from sezam.vault import revocation
+from tests.restored_team import _join, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_d15_sa_web_lost_rekey import LOST, _carol_holds_nothing_current, _sealed_with, _state, _sync
-from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
+from tests.test_r13_d15_sa_web_lost_rekey import LOST, _carol_holds_nothing_current, _sealed_with
+from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _lose_the_log, _reads
 from tests.test_r13_web_rebase_over_a_forged_move import _reads as _reads_x
 from tests.test_r13_web_refused_copies_apart import _forge_move, _team
 from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object

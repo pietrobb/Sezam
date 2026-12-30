@@ -11,9 +11,8 @@ from __future__ import annotations
 
 import copy
 
-from tests.test_inv2_restore_within_append import (
-    IDS, REFUSED, Honest, Keys, _db, _rotation, _set_keys, restore,
-)
+from tests.honest_team_log import Honest, IDS, Keys, _db, _rotation, _set_keys
+from tests.test_inv2_restore_within_append import REFUSED, restore
 
 
 def _lost_log_with_a_stale_cache() -> tuple[list, dict]:

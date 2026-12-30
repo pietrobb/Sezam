@@ -32,7 +32,7 @@ from sezam.vault.sync_client import KeyEpochStale, SyncClient
 from sezam.vault.team_log_local import TeamLogMismatch
 from tests.node_support import requires_node
 from tests.phone_device import PhoneDevice, flutter
-from tests.test_ai_r3_reseed import _wipe
+from tests.restored_team import _wipe
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
 from tests.test_r13_i9_reseed_leaves_a_folder_out import SHARED, _yes, story  # noqa: F401  (fixture)
 from tests.test_r13_phone_sign_in_waits_for_the_log import _publish

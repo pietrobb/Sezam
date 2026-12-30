@@ -21,8 +21,7 @@ import copy
 
 from sezam import teamlog
 from sezam.vault import revocation
-from sezam.vault.crud import Vault
-from sezam.vault.snapshots import install_staged, stage_file
+from tests.restored_team import _restore_the_saved_copy
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
 
@@ -36,21 +35,6 @@ def _restore_server(db, backup) -> None:
     db._storage.clear()
     db._storage.update(copy.deepcopy(backup))
     _forget_server_cache()
-
-
-def _restore_the_saved_copy(vault, client, url, tmp_path) -> Vault:
-    """The device sees the server went back, takes its state (rule (b)) and
-    saves its copy; the user restores that copy."""
-    assert client.pull().get("rollback_warning")
-    export = tmp_path / "before-resync" / "sezam.db"
-    export.parent.mkdir()
-    client.full_resync(confirmed=True, dirty_export_path=export)
-    vault_dir = vault.db.path.parent
-    vault.lock()
-    install_staged(vault_dir, stage_file(vault_dir, export, "copy"))
-    restored = Vault(vault_dir)
-    restored.unlock(PASSWORD)
-    return restored
 
 
 def test_a_restored_copy_sends_again_the_envelope_of_a_grant_the_server_lost(team, server, tmp_path):  # noqa: F811

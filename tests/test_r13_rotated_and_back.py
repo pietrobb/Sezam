@@ -25,8 +25,8 @@ import pytest
 from sezam import teamlog
 from sezam.vault import revocation
 from tests import lost_grant as lg
+from tests.restored_team import _state, _sync
 from tests.test_integration_client_server import _client, server  # noqa: F401
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_grant_key import _envelopes, _resync, _team
 from tests.test_r13_removal_unnamed import NODE, Page, _reads
 from tests.test_r13_rotation_meets_a_key_the_log_lost import _lose_the_log, _rotate

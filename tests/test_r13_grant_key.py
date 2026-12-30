@@ -32,13 +32,13 @@ from sezam.vault import revocation, team_migration
 from sezam.vault.reseed import rejoin_server
 from sezam.vault.sync_own_keys import OWN_ENVELOPES_CHECKED_META
 from tests import lost_grant as lg
+from tests.restored_team import _join, _state, _sync
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
 from tests.test_r13_removal_unnamed import (  # noqa: F401
     NODE, PHONE, Desktop, REMOVERS, Page, Phone, _dave_in_log, _nothing_waits, _reads, _removed_and_let_in_again, _secret, _set_up,
     _the_log_does_not_take_it, holder,
 )
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _join, _lose_the_log, _rotate
+from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _lose_the_log, _rotate
 from tests.web_tab import WebTab
 from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
 

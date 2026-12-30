@@ -13,9 +13,9 @@ import pytest
 
 from sezam.vault import key_change, revocation
 from sezam.vault.sync_own_keys import OWN_ENVELOPES_CHECKED_META
+from tests.keys_changed_elsewhere import _pull_confirming
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
-from tests.test_review9_team_log_restore import _pull_confirming
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
 from tests.test_team_log_desktop_changes import _ops
 

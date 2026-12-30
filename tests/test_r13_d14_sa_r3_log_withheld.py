@@ -27,8 +27,8 @@ import pytest
 
 from sezam.vault import outbox, revocation
 from sezam.vault.team_migration import hand_over_admin
+from tests.old_copies_served import _member, _row, _serve, _value
 from tests.test_integration_client_server import _client, server  # noqa: F401
-from tests.test_r13_d14_sa_kept_copy_below_a_refused_folder import _member, _row, _serve, _value
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob
 

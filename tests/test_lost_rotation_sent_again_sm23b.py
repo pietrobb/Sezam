@@ -19,9 +19,9 @@ import pytest
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
+from tests.keys_changed_elsewhere import _pull_confirming
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
-from tests.test_review9_team_log_restore import _pull_confirming
 from tests.test_team_log_desktop import _forget_server_cache, _found_with_bob, team  # noqa: F401
 
 

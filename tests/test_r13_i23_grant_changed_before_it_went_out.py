@@ -25,12 +25,9 @@ import pytest
 from sezam import teamlog
 from sezam.vault import outbox, pending_states, revocation
 from sezam.vault.dek import TeamKeyRefused
+from tests.restored_team import _grant, _key, _pw, _reads, _restored, _resync, _revoke, _state, _sync, _team, _yes
 from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
 from tests.test_r13_archives_sent_again import _new_laptop
-from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
-from tests.test_r13_restore_requeued_rekey import (
-    _grant, _key, _pw, _reads, _resync, _restored, _revoke, _team, _yes,
-)
 from tests.test_review9_team_identity import _rotate
 from tests.test_sync_state_machine import Injected
 

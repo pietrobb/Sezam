@@ -19,6 +19,7 @@ from sezam.crypto.aead import BlobKind
 from sezam.vault import revocation
 from sezam.vault.sealed import open_sealed
 from tests.phone_device import PhoneDevice
+from tests.restored_team import _restored
 from tests.test_cross_client_password_change import _phone as _flutter_test
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -28,7 +29,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 )
 from tests.test_r13_r2_launder import _team
 from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
-from tests.test_r13_restore_requeued_rekey import _restored
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of
 from tests.test_rekey_rebase_review8 import _server_object
 

@@ -25,124 +25,19 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from sezam import cli, teamlog
-from sezam.vault import rekey_net, revocation, team_log_local
+from sezam.vault import rekey_net, team_log_local
 from sezam.vault.personal_root import is_personal_root
 from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
 from sezam.vault.sync_common import ServerError
 from sezam.vault.team_migration import confirm_founder, hand_over_admin
-from tests.test_ai_r3_reseed import _wipe
-from tests import test_r13_rotation_meets_a_key_the_log_lost as joining
+from tests import restored_team as joining
+from tests.honest_team_log import Forger, Honest, IDS, Keys, _active, _db, _rotation, _set_keys
+from tests.restored_team import _pw, _yes
+from tests.story_of_a_handover import ADMINS, Story
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
-from tests.test_inv2_restore_within_append import (
-    IDS, REFUSED, Forger, Honest, Keys, NormalPath, _active, _db, _rotation, _set_keys, restore,
-)
-from tests.test_r13_restore_requeued_rekey import _restore
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _join
+from tests.test_inv2_restore_within_append import REFUSED, NormalPath, restore
+from tests.test_rollback_commit_token_sm7 import _restore
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache
-
-
-def _pw(value: str) -> list[dict]:
-    return [{"key": "password", "value": value}]
-
-
-def _yes(_fingerprint) -> bool:
-    return True
-
-
-ADMINS = "for the admin alone"
-
-
-class Story:
-    """The founder shares a folder with Dave and Carol, everyone writes in it,
-    and the founder makes Dave the admin."""
-
-    def __init__(self, server, tmp_path, monkeypatch):  # noqa: F811
-        self.url, self.db = server
-        self.tmp_path, self.monkeypatch = tmp_path, monkeypatch
-        self.items: dict[str, str] = {}
-        self.founder = _vault(tmp_path / "founder", "founder")
-        self.founder.create_node("The founder's own")
-        cli._server_connect_flow(self.url, self.founder, PASSWORD)
-        self.founder_id = self.founder.db.get_meta("user_id")
-        self.before_dave = copy.deepcopy(self.db._storage)
-        client = self.client(self.founder)
-        self.dave_id, self.dave = self.join(client, "dave")
-        self.carol_id, self.carol = self.join(client, "carol")
-        client.push()
-        self.shared = self.founder.create_node("Shared")
-        # A folder in it from before it was shared: a key of its own, not given to the members.
-        self.inner = self.founder.create_node("Inner", self.shared)
-        for member in (self.dave_id, self.carol_id):
-            self.grant(self.founder, member, self.shared)
-        self.add(self.founder, self.shared, "of the founder")
-        self.sub = self.founder.create_node("Sub", self.shared)
-        self.add(self.founder, self.sub, "deep")
-        self.add(self.founder, self.inner, ADMINS)
-        self.sync(self.dave, self.carol)
-        self.add(self.carol, self.shared, "of Carol")
-        self.sync(self.founder, self.dave)
-
-    def join(self, client, name):
-        user_id, vault = _join(self.url, client, self.tmp_path, self.monkeypatch, name)
-        client.append_team_log([("member.add", {
-            "user_id": user_id, "signing_pk": bytes(vault.keypair.signing_pk).hex(),
-            "encryption_pk": bytes(vault.keypair.encryption_pk).hex(), "role": "member"})])
-        _confirm_founder(self.founder, vault)
-        return user_id, vault
-
-    def client(self, vault):
-        return _client(vault, self.url)
-
-    def grant(self, admin, user_id, folder) -> None:
-        revocation.grant_member(admin, self.client(admin), user_id, folder, "write", confirm_fingerprint=_yes)
-
-    def add(self, vault, folder: str, name: str) -> None:
-        self.items[name] = vault.create_entry(folder, name, _pw(name))
-        assert self.client(vault).push()["conflicts"] == []
-
-    def sync(self, *vaults) -> None:
-        for vault in vaults:
-            client = self.client(vault)
-            client.pull()
-            revocation.push_with_queued_revocations(vault, client)
-
-    def hand_over(self) -> None:
-        hand_over_admin(self.founder, self.client(self.founder), self.dave_id, _yes)
-
-    def dave_leads(self, removed: bool) -> None:
-        self.hand_over()
-        self.sync(self.dave)
-        own = self.dave.create_node("Dave's")
-        self.grant(self.dave, self.carol_id, own)
-        self.add(self.dave, own, "of Dave")
-        if removed:
-            revocation.revoke_member(self.dave, self.client(self.dave), self.founder_id)
-        self.sync(self.dave, self.carol)
-
-    def lose_the_server(self) -> None:
-        _wipe(self.db)
-        _forget_server_cache()
-
-    def reseed(self) -> None:
-        assert reseed_server(self.dave, self.url, PASSWORD)["conflicts"] == []
-
-    def resync(self, vault) -> dict:
-        return self.client(vault).full_resync(confirmed=True)
-
-    def on_server(self) -> set[str]:
-        live = {o["id"] for o in self.db._storage["vault_objects"] if not o["is_deleted"]}
-        return {name for name, item in self.items.items() if item in live}
-
-    def reads(self, vault) -> bool:
-        """Everything the log lets the account read."""
-        return all(vault.get_field_value(item, "password") == name for name, item in self.items.items()
-                   if name != ADMINS or vault is not self.carol)
-
-    def account(self, user_id) -> dict | None:
-        return next((row for row in self.db._storage["users"] if row["id"] == user_id), None)
-
-    def log(self) -> list[str]:
-        return [row["hash"] for row in sorted(self.db._storage["team_log"], key=lambda row: row["seq"])]
 
 
 @pytest.fixture
