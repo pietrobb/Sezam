@@ -187,7 +187,6 @@ TEAM_LOG_UNREADABLE = "team_log_unreadable"
 # Per-object code of a refused push object.
 REVOKED_ENVELOPE = "revoked_envelope"
 TEAM_LOG_ENVELOPE = "team_log_envelope"
-COLLECTED_OBJECT = "collected_object"
 FOLDER_KEY_MOVED = "folder_key_moved"
 FOLDER_MOVE_CYCLE = "folder_move_cycle"
 PARENT_DELETED = "parent_deleted"
@@ -549,8 +548,9 @@ class _RekeyRecipientsMoved(RuntimeError):
     """The team log moved under a pending re-key and its envelopes were sealed again."""
 
 
-class _RekeyRebasedOnCollected(RuntimeError):
-    """A re-key batch item was rebased on a tombstone the server collected."""
+class _RekeyGoesOutAgain(RuntimeError):
+    """A re-key batch the server cannot take as it was made was put right here: what it never takes left
+    out, a crossed folder move taken back, what lies below a deleted folder put in the trash with it."""
 
 
 def _batch_conflicts(exc: Exception) -> list[dict]:

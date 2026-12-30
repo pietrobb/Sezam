@@ -1069,6 +1069,22 @@ void main() {
       expect([form['version'], form['base_version']], [6, 5]);
     });
 
+    test('goes above a stranger\'s of the same number and bytes', () async {
+      await vault.deleteEntry(x);
+      final now = await row(x);
+      final theirs = (version: 2, hash: now['payload_hash'] as String);
+      expect(now['version'], theirs.version);
+      // The pulls refused his and mine was built on it; then the phone was
+      // closed, and they refused another one. It goes above his all the same.
+      await db.buildOnNamedCopy(x, theirs);
+      final form = await goesOut(x);
+      expect(
+        [form['is_deleted'], form['version'], form['base_version']],
+        [1, 3, 2],
+      );
+      expect(form['payload'], now['payload']);
+    });
+
     test('kept over a colleague\'s change carries hers', () async {
       final old = await says(await row(x), first);
       await vault.deleteEntry(x);

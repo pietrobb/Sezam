@@ -61,8 +61,8 @@ class ApplyMixin:
                 found = self._base(obj_id)
                 # The shared core decides (docs/SYNC_SINGLE_SOURCE.md 4b,
                 # sezam-sync-core pull::decide). The cases it was built from:
-                # SM56 (tombstone GC reused a version number: same number,
-                # other hash is a conflict), SM86 (the row is the server copy:
+                # SM56 (a version number given twice: same number, other hash
+                # is a conflict), SM86 (the row is the server copy:
                 # left queued, a re-key sent it at a version the server holds)
                 # and the deep run on ed9a3f1 (this device's own earlier push
                 # whose reply was lost becomes the base).
@@ -160,22 +160,13 @@ class ApplyMixin:
         """Whether the copy held here stays: the pulled one is an older
         version, or another copy of the version held (equivocation, logged and
         reported). The shared core decides (sezam-sync-core pull::against_held,
-        review c78fd19), as on the web and phone; a copy over a tombstone the
-        server collected comes in (SM8, SM21)."""
-        seq = self._db.fetchone(
-            "SELECT commit_seq FROM object_server_seq WHERE object_id = ?", (obj_id,)
-        )
+        review c78fd19), as on the web and phone."""
         row_hash, pulled_hash = local_hash, (payload_hash or "").lower()
         local_hash, payload_hash = self._copy_hashes(obj_id, existing, version, local_hash, payload_hash)
         decision = sync_core.call(
             "against_held",
-            gc_floor_seq=self._gc_floor,
             items=[{
-                "held": {
-                    "version": existing["version"], "hash": local_hash,
-                    "is_deleted": bool(existing["is_deleted"]), "queued": bool(existing["queued"]),
-                    "commit_seq": seq["commit_seq"] if seq else None,
-                },
+                "held": {"version": existing["version"], "hash": local_hash},
                 "pulled": {"version": version, "hash": payload_hash or ""},
             }],
         )[0]
@@ -576,7 +567,7 @@ class ApplyMixin:
             self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
         if is_deleted:
             # Stateful test SM24a: another device of this account withdrew a
-            # grant with no folder to re-key (tombstone GC took it there); this
+            # grant with no folder to re-key (the folder was gone there); this
             # one brings the folder back on that key. Forgotten with the
             # envelope, the member's re-key found nothing and they could read
             # the folder again.

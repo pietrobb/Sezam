@@ -26,7 +26,7 @@ from nacl.public import Box, PrivateKey, PublicKey
 from nacl.signing import SigningKey, VerifyKey
 
 # The core's rules this file was written for (core/Cargo.toml).
-CORE_VERSION = "0.3.0"
+CORE_VERSION = "0.4.0"
 
 # Wire constants of the format (the core holds the same).
 RULES_VERSIONS = (1, 2)

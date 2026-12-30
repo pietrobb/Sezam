@@ -2622,10 +2622,9 @@ function heldCopyKey(obj) {
 // version than this browser held (or another copy of the version it held), so
 // a server could serve an old, validly signed password again. The held copy
 // stays, as on the desktop and the phone: the shared core decides
-// (core/src/pull.rs against_held); only a tombstone the server collected
-// below its GC floor may come back (stateful test SM8).
-function webPulledIsStale(held, pulled, gcFloorSeq) {
-    return ['keep_held', 'equivocation'].includes(webHeldDecision(held, pulled, gcFloorSeq));
+// (core/src/pull.rs against_held).
+function webPulledIsStale(held, pulled) {
+    return ['keep_held', 'equivocation'].includes(webHeldDecision(held, pulled));
 }
 
 // Review c02cc47 R17-R9s: told to the user as on the desktop
@@ -2636,25 +2635,17 @@ function webEquivocationWarning(ids) {
 
 // The shared core's decision on a pulled copy against the one held:
 // 'apply', 'keep_held' or 'equivocation' (another copy of the version held).
-function webHeldDecision(held, pulled, gcFloorSeq) {
+function webHeldDecision(held, pulled) {
     if (!held || !['node', 'entry'].includes(pulled.object_type)) return 'apply';
     // R13 restore-2: the server's state the user took (with the password)
     // counts for this one too, though it was refused then (a log refused at
     // the time): judged as held, the new copy was an equivocation for good.
     if (held.before_restore) return 'apply';
-    const seq = Number(held.commit_seq);
     const [decision] = globalThis.SezamSyncCore.call('against_held', {
         items: [{
-            held: {
-                version: Number(held.version),
-                hash: heldCopyKey(held),
-                is_deleted: !!held.is_deleted,
-                queued: false,  // a queued write meets the copy in decide_pulled_batch
-                commit_seq: Number.isSafeInteger(seq) ? seq : null,
-            },
+            held: { version: Number(held.version), hash: heldCopyKey(held) },
             pulled: { version: Number(pulled.version), hash: heldCopyKey(pulled) },
         }],
-        gc_floor_seq: gcFloorSeq,
     });
     return decision;
 }
@@ -2725,7 +2716,7 @@ function webNewestSeen(prior, copies) {
             target_user_id: copy.target_user_id || null, is_deleted: copy.is_deleted ? 1 : 0,
             payload_hash: copy.payload_hash,
         };
-        const decision = seen.copy ? webHeldDecision(seen.copy, summary, 0) : 'apply';
+        const decision = seen.copy ? webHeldDecision(seen.copy, summary) : 'apply';
         if (decision === 'apply') {
             seen.copy = summary;
             seen.split = false;
@@ -2744,7 +2735,7 @@ function webNewestSeen(prior, copies) {
  */
 function webIsNewestSeen(seen, server) {
     if (!seen?.copy || seen.split || Number(server.version) !== seen.version) return false;
-    return webHeldDecision(seen.copy, server, 0) === 'same';
+    return webHeldDecision(seen.copy, server) === 'same';
 }
 
 /**
@@ -2811,7 +2802,7 @@ function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, hel
         // An open question is about the newest copy seen: an older one, or another one
         // of that number, changes nothing in it, whatever that copy is to my change.
         const prior = nextConflicts[server.id];
-        const against = prior?.server_object?.payload ? webHeldDecision(prior.server_object, server, 0) : 'apply';
+        const against = prior?.server_object?.payload ? webHeldDecision(prior.server_object, server) : 'apply';
         if (against === 'equivocation') twoVersions.push(server.id);
         const stands = ['keep_held', 'equivocation'].includes(against);
         const decision = stands ? 'conflict' : decisions[i];
@@ -3358,12 +3349,11 @@ function pullAndBuildTree() {
 // May a pull reply be applied: the shared sync core decides (core/src/gate.rs).
 // A rollback is asked about at once, never left pending in this browser.
 // tests/test_core_differential.py runs this on tests/vectors/rollback_gate.json.
-function webPullGate(checkSeq, checkToken, reply, recheck, gone) {
+function webPullGate(checkSeq, checkToken, reply, recheck) {
     const head = reply.head_commit_seq;
     return globalThis.SezamSyncCore.call('gate', {
         checkpoint: { seq: checkSeq, anchor_token: checkToken },
         reply: {
-            gone,
             head_commit_seq: Number.isSafeInteger(head) ? head : null,
             check_token: reply.check_token ?? null,
         },
@@ -3382,7 +3372,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // The shared sync core (vendor/sezam-sync-core.js) makes the decisions below.
     await globalThis.SezamSyncCore.ready;
     const sinceSeq = state.syncObjects === null ? 0 : (state.syncCheckpoint?.last_sync_seq || 0);
-    let isFullPull = sinceSeq === 0;
+    const isFullPull = sinceSeq === 0;
 
     // SM71 (as the desktop's SM7): the token of the last commit this browser
     // saw tells whether a restored server handed that commit_seq out again.
@@ -3394,41 +3384,20 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         ? state.syncCheckpoint.commit_token || null : null;
     const checkQuery = checkToken ? `&check_seq=${checkSeq}&check_token=${checkToken}` : '';
 
-    let data;
-    try {
-        // No ETag (sync redesign S2): the checkpoint is the only pull state.
-        data = await apiFetch(`/api/sync?since_commit_seq=${sinceSeq}${checkQuery}`);
-    } catch (err) {
-        // The server collected tombstones past this browser's checkpoint (it
-        // was away longer than they are kept). R11-P0-4 (review 11 of
-        // de4a8891): only the status says so, never the text ("84102" did),
-        // and it is no rollback: the full pull is gated like any other, so
-        // only one that shows the server went back asks; the queue stays and
-        // is sent again.
-        if (err.status === 410 && webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {
-            console.warn('Server returned 410 Gone: a full pull follows');
-            isFullPull = true;
-            data = await apiFetch(`/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`);
-        } else {
-            throw err;
-        }
-    }
-
+    // No ETag (sync redesign S2): the checkpoint is the only pull state.
+    const pullUrl = `/api/sync?since_commit_seq=${sinceSeq}`;
+    let data = await apiFetch(`${pullUrl}${checkQuery}`);
     if (!data || !Array.isArray(data.objects)) {
         throw new Error('Invalid sync response');
     }
-    // A 410 was turned into a gated full pull above.
-    const gateOf = (reply, recheck) => webPullGate(checkSeq, checkToken, reply, recheck, false);
-    let gate = gateOf(data, false);
+    let gate = webPullGate(checkSeq, checkToken, data, false);
     if (gate === 'recheck') {
         // R11-P0-4 (review 11 of de4a8891): one unsigned reply does not make
         // the server one that went back; the same request is asked again.
-        const again = await apiFetch(isFullPull && sinceSeq !== 0
-            ? `/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`
-            : `/api/sync?since_commit_seq=${sinceSeq}${checkQuery}`);
+        const again = await apiFetch(`${pullUrl}${checkQuery}`);
         if (!again || !Array.isArray(again.objects)) throw new Error('Invalid sync response');
         data = again;
-        gate = gateOf(data, true);
+        gate = webPullGate(checkSeq, checkToken, data, true);
     }
     const replyHead = Number(data.head_commit_seq);
     const restoredDetail = gate === 'reissued'
@@ -3451,7 +3420,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
 
     const pagedObjects = [...data.objects];
-    let previousCursor = isFullPull ? 0 : sinceSeq;
+    let previousCursor = sinceSeq;
     while (data.has_more === true) {
         const nextCursor = Number(data.next_cursor);
         const pageMax = Number(data.max_commit_seq);
@@ -3459,10 +3428,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             throw new Error('Invalid continuation cursor in sync response');
         }
         previousCursor = nextCursor;
-        const baseQuery = isFullPull
-            ? 'since_commit_seq=0&full_resync=true'
-            : `since_commit_seq=${sinceSeq}`;
-        data = await apiFetch(`/api/sync?${baseQuery}&cursor=${nextCursor}`);
+        data = await apiFetch(`${pullUrl}&cursor=${nextCursor}`);
         if (!data || !Array.isArray(data.objects)) {
             throw new Error('Invalid continuation page in sync response');
         }
@@ -3697,7 +3663,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     state.teamLogRefusal = teamLogRefusal;
     const teamUsable = teamLogRefusal ? null : teamLog;
-    // Review 8bc70f7 M7: a full pull (Use the server's version, a 410, the
+    // Review 8bc70f7 M7: a full pull (Use the server's version, the
     // team log served again) took an older copy than the one held here: it
     // started from nothing. It meets what this page held as a delta pull
     // does; only a restore the user accepted takes the server's state.
@@ -3705,13 +3671,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     const keptHeld = {};
     const equivocated = [];
     if (heldCopies) {
-        const gcFloor = Number(data.gc_floor_seq);
-        const gcFloorSeq = Number.isSafeInteger(gcFloor) ? gcFloor : 0;
         for (let i = verifiedObjects.length - 1; i >= 0; i--) {
             const obj = verifiedObjects[i];
             const held = heldCopies[obj.id];
             // A queued change meets every copy in the shared core's decision.
-            const decision = state.outbox[obj.id] ? 'apply' : webHeldDecision(held, obj, gcFloorSeq);
+            const decision = state.outbox[obj.id] ? 'apply' : webHeldDecision(held, obj);
             if (decision === 'equivocation') equivocated.push(obj.id);
             if (decision === 'keep_held' || decision === 'equivocation') {
                 console.warn(`Kept ${obj.id} v${held.version}: the server sent v${obj.version}`);
@@ -3777,13 +3741,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     Object.assign(candidateSyncObjects, keptHeld);  // the record as held (its verified signer)
     await verifyAuditGraph(candidateSyncObjects, _sodium, voucherTeam ? teamLog : null);
     const stateHash = await computeWebStateHash(candidateSyncObjects, _sodium);
-    const liveStateHash = await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium);
     const pulledSeqs = {
         responseSeq,
-        headSeq: Number(data.head_commit_seq),
-        gcFloor: Number(data.gc_floor_seq),
         stateHash,
-        liveStateHash,
         // Capability run 465: objects held back for a signer whose keys did
         // not come make this state differ from the server's without the
         // server changing anything; a lower seq is still a rollback.
@@ -3816,7 +3776,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         takeoverHeld = state.serverTakeover.held;
         await saveWebServerTakeover(data.objects);
     }
-    const syncPosition = syncPositionAfter(isFullPull ? 0 : sinceSeq, pulledSeqs);
+    const syncPosition = syncPositionAfter(sinceSeq, pulledSeqs);
 
     // web-p7 (review 9 N1, P7): a folder or item copy the authority rule
     // refuses is kept apart (refusedNow, then state.refusedCopies), as the
@@ -4269,7 +4229,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         last_sync_seq: syncPosition,
         state_hash: stateHash,
         state_v: 3,  // computeWebStateHash formula (sync_common.STATE_HASH_VERSION)
-        live_state_hash: liveStateHash,
         commit_token: syncPosition === responseSeq && typeof data.max_token === 'string'
             ? data.max_token : null,
         // A refused log keeps the pin it is held to: no log a refused pull
@@ -4300,7 +4259,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // withheld the hashes are of no server state: only the seq and the
     // commit token are kept (core check_state compares a missing hash as equal).
     await saveSyncCheckpoint(withheld
-        ? { ...nextCheckpoint, state_hash: null, live_state_hash: null } : nextCheckpoint, _sodium);
+        ? { ...nextCheckpoint, state_hash: null } : nextCheckpoint, _sodium);
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     // R17-R9c (review 9): every key buffer this pull lets go of is wiped, not
     // only the team keys a refused log withdrew; a full pull opens all of
@@ -6676,8 +6635,6 @@ async function loadSyncCheckpoint(_sodium) {
         if (!Number.isSafeInteger(checkpoint.last_sync_seq) || checkpoint.last_sync_seq < 0 ||
                 // null: a pull with a signer's objects withheld (seq floor only).
                 (checkpoint.state_hash !== null && !/^[0-9a-f]{64}$/.test(checkpoint.state_hash || '')) ||
-                (checkpoint.live_state_hash != null &&
-                    !/^[0-9a-f]{64}$/.test(checkpoint.live_state_hash)) ||
                 (checkpoint.commit_token != null && !/^[0-9a-f]{1,64}$/.test(checkpoint.commit_token)) ||
                 (checkpoint.team_log != null && (
                     !Number.isSafeInteger(checkpoint.team_log.seq) || checkpoint.team_log.seq < 0 ||
@@ -8859,8 +8816,6 @@ async function apiFetch(path, options = {}) {
         throw new Error(t('error.session_ended'));
     }
 
-    // A 410 (full resync required) is told by err.status, never by the text
-    // (R11-P0-4: a 502 whose message held "410" started a full resync).
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
         const code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
@@ -9496,10 +9451,7 @@ function webRefusal(conflict) {
               "(moved there on another device). Use the server's version to keep the folder where it is."
             : `Sync conflict: "${id}" was modified on the server (server version ${conflict.server_version ?? '?'}). ` +
               'Your encrypted local change remains queued for export or retry.';
-    const collected = conflict.code === 'collected_object' && conflict.server_version != null &&
-        /^[0-9a-f]{64}$/i.test(conflict.server_payload_hash ?? '');
-    return Object.assign(webStays(text, !waits), { pendingState: name, collected: collected
-        ? { id, version: conflict.server_version, payload_hash: conflict.server_payload_hash } : null });
+    return Object.assign(webStays(text, !waits), { pendingState: name });
 }
 
 /**
@@ -9585,8 +9537,7 @@ async function sendWebUnsent(ids = null, problems = []) {
  * refuses after the last round gets the user's two ways out, Keep my changes
  * and "Use the server's version", beside the copy held here (none: the server
  * never had it). Not what a re-key or the team log's return ends, nor a key
- * (dropping it would lose what lies under it). A collected item's copy is the
- * one the server's answer names: no pull brings it.
+ * (dropping it would lose what lies under it).
  */
 async function webOfferWaysOut(refusals) {
     let offered = 0;
@@ -9595,7 +9546,7 @@ async function webOfferWaysOut(refusals) {
         const offer = err.offer || (err.writeRule &&
             !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal));
         if (!offer || !['node', 'entry'].includes(row?.object_type) || webAsks(id)) continue;
-        const copy = err.collected || webServerCopyOf(id) ||
+        const copy = webServerCopyOf(id) ||
             (row.base_version == null ? { id, version: null, payload_hash: null } : null);
         if (!copy) continue;  // there is one, and this page does not hold it
         state.syncConflicts[id] = {
@@ -9621,7 +9572,7 @@ function webRefusalState(conflict) {
             (error && (error.startsWith('sealed with') || error.startsWith('team log')))) {
         return 'refused_by_team_log';
     }
-    if (code === 'folder_move_cycle' || code === 'collected_object' || !error || error === 'conflict') return null;
+    if (code === 'folder_move_cycle' || !error || error === 'conflict') return null;
     return 'refused_by_server';
 }
 
@@ -10297,7 +10248,7 @@ function webWriteRuleTakes(next) {
  */
 function webIsAppliedCopy(held, server) {
     if (!held || Number(held.version) !== Number(server.version)) return false;
-    return webHeldDecision(held, server, 0) === 'same';
+    return webHeldDecision(held, server) === 'same';
 }
 
 /**
@@ -10635,32 +10586,13 @@ function signedObjectMessage(obj) {
 }
 
 /**
- * Fetch and cache a user's signing public key for signature verification.
- * Admin users populate keys from /api/users list; non-admin users fetch via
- * GET /api/users/:id/keys.
- *
- * @param {string} userId
- * @returns {Promise<Uint8Array|null>} signing_pk or null
- */
-function liveSyncObjects(syncObjects) {
-    return Object.fromEntries(Object.entries(syncObjects).filter(([, obj]) => !obj.is_deleted));
-}
-
-/**
  * Check a pull against the trusted checkpoint (rollback protection, W3).
- *
- * Review d150605 #4: tombstone GC removes rows the checkpoint covered, so a
- * vault where only a delete happened and nothing since failed every login
- * (STATE MISMATCH, or ROLLBACK DETECTED when the tombstone held the highest
- * seq). When the server reports GC'd tombstones the live objects
- * (live_state_hash) must still match exactly. A hidden tombstone cannot bring
- * anything back: the live set would differ. The shared sync core decides
- * (core/src/gate.rs check_state); a server head behind the checkpoint is
- * its gate's answer before this (SM71).
+ * The shared sync core decides (core/src/gate.rs check_state); a server head
+ * behind the checkpoint is its gate's answer before this (SM71).
  */
 function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     if (!checkpoint) return;
-    const { responseSeq, stateHash, liveStateHash } = pulled;
+    const { responseSeq, stateHash } = pulled;
     if (checkpoint.state_v !== 3) {
         // R11 part 3: no formula from before R17-N1.
         // Review 13 (06c2adf): the advice was to clear the site data, which
@@ -10671,13 +10603,10 @@ function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
         stored: {
             seq: checkpoint.last_sync_seq,
             state_hash: checkpoint.state_hash || null,
-            live_state_hash: checkpoint.live_state_hash || null,
         },
         candidate: {
             max_commit_seq: responseSeq,
             state_hash: stateHash,
-            live_state_hash: liveStateHash || null,
-            gc_floor_seq: Number.isSafeInteger(pulled.gcFloor) ? pulled.gcFloor : 0,
             served: pulled.served !== false,
         },
     });
@@ -10691,15 +10620,11 @@ function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     );
 }
 
-// Where deltas resume after a pull (core/src/gate.rs next_cursor). A full
-// pull (lastSeq 0) holds everything up to the GC floor too: only collected
-// tombstones are missing there. Resuming below the floor was a 410.
+// Where deltas resume after a pull (core/src/gate.rs next_cursor).
 function syncPositionAfter(lastSeq, pulled) {
     return globalThis.SezamSyncCore.call('next_cursor', {
         last_seq: lastSeq,
         max_commit_seq: pulled.responseSeq,
-        gc_floor_seq: Number.isSafeInteger(pulled.gcFloor) ? pulled.gcFloor : 0,
-        head_commit_seq: Number.isSafeInteger(pulled.headSeq) ? pulled.headSeq : null,
     });
 }
 
@@ -10720,8 +10645,6 @@ function syncObjectRecord(obj) {
         version: obj.version,
         is_deleted: obj.is_deleted || 0,
         payload: obj.payload,
-        // Where the server committed it.
-        commit_seq: Number.isSafeInteger(Number(obj.commit_seq)) ? Number(obj.commit_seq) : null,
         // Unsigned: sent back with a new seal, any other value is a 422 for the whole request.
         write_policy: ['owner_only', 'shared'].includes(obj.write_policy) ? obj.write_policy : null,
         access_level: obj.access_level || null,

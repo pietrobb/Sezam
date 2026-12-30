@@ -12,7 +12,8 @@ services (tests/phone_device.py).
   the server refuses (426) for the whole request: every later Sync failed
   and nothing was sent. And no Keep queues a rebase without a hash.
 * B3: Carol re-signs x in place (no folder above refused): the phone's edit
-  conflicted on every push and nothing named it.
+  conflicted on every push and nothing named it. Kept and refused once
+  more, it does not stop the pulls.
 * B4: 'Use the server's version' of an honest edit (the admin's laptop)
   below a folder Carol re-signed in place raised KeepMineRequired, and Keep,
   the only choice left, overwrote the laptop's edit. The pull judged copies
@@ -33,7 +34,7 @@ from sezam.vault.revocation import grant_member
 from tests.phone_device import PhoneDevice
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_phone_conflict_below_refused_folder import _parent, _phone, _saved_in_fin, _value
-from tests.test_r13_phone_state_hash_queued_change import _honest
+from tests.test_r13_phone_state_hash_queued_change import _honest, _Refusing
 from tests.test_r13_web_rebase_over_a_forged_move import _forge, _key_of, _reads
 from tests.test_r13_web_refused_copies_apart import _team
 from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object
@@ -160,6 +161,38 @@ def test_an_item_forged_in_place_is_a_conflict_keep_ends_saved(server, tmp_path,
     row = _server_object(db, t["x"])
     assert row["signature_user_id"] == _admin(t) and row["parent_ref"] == t["sub"], row
     assert _server_entry_dek(db, t["x"]) == _key_of(t["laptop"], t["fin"])
+    assert _reads(t["alice"], url, t["x"]) == "phone-edit"
+
+
+def test_a_change_kept_on_a_refused_copy_that_does_not_go_out_stops_no_pull(server, tmp_path, monkeypatch):  # noqa: F811
+    """Carol re-signs x in place, and the user keeps the phone's edit: it
+    builds on her copy now. Then the server refuses it a few times. A pull
+    that finds nothing new passes all the same (counted with its new base,
+    the vault looked changed: STATE MISMATCH on every Sync), and once the
+    server takes the edit it is saved."""
+    url, db = server
+    t = _team(url, tmp_path)
+    refusing = _Refusing(monkeypatch)
+    phone = _honest(url, tmp_path)
+    try:
+        _forge_in_place(db, t, t["x"], t["sub"])
+        assert phone.do("pull")["error"] is None
+        assert phone.do("edit_entry", id=t["x"], name="x", value="phone-edit")["error"] is None
+        r = phone.do("push")  # refused: the server's x is Carol's
+        assert r["view"]["conflicts"] == [t["x"]], r
+        assert phone.do("keep", id=t["x"], server_version=_server_object(db, t["x"])["version"])["error"] is None
+        refusing.on = True
+        for _ in range(2):
+            r = phone.do("sync", keep="mine")
+            assert r["error"] == f"push: {t['x']}: refused by this server", r
+            r = phone.do("pull")
+            assert r["error"] is None and r["view"]["dirty"] == [t["x"]], r
+        refusing.on = False
+        r = phone.do("sync", keep="mine")
+        assert r["error"] is None and r["view"]["dirty"] == [], r
+    finally:
+        phone.close()
+    assert _server_object(db, t["x"])["signature_user_id"] == _admin(t)
     assert _reads(t["alice"], url, t["x"]) == "phone-edit"
 
 

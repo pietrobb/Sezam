@@ -13,8 +13,8 @@ full resync and a second restore.
 
 The flag goes into the saved copy only when the full resync's own reply
 shows the server went back (the pull's gate). A copy saved against a server
-that did not go back restores as it always did: what another device deleted
-meanwhile and the server's GC collected is not sent again (no undelete).
+that did not go back is an ordinary older copy: restored, it learns what was
+deleted meanwhile, and it still notices a server that goes back later.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from click.testing import CliRunner
 from sezam import cli
 from sezam.mcp import control
 from sezam.vault.crud import Vault
-from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -87,7 +86,7 @@ def test_the_copy_of_a_full_resync_without_a_pull_first_restores_in_one_step(
     restored.lock()
 
 
-def test_a_copy_saved_against_a_server_that_did_not_go_back_undeletes_nothing(
+def test_a_copy_saved_against_a_server_that_did_not_go_back_is_an_ordinary_older_copy(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
     url, db = server
@@ -102,18 +101,32 @@ def test_a_copy_saved_against_a_server_that_did_not_go_back_undeletes_nothing(
     gone = next(e["id"] for e in phone.list_entries(_folder(phone)) if e["name"] == "gone")
     phone.delete_entry(gone)
     assert phone_client.push()["conflicts"] == []
-    clear_marks(db)
-    assert not any(o["id"] == gone for o in db._storage["vault_objects"])
 
     # Honest server: nothing went back. The laptop still holds 'gone' as sent.
     result = client.full_resync(confirmed=True)
     assert "gone" not in _names(laptop)
 
+    # Restored, it learns of the delete and sends 'gone' to nobody.
     restored = _restore_with_cli(laptop, Path(result["saved_to"]), monkeypatch)
+    assert "gone" in _names(restored)
     again = _client(restored, url)
-    again.pull()
+    assert not again.pull().get("rollback_warning")
+    assert "gone" not in _names(restored)
     again.push()
     phone_client.pull()
     assert "gone" not in _names(phone)
     assert not _live_on_server(db, gone)
+
+    # It kept what it knew of the server: one that goes back after the copy
+    # was saved is noticed, and nothing is sent to it unasked.
+    earlier = copy.deepcopy(db._storage)
+    _add(restored, "later")
+    assert again.push()["accepted"]
+    again.pull()
+    result = again.full_resync(confirmed=True)
+    _restore(db, earlier)
+    restored = _restore_with_cli(restored, Path(result["saved_to"]), monkeypatch)
+    again = _client(restored, url)
+    assert "Sync rollback detected" in (again.pull().get("rollback_warning") or "")
+    assert "later" in _names(restored)
     restored.lock()

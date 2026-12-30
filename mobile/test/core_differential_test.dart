@@ -152,14 +152,9 @@ final clients = <String, Object? Function(Map c)>{
     c['reply'] as Map,
     rollbackPending: c['rollback_pending'] as bool,
     recheck: c['recheck'] as bool,
-    gone: (c['reply'] as Map)['gone'] == true,
   ),
-  'next_cursor': (c) => nextCursorAfter(
-    c['last_seq'] as int,
-    c['max_commit_seq'] as int,
-    c['gc_floor_seq'],
-    c['head_commit_seq'],
-  ),
+  'next_cursor': (c) =>
+      nextCursorAfter(c['last_seq'] as int, c['max_commit_seq'] as int),
 };
 
 // Proof the ratchet bites (SEZAM_CORE_DIFF_COPY=padded_size): a copy of the
@@ -180,7 +175,6 @@ final copies = <String, Object? Function(Map c)>{
       c['reply'] as Map,
       rollbackPending: c['rollback_pending'] as bool,
       recheck: c['recheck'] as bool,
-      gone: (c['reply'] as Map)['gone'] == true,
     );
     return c['recheck'] == true ? asked : 'apply';
   },

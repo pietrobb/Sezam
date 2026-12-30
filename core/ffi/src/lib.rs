@@ -48,10 +48,10 @@ mod tests {
     #[test]
     fn answers_and_frees() {
         let op = CString::new("next_cursor").unwrap();
-        let input = CString::new(r#"{"last_seq":0,"max_commit_seq":7,"gc_floor_seq":10}"#).unwrap();
+        let input = CString::new(r#"{"last_seq":0,"max_commit_seq":7}"#).unwrap();
         unsafe {
             let out = sezam_sync_core_call(op.as_ptr(), input.as_ptr());
-            assert_eq!(CStr::from_ptr(out).to_str().unwrap(), r#"{"ok":10}"#);
+            assert_eq!(CStr::from_ptr(out).to_str().unwrap(), r#"{"ok":7}"#);
             sezam_sync_core_free(out);
             let out = sezam_sync_core_call(std::ptr::null(), input.as_ptr());
             assert!(CStr::from_ptr(out)

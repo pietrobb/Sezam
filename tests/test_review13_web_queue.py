@@ -188,25 +188,24 @@ def test_a_delta_pull_never_takes_an_object_back():
       const pulled = (version, hash) => ({ id: 'X', object_type: 'entry', version, payload_hash: hash });
       const tomb = { ...held, is_deleted: 1 };
       return [
-        webPulledIsStale(held, pulled(4, 'h4'), 10),  // an older version
-        webPulledIsStale(held, pulled(5, 'other'), 10),  // another copy of v5
-        webPulledIsStale(held, pulled(5, 'h5'), 10),
-        webPulledIsStale(held, pulled(6, 'h6'), 10),
-        webPulledIsStale(undefined, pulled(1, 'h1'), 10),
-        webPulledIsStale(tomb, pulled(5, 'other'), 50),  // its tombstone was collected (SM8)
-        webPulledIsStale(tomb, pulled(5, 'other'), 10),
-        webPulledIsStale(tomb, pulled(3, 'h3'), 50),  // INV-3: older, whatever the floor
+        webPulledIsStale(held, pulled(4, 'h4')),  // an older version
+        webPulledIsStale(held, pulled(5, 'other')),  // another copy of v5
+        webPulledIsStale(held, pulled(5, 'h5')),
+        webPulledIsStale(held, pulled(6, 'h6')),
+        webPulledIsStale(undefined, pulled(1, 'h1')),
+        webPulledIsStale(tomb, pulled(5, 'other')),
+        webPulledIsStale(tomb, pulled(3, 'h3')),  // INV-3: an older copy over a delete
         // R17-N1: the version held with other signed fields is another copy.
-        webPulledIsStale(held, { ...pulled(5, 'h5'), parent_ref: 'P' }, 10),
-        webPulledIsStale(held, { ...pulled(5, 'h5'), is_deleted: 1 }, 10),
-        webPulledIsStale(held, { ...pulled(5, 'h5'), object_type: 'node' }, 10),
+        webPulledIsStale(held, { ...pulled(5, 'h5'), parent_ref: 'P' }),
+        webPulledIsStale(held, { ...pulled(5, 'h5'), is_deleted: 1 }),
+        webPulledIsStale(held, { ...pulled(5, 'h5'), object_type: 'node' }),
       ];
     """
     assert _run(["webPulledIsStale"], f"(async () => {{ {script} }})()") == [
-        True, True, False, False, False, False, True, True, True, True, True,
+        True, True, False, False, False, True, True, True, True, True,
     ]
     pull = _function("pullAndBuildTreeLocked")
-    guard = pull.index("webHeldDecision(held, obj, gcFloorSeq)")
+    guard = pull.index("webHeldDecision(held, obj)")
     assert pull.rindex("if (heldCopies) {", 0, guard) > pull.index("verifiedObjects.push(obj);")
     assert guard < pull.index("reconcileWebDirtyState(")
 

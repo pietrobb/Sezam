@@ -488,7 +488,7 @@ def discard_work_in_unopened_folders(db) -> int:
     return dropped
 
 
-# R12-N1: folders and items a list from 0 (after a 410) left out; kept.
+# R12-N1: folders and items a list from 0 left out; kept.
 NOT_SERVED_META = "not_in_servers_full_list"
 
 
@@ -808,46 +808,31 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "shows it and asks to accept it, and the held changes then come in.",
                 "If they did not change their keys the server may be lying: do not accept it.",
             ))
-        missing = still_not_served(db)
         retired = db.get_meta_json(RETIRED_KEY_HELD_META) or {}
         if retired:
             signers = sorted({
                 o.get("signature_user_id") or o.get("owner_id") or o.get("user_id") or "?"
                 for o in retired.values()
             })
-            # R13 i25: a held delete the server collected (tombstone GC, mostly
-            # before the key change arrived) never comes in; the item it is of
-            # stays here, and one shared with this account cannot be deleted
-            # here. The list that lacks them is unsigned, so the user decides.
-            gone = [i for i in missing if (retired.get(i) or {}).get("is_deleted")]
-            comes = (
-                "They come in on the next pull after that account syncs the device that changed "
-                "its key; ask them to open Sezam there."
-            )
-            if gone:
-                comes = (f"{comes} " if len(gone) < len(retired) else "") + (
-                    f"No pull brings {len(gone)} of them in: deletes of what this device still shows, "
-                    "which the server no longer has (it drops old deletes). Ask that account whether it "
-                    "deleted them. If so, run 'sezam push', then 'sezam pull --full-resync': it takes the "
-                    "server's state, without them, and first saves a copy of this vault, unsent work included."
-                )
             states.append(PendingState(
                 "held_for_retired_key",
                 f"{len(retired)} change(s) signed by {', '.join(signers)} are held back: they "
                 "carry a key the team log retired (a device of that account behind its key change).",
-                comes,
+                "They come in on the next pull after that account syncs the device that changed "
+                "its key; ask them to open Sezam there.",
                 "If no device of that account changed its key, the server may be lying: "
                 "'sezam pull --drop-held' drops them (they never came in); this device's unsent "
                 "work stays and goes out with the next push.",
             ))
+        missing = still_not_served(db)
         if missing:
             states.append(PendingState(
                 "not_in_servers_full_list",
-                f"{len(missing)} object(s) this device holds were not in the server's full list "
-                "(after it said it dropped old history); they stay here.",
-                "Deleted on another device meanwhile: delete them here too, or, where this account may "
-                "not (shared with it), 'sezam push' and then 'sezam pull --full-resync', which saves a "
-                "copy first. If not, the server may have lost or withheld them: 'sezam export' keeps a copy.",
+                f"{len(missing)} object(s) this device holds were not in the server's full list; "
+                "they stay here.",
+                "The server names every delete, so it lost them or keeps them back: 'sezam export' keeps a "
+                "copy. To go on without them, 'sezam push' and then 'sezam pull --full-resync', which saves "
+                "a copy of this vault first.",
                 None,
             ))
         waiting = envelopes_waiting_for_rejoin(db)

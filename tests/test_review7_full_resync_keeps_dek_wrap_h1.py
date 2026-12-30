@@ -3,7 +3,7 @@
 The full resync set every local DEK to version 0, so any server copy of a
 DEK replaced the local wrap. A server that kept the wraps from before a
 password change (under the old KEK, at the old version, signed back then)
-sent them in the snapshot - after a fake rollback or a 410 that made the
+sent them in the snapshot - after a fake rollback that made the
 device run the full resync - and the device took them: the vault no longer
 opened, neither with the current password nor with the old one. A DEK
 version never goes down, and a wrap this device's KEK opens is never

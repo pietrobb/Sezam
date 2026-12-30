@@ -1151,7 +1151,7 @@ TOTP seed je field type `totp_secret` v `encrypted_data`:
 | Kolega čaká na schválenie | Polling / SSE | "Čakáte na schválenie administrátorom." |
 | IndexedDB vymazaný | Re-onboarding | "Kľúč nenájdený. Importujte zálohu .sezam-key." |
 | Strata VŠETKÝCH zariadení bez .sezam-key | POST /api/auth/recover | "Zadajte heslo pre password-based recovery." (rate limited) |
-| Full resync (410 Gone) | GUI varovanie pred prepísaním | "Máte X nesynchronizovaných zmien. Full resync ich prepíše." |
+| Full resync (server sa vrátil do staršieho stavu) | GUI varovanie pred prepísaním | "Máte X nesynchronizovaných zmien. Full resync ich prepíše." |
 | Share link locked (10 PIN zlyhání) | Autor alebo admin ho zmaže, vytvorí sa nový | "Odkaz bol zablokovaný. Kontaktujte admina." |
 
 ---

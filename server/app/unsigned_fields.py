@@ -175,8 +175,7 @@ FIELDS: dict[str, Field] = {
         (), ("server_lies_into_full_resync:check_token",)),
     "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
     "PushObjectResult.commit_seq": Field(
-        HINT, "the held copy's seq; against_held lets it pick only between copies of one version "
-        "(core/src/pull.rs), and a full resync between a conflict and a push of the newer copy. The highest one "
+        HINT, "kept beside the copy only as a mark that a server had it. The highest one "
         "is the seq of the push's rollback anchor: a wrong one is settled as a wrong PushResponse.commit_token is"),
     "PushObjectResult.error": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
     "PushObjectResult.code": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
@@ -233,8 +232,8 @@ FIELDS: dict[str, Field] = {
         (), ("server_lies:scope", "server_lies:dek_order")),
     "PullObject.commit_seq": Field(
         HINT,
-        "held as the copy's seq it picks only between copies of one version (core/src/pull.rs against_held); "
-        "a retired key's signature no longer depends on it, only on the voucher lists (goal #443)"),
+        "kept beside the copy only as a mark that a server had it, and shown with a conflict; a retired key's "
+        "signature no longer depends on it, only on the voucher lists (goal #443)"),
     "PullObject.modified_at": Field(HINT, "a full resync records a conflict for the user or sends this device's newer copy over the server's, which the server could drop that copy anyway (withholding)"),
     "HeldResponse.objects": Field(HINT, "only whether a pending re-key landed: a lie stops resending it (withholding) or resends it, which the server refuses"),
     "HeldObject.id": Field(HINT, "see HeldResponse.objects"),
@@ -343,8 +342,6 @@ FIELDS: dict[str, Field] = {
 
 _SIGNED_FIELDS = ("id", "object_type", "payload", "payload_hash", "parent_ref", "target_user_id", "version",
                   "is_deleted", "client_signature")
-_HELD_SEQ = ("held as the copy's seq it picks only between copies of one version (the shared core's "
-             "against_held) and moves the cursor, as on the desktop; ")
 _NO_BOUND = ("not read for a signature any more: a retired key counts only for what the current key's voucher "
              "lists name (goal #443)")
 _SIGNER = "only picks whose pinned keys verify the signature; a wrong one fails the check"
@@ -499,8 +496,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "orders a folder's own keys (nearestFolderDekId); every choice is a key this account holds",
             ("selectRootDekId", "nearestFolderDekId")),
         "PullResponse.head_commit_seq": Field(
-            HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
-            "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
+            HINT, "into the shared core as on the desktop (gate): a lower head asks for a full "
+            "resync, a higher one hides a rollback (withholding)", ("webPullGate",)),
         "PullResponse.key_epoch": Field(
             HINT, "a lower one is refused; a higher one (or another key_material_hash) ends the session, and "
             "the next login's key material opens only under the password; a new password goes out with it "
@@ -520,7 +517,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "POST /api/users/{user_id}/unlock-recovery .status", "PUT /api/me/kdf-params .status",
             "PUT /api/me/keypair .status")},
         **_pull_fields(("verifyObjectSignature", "pullAndBuildTreeLocked"), "pullAndBuildTreeLocked",
-                       "syncWebTeamLog", Field(HINT, _HELD_SEQ + _NO_BOUND, ("webPulledIsStale",))),
+                       "syncWebTeamLog", Field(UNREAD, _NO_BOUND)),
         "PullObject.modified_at": Field(UNREAD, "the name is a field of a decrypted entry, not the server's"),
         **_ENTRY_TIME,
         **_ANCHOR_NOTE,
@@ -538,17 +535,10 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.server_version": Field(
             HINT, "shown in the refusal, and keeps a question open while above the newest signed copy seen "
-            "(webNewestSeen). No base comes from it but for an item the server says it collected (no pull "
-            "brings that one): 'Keep my changes' (the user's choice) builds on it. A version outside "
-            "[0, 2^31-1] (the server's SyncObject bound) is no base and raises no floor, and no write above "
-            "2^31-1 is sealed (N4 review 6 B1): a lie only gets the write refused again, or leaves the "
-            "question, whose 'Use the server's version' stays its way out",
-            ("sendWebChangeLocked", "webRefusal", "webNewestSeen", "keepWebConflictedChanges")),
-        "PushObjectResult.server_payload_hash": Field(
-            HINT, "for an item the server says it collected it is the base hash 'Keep my changes' builds on: "
-            "a lie is a base the server's version check refuses; one that is no SHA-256 hex names no copy, "
-            "and Keep builds on none without a hash: the refusal stays (N4 review 6 B1)",
-            ("webRefusal", "keepWebConflictedChanges")),
+            "(webNewestSeen); no base comes from it. A version outside [0, 2^31-1] (the server's SyncObject "
+            "bound) raises no floor, and no write above 2^31-1 is sealed (N4 review 6 B1): a lie only leaves "
+            "the question, whose 'Use the server's version' stays its way out",
+            ("sendWebChangeLocked", "webRefusal", "webNewestSeen")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (
             "PushObjectResult.commit_seq", "PushObjectResult.error", "PushObjectResult.code")},
@@ -670,7 +660,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "
             "write against the team log", ("verifiedOwnerId",)),
         "PullResponse.head_commit_seq": Field(
-            HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
+            HINT, "into the shared core as on the desktop (gate): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)"),
         "PullResponse.key_epoch": Field(
             HINT, "a lower one is taken only while this phone holds exactly the server's key material "
@@ -679,7 +669,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
                                            "comes from the pull's max_token"),
         "RecoverResponse.key_epoch": Field(UNREAD, "the recover reply's epoch is not read; the pull's is"),
         **_pull_fields(("buildSyncSignatureData", "keyMayVouch"), "_pull", "syncTeamLog",
-                       Field(HINT, _HELD_SEQ + _NO_BOUND, ("heldDecision",))),
+                       Field(HINT, "kept with the row only as a mark that a server had it; " + _NO_BOUND)),
         "PullObject.modified_at": Field(
             HINT, "kept as the row's time; the queue orders only this phone's own edits, stamped here"),
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
@@ -698,16 +688,13 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "drop anyway (withholding)",
             ("endAccepted",)),
         "PushObjectResult.server_payload_hash": Field(
-            HINT, "with the code collected_object, the base as .server_version", ("_pushRound",)),
+            HINT, "noted and shown with a change below a folder the pulls refused, never a base: that is the "
+            "refused copy a pull stored", ("noteConflictsBelowRefused",)),
         "PushObjectResult.server_version": Field(
-            HINT, "with the code collected_object, the base of this phone's own queued change, for the server's "
-            "version check only; one the server never takes (outside [0, 2^31-2], a hash that is no SHA-256 "
-            "hex) is none (R13 small-ends 2), another is refused as a conflict again",
-            ("_pushRound",)),
+            HINT, "as .server_payload_hash; and a refusal of a row the phone only sealed again (nothing typed) is "
+            "not counted when it names this version or a higher one", ("_pushRound", "noteConflictsBelowRefused")),
         "PushObjectResult.error": Field(UNREAD, _SHOWN),
-        "PushObjectResult.code": Field(
-            HINT, "collected_object sends this phone's own queued change once more on the named base; a lie is "
-            "a change that comes back or is refused, which the server may do anyway", ("_pushRound",)),
+        "PushObjectResult.code": Field(HINT, "only words the refusal that is shown", ("_pushRound",)),
         "MetaResponse.argon2_params": Field(
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "MetaResponse.argon2_salt": Field(

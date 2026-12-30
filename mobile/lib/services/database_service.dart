@@ -206,14 +206,12 @@ String heldCopyKey(
 /// back to an older version than the copy the phone holds of the server, nor
 /// to another copy of that version (equivocation); the held copy stays, as on
 /// the desktop: the shared core decides (core/src/pull.rs against_held). A
-/// queued change meets every copy in decide_pulled instead, and a tombstone
-/// the server collected below its GC floor may come back (stateful test SM8).
+/// queued change meets every copy in decide_pulled instead.
 bool pulledIsStale(
   Map<String, dynamic>? held, {
   required String objectType,
   required int version,
   required String? hash,
-  required int gcFloor,
   String? parentRef,
   String? targetUserId,
   bool isDeleted = false,
@@ -223,7 +221,6 @@ bool pulledIsStale(
     objectType: objectType,
     version: version,
     hash: hash,
-    gcFloor: gcFloor,
     parentRef: parentRef,
     targetUserId: targetUserId,
     isDeleted: isDeleted,
@@ -243,14 +240,12 @@ String heldDecision(
   required String objectType,
   required int version,
   required String? hash,
-  required int gcFloor,
   String? parentRef,
   String? targetUserId,
   bool isDeleted = false,
 }) {
   if (held == null || held['queued'] == 1) return 'apply';
   if (objectType != 'node' && objectType != 'entry') return 'apply';
-  final seq = held['commit_seq'];
   final decision =
       (syncCore('against_held', {
                 'items': [
@@ -264,9 +259,6 @@ String heldDecision(
                         held['is_deleted'] == 1,
                         held['payload_hash'] as String?,
                       ),
-                      'is_deleted': held['is_deleted'] == 1,
-                      'queued': false,
-                      'commit_seq': seq is int ? seq : null,
                     },
                     'pulled': {
                       'version': version,
@@ -280,7 +272,6 @@ String heldDecision(
                     },
                   },
                 ],
-                'gc_floor_seq': gcFloor,
               })
               as List)
           .first;
@@ -1021,8 +1012,8 @@ class DatabaseService {
     });
   }
 
-  /// [objectId]'s change builds on [over], a copy the pulls refused or the
-  /// server collected: named, not here. The copy it was made on stays kept
+  /// [objectId]'s change builds on [over], a copy the pulls refused: named,
+  /// not here. The copy it was made on stays kept
   /// for 'Use the server's version' ([dropChangeBelowRefused]).
   Future<void> buildOnNamedCopy(
     String objectId,

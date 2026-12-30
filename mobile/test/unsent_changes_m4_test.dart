@@ -132,8 +132,8 @@ void main() {
 
     test('the same number with other content is another version', () {
       // Stateful seed run 44260509986: the entry the edit was made on (v4)
-      // was deleted and collected by tombstone GC; another device's older
-      // edit came back as a new v4. commit_seq could not tell; the hash does.
+      // was gone from the server, and another device's older edit came back as
+      // a new v4. commit_seq could not tell; the hash does.
       final plan = planUnsentReapply(
         [_obj('E1', 'entry', version: 5, base: _v4)],
         liveNodeIds: {},

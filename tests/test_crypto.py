@@ -1804,7 +1804,7 @@ class TestDesktopPullConflicts:
 
 
 class TestExplicitFullResync:
-    """H1 regression: tombstone-GC recovery is explicit, fail-closed and
+    """H1 regression: a full resync is explicit, fail-closed and
     replaces the local snapshot only after the complete response verifies."""
 
     class _FakeDEKManager:
@@ -1956,9 +1956,9 @@ class TestExplicitFullResync:
         assert [obj["id"] for obj in result["objects"]] == ["first", "second"]
         assert result["max_commit_seq"] == 500
 
-    def test_delta_pull_410_never_auto_resyncs(self):
-        """R11-P0-4: a 410 (tombstones collected past the checkpoint) pulls
-        from 0, never a full resync; a 410 to that pull too is an error."""
+    def test_a_refused_delta_pull_never_auto_resyncs(self):
+        """A pull the server refuses, whatever it answers, is an error: this
+        device asks nothing else by itself, and starts no full resync."""
         from sezam.vault.sync_client import ServerError, SyncClient
 
         class MetaDB:
@@ -1985,7 +1985,7 @@ class TestExplicitFullResync:
         client._request = request
         with pytest.raises(ServerError):
             client.pull()
-        assert [p.split("&")[0] for p in paths] == ["/api/sync?since_commit_seq=5", "/api/sync?since_commit_seq=0"]
+        assert [p.split("&")[0] for p in paths] == ["/api/sync?since_commit_seq=5"]
         assert not any("full_resync" in p for p in paths)
 
 
@@ -1998,17 +1998,15 @@ class TestCrossClientExplicitFullResync:
 
         return Path(__file__).resolve().parents[1]
 
-    def test_web_410_requires_confirmation_export_and_explicit_flag(self):
+    def test_web_takeover_requires_confirmation_and_export(self):
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
             encoding="utf-8"
         )
         pull = src.split("async function pullAndBuildTreeLocked(", 1)[1].split(
             "async function performTOFUChecks", 1
         )[0]
-        # R11-P0-4: a 410 (tombstones collected) pulls in full without asking,
-        # gated like any reply; only a server that went back is confirmed.
+        # R11-P0-4: a server that went back is confirmed.
         assert "await confirmWebServerTakeover(" in pull
-        assert "since_commit_seq=0&full_resync=true" in pull
         assert "exportWebDirtyObjects(outbox)" in src
         assert "state.outbox[id] = vaultObj" in src
         assert "delete state.outbox[sent.id]" not in src  # package 3.2: only a pull ends it

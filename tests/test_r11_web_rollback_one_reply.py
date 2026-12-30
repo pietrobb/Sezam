@@ -2,21 +2,22 @@
 
 One unsigned pull reply with a lower head or another check_token asked the
 user at once whether to take the server's state; one click took it and set
-the page's unsent work aside. Any error whose text held "410" (a 502 with
-"84102" in it) started a full pull with the same question, and so did a 410
-from tombstone GC, though the server had gone nowhere.
+the page's unsent work aside. A refused pull (a 410, or any error whose text
+held "410") started a full pull with the same question, though the server had
+gone nowhere.
 
 Now the core's gate asks for the head again; only a second reply showing the
-rollback asks the user, who confirms with the account password. A 410 is told
-by its status, and the full pull after it keeps the queue and sends it.
+rollback asks the user, who confirms with the account password. A refused pull
+is an error, whatever its number: it is shown, and the user tries again.
 """
 
 from __future__ import annotations
 
 import copy
 
+import pytest
+
 from sezam import cli
-from tests.cleared_marks_until_l1_6 import clear_marks
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -71,14 +72,15 @@ def test_one_lying_reply_asks_nothing_and_takes_nothing(server, tmp_path):  # no
         tab.kill()
 
 
-def test_an_error_mentioning_410_starts_no_full_pull(server, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("status, detail", [(410, "Gone"), (502, "upstream 84102 Gone")])
+def test_a_refused_pull_is_an_error_and_starts_nothing(server, tmp_path, status, detail):  # noqa: F811
     url, _db = server
     _laptop, folder, tab = _setup(url, tmp_path)
     try:
         assert _save(tab, folder, "w1", fail=OFFLINE)["view"]["dirty"]
         failed = tab.do("refresh", confirm=True, fail={
-            "method": "GET", "path": "/api/sync", "mode": "status", "status": 502,
-            "detail": "upstream 84102 Gone"})
+            "method": "GET", "path": "/api/sync", "mode": "status", "status": status,
+            "detail": detail})
         assert failed["error"], failed
         assert not failed["confirms"] and not failed["downloads"], failed
         assert [c for c in failed["calls"] if c["path"] == "/api/sync" and c["method"] == "GET"] == [
@@ -110,29 +112,3 @@ def test_taking_a_restored_server_needs_the_password(server, tmp_path):  # noqa:
         assert _names(taken["view"]) == {"db01"} and len(taken["downloads"]) == 1, taken
     finally:
         tab.kill()
-
-
-def test_a_410_from_tombstone_gc_keeps_the_queue_and_sends_it(server, tmp_path):  # noqa: F811
-    url, db = server
-    laptop, folder, tab = _setup(url, tmp_path)
-    try:
-        gone = laptop.create_entry(folder, "gone", [{"key": "k", "value": "v"}])
-        assert _client(laptop, url).push()["conflicts"] == []
-        assert "gone" in _names(tab.do("refresh")["view"])
-        assert _save(tab, folder, "offline", fail=OFFLINE)["view"]["dirty"]
-        laptop.delete_entry(gone)
-        assert _client(laptop, url).push()["conflicts"] == []
-        clear_marks(db)
-
-        pulled = tab.do("refresh", confirm=True)
-        assert pulled["error"] is None, pulled
-        assert any(c.get("status") == 410 for c in pulled["calls"]), pulled["calls"]
-        assert not pulled["confirms"] and not pulled["downloads"], pulled
-        assert _names(pulled["view"]) == {"db01", "offline"} and pulled["view"]["dirty"], pulled["view"]
-        sent = tab.do("retry")
-        assert sent["error"] is None and not sent["view"]["dirty"], sent
-    finally:
-        tab.kill()
-    _client(laptop, url).pull()
-    assert {e["name"] for e in laptop.list_entries(folder)} == {"db01", "offline"}
-    laptop.lock()

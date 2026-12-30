@@ -6,7 +6,7 @@
 //! libsodium, keeps its storage and UI, and asks here for every decision that
 //! the three clients used to make each in their own copy:
 //!
-//! - [`gate`]: may a pull reply be applied (410, a restored server, a commit
+//! - [`gate`]: may a pull reply be applied (a restored server, a commit
 //!   the server handed out again), where the cursor goes, and whether the
 //!   state at an unchanged checkpoint still matches;
 //! - [`pull`]: what a pulled object does to a row with an unsent change
@@ -75,7 +75,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A server version as sync redesign S1 names it: its number and the hash
 /// of its content. Two copies under one number are the same version only
-/// when the hashes match too (tombstone GC lets a number be written again).
+/// when the hashes match too (a restored server lets a number be written again).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Version {

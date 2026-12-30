@@ -48,8 +48,8 @@ def test_shamir_recovery_after_a_landed_rekey_without_a_pull_settles(server, tmp
     recovered.unlock(NEW)
     try:
         client = _client(recovered, url)
-        # In SM76 a tombstone GC had passed the device's checkpoint, so the
-        # next sync was a full resync, which keeps the dirty copy as it is.
+        # In SM76 the next sync was a full resync, which keeps the dirty copy
+        # as it is.
         client.full_resync(confirmed=True)
         for _ in range(3):
             pushed = client.push()

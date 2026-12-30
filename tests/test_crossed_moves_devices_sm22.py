@@ -15,7 +15,10 @@ import threading
 
 import pytest
 
+from sezam.vault import pending_states, revocation, sync_push
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+from tests.test_revoke_member_review8 import _bob_envelopes_live
+from tests.test_revoke_unseen_grant_sm23 import invite_bob
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
 
@@ -76,5 +79,42 @@ def test_crossed_moves_end_on_the_servers_tree(server, tmp_path, phone_pulls_fir
         _opens(vault)
         names = {e["name"] for e in vault.list_entries(x)} | {e["name"] for e in vault.list_entries(y)}
         assert names == {"in-x", "in-y"}
+    laptop.lock()
+    phone.lock()
+
+
+def test_the_folder_goes_back_in_a_re_key_too(server, tmp_path, monkeypatch):  # noqa: F811
+    """X is shared with a member, and the phone removes him while its crossed
+    move waits: Y, now below X, goes with X's new key in one request, and the
+    server refuses that request as a whole. The folder goes back, the request
+    goes again, the member is out. (Sent as it was, it was refused each time.)"""
+    url, db = server
+    laptop, phone = _two_devices(url, tmp_path)
+    laptop_client, phone_client = _client(laptop, url), _client(phone, url)
+    top = _folder(laptop)
+    x, y = laptop.create_node("X", top), laptop.create_node("Y", top)
+    laptop.create_entry(x, "in-x", [{"key": "password", "value": "x", "sensitive": True}])
+    laptop.create_entry(y, "in-y", [{"key": "password", "value": "y", "sensitive": True}])
+    laptop_client.push()
+    bob_id = invite_bob(url, laptop_client, tmp_path, monkeypatch)
+    revocation.grant_member(laptop, laptop_client, bob_id, x, confirm_fingerprint=lambda _fp: True)
+    phone_client.pull()
+    assert _bob_envelopes_live(db, bob_id)
+
+    laptop.move_node(x, y)
+    laptop_client.push()
+    phone.move_node(y, x)
+    asked = []  # the folder the server names, and where it keeps it
+    real = sync_push.move_back_refused
+    monkeypatch.setattr(sync_push, "move_back_refused", lambda *a: asked.append(a[1:]) or real(*a))
+    revocation.revoke_member(phone, phone_client, bob_id)
+    assert asked == [(y, top)]
+    assert not _bob_envelopes_live(db, bob_id) and not pending_states.rekey_batch(phone.db)
+    phone_client.pull()
+    laptop_client.pull()
+    for vault in (laptop, phone):
+        assert _parents(vault)[x] == y and _parents(vault)[y] == top
+        assert {e["name"] for e in vault.list_entries(x)} | {e["name"] for e in vault.list_entries(y)} == {"in-x", "in-y"}
+    assert phone_client.dirty_object_count() == 0
     laptop.lock()
     phone.lock()

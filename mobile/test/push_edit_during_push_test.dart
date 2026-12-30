@@ -10,7 +10,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sezam_mobile/services/below_refused.dart';
 import 'package:sezam_mobile/services/database_service.dart';
-import 'package:sezam_mobile/services/sync_service.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
 
 import 'support/push_only_phone.dart';
@@ -80,8 +79,8 @@ void main() {
     await allArrived();
   });
 
-  test('gone from the server, and its copy was one the pulls refused: the '
-      'user is asked, nothing is put on top by itself', () async {
+  test('refused for a copy the pulls refused too: the user is asked, and '
+      'nothing is put on top by itself', () async {
     final hash = 'c' * 64;
     for (final asks in [false, true]) {
       final id = await phone.newItem();
@@ -89,7 +88,6 @@ void main() {
       await phone.edit(id, 'two');
       phone.refuses[id] = {
         'error': 'conflict',
-        'code': collectedObjectCode,
         'server_version': 5,
         'server_payload_hash': hash,
       };
@@ -102,8 +100,7 @@ void main() {
         );
       }
       await phone.sync.push();
-      final base = (await db.getObject(id))!['base_version'];
-      expect(base, asks ? 1 : 5);
+      expect((await db.getObject(id))!['base_version'], 1);
       expect([
         for (final c in await db.getSyncConflicts()) c['object_id'],
       ], asks ? [id] : isEmpty);

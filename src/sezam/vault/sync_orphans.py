@@ -24,12 +24,11 @@ class OrphansMixin:
     """SyncClient methods: orphaned keys and objects after a pull."""
 
     def _mark_not_served(self, served: set) -> None:
-        """After a 410, the folders and items the server held once and left
-        out of its list from 0. R12-N1 (review 12 of d70aba5): that list is
-        unsigned and proves no delete (a server left items out and the device
-        deleted them, history and folders too). They stay as they are and
-        'sezam status' names them; deleted on another device meanwhile, the
-        user deletes them here."""
+        """The folders and items the server held once and left out of its list
+        from 0. R12-N1 (review 12 of d70aba5): that list is unsigned and
+        proves no delete (a server left items out and the device deleted
+        them, history and folders too). They stay as they are and 'sezam
+        status' names them."""
         rows = [
             row for table, kind in (("entries", "entry"), ("nodes", "node")) for row in self._db.fetchall(
                 f"SELECT t.id, '{kind}' AS object_type, {outbox.queued('t')} AS queued, t.is_deleted, "
@@ -47,11 +46,11 @@ class OrphansMixin:
     def _detach_orphan_deks(self) -> None:
         """Unbind DEKs whose folder no longer exists locally.
 
-        After tombstone GC the server drops a deleted folder's node but keeps
-        its DEK, whose parent_ref still names the folder; binding it would
-        break the deks.node_id foreign key and abort the whole sync. The DEK
-        remembers its folder: another device may bring the folder back, and
-        the server does not send the DEK again then (stateful test SM59).
+        A DEK can come without the folder its parent_ref names (a server that
+        lost the folder or keeps it back); binding it would break the
+        deks.node_id foreign key and abort the whole sync. The DEK remembers
+        its folder: when the folder comes, the server does not send the DEK
+        again (stateful test SM59).
         """
         orphans = self._db.fetchall(
             "SELECT id, node_id FROM deks WHERE node_id IS NOT NULL "
@@ -69,11 +68,11 @@ class OrphansMixin:
     def _reattach_orphans(self) -> None:
         """Hang what lost its folder below the root (review d150605 #1).
 
-        A server before that fix let a live item stay below a deleted folder
-        and then collected the folder's tombstone. The orphan broke the parent
-        foreign key of every new device and full resync, and nobody could see
-        it to delete it. It now shows below the root; an entry keeps the DEK
-        its header names, so it still opens.
+        An item can come without its folder: the server lost the folder or
+        keeps it back. The orphan broke the parent foreign key of every new
+        device and full resync, and nobody could see it to delete it. It now
+        shows below the root; an entry keeps the DEK its header names, so it
+        still opens.
 
         Stateful test SM51: the move is local and keeps the version. A copy
         kept by a full resync after a restore went out at that version with
@@ -95,7 +94,7 @@ class OrphansMixin:
             elif not row["queued"] and row["base_version"] == version and row["base_parent"] is not None \
                     and (row["base_parent"] or None) != parent:
                 # Stateful run p518 (second_admin): a folder made here below one
-                # then collected was new to the server, which took it at that
+                # the server no longer had was new to it, and it took it at that
                 # version below the root. Moved back, this device held another
                 # copy of the server's version for good (the settle diverged).
                 del moved[obj_id]

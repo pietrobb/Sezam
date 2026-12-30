@@ -102,9 +102,9 @@ class CollectMixin:
                 id=obj_id,
                 object_type="dek",
                 payload=row["encrypted_dek"],
-                # Stateful test SM64: a DEK detached from its GC-collected
-                # folder still names it on the server; a re-wrap sent without
-                # it erased the folder's binding.
+                # Stateful test SM64: a DEK detached from a folder this device
+                # does not have still names it on the server; a re-wrap sent
+                # without it erased the folder's binding.
                 parent_ref=dek_parent_ref(self._db, row, detached, personal_tops or ()),
                 version=row["version"],
             )

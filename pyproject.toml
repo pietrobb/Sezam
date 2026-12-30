@@ -22,7 +22,7 @@ dependencies = [
     # empty 0.0.1 name reservations, so the pin can never resolve there
     # (review c78fd19). uv reads [tool.uv.sources]; tests/test_tooling.py checks the
     # CI installs core/py before the package and that this pin is its version.
-    "sezam-sync-core==0.3.0",
+    "sezam-sync-core==0.4.0",
     "typing-extensions==4.15.0",
 ]
 

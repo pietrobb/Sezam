@@ -135,16 +135,9 @@ Each row: where, what is duplicated, which point removes it.
 Done in S2: the server sets no `ETag` and ignores `If-None-Match`; desktop
 `_pull_etag`, web `lastETag` / `lastResponseETag` / `lastCommitSeq` and the
 phone's 304 path are gone (a 304 is now an error, not "nothing new"). The
-desktop `commit_anchor` / `last_known_commit_seq` and phone
-`commit_token_seq` fold is left to S4's shared core, where the checkpoint
-gets one definition for all three clients.
-
-Servers that still cleared deleted objects away refused a push whose base was
-older than a cleared delete with code `collected_object` (they kept only that
-copy's version and hash). There is no copy left to choose, so the desktop
-rebuilds the change on the collected (version, hash) and sends it again above
-it. No server says this any more; the desktop and the phone still know the
-answer until the next step takes it out.
+desktop `commit_anchor` / `last_known_commit_seq` fold is left to S4's shared
+core, where the checkpoint gets one definition for all three clients. The
+phone's `commit_token_seq` is gone too: the token belongs to `last_sync_seq`.
 
 A folder move whose new parent is, on the server, the folder itself or below
 it (two devices each moved a folder below the other before pulling) is
@@ -203,19 +196,14 @@ outbox(
 **S3 part 1 (done):** folder and entry writes. Desktop (`vault/outbox.py`,
 `outbox` table in `schema.py`) and phone (`outbox` table, DB v9 moves rows
 with `is_dirty = 1` into it) queue a `write` row; the `is_dirty` column is no
-longer read or written. Web's pending map is `state.outbox`. A tombstone
-identical to the one tombstone GC collected (two devices deleted the same
-object) is confirmed at the collected version, not resent (SM51).
+longer read or written. Web's pending map is `state.outbox`.
 **S3 part 2a (done):** desktop `audit_sync_state` and `envelope_sync_state`
 are gone: an audit record or access envelope waiting for the server is an
 `audit`/`envelope` row in the outbox (state `queued`, or `refused` for one the
 server never takes); a vault from before is moved over on open. The phone
 and web already queue these as ordinary writes. `withdrawn_envelopes` and
 `pulled_envelopes` stay: they record what the server did (withdrew, brought
-by a pull), not something waiting to be sent. A re-key batch item whose
-tombstone GC collected (`collected_object`) builds on the collected
-(version, hash) as outside a batch, instead of sinking the batch on every
-push (seed 171717).
+by a pull), not something waiting to be sent.
 **S3 part 2b (done):** the pending operations of 3.4 are outbox rows with
 their request in `body`: `key_change`, `rekey`, `reseed`, `bootstrap`,
 `org_recovery` (`registration`/`rewrap`), a `revoke` per member, a
@@ -434,9 +422,9 @@ sent with other bytes, the signature. No other place seals an unsent text again.
 
   **S4(b) part 1 (crate):** `core/` holds `sezam-sync-core` with one entry
   point for the bindings, `json::call(op, input)` (JSON in, `{"ok"}` or
-  `{"error"}` out). Operations: `gate` (410, head behind the checkpoint,
+  `{"error"}` out). Operations: `gate` (head behind the checkpoint,
   another commit under the anchor seq, an unaccepted rollback), `next_cursor`
-  (GC floor on a first pull), `check_state` (same seq, other state),
+  (the newest number seen, never back), `check_state` (same seq, other state),
   `decide_pulled` / `decide_pulled_batch` (a pulled copy against a row with
   an unsent change), `missing_successor` (an archive without its new key),
   `order_pulled`, `parents_first`, `plan_reapply`. `decide_pulled` is the one
@@ -489,8 +477,7 @@ sent with other bytes, the signature. No other place seals an unsent text again.
   and compares. Switched in `app.js`: the pull gate
   (`gate`; a head behind the checkpoint now takes the same early path as a
   reissued commit, before the audit check), the state check
-  (`checkPulledStateAgainstCheckpoint` → `check_state`, with the web's
-  live-state rule for collected tombstones now in the core), the cursor
+  (`checkPulledStateAgainstCheckpoint` → `check_state`), the cursor
   (`syncPositionAfter` → `next_cursor`, never back) and a pulled copy against
   a queued write (`reconcileWebDirtyState` → `decide_pulled_batch`;
   `sameSignedSyncObject` is gone).

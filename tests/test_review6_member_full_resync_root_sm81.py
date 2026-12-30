@@ -2,9 +2,9 @@
 
 A member's desktop sees no top-level node on the server: its own root never
 goes up (idea #24) and the admins' root is not shared with it. The full resync
-(after a tombstone GC passed its checkpoint, or a restored server) set the
-vault's root mark to the server's top-level node, i.e. to nothing, so the
-member's root became a plain folder and new folders had no root to go under.
+(after the server was put back from a backup) set the vault's root mark to the
+server's top-level node, i.e. to nothing, so the member's root became a plain
+folder and new folders had no root to go under.
 The root it still holds stays the root.
 """
 

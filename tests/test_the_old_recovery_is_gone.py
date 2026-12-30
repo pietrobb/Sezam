@@ -4,10 +4,10 @@ The old recovery after a loss goes in many small commits. Each of them adds
 here the test, or the line of SEARCHES, that was red before it.
 
 L1-3: the server clears no delete mark (since 50f5213), so no test may make a
-server that did. The programs read what such a server said until L1-6; the
-tests that hold how they read it are named in UNTIL_L1_6 and go or change with
-that commit, together with tests/cleared_marks_until_l1_6.py.
+server that did.
 L1-5: the server neither says nor remembers what an older one had cleared.
+L1-6: and no program asks: not the shared core, the desktop, the page or the
+phone. The core refuses a field it does not know, so they went all at once.
 """
 
 from __future__ import annotations
@@ -24,25 +24,16 @@ from tests.test_integration_client_server import PASSWORD, _client, _vault, serv
 from tests.test_sync_state_machine import SecondAdminMachine, _Scripted, loopback_server  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
-UNTIL_L1_6 = {
-    "tests/cleared_marks_until_l1_6.py",
-    "tests/test_r11_phone_gc_410.py",
-    "tests/test_r11_rollback_one_reply.py",
-    "tests/test_r11_web_rollback_one_reply.py",
-    "tests/test_r12_410_pull_learns_the_server.py",
-    "tests/test_r12_n1_from_zero_omits.py",
-    "tests/test_r13_phone_edit_of_a_collected_item.py",
-    "tests/test_r13_saved_copy_restores_in_one_step.py",
-    "tests/test_review8_full_snapshot_below_gc_floor.py",
-    "tests/test_review8_phone_snapshot_below_gc_floor.py",
-}
 # (commit, what no line holds any more, in which files, the files that still may)
 SEARCHES = [
     ("L1-3: a server cleared of its delete marks", r"legacy_gc|gc_tombstones|clear_marks|cleared_marks_until",
-     ("tests/*.py", "scripts/*.py"), UNTIL_L1_6),
-    # unsigned_fields.py says what the phone still makes of the word collected_object.
+     ("tests/*.py", "scripts/*.py"), set()),
     ("L1-5: a server that knows of cleared marks", r"(?i)gc_floor|gc_clock|collected_object|\bcollected\[",
-     ("server/**/*.py",), {"server/app/unsigned_fields.py"}),
+     ("server/**/*.py",), set()),
+    ("L1-6: a program that asks for them",
+     r"(?i)gc_?floor|collected_?object|live_?state_?hash|liveSyncObjects|gc_explains|rebased_?on_?collected|tombstone.gc",
+     ("core/*/src/*.rs", "core/src/**/*.rs", "core/*.py", "src/sezam/**/*.py", "web/static/js/**/*.js",
+      "mobile/lib/**/*.dart", "docs/CORE_CALLS.json", "tests/vectors/*.json"), set()),
 ]
 
 

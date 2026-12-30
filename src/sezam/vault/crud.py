@@ -2981,7 +2981,7 @@ class Vault:
                 "SELECT 1 FROM nodes WHERE id = ? AND dek_id = ?", (folder, dek_id)
             ):
                 # Review 10 follow-up (folder_back_on_the_key_of_a_withdrawn_grant):
-                # tombstone GC took the folder, and the handover had sealed its
+                # the folder was gone here, and the handover had sealed its
                 # key to the new admin. Back as a member, they kept that live
                 # envelope for good: no folder here to re-key. With no folder
                 # _rekey_rows withdraws it; once the folder is back on the key
@@ -3167,8 +3167,8 @@ class Vault:
                     # the folder; the other one's re-key withdrew only its own
                     # envelope and the member's envelope here stayed live. With
                     # no folder to re-key, the member's envelope still goes.
-                    # R16-N13 (gate 32 deep run on f842e63): tombstone GC took the
-                    # folder here and another device of the account (a full
+                    # R16-N13 (gate 32 deep run on f842e63): the folder was gone
+                    # here, and another device of the account (a full
                     # resync) sent it back on this key; nobody knew the member
                     # held it. Noted, it is re-keyed once it is back here
                     # (queue_revoked_holders; withdrawn_holder_keys wants it live).

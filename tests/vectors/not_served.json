@@ -1,5 +1,5 @@
 {
-  "about": "R12-N1 (review 12 of d70aba5): after a 410, the folders and items a client holds that the server's unsigned list from 0 left out (core/src/pull.rs not_served). They are kept and named, never deleted; the core has no answer that deletes. The desktop (sync_orphans.py) and the phone (notServedRows) ask the core and run these cases.",
+  "about": "R12-N1 (review 12 of d70aba5): the folders and items a client holds that the server's unsigned list from 0 left out (core/src/pull.rs not_served). They are kept and named, never deleted; the core has no answer that deletes. The desktop (sync_orphans.py) and the phone (notServedRows) ask the core and run these cases.",
   "cases": [
     {
       "name": "confirmed_entry_left_out_is_named",

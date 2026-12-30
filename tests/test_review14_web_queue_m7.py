@@ -5,7 +5,7 @@
   moved on. The pull then took the landed push as the edit's base
   (adopt_as_base), but the edit kept its number, so the server refused it as
   not newer on every Retry, and it never went out.
-* A full pull (Use the server's version, a 410, the team log served again)
+* A full pull (Use the server's version, the team log served again)
   started from nothing, so it took an older version of an item this browser
   held, as a delta pull never does (webPulledIsStale).
 * Two saves in one tab: the queue record written by the first was put back

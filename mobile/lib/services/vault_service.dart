@@ -2303,19 +2303,6 @@ class VaultService {
     return at < 0 ? null : from.removeAt(at);
   }
 
-  /// R13 small-ends 2: this phone's change of [objectId], deleted on another
-  /// device, goes on the tombstone the server collected ([over]), whose copy
-  /// no pull brings. An edit brings the item back.
-  Future<void> keepOverCollected(
-    String objectId,
-    ({int version, String hash}) over,
-  ) => whileKekFixed(
-    () => _keepBelowRefused(objectId, over.version, (
-      folders: const [],
-      own: over,
-    )),
-  );
-
   /// Conflict "keep mine": this device's change builds on the server version
   /// the dialog named, and the sender puts it on top. Nothing is opened or
   /// sealed here, so it needs no key. False when that is not the version held

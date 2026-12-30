@@ -37,15 +37,7 @@ void main() {
   });
 
   test('the bundled core answers', () {
-    expect(
-      syncCore('next_cursor', {
-        'last_seq': 0,
-        'max_commit_seq': 7,
-        'gc_floor_seq': 10,
-        'head_commit_seq': 9,
-      }),
-      9,
-    );
+    expect(syncCore('next_cursor', {'last_seq': 9, 'max_commit_seq': 7}), 9);
     expect(
       syncCore('decide_pulled', {
         'unsent': {
@@ -68,15 +60,9 @@ void main() {
   // Review c78fd19: the core rejects an older copy and tells equivocation;
   // a security field left out is refused, not read as false.
   test('older copies and equivocation; strict input', () {
-    Map<String, Object?> held5() => {
-      'version': 5,
-      'hash': 'h5',
-      'is_deleted': false,
-      'queued': false,
-    };
+    Map<String, Object?> held5() => {'version': 5, 'hash': 'h5'};
     expect(
       syncCore('against_held', {
-        'gc_floor_seq': 0,
         'items': [
           {
             'held': held5(),

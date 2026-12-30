@@ -122,8 +122,6 @@ class SyncClient(
         self._tried: set[tuple] = set()
         self._equivocations: list[dict] = []
         self._served_older: list[dict] = []  # copies older than held, no write queued
-        # The server's tombstone GC floor as of the pull being applied.
-        self._gc_floor = 0
         self._tofu_checked_user_ids: set[str] = set()
         self._tofu_warnings: list[dict] = []
         self._signing_key_rings: dict[str, tuple[bytes, ...]] = {}

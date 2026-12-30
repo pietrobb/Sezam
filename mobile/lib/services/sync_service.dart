@@ -132,8 +132,8 @@ void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
 bool isServerConfirmedRow(Map<String, dynamic> row) =>
     !(row['queued'] == 1 && row['commit_seq'] == null);
 
-/// After a 410, the folders and items the server held once and left out of
-/// its list from 0 ([served]). R12-N1 (review 12 of d70aba5): that list is
+/// The folders and items the server held once and left out of its list from 0
+/// ([served]). R12-N1 (review 12 of d70aba5): that list is
 /// unsigned and proves no delete (a server left items out and the phone
 /// deleted them, folders too). They stay and are named
 /// ([notServedWarning]). The core decides (pull.rs not_served,
@@ -193,21 +193,18 @@ List<Map<String, Object?>> lostByServerRows(
         .cast<Map<String, Object?>>();
 
 /// May a pull [reply] be applied: the core decides (core/src/gate.rs), as on
-/// the desktop and the web (tests/vectors/rollback_gate.json). [gone]: the
-/// server answered 410.
+/// the desktop and the web (tests/vectors/rollback_gate.json).
 Object? pullGate(
   int lastSeq,
   Object? checkToken,
   Map reply, {
   required bool rollbackPending,
   required bool recheck,
-  bool gone = false,
 }) {
   final head = reply['head_commit_seq'];
   return (syncCore('gate', {
         'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
         'reply': {
-          'gone': gone,
           'head_commit_seq': head is int ? head : null,
           'check_token': reply['check_token'],
         },
@@ -217,16 +214,10 @@ Object? pullGate(
       as Map<String, Object?>)['gate'];
 }
 
-/// Where deltas resume after an applied pull: the core's next_cursor (from
-/// the GC floor after a pull from 0, never past the server's head;
-/// tests/vectors/next_cursor.json).
-int nextCursorAfter(int lastSeq, int maxSeq, Object? floor, Object? head) =>
-    syncCore('next_cursor', {
-          'last_seq': lastSeq,
-          'max_commit_seq': maxSeq,
-          'gc_floor_seq': floor is int ? floor : 0,
-          'head_commit_seq': head is int ? head : null,
-        })
+/// Where deltas resume after an applied pull: the core's next_cursor (never
+/// back; tests/vectors/next_cursor.json).
+int nextCursorAfter(int lastSeq, int maxSeq) =>
+    syncCore('next_cursor', {'last_seq': lastSeq, 'max_commit_seq': maxSeq})
         as int;
 
 /// Local owner_id of a pulled object whose signature already verified. A DEK
@@ -1207,7 +1198,7 @@ class SyncService {
     final checkpoint = _vault.userId == null
         ? null
         : await _loadSyncCheckpoint();
-    final checkSeq = checkpoint == null ? 0 : _commitTokenSeq(checkpoint);
+    final checkSeq = checkpoint?['last_sync_seq'] as int? ?? 0;
     final checkToken = checkSeq > 0
         ? checkpoint!['commit_token'] as String?
         : null;
@@ -1291,34 +1282,6 @@ class SyncService {
             ? teamLogRequiredAdvice
             : '${c['error'] ?? 'conflict'}';
       }
-      // R13 small-ends 2: an item deleted on another device whose tombstone
-      // the server collected. No pull brings a copy to choose from, and the
-      // change was refused on every sync. It goes on the collected copy (the
-      // next round), as on the desktop: an edit brings the item back, and the
-      // user can delete it. A conflict the app shows is left to the user.
-      final open = {
-        for (final c in await _db.getSyncConflicts()) c['object_id'],
-      };
-      for (final c in conflicts) {
-        final version = c['server_version'];
-        final hash = c['server_payload_hash'];
-        if (c['code'] != collectedObjectCode ||
-            sent[c['id']] == null ||
-            open.contains(c['id']) ||
-            // Unsigned: a base the server never takes (422 for the whole
-            // push) would hold back everything this phone has to send.
-            version is! int ||
-            version < 0 ||
-            version >= 0x7fffffff ||
-            hash is! String ||
-            !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
-          continue;
-        }
-        await _vault.keepOverCollected(c['id'] as String, (
-          version: version,
-          hash: hash,
-        ));
-      }
     }
     return (accepted: acceptedCount, said: said, tried: tried);
   }
@@ -1379,18 +1342,10 @@ class SyncService {
     }
   }
 
-  /// The commit_seq whose server token the checkpoint holds. It is below
-  /// last_sync_seq when a snapshot ended below the GC floor: the pull
-  /// cursor moved up to the floor, the token stays with the last commit seen.
-  static int _commitTokenSeq(Map<String, dynamic> checkpoint) =>
-      checkpoint['commit_token_seq'] as int? ??
-      checkpoint['last_sync_seq'] as int;
-
   String _encryptSyncCheckpoint(
     int seq,
     String stateHash, {
     required String? commitToken,
-    int? commitTokenSeq,
     Object? teamLog,
     Uint8List? kek,
     String? userId,
@@ -1405,8 +1360,6 @@ class SyncService {
           'state_v': stateHashVersion,
           'timestamp': DateTime.now().millisecondsSinceEpoch,
           'commit_token': ?commitToken,
-          if (commitTokenSeq != null && commitTokenSeq != seq)
-            'commit_token_seq': commitTokenSeq,
           // The team log head this phone saw (TL5).
           'team_log': ?teamLog,
         }),
@@ -1711,7 +1664,6 @@ class SyncService {
           checkpoint['last_sync_seq'] as int,
           stateHash,
           commitToken: checkpoint['commit_token'] as String?,
-          commitTokenSeq: checkpoint['commit_token_seq'] as int?,
           teamLog: checkpoint['team_log'],
           kek: newKek,
           userId: checkpointUserId,
@@ -2120,8 +2072,8 @@ class SyncService {
     return files.isEmpty ? null : files.first;
   }
 
-  /// Explicit tombstone-GC recovery. Confirmation is mandatory before export,
-  /// network access, or local mutation.
+  /// Takes the server's state as it is now, after the server went back.
+  /// Confirmation is mandatory before export, network access, or local mutation.
   Future<FullResyncResult> fullResync({required bool confirmed}) =>
       _exclusive(() => _fullResync(confirmed: confirmed));
 
@@ -2288,14 +2240,14 @@ class SyncService {
         !_ownKeysAsked &&
         _vault.isUnlocked &&
         _vault.hasDeadOwnKeys;
-    var query = fullResync || ownKeysToo
+    final query = fullResync || ownKeysToo
         ? 'since_commit_seq=0&full_resync=true'
         : 'since_commit_seq=$lastSeq';
     // Review 7c10379 (as desktop SM7 and web SM71): a server restored from a
     // backup that other devices pushed past this checkpoint again hands the
     // same commit_seq out for other commits. Its head is not behind, so only
     // the token of the commit this phone saw at the checkpoint tells.
-    final checkSeq = checkpoint == null ? 0 : _commitTokenSeq(checkpoint);
+    final checkSeq = checkpoint?['last_sync_seq'] as int? ?? 0;
     final checkToken = checkSeq > 0
         ? checkpoint!['commit_token'] as String?
         : null;
@@ -2323,37 +2275,6 @@ class SyncService {
     );
 
     // No ETag / 304 (sync redesign S2): the checkpoint is the only pull state.
-    // R11-P0-4 (review 11 of de4a8891): a 410 says the server collected
-    // tombstones past this checkpoint (the phone was away longer than they
-    // are kept), not that it went back. The pull asks from 0, gated as any
-    // other; the queue stays and is sent, and what the list from 0 leaves
-    // out of what it held stays and is named (R12-N1, notServedRows below).
-    final gone =
-        !fullResync &&
-        response.statusCode == 410 &&
-        pullGate(
-              lastSeq,
-              checkToken,
-              const {},
-              rollbackPending: false,
-              recheck: false,
-              gone: true,
-            ) ==
-            'from_zero';
-    final fromZero = gone || ownKeysToo;
-    if (gone) {
-      query = 'since_commit_seq=0&full_resync=true';
-      response = await _http.get(
-        Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
-        headers: _authHeaders(),
-      );
-    }
-    if (response.statusCode == 410) {
-      throw const FullResyncRequiredException(
-        'Server compacted past the authenticated checkpoint; explicit full resync is required',
-      );
-    }
-
     _checkResponse(response, 'pull');
     if (ownKeysToo) _ownKeysAsked = true;
 
@@ -2361,7 +2282,6 @@ class SyncService {
     // May the reply be applied: the shared sync core decides
     // (core/src/gate.rs), as on the desktop and the web. A full resync is
     // applied anyway; the answer tells it whether the server went back.
-    // A 410 threw FullResyncRequiredException above.
     Object? gateOf(Map<String, dynamic> reply, bool recheck) => pullGate(
       lastSeq,
       checkToken,
@@ -2378,11 +2298,6 @@ class SyncService {
         Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
         headers: _authHeaders(),
       );
-      if (response.statusCode == 410) {
-        throw const FullResyncRequiredException(
-          'Server compacted past the authenticated checkpoint; explicit full resync is required',
-        );
-      }
       _checkResponse(response, 'pull');
       data = jsonDecode(response.body) as Map<String, dynamic>;
       gate = gateOf(data, true);
@@ -2417,7 +2332,7 @@ class SyncService {
       );
     }
     final pagedObjects = List<dynamic>.from(data['objects'] as List? ?? []);
-    var previousCursor = fromZero ? 0 : lastSeq;
+    var previousCursor = ownKeysToo ? 0 : lastSeq;
     while (data['has_more'] == true) {
       final nextCursor = data['next_cursor'];
       final pageMax = data['max_commit_seq'];
@@ -3005,7 +2920,6 @@ class SyncService {
     if (!fullResync) {
       // Review c78fd19: an older copy (or another one of the version held)
       // does not replace the server copy this phone holds.
-      final floor = data['gc_floor_seq'];
       final keptByResync = await keptThroughResync(await _db.database);
       final questions = {
         for (final c in await _db.getSyncConflictShadows()) c['object_id']: c,
@@ -3025,7 +2939,6 @@ class SyncService {
             objectType: (item['object'] as PullObject).objectType,
             version: (item['object'] as PullObject).version,
             hash: (item['object'] as PullObject).payloadHash,
-            gcFloor: floor is int ? floor : 0,
             parentRef: (item['object'] as PullObject).parentRef,
             targetUserId: (item['object'] as PullObject).targetUserId,
             isDeleted: (item['object'] as PullObject).isDeleted == 1,
@@ -3056,7 +2969,7 @@ class SyncService {
     final servedIds = {
       for (final obj in pagedObjects) (obj as Map)['id'] as String,
     };
-    final notServed = fromZero
+    final notServed = ownKeysToo
         ? notServedRows(await _db.getAllObjects(), servedIds)
         : const <String>{};
     final candidateStateHash = await _computeStateHash(
@@ -3128,31 +3041,15 @@ class SyncService {
 
     // data is the last page here: its max_token is the token of maxSeq.
     final maxToken = data['max_token'];
-    // Review a159e97 (port of desktop 1cff856): a snapshot whose newest
-    // commits were collected tombstones ends below the GC floor. Stored as
-    // the cursor, every later pull asked from below the floor and got 410
-    // for good. The cursor continues from the floor (nothing exists between
-    // the two); the token stays anchored at the last commit seen.
-    final floor = data['gc_floor_seq'];
-    final cursor = nextCursorAfter(
-      fullResync || fromZero || checkpoint == null ? 0 : lastSeq,
-      maxSeq,
-      floor,
-      head,
-    );
-    var tokenSeq = maxSeq;
-    String? token = maxToken is String && maxToken.isNotEmpty ? maxToken : null;
-    if (!fullResync &&
-        checkpoint != null &&
-        maxSeq <= _commitTokenSeq(checkpoint)) {
-      tokenSeq = _commitTokenSeq(checkpoint);
+    final cursor = nextCursorAfter(checkpoint == null ? 0 : lastSeq, maxSeq);
+    var token = maxToken is String && maxToken.isNotEmpty ? maxToken : null;
+    if (!fullResync && checkpoint != null && maxSeq <= lastSeq) {
       token = checkpoint['commit_token'] as String?;
     }
     final encryptedCheckpoint = _encryptSyncCheckpoint(
       cursor,
       candidateStateHash,
       commitToken: token,
-      commitTokenSeq: tokenSeq,
       teamLog: teamLogPin(teamLog?.team),
     );
     // Before the checkpoint that pins its head: a copy ahead of the pin is
@@ -3911,7 +3808,6 @@ class SyncService {
               checkpoint['last_sync_seq'] as int,
               checkpoint['state_hash'] as String,
               commitToken: checkpoint['commit_token'] as String?,
-              commitTokenSeq: _commitTokenSeq(checkpoint),
             ),
       dropWrites: dropped,
       resyncSetting: forgottenLogResyncSetting,
@@ -4292,15 +4188,14 @@ String retiredKeyHeldWarning(Map<String, String> held) =>
     'pull came in. If no device of that account changed its key, the server '
     'may be lying: the changes stay out.';
 
-/// R12-N1: folders and items a list from 0 (after a 410) left out; kept.
+/// R12-N1: folders and items a list from 0 left out; kept.
 const notServedSetting = 'not_in_servers_full_list';
 
 /// R12-N1: told to the user as on the desktop ('sezam status').
 String notServedWarning(int count) =>
-    '$count object(s) this phone holds were not in the server\'s full list '
-    '(after it said it dropped old history); they stay here. Deleted on '
-    'another device meanwhile: delete them here too. If not, the server may '
-    'have lost or withheld them.';
+    '$count object(s) this phone holds were not in the server\'s full list; '
+    'they stay here. The server names every delete, so it lost them or keeps '
+    'them back.';
 
 class PullResult {
   final int newObjects;
@@ -4399,10 +4294,6 @@ const serverRollbackSetting = 'server_rollback_head';
 
 /// Set when forgetting the team log dropped unsent changes (review 8bc70f7 M2).
 const forgottenLogResyncSetting = 'forgotten_log_resync';
-
-/// A write to an object whose delete tombstone the server collected
-/// (server/app/errors.py COLLECTED_OBJECT).
-const collectedObjectCode = 'collected_object';
 
 /// S6 (R11-P1-9): with other accounts and no team log the server takes nobody
 /// as the admin; what the phone tells the admin then.

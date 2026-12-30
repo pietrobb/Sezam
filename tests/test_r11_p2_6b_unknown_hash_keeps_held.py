@@ -13,9 +13,8 @@ from sezam.vault import sync_core
 
 def _decide(held_hash: str, pulled_hash: str) -> str:
     return sync_core.call(
-        "against_held", gc_floor_seq=0,
-        items=[{"held": {"version": 3, "hash": held_hash, "is_deleted": False, "queued": False, "commit_seq": 9},
-                "pulled": {"version": 3, "hash": pulled_hash}}],
+        "against_held",
+        items=[{"held": {"version": 3, "hash": held_hash}, "pulled": {"version": 3, "hash": pulled_hash}}],
     )[0]
 
 

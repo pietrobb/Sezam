@@ -30,11 +30,8 @@ Map<String, dynamic> decodeSyncCheckpoint(
   final stateHash = checkpoint['state_hash'];
   final timestamp = checkpoint['timestamp'];
   final commitToken = checkpoint['commit_token'];
-  final commitTokenSeq = checkpoint['commit_token_seq'];
   if (seq is! int ||
       seq < 0 ||
-      commitTokenSeq != null &&
-          (commitTokenSeq is! int || commitTokenSeq < 0 || commitTokenSeq > seq) ||
       stateHash is! String ||
       !RegExp(r'^[0-9a-f]{64}$').hasMatch(stateHash) ||
       timestamp is! int ||

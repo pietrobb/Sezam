@@ -3178,7 +3178,7 @@ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
 @click.option(
     "--full-resync",
     is_flag=True,
-    help="Explicitly replace local sync state after tombstone garbage collection.",
+    help="Take the server's state as it is now, after it went back (restored from a backup).",
 )
 @click.option(
     "--export-dirty",

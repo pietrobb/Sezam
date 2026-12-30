@@ -43,6 +43,18 @@ def account(server, tmp_path):  # noqa: F811
         device.close()
 
 
+def _damage_on_the_phone(work, key: str) -> None:
+    """One bit of the key's row turns over in the locked phone's store."""
+    [path] = work.rglob("sezam_vault.db")
+    with contextlib.closing(sqlite3.connect(path)) as held, held:
+        blob = bytearray(held.execute("SELECT payload FROM vault_objects WHERE id = ?", (key,)).fetchone()[0])
+        blob[-1] ^= 1
+        assert held.execute("UPDATE vault_objects SET payload = ? WHERE id = ?", (bytes(blob), key)).rowcount == 1
+        for (name,) in held.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'key_store'").fetchall():
+            held.execute(f"DROP TRIGGER {name}")
+        held.execute("DELETE FROM key_store WHERE id = ?", (key,))
+
+
 def _read(view) -> dict:
     return {e["name"]: e["value"] for e in view["entries"]}
 
@@ -105,14 +117,7 @@ def test_a_key_damaged_on_the_phone_comes_from_the_server(account, tmp_path, whi
     phone, view = connect()
     assert _read(view) == SECRETS
     phone.do("lock")
-    [path] = (tmp_path / "phone").rglob("sezam_vault.db")
-    with contextlib.closing(sqlite3.connect(path)) as held, held:
-        blob = bytearray(held.execute("SELECT payload FROM vault_objects WHERE id = ?", (key,)).fetchone()[0])
-        blob[-1] ^= 1
-        assert held.execute("UPDATE vault_objects SET payload = ? WHERE id = ?", (bytes(blob), key)).rowcount == 1
-        for (name,) in held.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'key_store'").fetchall():
-            held.execute(f"DROP TRIGGER {name}")
-        held.execute("DELETE FROM key_store WHERE id = ?", (key,))
+    _damage_on_the_phone(tmp_path / "phone", key)
     down = {"down": ["/api/sync"]}  # signed in, but nothing comes yet
     view = phone.do("unlock", username="admin", password=PASSWORD, fault=down)["view"]
     assert _read(view) == {t: v for t, v in SECRETS.items() if t not in LOCKED[which]}

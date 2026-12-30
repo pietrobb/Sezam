@@ -293,7 +293,7 @@ class Page:
 def _desktop_gate(a: dict) -> str:
     return sync_pull.pull_gate(
         a["checkpoint"]["seq"], a["checkpoint"].get("anchor_token"), a["reply"],
-        rollback_pending=a["rollback_pending"], recheck=a["recheck"], gone=a["reply"]["gone"])
+        rollback_pending=a["rollback_pending"], recheck=a["recheck"])
 
 
 @dataclass
@@ -430,16 +430,13 @@ CORE_UNIFICATION = [
     # next pull resumes. The page holds no pending rollback (it asks at once).
     Row("gate", [_without(c) for c in GATE["cases"]],
         desktop=_desktop_gate,
-        web=Page("webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck,"
-                 " c.reply.gone)", ("webPullGate",)),
+        web=Page("webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck)",
+                 ("webPullGate",)),
         phone=True, skip={"web": lambda a: a["rollback_pending"]},
         normal=lambda x: x["gate"] if isinstance(x, dict) else x),
     Row("next_cursor", [_without(c) for c in CURSOR["cases"]],
-        desktop=lambda a: sync_pull.cursor_after(
-            a["last_seq"], a["max_commit_seq"], a["gc_floor_seq"], a["head_commit_seq"]),
-        web=Page("syncPositionAfter(c.last_seq,"
-                 " { responseSeq: c.max_commit_seq, gcFloor: c.gc_floor_seq, headSeq: c.head_commit_seq })",
-                 ("syncPositionAfter",)),
+        desktop=lambda a: sync_pull.cursor_after(a["last_seq"], a["max_commit_seq"]),
+        web=Page("syncPositionAfter(c.last_seq, { responseSeq: c.max_commit_seq })", ("syncPositionAfter",)),
         phone=True),
     # SPEC G6. The server asks which numbers it takes; the programs give their
     # numbers, and settle the login record, in the next parts of step 4.1.
@@ -674,9 +671,9 @@ def test_a_server_copy_that_agrees_on_every_vector_fails(monkeypatch):
 def test_a_desktop_gate_that_asks_the_core_and_overrides_it_fails(monkeypatch):
     real = sync_pull.pull_gate
 
-    def overriding(seq, anchor_token, resp, *, rollback_pending, recheck, gone=False):
-        verdict = real(seq, anchor_token, resp, rollback_pending=rollback_pending, recheck=recheck, gone=gone)
-        return verdict if gone or recheck else "apply"
+    def overriding(seq, anchor_token, resp, *, rollback_pending, recheck):
+        verdict = real(seq, anchor_token, resp, rollback_pending=rollback_pending, recheck=recheck)
+        return verdict if recheck else "apply"
 
     monkeypatch.setattr(sync_pull, "pull_gate", overriding)
     bad = _python_side(ROWS["gate"], "desktop", ROWS["gate"].desktop)
@@ -686,21 +683,20 @@ def test_a_desktop_gate_that_asks_the_core_and_overrides_it_fails(monkeypatch):
 def test_a_desktop_cursor_that_asks_the_core_and_overrides_it_fails(monkeypatch):
     real = sync_pull.cursor_after
 
-    def floor_past_the_head(last_seq, max_seq, gc_floor, head):
-        known = real(last_seq, max_seq, gc_floor, head)
-        return max(known, gc_floor) if not last_seq else known
+    def back_to_the_last_commit(last_seq, max_seq):
+        real(last_seq, max_seq)
+        return max_seq
 
-    monkeypatch.setattr(sync_pull, "cursor_after", floor_past_the_head)
+    monkeypatch.setattr(sync_pull, "cursor_after", back_to_the_last_commit)
     bad = _python_side(ROWS["next_cursor"], "desktop", ROWS["next_cursor"].desktop)
-    assert bad and all("answers 10, the core 8" in b or "answers 9, the core 3" in b for b in bad), bad
+    assert bad and all("answers 7, the core 9" in b for b in bad), bad
 
 
 @requires_node
 def test_a_page_gate_that_asks_the_core_and_overrides_it_fails():
     row = ROWS["gate"]
-    gate = "webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck, c.reply.gone)"
-    copy = Row(row.op, row.cases, web=Page(f"(c.recheck || c.reply.gone ? {gate} : ({gate}, 'apply'))",
-                                           ("webPullGate",)),
+    gate = "webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck)"
+    copy = Row(row.op, row.cases, web=Page(f"(c.recheck ? {gate} : ({gate}, 'apply'))", ("webPullGate",)),
                skip=row.skip, normal=row.normal)
     assert any("the page answers apply" in b for b in _page_side(copy))
 

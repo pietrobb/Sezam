@@ -77,11 +77,11 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
 - **Vynútenie:** udržiavaný **zoznam nepodpísaných polí**. Každé pole sa buď podpíše,
   alebo sa smie použiť len ako nápoveda, ktorá nemôže uškodiť. Aspoň:
   - `owner_id`, `scope`, `access_level`, `is_admin`, `status`,
-  - `gc_floor_seq`, `head_commit_seq`, `commit_token`, `key_epoch`,
+  - `head_commit_seq`, `commit_token`, `key_epoch`,
   - Argon2 parametre, odpovede `/status` (org recovery, AI ukotvenie),
   - poradie objektov, časové pečiatky.
 - **Test:** pravidlo „server klame v poli X“ pre každé pole zo zoznamu, plus pravidlá
-  zadržania, starej verzie, falošného 410 a falošného rollbacku. Po kroku sa overia
+  zadržania, starej verzie a falošného rollbacku. Po kroku sa overia
   invarianty zo sekcie 4.
 - **Vyradený kľúč identity (#443):** jeho podpis platí len pre (id, version,
   payload_hash), ktoré menuje zoznam (key vouchers) podpísaný aktuálnym kľúčom
@@ -319,7 +319,7 @@ platia obe naraz takto:
 - **Aktéri:**
   - zlomyseľný člen, ktorý podpisuje, čo chce, a posiela, čo chce;
   - zlomyseľný server, ktorý klame vo všetkých poliach z INV-3, zadržiava, prehráva
-    staré verzie, vymýšľa účty a vracia falošné 410 a falošný rollback;
+    staré verzie, vymýšľa účty a vracia falošný rollback;
   - druhý proces;
   - pád medzi krokmi.
 - **Zariadenia:** desktop, web a mobil (cez conformance harness).

@@ -1167,9 +1167,9 @@ class RekeyMixin:
         asks: dict[tuple[bytes, Optional[str]], Union[tuple[str, str, bytearray], Exception]] = {}
         # Stateful run p518: the folder's key here is the one this device's
         # pending re-key made; its folder.key lands in the same request as
-        # the items it already sealed under it. An item sent again (a
-        # tombstone GC collected) goes under that key too; asked of the log,
-        # which does not name it yet, it waited for ever.
+        # the items it already sealed under it. An item sent again goes
+        # under that key too; asked of the log, which does not name it yet,
+        # it waited for ever.
         batch_keys = set((pending_states.rekey_batch(self._db).get("dek_map") or {}).values())
         own: dict = {}
         # R13 d12-sa1 (plan WP3): the log, then the mirror (reseal_plan).

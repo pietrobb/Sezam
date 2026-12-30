@@ -16,10 +16,9 @@ The full resync's own reply from 0, asked with this device's anchor, answers
 the pull's question (the core's gate, R11-P0-4: one reply that shows a
 rollback is asked again, and a wrong push answer is no rollback,
 _settle_push_anchor). Only when it shows the server went back is the flag
-written into the saved copies. Every copy is not marked: lost_by_server sends
-again an own sent copy the server does not hold at all, so a copy saved
-against a server that did not go back would, restored, bring back what
-another device deleted meanwhile and the server's GC collected.
+written into the saved copies. Every copy is not marked: a marked one forgets,
+once restored, what this device knew of the server, and a server that goes
+back later would go unnoticed.
 """
 
 from __future__ import annotations

@@ -52,7 +52,6 @@ from .sync_common import (
     _RekeyBatchConflict,
     RESEED_ARCHIVES_META,
     ATOMIC_BATCH_CONFLICT,
-    COLLECTED_OBJECT,
     FOLDER_KEY_MOVED,
     HISTORY_CHANGED,
     PARENT_DELETED,
@@ -61,7 +60,7 @@ from .sync_common import (
     serialize_audit_row,
     server_error,
     STALE_KEY_EPOCH,
-    _RekeyRebasedOnCollected,
+    _RekeyGoesOutAgain,
     _RekeyRecipientsMoved,
     _RevokedEnvelopesRefused,
     SERVER_ROLLBACK_META,
@@ -294,7 +293,7 @@ class PushMixin:
                 try:
                     result = self._push_once()
                     break
-                except (_RevokedEnvelopesRefused, _RekeyRecipientsMoved, _RekeyRebasedOnCollected):
+                except (_RevokedEnvelopesRefused, _RekeyRecipientsMoved, _RekeyGoesOutAgain):
                     continue
             else:
                 result = self._push_once()
@@ -326,7 +325,7 @@ class PushMixin:
                     try:
                         result = self._push_once()
                         break
-                    except _RekeyRebasedOnCollected:
+                    except _RekeyGoesOutAgain:
                         # R18-H3: the rebased batch put more left below a
                         # deleted folder in the trash; it goes out again.
                         continue
@@ -429,7 +428,7 @@ class PushMixin:
         ) and items_go_alone(self._db):
             # Review d150605 S1: a re-key batch with an object the server never
             # takes was refused on every sync; it goes out without its items.
-            raise _RekeyRebasedOnCollected()
+            raise _RekeyGoesOutAgain()
         # Stateful test SM27: the unit's audit record names this device's
         # earlier records as parents. Left for the normal push after it, they
         # never came when that push failed: the server held a record whose
@@ -550,14 +549,11 @@ class PushMixin:
             raise refusal
         return {**resp, "team_log_refused": str(refusal)}
 
-    def _goes_above(self, obj: dict, conflict: dict, in_batch: set) -> None:
+    def _goes_above(self, obj: dict, conflict: dict) -> None:
         """The change builds on the copy the server named, which no pull brings,
         and goes again: the sender gives it number and key. In the caller's transaction."""
-        if obj["id"] in in_batch:
-            self._rebase_local(obj["id"], obj["object_type"], conflict["server_version"], conflict["server_payload_hash"])
-        else:
-            self._set_base(obj["id"], conflict["server_version"], conflict["server_payload_hash"])
-            self._push_cache.pop(obj["id"], None)
+        self._set_base(obj["id"], conflict["server_version"], conflict["server_payload_hash"])
+        self._push_cache.pop(obj["id"], None)
         self._rebased_on_own_write = True
 
     def _put_back_log_for_push(self) -> bool:
@@ -706,38 +702,23 @@ class PushMixin:
                 }
                 back = {c.get("id"): signed_server_parent(self, c) for c in refused}
                 if pending_rekey and refused and all(
-                    c.get("id") in items
-                    and (c.get("code") == COLLECTED_OBJECT or back[c["id"]] is not _NO_PARENT)
-                    for c in refused
+                    c.get("id") in items and back[c["id"]] is not _NO_PARENT for c in refused
                 ):
-                    # Review seed 171717 after S1: another device deleted an item
-                    # of the re-keyed folder and GC collected the tombstone before
-                    # this device pulled it. As outside a batch, the item builds on
-                    # the collected (version, hash) and comes back; resent as it
-                    # was, the whole batch was refused on every push. R16-Z
-                    # SM22: so was a folder move another device's move crossed;
-                    # the folder goes back where the server keeps it.
+                    # R16-Z SM22: a folder move in the batch that another device's
+                    # move crossed. As outside a batch the folder goes back where
+                    # the server keeps it; resent as it was, the whole batch was
+                    # refused on every push.
                     rekeyed = dict(pending_rekey.get("rekeyed_versions") or {})
                     with self._db.transaction():
-                        for c in refused:
-                            obj = items[c["id"]]
-                            if back[c["id"]] is not _NO_PARENT:
-                                move_back_refused(self, obj["id"], back[c["id"]])
-                            else:
-                                self._rebase_local(
-                                    obj["id"], obj["object_type"],
-                                    c["server_version"], c["server_payload_hash"],
-                                )
-                            if rekeyed.get(obj["id"]) == obj["version"]:
-                                table = "nodes" if obj["object_type"] == "node" else "entries"
-                                rekeyed[obj["id"]] = self._db.fetchone(
-                                    f"SELECT version FROM {table} WHERE id = ?", (obj["id"],)
-                                )["version"]
-                            self._push_cache.pop(obj["id"], None)
+                        for folder, parent in back.items():
+                            move_back_refused(self, folder, parent)
+                            if rekeyed.get(folder) == items[folder]["version"]:
+                                rekeyed[folder] = self._db.fetchone(
+                                    "SELECT version FROM nodes WHERE id = ?", (folder,))["version"]
                         pending_states.set_rekey_batch(
                             self._db, {**pending_rekey, "rekeyed_versions": rekeyed}
                         )
-                    raise _RekeyRebasedOnCollected() from exc
+                    raise _RekeyGoesOutAgain() from exc
                 if pending_rekey and refused and all(
                     c.get("code") == PARENT_DELETED and c.get("id") in items
                     and below_deleted_folder(self._db, items[c["id"]])
@@ -757,7 +738,7 @@ class PushMixin:
                         "The re-key put %d item(s) left live below a deleted folder in the trash with it",
                         trashed,
                     )
-                    raise _RekeyRebasedOnCollected() from exc
+                    raise _RekeyGoesOutAgain() from exc
                 if pending_rekey:
                     raise _RekeyBatchConflict(refused) from exc
             raise
@@ -824,32 +805,6 @@ class PushMixin:
                     # R16-Z SM22: a crossed folder move goes back (vault/move_back.py).
                     move_back_refused(self, obj["id"], parent)
                     self._rebased_on_own_write = True
-                elif (
-                    obj and obj["object_type"] in ("node", "entry")
-                    and conflict.get("code") == COLLECTED_OBJECT
-                    and conflict.get("server_version") == obj["version"]
-                    and conflict.get("server_payload_hash") == obj["payload_hash"]
-                ):
-                    # SM51 after S1: two devices deleted the same object into
-                    # one identical tombstone and GC collected it. This write is
-                    # the collected one, already done - not rebased and resent.
-                    self._set_base(obj["id"], obj["version"], obj["payload_hash"], own=True,
-                                   parent=obj.get("parent_ref") or "")
-                    for table in ("nodes", "entries"):
-                        self._db.execute(
-                            "DELETE FROM outbox WHERE kind = 'write' AND object_id = ? AND EXISTS "
-                            f"(SELECT 1 FROM {table} t WHERE t.id = ? AND t.version = ? "
-                            "AND t.is_deleted = 1)",
-                            (obj["id"], obj["id"], obj["version"]),
-                        )
-                elif (
-                    obj and obj["object_type"] in ("node", "entry")
-                    and conflict.get("code") == COLLECTED_OBJECT
-                ):
-                    # A delete tombstone GC collected: no server copy is left to
-                    # pick, so this change builds on the collected (version,
-                    # hash) and brings the object back, as before the delete.
-                    self._goes_above(obj, conflict, in_batch)
                 elif obj and obj["object_type"] in ("node", "entry") and refused_server_copy(
                     self._db, obj["id"], conflict
                 ):
@@ -860,7 +815,7 @@ class PushMixin:
                     # copy and supersedes it, as a re-key's copy does
                     # (sync_rekey onto_refused_copy).
                     take_newer_contents(self, confirmed_team(self._db), {obj["id"]})
-                    self._goes_above(obj, conflict, in_batch)
+                    self._goes_above(obj, conflict)
                 elif obj and obj["object_type"] in ("node", "entry"):
                     # Refused: this version is not a write the server has.
                     self._db.execute(

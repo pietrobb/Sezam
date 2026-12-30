@@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
 DOKF = "tests/test_dead_own_key_shuts_nothing.py::"
 DOKP = "tests/test_page_dead_own_key.py::"
 DOKD = "tests/test_phone_dead_own_key.py::"
+PHONE_ASKS_FOR_ALL = ("tests/test_phone_list_from_0_names_what_it_leaves_out.py::"
+                      "test_what_was_typed_and_not_sent_stays_when_the_phone_asks_for_the_whole_list")
 SEAL = "tests/test_a_public_key_nothing_can_be_sealed_to.py::"
 DATABASE = "server/app/database.py"
 WHOLE = "server/app/whole.py"
@@ -875,14 +877,6 @@ MUTANTS = (
         "R11-P0-4: 'sezam pull --full-resync --yes' takes the server's state without the password",
     ),
     Mutant(
-        "RG4", "revert", "web/static/js/app.js",
-        "        if (err.status === 410 && webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {\n",
-        "        if (err.message && err.message.includes('410') &&\n"
-        "                webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {\n",
-        ("tests/test_r11_web_rollback_one_reply.py",),
-        "R11-P0-4: a 502 whose text holds \"410\" starts a full pull on the web",
-    ),
-    Mutant(
         "RG5", "revert", "web/static/js/app.js",
         "    if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);\n",
         "",
@@ -903,26 +897,12 @@ MUTANTS = (
         ("tests/test_r11_rollback_one_reply.py",),
         "R11-P0-4: a restored copy from before the full resync asks for the same full resync again",
     ),
-    Mutant(
-        "RG8", "revert", "src/sezam/vault/sync_pull.py",
-        '                if not server_error(e, 410) or since == 0 or gate_of({}, False, gone=True) != "from_zero":\n',
-        "                if True:\n",
-        ("tests/test_r11_rollback_one_reply.py", "tests/test_r12_410_pull_learns_the_server.py"),
-        "R11-P0-4: a 410 from tombstone GC sets the unsent work aside",
-    ),
-    Mutant(
-        "RG9", "revert", "mobile/lib/services/sync_service.dart",
-        "        response.statusCode == 410 &&\n",
-        "        false &&\n",
-        ("tests/test_r11_phone_gc_410.py",),
-        "R11-P0-4: a 410 from tombstone GC sets the phone's unsent work aside",
-    ),
     # R12-N1: what a list from 0 leaves out is kept and named, never deleted.
     Mutant(
         "N1a", "revert", "src/sezam/vault/sync_orphans.py",
         "            pending_states.note_not_served(self._db, missing)\n",
         '            [self._db.execute(f"DELETE FROM {t} WHERE id = ?", (i,)) for t in ("entries", "nodes") for i in missing]\n',
-        ("tests/test_r12_n1_from_zero_omits.py",
+        ("tests/test_a_list_from_0_names_what_it_leaves_out.py",
          "tests/test_sync_state_machine.py::test_sync_state_machine_from_zero_list_leaves_out_held_objects"),
         "R12-N1: an unsigned list from 0 that leaves out held objects deletes them on the desktop",
     ),
@@ -930,8 +910,35 @@ MUTANTS = (
         "N1b", "revert", "mobile/lib/services/sync_service.dart",
         "        ? notServedRows(await _db.getAllObjects(), servedIds)\n",
         "        ? const <String>{}\n",
-        ("tests/test_r12_n1_phone_from_zero_omits.py", "tests/test_r11_phone_gc_410.py"),
+        ("tests/test_phone_list_from_0_names_what_it_leaves_out.py",),
         "R12-N1: the phone does not name what a list from 0 left out",
+    ),
+    Mutant(
+        "N1e", "revert", "src/sezam/vault/sync_pull.py",
+        '            pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})\n',
+        "",
+        ("tests/test_a_list_from_0_names_what_it_leaves_out.py",),
+        "R12-N1: 'sezam status' goes on naming an item as left out after the server sent it again",
+    ),
+    # L1-6: what is typed on the phone and not sent, when the phone asks for the whole list by itself.
+    Mutant(
+        "N1f", "open", "mobile/lib/services/sync_service.dart",
+        "    final stillNotServed = await _noteNotServed(notServed, servedIds);\n",
+        "    for (final row in ownKeysToo ? await _db.getAllObjects() : const <Map<String, dynamic>>[]) {\n"
+        "      if (row['queued'] == 1 && !servedIds.contains(row['id'])) {\n"
+        "        await (await _db.database).delete('vault_objects', where: 'id = ?', whereArgs: [row['id']]);\n"
+        "      }\n"
+        "    }\n"
+        "    final stillNotServed = await _noteNotServed(notServed, servedIds);\n",
+        (PHONE_ASKS_FOR_ALL,),
+        "text lost: the phone deletes what was never sent because the server's whole list does not name it",
+    ),
+    Mutant(
+        "N1g", "open", "mobile/lib/services/database_service.dart",
+        "        if (decision == 'keep_unsent') {\n          continue; // The unsent edit builds on this copy.\n        }\n",
+        "",
+        (PHONE_ASKS_FOR_ALL,),
+        "text lost: the server's copy comes over the unsent edit that was made on it",
     ),
     # SM64, SM59: a key whose folder this device does not have.
     Mutant(
@@ -969,6 +976,22 @@ MUTANTS = (
         "            elif False:\n",
         ("tests/test_tombstone_gc_orphans_r5k1.py",),
         "SM51: an item shown below the root stays there on this device after its folder came",
+    ),
+    # SM18, SM22: a folder of the crossed or deleted kind stops no push.
+    Mutant(
+        "SF1", "revert", "src/sezam/vault/sync_pull.py",
+        "                if deleted and self._successor_targets([(dek_id, folder_id)]).get((dek_id, folder_id)) is None:\n",
+        "                if False:\n",
+        ("tests/test_handover_rekey_deleted_folder_in_the_trash_sm18.py::"
+         "test_a_delete_above_a_refused_copy_stops_no_push",),
+        "SM18: a deleted folder whose name this account cannot read ends every push",
+    ),
+    Mutant(
+        "SF2", "revert", "src/sezam/vault/sync_push.py",
+        "                            move_back_refused(self, folder, parent)\n",
+        "",
+        ("tests/test_crossed_moves_devices_sm22.py::test_the_folder_goes_back_in_a_re_key_too",),
+        "SM22: a crossed folder move in a re-key is refused on every push, and the member keeps the key",
     ),
     Mutant(
         "N1c", "revert", "core/src/pull.rs",
@@ -1593,7 +1616,7 @@ MUTANTS = (
     ),
     Mutant(
         "RA2", "branch", "src/sezam/vault/sync_reask.py",
-        "    held = {i: s for i, s in _held_not_asked(db, gc_floor).items() if i not in served}\n",
+        "    held = {i: s for i, s in _held_not_asked(db).items() if i not in served}\n",
         "    held = {}\n",
         ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
         "R13 x2: a copy held back for a retired key is never asked for again",
@@ -2171,8 +2194,8 @@ MUTANTS = (
         "    if verdict not in ROLLBACK_SHOWN:\n        return resp, None\n",
         "",
         ("tests/test_r13_saved_copy_restores_in_one_step.py",),
-        "R13 d13-sae1 (verifier): every saved copy marked as from before a rollback; restored, lost_by_server "
-        "sends again what another device deleted and the server's GC collected (a silent undelete)",
+        "R13 d13-sae1 (verifier): every saved copy marked as from before a rollback; restored, it keeps what "
+        "another device deleted and no longer notices a server that goes back",
     ),
     Mutant(
         "SC3", "open", "web/static/js/app.js",
@@ -11588,20 +11611,6 @@ MUTANTS += (
         'a sign-in the phone refused leaves it signed in: a sync without an account throws',
     ),
     Mutant(
-        "SE30", 'revert', 'mobile/lib/services/sync_service.dart',
-        "        await _vault.keepOverCollected(c['id'] as String, (\n          version: version,\n          hash: hash,\n        ));\n",
-        "",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_the_phones_change_goes_out_and_the_user_keeps_or_drops_it',),
-        "an edit of an item the server collected is refused on every sync: it never goes out",
-    ),
-    Mutant(
-        "SE31", 'branch', 'mobile/lib/services/sync_service.dart',
-        "            open.contains(c['id']) ||\n",
-        "",
-        (PHONE_PUSH_RULES,),
-        'a conflict the app shows is settled without the user',
-    ),
-    Mutant(
         "SE32", 'branch', 'mobile/lib/services/sync_service.dart',
         "    for (var round = 1; round <= 3; round++) {\n",
         "    for (var round = 1; round <= 30; round++) {\n",
@@ -11609,60 +11618,18 @@ MUTANTS += (
         "a push goes on as long as something changes here, or as a server refuses every base: Sync never ends",
     ),
     Mutant(
-        "SE33", 'branch', 'mobile/lib/services/sync_service.dart',
-        "        if (c['code'] != collectedObjectCode ||\n",
-        "        if (true ||\n",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_the_phones_change_goes_out_and_the_user_keeps_or_drops_it',),
-        "the phone's change of an item deleted elsewhere is refused on every sync",
-    ),
-    Mutant(
-        "SE34", 'branch', 'mobile/lib/services/sync_service.dart',
-        "            version < 0 ||\n",
-        "",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
-        'one lied version below 0 holds back everything the phone sends (422)',
-    ),
-    Mutant(
-        "SE35", 'branch', 'mobile/lib/services/sync_service.dart',
-        "            version >= 0x7fffffff ||\n",
-        "",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
-        "one lied version above the server's limit holds back everything the phone sends (422)",
-    ),
-    Mutant(
-        "SE36", 'branch', 'mobile/lib/services/sync_service.dart',
-        "            !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {\n",
-        "            false) {\n",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
-        'one lied hash holds back everything the phone sends (422)',
-    ),
-    Mutant(
         'SE37', 'branch', 'mobile/lib/services/vault_service.dart',
         '      await noteStateBeforeKeep(db, objectId, own, await _counted(row));\n',
         '',
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_lied_answer_holds_nothing_else_back',),
-        'a change built on a collected copy and refused closes the next pull (STATE MISMATCH)',
-    ),
-    Mutant(
-        "SE38", 'branch', 'mobile/lib/services/sync_service.dart',
-        "        if (c['code'] != collectedObjectCode ||\n",
-        "        if (",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_conflict_the_phone_shows_stays_the_users_choice',),
-        'any refused change is built on what an unsigned answer names, without the user',
+        (PHONE_R3 + "::test_a_change_kept_on_a_refused_copy_that_does_not_go_out_stops_no_pull",),
+        'a change kept on a copy the pulls refused, and not taken by the server, stops every pull (STATE MISMATCH)',
     ),
     Mutant(
         "SE45", 'revert', 'mobile/lib/services/vault_service.dart',
         "    final entryRows = await _db.getObjectsByType('entry');\n    for (final row in entryRows) {\n      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;\n",
         "    final entryRows = await _db.getObjectsByType('entry');\n    for (final row in entryRows) {\n      if (unauthorized.contains(row['id'])) continue;\n",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_change_of_a_removed_members_item_goes_out_too',),
+        ('tests/test_phone_edit_of_a_deleted_item.py::test_a_change_of_a_removed_members_item_goes_out_too',),
         "the phone hides its own unsent change of a removed member's item: it never goes out, nobody can drop it",
-    ),
-    Mutant(
-        "SE46", 'revert', 'mobile/lib/services/sync_service.dart',
-        "            sent[c['id']] == null ||\n",
-        "",
-        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_rebuild_that_fails_stops_no_sync',),
-        "an unsigned answer that names an item this phone did not send stops every sync",
     ),
 )
 
@@ -14876,7 +14843,7 @@ MUTANTS += (
         "US21", "branch", "mobile/lib/services/sync_service.dart",
         "        if (await _db.getObject(id) == null) '$id: $why',\n",
         "        if (id == why) '$id: $why',\n",
-        ("tests/test_r13_phone_edit_of_a_collected_item.py::test_a_rebuild_that_fails_stops_no_sync",),
+        ("tests/test_phone_edit_of_a_deleted_item.py::test_a_refusal_that_names_an_unknown_item_stops_nothing",),
         "a refusal the server answers for an item that is not here is not shown",
     ),
     Mutant(
@@ -15002,8 +14969,8 @@ MUTANTS += (
         "US39", "branch", "mobile/lib/services/vault_service.dart",
         "          row['is_deleted'] != 1 &&\n          version == base &&\n",
         "          version == base &&\n",
-        ("tests/test_r13_phone_edit_of_a_collected_item.py",),
-        "a delete with the bytes and the number of its base counts as nothing typed: it never lands",
+        (PHONE_RULES,),
+        "a delete with the bytes and the number of its base (a stranger's delete) counts as nothing typed: it never lands",
     ),
     Mutant(
         "US40", "branch", "mobile/lib/services/vault_service.dart",

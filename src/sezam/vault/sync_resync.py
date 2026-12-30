@@ -715,7 +715,6 @@ class ResyncMixin:
             for object_type in allowed_types
         }
         objects = verified
-        gc_floor = resp.get("gc_floor_seq")
         key_resend.take_over_archived_keys(
             self._db, self._dek_mgr, set(ids_by_type["dek"]) | set(ids_by_type["dek_archive"]))
         # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
@@ -1045,13 +1044,7 @@ class ResyncMixin:
             key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what the server's copy opens
             state_hash = self._compute_state_hash()
             self._save_sync_checkpoint(max_seq, state_hash)
-            # Review a159e97: a snapshot whose newest commits were collected
-            # tombstones ends below the GC floor; from there every delta pull
-            # was refused with 410 for good.
-            self._db.set_meta(
-                "last_known_commit_seq",
-                str(cursor_after(0, max_seq, gc_floor, resp.get("head_commit_seq"))),
-            )
+            self._db.set_meta("last_known_commit_seq", str(cursor_after(0, max_seq)))
             self._db.execute("DELETE FROM vault_meta WHERE key = ?", (pending_states.JOINED_UNPULLED,))
             self._advance_commit_anchor(max_seq, resp.get("max_token"), reset=True)
             self._db.commit()

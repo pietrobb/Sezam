@@ -220,29 +220,10 @@ to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
 PR6.
 
 Desktop člena si medzitým nechá bokom, čo A podpísalo vyradeným kľúčom
-(`held_for_retired_key`), aj zmazania. Ak server tie zmazania zozbieral (pred krokom
-4.1 po 90 dňoch, dnes už nie) skôr, než B poslalo rotáciu, nikto ich už znova nepošle a
-desktop do R13 i19 čakal navždy, hoci mal všetko ostatné. Teraz na zmazanie,
-ktoré zoznam servera od 0 už nemá a ktorého položku desktop nedrží, prestane
-čakať. Zoznam od 0 si naň vypýta znova vždy, keď hranica GC servera
-(`gc_floor_seq`) to zmazanie dosiahne alebo sa za ním posunie, takže nezáleží na
-tom, či sa desktop pred GC synchronizoval. Hranica je bez podpisu: vymyslená
-stojí najviac jeden zoznam navyše, čakanie sama neukončí. Ostáva:
-
-- Ak člen tú položku drží, zoznam bez podpisu zmazanie nedokáže (R12-N1).
-  Položka ostane a zmazanie čaká, kým to používateľ neukončí. `sezam status` to
-  od R13 i25 hovorí: zmazanie už žiadny pull neprinesie, člen sa má opýtať, či
-  ho druhý účet naozaj urobil, a potom spustiť `sezam push` a `sezam pull
-  --full-resync`. Ten vezme stav servera (bez položky) a predtým uloží kópiu
-  trezora aj s neodoslanou prácou. Zmazať položku u seba člen spravidla nesmie
-  (nie je jej autor). `sezam pull --drop-held` ukončí len čakanie, položka
-  ostane. Telefón člena túto radu ešte nemá: hovorí ako predtým.
-- Telefón člena si zoznam od 0 sám nevypýta (ako pri x2 nižšie), takže na
-  zozbierané zmazanie upozorňuje pri každej synchronizácii, kým nedostane plný
-  resync alebo sa nepripojí znova. Dáta má všetky a posiela ďalej.
-
-Testy tohto čakania odišli v kroku L1-3 zjednodušenia (server od kroku 4.1 nič
-nezozbiera, stav si vyrábali ručne); kód odíde v kroku L1-6.
+(`held_for_retired_key`), aj zmazania. Server značky po zmazaní drží natrvalo
+(krok 4.1), takže na ne stačí čakať: prídu pullom po tom, čo B rotáciu pošle
+(hovorí to aj `sezam status`). Čakanie ukončí aj `sezam pull --drop-held`;
+položka potom ostane.
 
 ### Nový telefón, kým server nemá tímový denník (R13 i17)
 
@@ -468,8 +449,8 @@ nedalo. V tom behu sa nič nestratilo (zmena B bola nová pečať toho istého
 obsahu), ale každá ďalšia úprava tej položky na B by ostala neodoslaná navždy
 a úprava z A by sa na B neukázala.
 
-Pull si teraz sám vypýta zoznam servera od 0 (ako po 410, R11-P0-4; fronta
-ostáva, čo zoznam vynechá, ostáva a je pomenované), keď delta (a) neprinesie
+Pull si teraz sám vypýta zoznam servera od 0 (fronta ostáva; čo zoznam
+vynechá, ostáva a je pomenované), keď delta (a) neprinesie
 objekt, ktorého kópiu zariadenie zadržalo pre vyradený kľúč, raz na kópiu,
 alebo (b) nevysvetlí konflikt verzií z pushu, raz na kópiu, ktorú konflikt
 menuje (`src/sezam/vault/sync_reask.py`). Pravá kópia nahradí zadržanú a so
@@ -492,13 +473,7 @@ nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
 zoznamom od 0. Server, ktorý kópiu vynechá aj zo zoznamu od 0 alebo ďalej
 podáva kópiu podpísanú vyradeným kľúčom, zariadenie nepresvedčí: zmena ostane
 vo fronte, zadržanie s cestou von `--drop-held` platí ako doteraz a zoznam od 0
-sa pre tú istú kópiu druhý raz nepýta. Zoznam od 0, ktorý končí pod kontrolným
-bodom, lebo posledný commit, ktorý zariadenie videlo, bol tombstone a server ho
-medzitým zozbieral (pred krokom 4.1, bez jediného commitu odvtedy),
-desktop nerozozná od servera, ktorý sa vrátil: jeho kontrolný bod nenesie hash
-živých objektov, ktorým to jadro (`check_state`, `gc_explains`) vie vysvetliť.
-Stane sa to len vtedy, keď posledný commit je zmazanie od člena (zmazanie od
-admina nasleduje audit záznam, ktorý sa nezbiera) a do GC nikto nič neodoslal.
+sa pre tú istú kópiu druhý raz nepýta.
 
 Opravené v R13: `sa` (ručný beh 48687804982, „m6 has an envelope of a folder's
 current key the log gives them no access to“). Program je v

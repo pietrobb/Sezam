@@ -90,14 +90,8 @@ void main() {
       'commit_seq': 40,
       'queued': queued,
     };
-    bool stale(Map<String, dynamic>? h, int v, String hash, {int floor = 10}) =>
-        pulledIsStale(
-          h,
-          objectType: 'entry',
-          version: v,
-          hash: hash,
-          gcFloor: floor,
-        );
+    bool stale(Map<String, dynamic>? h, int v, String hash) =>
+        pulledIsStale(h, objectType: 'entry', version: v, hash: hash);
     expect(stale(held(), 4, 'h4'), isTrue);
     expect(stale(held(), 5, 'other'), isTrue);
     expect(stale(held(), 5, 'h5'), isFalse);
@@ -105,10 +99,8 @@ void main() {
     expect(stale(null, 1, 'h1'), isFalse);
     // A queued change meets every copy in the core's decision.
     expect(stale(held(queued: 1), 4, 'h4'), isFalse);
-    // A tombstone the server collected may come back (SM8) at its version.
-    expect(stale(held(deleted: 1), 5, 'other', floor: 50), isFalse);
     expect(stale(held(deleted: 1), 5, 'other'), isTrue);
-    // INV-3: never as an older version, whatever the unsigned floor says.
-    expect(stale(held(deleted: 1), 3, 'h3', floor: 50), isTrue);
+    // INV-3: an older copy never comes back over a delete.
+    expect(stale(held(deleted: 1), 3, 'h3'), isTrue);
   });
 }

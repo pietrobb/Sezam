@@ -11,7 +11,7 @@ fn every_case_gates_as_the_vectors_say() {
     );
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 17);
+    assert_eq!(cases.len(), 15);
     for c in cases {
         let input = json!({
             "checkpoint": c["checkpoint"],
@@ -29,7 +29,7 @@ fn every_case_gates_as_the_vectors_say() {
 fn a_caller_must_say_whether_this_is_the_fresh_fetch() {
     let out: Value = serde_json::from_str(&sezam_sync_core::json::call(
         "gate",
-        &json!({"checkpoint": {"seq": 9, "anchor_token": "t"}, "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t"}, "rollback_pending": false}).to_string(),
+        &json!({"checkpoint": {"seq": 9, "anchor_token": "t"}, "reply": {"head_commit_seq": 4, "check_token": "t"}, "rollback_pending": false}).to_string(),
     ))
     .unwrap();
     assert!(out.get("error").is_some(), "{out}");

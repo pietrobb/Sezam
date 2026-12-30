@@ -27,7 +27,6 @@ from .sync_writers import WRITES_AUDITED_META
 from .team_log_state import log_retired_signing_keys, team_folder_at_or_above
 
 from .sync_common import (
-    server_error,
     FULL_RESYNC_HINT,
     logger,
     SERVER_ROLLBACK_META,
@@ -48,27 +47,22 @@ def _seq(value) -> int | None:
 
 
 def pull_gate(seq: int, anchor_token: str | None, resp: dict, *,
-              rollback_pending: bool, recheck: bool, gone: bool = False) -> str:
+              rollback_pending: bool, recheck: bool) -> str:
     """May a pull reply be applied: the core's gate (core/src/gate.rs).
     tests/test_core_differential.py runs this on tests/vectors/rollback_gate.json."""
     return sync_core.call(
         "gate",
         checkpoint={"seq": seq, "anchor_token": anchor_token},
-        reply={"gone": gone, "head_commit_seq": _seq(resp.get("head_commit_seq")),
-               "check_token": resp.get("check_token")},
+        reply={"head_commit_seq": _seq(resp.get("head_commit_seq")), "check_token": resp.get("check_token")},
         rollback_pending=rollback_pending,
         recheck=recheck,
     )["gate"]
 
 
-def cursor_after(last_seq: int, max_seq: int, gc_floor, head) -> int:
+def cursor_after(last_seq: int, max_seq: int) -> int:
     """Where deltas resume after an applied pull: the core's next_cursor
-    (review a159e97: from the GC floor after a pull from 0, never past the
-    server's head). Run on tests/vectors/next_cursor.json."""
-    return sync_core.call(
-        "next_cursor", last_seq=last_seq, max_commit_seq=max_seq,
-        gc_floor_seq=_seq(gc_floor) or 0, head_commit_seq=_seq(head),
-    )
+    (never back). Run on tests/vectors/next_cursor.json."""
+    return sync_core.call("next_cursor", last_seq=last_seq, max_commit_seq=max_seq)
 
 
 class PullMixin:
@@ -183,9 +177,6 @@ class PullMixin:
 
         After applying pulled objects, computes state_hash and stores
         an encrypted sync checkpoint for rollback detection (spec 8.3).
-
-        If the server returns 410 Gone (delta baseline compacted), the pull
-        asks from 0 and keeps the queue (R11-P0-4).
         """
         self._require_current_kek()
         if not self._token:
@@ -197,33 +188,18 @@ class PullMixin:
         anchor = self._commit_anchor()
         rollback_head = self._db.get_meta(SERVER_ROLLBACK_META)
 
-        def gate_of(resp: dict, recheck: bool, gone: bool = False) -> str:
-            return pull_gate(last_seq, anchor[1], resp, rollback_pending=rollback_head is not None,
-                             recheck=recheck, gone=gone)
+        def gate_of(resp: dict, recheck: bool) -> str:
+            return pull_gate(last_seq, anchor[1], resp, rollback_pending=rollback_head is not None, recheck=recheck)
 
-        # R11-P0-4 (review 11 of de4a8891): a 410 says the server collected
-        # tombstones past this checkpoint (the device was away longer than they
-        # are kept), not that it went back. The core's gate answers from_zero:
-        # the pull asks from 0, gated as any other; the queue stays and is
-        # sent; what that unsigned list leaves out of what it held stays and is
-        # named (R12-N1, _mark_not_served).
         since = last_seq
 
         def fetch() -> dict:
-            nonlocal since
-            try:
-                return self._fetch_pull_pages(since, check=anchor)
-            except RuntimeError as e:
-                if not server_error(e, 410) or since == 0 or gate_of({}, False, gone=True) != "from_zero":
-                    raise
-                since = 0
-                return self._fetch_pull_pages(since, check=anchor)
+            return self._fetch_pull_pages(since, check=anchor)
 
         resp = fetch()
         # R13 x2: a push conflict or a copy held back for a retired key that
         # this delta does not bring: the list from 0 instead (sync_reask).
-        asked_for = sync_reask.ask_from_zero(
-            self._db, {o.get("id") for o in resp["objects"]}, _seq(resp.get("gc_floor_seq")) or 0) if since else None
+        asked_for = sync_reask.ask_from_zero(self._db, {o.get("id") for o in resp["objects"]}) if since else None
         if since and asked_for is None and not self._own_wraps_asked and self._dek_mgr is not None and (
                 self._dek_mgr.unopened()):
             # SPEC G4: an own key nothing here opens (its row damaged, or a
@@ -295,8 +271,6 @@ class PullMixin:
         self._equivocations = []
         self._served_older = []
         self._replaced_at_rejoin = []
-        gc_floor = resp.get("gc_floor_seq")
-        self._gc_floor = gc_floor if isinstance(gc_floor, int) else 0
         self._tofu_checked_user_ids.clear()
         self._tofu_warnings = []
         self._signing_key_rings.clear()
@@ -333,8 +307,6 @@ class PullMixin:
             objects = self._with_held_back_writes(objects)
             self._revived_write_ids |= self._revived_key_change_ids | self._asked_again_taken()
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
-            if since == 0:
-                held_for_retired_key = sync_reask.without_collected(self._db, held_for_retired_key, served_now)
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, held_for_retired_key)
             unauthorized = self._unauthorized_writes(objects)
             unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
@@ -354,7 +326,7 @@ class PullMixin:
             self._resolve_entry_deks()
             self._adopt_server_root()
             pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})
-            sync_reask.after_pull(self._db, since == 0, asked_for, self._gc_floor)
+            sync_reask.after_pull(self._db, since == 0, asked_for)
             if since == 0:
                 # What the server holds now: a rejoin's closing pull reads it.
                 self._served_from_zero = {obj.get("id") for obj in resp.get("objects", [])}
@@ -391,9 +363,7 @@ class PullMixin:
                     max_seq, state_hash[:16],
                 )
 
-            # Review a159e97: a first pull ending below the GC floor (the
-            # newest commits were collected tombstones) as for a full resync.
-            known = cursor_after(last_seq, max_seq, self._gc_floor, head)
+            known = cursor_after(last_seq, max_seq)
             if known > last_seq:
                 self._db.set_meta("last_known_commit_seq", str(known))
             if not last_seq:
@@ -637,9 +607,9 @@ class PullMixin:
             raise RuntimeError("Unlock the vault to resolve conflicts")
         self._db.begin()
         try:
-            # The server copy can sit below a folder this vault no longer has
-            # (its tombstone collected, a full resync since): checked once the
-            # orphan hangs below the root, as a pull does (nightly c78fd19).
+            # The server copy can sit below a folder this vault does not have
+            # (the server keeps it back): checked once the orphan hangs below
+            # the root, as a pull does (nightly c78fd19).
             self._db.execute("PRAGMA defer_foreign_keys = ON")
             (self._take_theirs if keep == "server" else self._keep_mine)(shadow)
             # Keeping the server's delete of a folder that holds unsent work
@@ -715,8 +685,8 @@ class PullMixin:
                     # R16-Z SM18 (TeamLogMachine): a tombstone moves only off a
                     # retired key. Under any other key it stays as sealed, as a
                     # delete leaves it: a folder's name is sealed with its
-                    # parent's key, which a new admin need not hold, and the
-                    # re-key of the collected folder failed on every push.
+                    # parent's key, which a new admin need not hold: opened,
+                    # it failed the whole push, on every push.
                     return blob
                 dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
                 plain = open_sealed(blob, dek, object_id, version, kind, deleted=deleted)[0]

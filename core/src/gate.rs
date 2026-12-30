@@ -20,18 +20,12 @@ pub struct Checkpoint {
     /// State hash of the server-confirmed objects at `seq`.
     #[serde(default)]
     pub state_hash: Option<String>,
-    /// State hash of the live objects at `seq` (see [`Candidate`]).
-    #[serde(default)]
-    pub live_state_hash: Option<String>,
 }
 
 /// The parts of a pull reply the gate reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyHead {
-    /// HTTP 410: the server compacted (tombstone GC) past the cursor. Always
-    /// named (review c78fd19): a client that left it out passed the gate.
-    pub gone: bool,
     #[serde(default)]
     pub head_commit_seq: Option<i64>,
     #[serde(default)]
@@ -43,11 +37,6 @@ pub struct ReplyHead {
 pub enum Gate {
     /// Apply the reply.
     Apply,
-    /// HTTP 410, below the GC floor: the server collected tombstones past the
-    /// cursor (the device was away longer than they are kept), it did not go
-    /// back. R11-P0-4 (review 11 of de4a8891): no full resync and nothing set
-    /// aside; pull from 0 and gate that reply as any other. The queue stays.
-    FromZero,
     /// The server's head is behind the checkpoint: restored from a backup.
     HeadBehind { head: i64, checkpoint: i64 },
     /// The server holds another commit under the anchor seq: restored from a
@@ -75,9 +64,6 @@ pub fn gate(
     rollback_pending: bool,
     recheck: bool,
 ) -> Gate {
-    if reply.gone {
-        return Gate::FromZero;
-    }
     let anchor = checkpoint
         .anchor_token
         .as_deref()
@@ -100,24 +86,9 @@ pub fn gate(
     }
 }
 
-/// The cursor after an applied pull. A first pull (or a full resync) whose
-/// newest commits were collected tombstones ends below the GC floor; stored
-/// as the cursor, every later pull asked from below the floor and got 410
-/// (review a159e97). It continues from the floor: nothing exists between.
-/// The cursor never moves back, and the floor never passes the server's head.
-pub fn next_cursor(
-    last_seq: i64,
-    max_commit_seq: i64,
-    gc_floor_seq: i64,
-    head_commit_seq: Option<i64>,
-) -> i64 {
-    let floor = head_commit_seq.map_or(gc_floor_seq, |head| gc_floor_seq.min(head));
-    let known = if last_seq == 0 {
-        max_commit_seq.max(floor)
-    } else {
-        max_commit_seq
-    };
-    known.max(last_seq)
+/// The cursor after an applied pull: it never moves back.
+pub fn next_cursor(last_seq: i64, max_commit_seq: i64) -> i64 {
+    max_commit_seq.max(last_seq)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,13 +113,6 @@ pub struct Candidate {
     pub max_commit_seq: i64,
     /// Hash over every object the client holds (tombstones, keys, audit).
     pub state_hash: String,
-    /// Hash over the live objects only. A client that rebuilds its state
-    /// from a full pull (the web) sends it: tombstone GC removes rows its
-    /// checkpoint covered (review d150605 #4).
-    #[serde(default)]
-    pub live_state_hash: Option<String>,
-    #[serde(default)]
-    pub gc_floor_seq: i64,
     /// The reply brought objects the server sent now, not only writes this
     /// client held back and applies again (which change the state here
     /// without a new commit there).
@@ -175,17 +139,7 @@ pub fn check_state(stored: Option<&Checkpoint>, candidate: &Candidate) -> StateC
     if same {
         return StateCheck::Ok;
     }
-    // Collected tombstones explain a lower seq or another full hash only
-    // when every live object is still exactly the one the checkpoint saw:
-    // a hidden tombstone cannot bring anything back.
-    let gc_explains = candidate.gc_floor_seq > 0
-        && (seq == stored.seq || candidate.gc_floor_seq >= stored.seq)
-        && stored.live_state_hash.as_deref().is_some_and(|hash| {
-            !hash.is_empty() && Some(hash) == candidate.live_state_hash.as_deref()
-        });
-    if gc_explains {
-        StateCheck::Ok
-    } else if seq < stored.seq {
+    if seq < stored.seq {
         StateCheck::Rollback {
             seq,
             stored: stored.seq,
@@ -204,27 +158,14 @@ mod tests {
             seq,
             anchor_token: token.map(str::to_string),
             state_hash: Some("h".into()),
-            live_state_hash: None,
         }
     }
 
     fn reply(head: Option<i64>, token: Option<&str>) -> ReplyHead {
         ReplyHead {
-            gone: false,
             head_commit_seq: head,
             check_token: token.map(str::to_string),
         }
-    }
-
-    #[test]
-    fn a_compacted_cursor_pulls_from_zero() {
-        let gone = ReplyHead {
-            gone: true,
-            ..ReplyHead::default()
-        };
-        assert_eq!(gate(&cp(5, None), &gone, false, false), Gate::FromZero);
-        // Even with a rollback pending: the reply from 0 is gated again.
-        assert_eq!(gate(&cp(5, None), &gone, true, false), Gate::FromZero);
     }
 
     #[test]
@@ -310,15 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_continues_from_the_gc_floor_on_a_first_pull() {
-        assert_eq!(next_cursor(0, 7, 10, None), 10);
-        assert_eq!(next_cursor(0, 12, 10, None), 12);
-        // A delta pull stays at what it saw.
-        assert_eq!(next_cursor(5, 7, 10, None), 7);
-        // Never back.
-        assert_eq!(next_cursor(9, 7, 0, None), 9);
-        // The floor never passes the head.
-        assert_eq!(next_cursor(0, 7, 10, Some(8)), 8);
+    fn the_cursor_goes_to_what_was_seen_and_never_back() {
+        assert_eq!(next_cursor(0, 7), 7);
+        assert_eq!(next_cursor(5, 7), 7);
+        assert_eq!(next_cursor(9, 7), 9);
     }
 
     fn candidate(seq: i64, hash: &str, served: bool) -> Candidate {
@@ -326,7 +262,6 @@ mod tests {
             max_commit_seq: seq,
             state_hash: hash.into(),
             served,
-            ..Candidate::default()
         }
     }
 
@@ -359,43 +294,5 @@ mod tests {
             StateCheck::Ok
         );
         assert_eq!(check_state(None, &candidate(9, "x", true)), StateCheck::Ok);
-    }
-
-    #[test]
-    fn collected_tombstones_are_excused_only_by_the_same_live_objects() {
-        // Review d150605 #4: only a delete happened, then GC took its row.
-        let stored = Checkpoint {
-            live_state_hash: Some("live".into()),
-            ..cp(9, None)
-        };
-        let after_gc = |seq: i64, live: &str, floor: i64| Candidate {
-            live_state_hash: Some(live.into()),
-            gc_floor_seq: floor,
-            ..candidate(seq, "other", true)
-        };
-        assert_eq!(
-            check_state(Some(&stored), &after_gc(9, "live", 9)),
-            StateCheck::Ok
-        );
-        // The tombstone held the highest seq: the full pull ends lower.
-        assert_eq!(
-            check_state(Some(&stored), &after_gc(7, "live", 9)),
-            StateCheck::Ok
-        );
-        // Something live differs: a hidden tombstone cannot explain it.
-        assert_eq!(
-            check_state(Some(&stored), &after_gc(9, "changed", 9)),
-            StateCheck::Mismatch { seq: 9 }
-        );
-        // A floor below the checkpoint explains no lower seq.
-        assert_eq!(
-            check_state(Some(&stored), &after_gc(7, "live", 8)),
-            StateCheck::Rollback { seq: 7, stored: 9 }
-        );
-        // No floor, no excuse.
-        assert_eq!(
-            check_state(Some(&stored), &after_gc(9, "live", 0)),
-            StateCheck::Mismatch { seq: 9 }
-        );
     }
 }

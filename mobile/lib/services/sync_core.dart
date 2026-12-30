@@ -57,7 +57,7 @@ Map<String, Object?> syncCoreTeam(
 /// The core this app is built for (core/Cargo.toml); the bundled library
 /// must answer the same to `version` (R11-P1-6, as the desktop's
 /// sezam.teamlog.CORE_VERSION).
-const syncCoreVersion = '0.3.0';
+const syncCoreVersion = '0.4.0';
 
 /// The core refused an input (or failed inside: "internal"). An [Exception]
 /// (review 11 R11-P1-6): as a StateError it passed every `on Exception`, so a

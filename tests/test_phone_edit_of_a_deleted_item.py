@@ -1,12 +1,9 @@
-"""R13 small-ends 2 (phone-check, Open 1; TeamLogMachine@73): the phone's unsent
-change of an item another device deleted, once the server collected the tombstone.
+"""The phone's unsent change of an item another device deleted (R13 small-ends 2).
 
-No pull brings a copy of the item to choose from, so the app showed no conflict
-and "Use server versions" had nothing to use: every sync reported "conflict" and
-the change never went out, with an honest server and ordinary use. It goes on
-the collected (version, hash) now, as on the desktop: the edit brings the item
-back, and the user keeps it or deletes it. A tombstone that came first is a
-conflict as before, and the choice stays the user's.
+Nothing goes over the delete unasked and nothing typed goes away: the phone
+shows both as a conflict, still shows what was typed, and its user keeps it
+(the item is back for everybody) or takes the delete. A change both sides made
+alike is no question, and a refusal that names a stranger's item stops nothing.
 """
 
 from __future__ import annotations
@@ -16,7 +13,6 @@ import pytest
 from server.app.routers import sync
 from sezam import cli
 from sezam.vault.revocation import grant_member, revoke_member
-from tests.cleared_marks_until_l1_6 import clear_marks, older
 from tests.phone_device import PhoneDevice, flutter
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD, _client, _logged_member, _vault, server,
@@ -29,18 +25,13 @@ def _pw(value):
     return [{"key": "password", "value": value, "sensitive": True}]
 
 
-def _collect(db, *items):
-    clear_marks(db, remembered=True)
-    assert not {obj["id"] for obj in db._storage["vault_objects"]} & set(items)
-
-
 def _held(vault, folder):
     return {entry["name"]: vault.read_entry(entry["id"])["fields"][0]["value"] for entry in vault.list_entries(folder)}
 
 
 @pytest.fixture
 def world(server, tmp_path):  # noqa: F811
-    url, db = server
+    url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Fin")
     items = {name: laptop.create_entry(folder, name, _pw("v1")) for name in ("a", "b", "c")}
@@ -49,7 +40,7 @@ def world(server, tmp_path):  # noqa: F811
     try:
         assert phone.do("connect", username="admin", password=PASSWORD)["error"] is None
         assert phone.do("sync")["error"] is None
-        yield db, laptop, _client(laptop, url), folder, items, phone
+        yield laptop, _client(laptop, url), folder, items, phone
     finally:
         phone.close()
 
@@ -59,7 +50,7 @@ def _names(answer):
 
 
 def test_the_phones_change_goes_out_and_the_user_keeps_or_drops_it(world):
-    db, laptop, client, folder, items, phone = world
+    laptop, client, folder, items, phone = world
     for name in ("a", "b"):
         assert phone.do("edit_entry", id=items[name], name=name, value="phone")["error"] is None
     assert phone.do("delete_entry", id=items["c"])["error"] is None
@@ -67,8 +58,13 @@ def test_the_phones_change_goes_out_and_the_user_keeps_or_drops_it(world):
         laptop.delete_entry(item)
     laptop.create_entry(folder, "later", _pw("v1"))
     assert client.push()["conflicts"] == []
-    _collect(db, *items.values())
 
+    # c went on both sides: nothing to ask. a and b wait for the user, shown as typed.
+    answer = phone.do("pull")
+    assert sorted(answer["view"]["conflicts"]) == sorted(answer["view"]["dirty"]) == sorted([items["a"], items["b"]])
+    assert _names(answer) == {"a", "b", "later"}, answer
+    answer = phone.do("sync", keep="mine")
+    assert sorted(answer["resolved"]) == sorted([items["a"], items["b"]]), answer
     answer = phone.do("sync")
     assert answer["error"] is None and answer["view"]["dirty"] == answer["view"]["conflicts"] == [], answer
     client.pull()
@@ -83,14 +79,13 @@ def test_the_phones_change_goes_out_and_the_user_keeps_or_drops_it(world):
 
 
 def test_a_conflict_the_phone_shows_stays_the_users_choice(world):
-    db, laptop, client, folder, items, phone = world
+    laptop, client, folder, items, phone = world
     a, b = items["a"], items["b"]
     for name in ("a", "b"):
         assert phone.do("edit_entry", id=items[name], name=name, value="phone")["error"] is None
     laptop.delete_entry(a)
     assert client.push()["conflicts"] == []
     assert phone.do("pull")["view"]["conflicts"] == [a]
-    _collect(db, a)
     # b, edited on the laptop too, is no deleted item: nothing goes over that edit unasked.
     laptop.update_entry(b, fields=_pw("laptop"))
     assert client.push()["conflicts"] == []
@@ -106,45 +101,10 @@ def test_a_conflict_the_phone_shows_stays_the_users_choice(world):
     assert _held(laptop, folder) == {"b": "laptop", "c": "v1"}
 
 
-def test_a_lied_answer_holds_nothing_else_back(world, monkeypatch):
-    """The answer is unsigned. On a version or hash the server never takes as a
-    base (422 for the whole push) nothing the phone holds would go out again."""
-    db, laptop, client, folder, items, phone = world
-    a = items["a"]
-    assert phone.do("edit_entry", id=a, name="a", value="phone")["error"] is None
-    laptop.delete_entry(a)
-    assert client.push()["conflicts"] == []
-    _collect(db, a)
-    row = older(db).known[a]
-    true = dict(row)
-    for n, lie in enumerate(({"version": 2**31 - 1}, {"version": 2**31 + 5}, {"version": -1},
-                             {"payload_hash": "zz"}, {"payload_hash": None})):
-        row.update({**true, **lie})
-        assert phone.do("create_entry", parent=folder, name=f"n{n}", value="v")["error"] is None
-        answer = phone.do("sync")
-        assert answer["error"] == f"push: {a}: conflict" and answer["view"]["dirty"] == [a], (lie, answer)
-        client.pull()
-        assert f"n{n}" in _held(laptop, folder), lie
-    row.update(true)
-    # One that refuses every base is asked once more, not for ever (the first one
-    # goes by its version).
-    asked = []
-    monkeypatch.setattr(sync, "_builds_on", lambda obj, *_a: asked.append(obj.id) or len(asked) > 9)
-    answer = phone.do("sync")
-    assert answer["error"] == f"push: {a}: conflict" and asked == [a], (answer, asked)
-    # Built on the named copy and refused all the same: the pull still passes.
-    assert phone.do("pull")["error"] is None
-    monkeypatch.undo()
-    assert phone.do("sync")["error"] is None
-    client.pull()
-    assert _held(laptop, folder)["a"] == "phone"
-
-
 def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
-    """Nobody lies. The admin's phone edits Bob's items offline; Bob deletes them, the admin removes Bob, the
-    tombstones are collected. The phone took its own change for Bob's and hid it; the rebuild then found no item
-    and threw out of every push, so no pull ran again."""
-    db, laptop, client, folder, _items, phone = world
+    """Nobody lies. The admin's phone edits Bob's items offline; Bob deletes them, the admin removes Bob.
+    The phone took its own change for Bob's and hid it, so nobody could keep it or drop it."""
+    laptop, client, folder, _items, phone = world
     bob_id, bob = _logged_member(client._server_url, tmp_path, laptop, "bob", keep=True)
     his = _client(bob, client._server_url)
     grant_member(laptop, client, bob_id, folder, "write", confirm_fingerprint=lambda _: True)
@@ -158,12 +118,11 @@ def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
     assert his.push()["conflicts"] == []
     client.pull()
     revoke_member(laptop, client, bob_id)
-    _collect(db, kept, dropped)
     # The phone learns of the removal: what it typed into his items is still shown.
     answer = phone.do("pull")
     assert {"kept", "dropped"} <= _names(answer) and set(answer["view"]["dirty"]) == {kept, dropped}, answer
 
-    answer = phone.do("sync")  # typed under the key the removal replaced; goes out under the new one
+    answer = phone.do("sync", keep="mine")  # typed under the key the removal replaced; goes out under the new one
     assert {"kept", "dropped"} <= _names(answer), answer
     assert phone.do("delete_entry", id=dropped)["error"] is None
     laptop.create_entry(folder, "later", _pw("v1"))
@@ -175,24 +134,24 @@ def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
     assert _held(laptop, folder) == {**dict.fromkeys("abc", "v1"), "kept": "phone", "later": "v1"}
 
 
-def test_a_rebuild_that_fails_stops_no_sync(world, monkeypatch):
-    """The answer is unsigned: it names an item this phone does not hold. That is refused by name; a change of
+def test_a_refusal_that_names_an_unknown_item_stops_nothing(world, monkeypatch):
+    """The answer is unsigned: it names an item this phone does not hold. That is told by its name; a change of
     another item still goes out, and the pull still brings the rest."""
-    db, laptop, client, folder, items, phone = world
-    a, b, unknown = items["a"], items["b"], "0" * 26
+    laptop, client, folder, items, phone = world
+    a, unknown = items["a"], "0" * 26
     for name in ("a", "b"):
         assert phone.do("edit_entry", id=items[name], name=name, value="phone")["error"] is None
-        laptop.delete_entry(items[name])
+    laptop.delete_entry(a)
     laptop.create_entry(folder, "later", _pw("v1"))
     assert client.push()["conflicts"] == []
-    _collect(db, a, b)
     real = sync.PushObjectResult
     monkeypatch.setattr(sync, "PushObjectResult",
                         lambda **result: real(**{**result, "id": unknown if result["id"] == a else result["id"]}))
-    answer = phone.do("sync")
-    assert answer["error"].startswith(f"push: {unknown}: ") and answer["view"]["dirty"] == [a], answer
+    answer = phone.do("push")
+    assert f"{unknown}: conflict" in answer["error"] and answer["view"]["dirty"] == [a], answer
     assert "later" in _names(answer)
     monkeypatch.undo()
+    phone.do("sync", keep="mine")
     assert phone.do("sync")["error"] is None
     client.pull()
     assert _held(laptop, folder) == {"a": "phone", "b": "phone", "c": "v1", "later": "v1"}

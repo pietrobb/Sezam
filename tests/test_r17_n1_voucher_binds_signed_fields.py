@@ -90,7 +90,7 @@ def test_the_signer_s_own_key_on_other_fields_of_a_held_version_is_an_equivocati
         with phone.db.transaction():
             phone.db.execute("DELETE FROM held_signed WHERE object_id = ?", (entry,))
     try:
-        _serve_again(phone_client, forged, floor=False)
+        _serve_again(phone_client, forged)
         result = phone_client.pull()
         assert [e["id"] for e in result.get("equivocations", [])] == [entry], result
         assert entry in _live_entries(phone)

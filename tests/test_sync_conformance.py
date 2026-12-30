@@ -200,24 +200,18 @@ class Desktop:
             return False
         self.said = [c.get("error") for c in pushed.get("conflicts") or []]
         try:
-            try:
-                pulled = client.pull()
-                if pulled.get("key_changes"):  # R18-M8: as 'sezam pull' asks about it
-                    raise pulled["key_changes"][0]
-            except TeamLogMismatch as mismatch:
-                self.said.append(str(mismatch))
-                return False
-            except TofuKeyChangeError as change:
-                # A member rotated their identity: the user checks the new
-                # fingerprint with them, as 'sezam pull' asks, and accepts it.
-                self.said.append(f"{change.user_id} rotated: fingerprint confirmed")
-                client.confirm_tofu_key_change(change, change.new_fingerprint)
-                pulled = client.pull()
-        except RuntimeError as e:  # 410: below the GC floor, as the page and the phone report it
-            if "explicit full resync" not in str(e):
-                raise
-            self.said.append(str(e))
+            pulled = client.pull()
+            if pulled.get("key_changes"):  # R18-M8: as 'sezam pull' asks about it
+                raise pulled["key_changes"][0]
+        except TeamLogMismatch as mismatch:
+            self.said.append(str(mismatch))
             return False
+        except TofuKeyChangeError as change:
+            # A member rotated their identity: the user checks the new
+            # fingerprint with them, as 'sezam pull' asks, and accepts it.
+            self.said.append(f"{change.user_id} rotated: fingerprint confirmed")
+            client.confirm_tofu_key_change(change, change.new_fingerprint)
+            pulled = client.pull()
         if pulled.get("rollback_warning"):
             self.said.append(pulled["rollback_warning"])
             return False

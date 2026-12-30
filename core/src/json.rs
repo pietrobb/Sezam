@@ -59,10 +59,6 @@ struct GateIn {
 struct CursorIn {
     last_seq: i64,
     max_commit_seq: i64,
-    #[serde(default)]
-    gc_floor_seq: i64,
-    #[serde(default)]
-    head_commit_seq: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -98,7 +94,6 @@ struct HeldItem {
 #[serde(deny_unknown_fields)]
 struct HeldIn {
     items: Vec<HeldItem>,
-    gc_floor_seq: i64,
 }
 
 #[derive(Deserialize)]
@@ -165,12 +160,7 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
         }
         "next_cursor" => {
             let i: CursorIn = parse(input)?;
-            json!(gate::next_cursor(
-                i.last_seq,
-                i.max_commit_seq,
-                i.gc_floor_seq,
-                i.head_commit_seq
-            ))
+            json!(gate::next_cursor(i.last_seq, i.max_commit_seq))
         }
         "check_state" => {
             let i: StateIn = parse(input)?;
@@ -193,7 +183,7 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
             json!(i
                 .items
                 .iter()
-                .map(|x| pull::against_held(x.held.as_ref(), &x.pulled, i.gc_floor_seq))
+                .map(|x| pull::against_held(x.held.as_ref(), &x.pulled))
                 .collect::<Vec<_>>())
         }
         "lost_by_server" => {
@@ -305,23 +295,13 @@ mod tests {
         assert_eq!(
             ok(
                 "gate",
-                json!({"checkpoint": {"seq": 9, "anchor_token": "t"}, "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t"}, "rollback_pending": false, "recheck": true})
+                json!({"checkpoint": {"seq": 9, "anchor_token": "t"}, "reply": {"head_commit_seq": 4, "check_token": "t"}, "rollback_pending": false, "recheck": true})
             ),
             json!({"gate": "head_behind", "head": 4, "checkpoint": 9})
         );
         assert_eq!(
-            ok(
-                "gate",
-                json!({"checkpoint": {"seq": 1}, "reply": {"gone": true}, "rollback_pending": false, "recheck": false})
-            ),
-            json!({"gate": "from_zero"})
-        );
-        assert_eq!(
-            ok(
-                "next_cursor",
-                json!({"last_seq": 0, "max_commit_seq": 7, "gc_floor_seq": 10})
-            ),
-            json!(10)
+            ok("next_cursor", json!({"last_seq": 0, "max_commit_seq": 7})),
+            json!(7)
         );
         assert_eq!(
             ok(
@@ -349,10 +329,10 @@ mod tests {
         assert_eq!(
             ok(
                 "against_held",
-                json!({"gc_floor_seq": 0, "items": [
+                json!({"items": [
                     {"held": null, "pulled": {"version": 1, "hash": "a"}},
-                    {"held": {"version": 3, "hash": "c", "is_deleted": false, "queued": false}, "pulled": {"version": 2, "hash": "b"}},
-                    {"held": {"version": 3, "hash": "c", "is_deleted": false, "queued": false}, "pulled": {"version": 3, "hash": "x"}},
+                    {"held": {"version": 3, "hash": "c"}, "pulled": {"version": 2, "hash": "b"}},
+                    {"held": {"version": 3, "hash": "c"}, "pulled": {"version": 3, "hash": "x"}},
                 ]})
             ),
             json!(["apply", "keep_held", "equivocation"])
@@ -428,7 +408,7 @@ mod tests {
         assert!(error.contains("unknown field"), "{error}");
         let error = refused(
             "gate",
-            json!({"checkpoint": {"seq": 1}, "reply": {"gone": false}, "rollback_pending": false, "recheck": false, "rollback": true}),
+            json!({"checkpoint": {"seq": 1}, "reply": {}, "rollback_pending": false, "recheck": false, "rollback": true}),
         );
         assert!(error.contains("unknown field"), "{error}");
     }
@@ -439,15 +419,11 @@ mod tests {
         for (op, input) in [
             (
                 "gate",
-                json!({"checkpoint": {"seq": 1}, "reply": {}, "rollback_pending": false, "recheck": false}),
+                json!({"checkpoint": {"seq": 1}, "reply": {}, "rollback_pending": false}),
             ),
             (
                 "gate",
-                json!({"checkpoint": {"seq": 1}, "reply": {"gone": false}, "rollback_pending": false}),
-            ),
-            (
-                "gate",
-                json!({"checkpoint": {"seq": 1}, "reply": {"gone": true}}),
+                json!({"checkpoint": {"seq": 1}, "reply": {}, "recheck": false}),
             ),
             (
                 "decide_pulled",
@@ -461,7 +437,10 @@ mod tests {
                 "plan_reapply",
                 json!({"rows": [{"id": "E", "object_type": "entry"}]}),
             ),
-            ("against_held", json!({"items": []})),
+            (
+                "against_held",
+                json!({"items": [{"held": {"version": 1}, "pulled": {"version": 1, "hash": "a"}}]}),
+            ),
             ("lost_by_server", json!({"held": []})),
             (
                 "lost_by_server",
