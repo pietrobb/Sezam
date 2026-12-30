@@ -124,3 +124,5 @@ Found by the review of p32m (note 1 and 2) and by the builder of L1-6 (l16.build
 2. The admin's desktop shows neither folder nor anything in them after four more rounds of push and pull.
 3. The same circle in the other order: the owner's own folders lose their names ("(folder ...)"), though his keys are here, also after a full resync.
 Each needs a test on all three programs: both folders stand at the top with all their content and their names, what was typed goes out, the removal is complete, dragging one away ends the circle.
+4. (from p32m.review2.md, note 4) Both take the same shared folder home at the same time, then one gives it back. The other's waiting move wins. Six things in the folder are refused on the admin's other desktop and on every new one ("skipped: 6"); they are on the server and on his first desktop. A move has to carry what is in the folder. 4.2a.
+5. (p32m.review2.md, "to decide") Items from a member's export, imported into another vault, are all closed to an AI agent; the folder cannot be shared until each rule is changed. Share must name the way out. 4.2b.

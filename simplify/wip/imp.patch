@@ -1,0 +1,32 @@
+diff --git a/tests/test_zz_probe_reader.py b/tests/test_zz_probe_reader.py
+new file mode 100644
+index 0000000..6ce5be4
+--- /dev/null
++++ b/tests/test_zz_probe_reader.py
+@@ -0,0 +1,26 @@
++from __future__ import annotations
++from tests.test_integration_client_server import _client, server  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
++from tests.test_what_is_held_is_listed import tree, _new_device
++
++
++def test_root(team, tmp_path):  # noqa: F811
++    t = team
++    n = t.bob.create_node("New")
++    p = t.bob.create_personal_folder("P")
++    s = t.bob.create_node("PSub", p)
++    s2 = t.bob.create_node("NSub", n)
++    for f in (n, p, s, s2):
++        t.bob.create_entry(f, "open", _typed("1"))
++        t.bob.create_entry(f, "closed", _typed("1"), tier=2)
++    names = {r["id"]: r["name"] for f in (n, p, s, s2) for r in t.bob.list_entries(f)}
++    print("BOB", [(names.get(c["id"], c["id"]), c["error"]) for c in t.bobs.push()["conflicts"]], sorted(tree(t.bob, None)))
++    v, c = _new_device(t.url, tmp_path, "bob", "bob2")
++    c.pull()
++    print("NEW DEVICE", sorted(tree(v, None)))
++    v.lock()
++    w = t.admin.create_personal_folder("AP")
++    t.admin.create_entry(w, "closed", _typed("1"), tier=2)
++    t.admin.create_entry(t.mine, "closed", _typed("1"), tier=2)
++    t.admin.create_entry(t.admin.db.get_meta("root_node_id"), "rootclosed", _typed("1"), tier=2)
++    print("ADMIN", t.client.push()["conflicts"])
