@@ -19,7 +19,7 @@ import tempfile
 import time
 import urllib.error
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import click
 
@@ -2195,13 +2195,15 @@ def _collect_all_entries(
     folder_parts: tuple[str, ...] = (),
     folder_tier: Optional[int] = None,
     skipped: Optional[dict] = None,
+    hidden_from_ai: Optional[Callable[[Optional[str]], bool]] = None,
 ) -> list[dict]:
     """Recursively collect all entries with their folder paths.
 
     ``_folder_parts`` keeps the folder names apart (a name may hold '/'), and
-    ``_effective_tier`` is the tier the entry has in this vault: a folder of
-    tier 2 hides everything under it, else the entry's own tier or the
-    nearest folder's (review 526419e N1: the CSV holds no folder tiers).
+    ``_effective_tier`` is the tier the entry has in this vault: 2 when its
+    folder hides it from an AI agent, for whatever reason (the broker's own
+    rule), else the entry's own tier or the nearest folder's (review 526419e
+    N1: the CSV holds no folder tiers).
     Folders and entries this vault cannot decrypt are counted into
     ``skipped`` ({"folders", "entries"}) (review 526419e N2).
     """
@@ -2209,6 +2211,11 @@ def _collect_all_entries(
         node_id = vault.db.get_meta("root_node_id")
     if skipped is None:
         skipped = {"folders": 0, "entries": 0}
+    if hidden_from_ai is None:
+        from .mcp.approval import ApprovalManager
+        from .mcp.broker import MCPBroker
+
+        hidden_from_ai = MCPBroker(vault, ApprovalManager()).hidden_for_export()
 
     results = []
 
@@ -2230,10 +2237,10 @@ def _collect_all_entries(
             continue
         entry["_folder_path"] = folder_path
         entry["_folder_parts"] = folder_parts
-        if folder_tier == 2 or entry.get("tier") is None:
-            entry["_effective_tier"] = folder_tier
+        if hidden_from_ai(entry["node_id"]):  # its real one: not always the one it is listed in
+            entry["_effective_tier"] = 2
         else:
-            entry["_effective_tier"] = entry["tier"]
+            entry["_effective_tier"] = folder_tier if entry.get("tier") is None else entry["tier"]
         results.append(entry)
 
     # Recurse into child nodes
@@ -2249,16 +2256,11 @@ def _collect_all_entries(
     skipped["folders"] += live - (len(children) - borrowed)
     for child in children:
         child_path = f"{folder_path}/{child['name']}" if folder_path else child["name"]
-        child_tier = folder_tier
-        if folder_tier != 2 and child.get("tier") is not None:
-            child_tier = child["tier"]
         if child["name"] == _sealed_folder_name(child["id"], shared=False):
-            # What opens in it goes along. Its name does not, and its rule for an AI may have hidden it.
-            skipped["folders"] += 1
-            child_tier = 2
+            skipped["folders"] += 1  # what opens in it goes along, its name does not
         results.extend(_collect_all_entries(
-            vault, child["id"], child_path, folder_parts + (child["name"],), child_tier,
-            skipped,
+            vault, child["id"], child_path, folder_parts + (child["name"],),
+            folder_tier if child.get("tier") is None else child["tier"], skipped, hidden_from_ai,
         ))
 
     return results

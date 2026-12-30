@@ -18,8 +18,10 @@ import re
 
 import pytest
 
+from sezam.models import new_ulid, ulid_to_bytes
 from sezam.vault import outbox
 from sezam.vault.crud import DOES_NOT_OPEN
+from sezam.vault.sync_client import SyncClient
 from tests.phone_device import PhoneDevice, flutter
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     PASSWORD, _client, _logged_member, _share_with_logged_member, _vault, server,
@@ -135,6 +137,24 @@ def test_a_folder_moved_into_a_shared_one_is_in_everybodys_tree(team, tmp_path, 
     finally:
         for vault in (dave, bob2, admin3):
             vault.lock()
+
+
+def test_an_inner_folder_older_than_the_one_it_lies_in_is_open_after_one_sync(team):  # noqa: F811
+    """Its row comes first when the device gives both folders the key of the shared one: that one's, and not what the
+    folder above has at that moment."""
+    t = team
+    inner = t.admin.create_node("Inner")
+    t.admin.create_entry(inner, "deep", _typed("x"))
+    assert t.client.push()["conflicts"] == []
+    t.bobs.pull()
+    outer = t.admin.create_node("Outer")
+    t.admin.move_node(inner, outer)
+    assert t.client.push()["conflicts"] == []
+    t.bobs.pull()
+    t.admin.move_node(outer, t.sub)
+    assert t.client.push()["conflicts"] == []
+    t.bobs.pull()
+    assert tree(t.bob, t.sub) == {"Outer/", "Outer/Inner/", "Outer/Inner/deep"}
 
 
 @pytest.mark.parametrize("synced", [True, False], ids=["the admin synced before the move", "he syncs after it only"])
@@ -317,6 +337,51 @@ def test_an_ai_agent_sees_nothing_of_what_does_not_open(damaged):
     assert broker.vault_list() == {"nodes": [{"name": "Work"}], "entries": [{"name": "beside", "path": "beside"}]}
     assert broker.vault_list("Work") == {"nodes": [], "entries": [{"name": "beside", "path": "Work/beside"}]}
     assert broker.vault_search("inside") == {"results": []}
+
+
+def test_an_export_and_import_opens_nothing_to_an_ai_agent(team, tmp_path):  # noqa: F811
+    """What an AI agent sees in a new vault made from an export is what it saw in the old one. Red on 62b6a94: an item
+    left in a deleted folder, which had closed it, came back open. So did, on 62c4924 too, what lies in a shared
+    folder, for the member: he cannot read the admin's rule for it, so his agent sees nothing there."""
+    from sezam import cli
+    from sezam.importers.csv_import import import_csv
+    from sezam.mcp.approval import ApprovalManager
+    from sezam.mcp.broker import MCPBroker
+
+    def agent_sees(vault):
+        return {row["path"].rpartition("/")[2] for row in MCPBroker(vault, ApprovalManager()).access_overview()}
+
+    def items(vault):
+        return {line.rpartition("/")[2] for line in tree(vault, None) if not line.endswith("/")}
+
+    t = team
+    closed, old = t.admin.create_node("Closed", tier=2), t.admin.create_node("Old", tier=2)
+    asks, free = t.admin.create_node("Asks", tier=1), t.admin.create_node("Free", tier=0)
+    lost = t.admin.create_node("Lost name", parent_id=asks, create_dek=False)
+    assert t.client.push()["conflicts"] == []
+    t.second_client.pull()
+    t.admin.create_entry(closed, "in Closed", _typed("x"))
+    t.admin.create_entry(t.admin.create_node("Open below", parent_id=closed, tier=0), "below Closed", _typed("x"), tier=0)
+    t.admin.create_entry(lost, "in a folder without a name", _typed("x"))
+    t.admin.create_entry(free, "closed itself", _typed("x"), tier=2)
+    for place, tier in ((asks, None), (asks, 0), (free, None), (free, 1), (t.mine, None)):
+        t.admin.create_entry(place, f"seen {place[-4:]} {tier}", _typed("x"), tier=tier)
+    t.second.create_entry(old, "in Old", _typed("x"))  # while the admin deletes Old
+    t.second.create_entry(t.second.create_node("New", parent_id=old, tier=0), "below Old", _typed("x"), tier=0)
+    assert t.second_client.push()["conflicts"] == []
+    t.admin.delete_node(old)
+    assert t.client.push()["conflicts"] == []
+    t.client.pull(), t.bobs.pull()
+    _damage(t.admin, "nodes", lost)
+    t.bob.create_entry(t.bob.create_personal_folder("His"), "Bob's own", _typed("x"))
+    for vault, sees in ((t.admin, {name for name in items(t.admin) if name.startswith("seen")} | {"own", "x"}),
+                        (t.bob, {"Bob's own"})):
+        assert agent_sees(vault) == sees
+        cli._export_csv(vault, str(tmp_path / "export.csv"), allow_incomplete=True)
+        fresh = _vault(tmp_path / f"fresh {len(sees)}", "fresh")
+        import_csv(fresh, tmp_path / "export.csv")
+        assert (items(fresh), agent_sees(fresh)) == (items(vault), sees)
+        fresh.lock()
 
 
 def test_the_window_shows_what_does_not_open(damaged):
@@ -514,6 +579,148 @@ def test_somebody_elses_item_left_in_a_deleted_folder_is_not_listed(team, what):
     assert ("secret" if what == "an item" else "New/secret") in tree(t.admin, None)  # it is his
 
 
+# ---- what is somebody else's alone has no line, wherever it hangs here (src/sezam/vault/whose.py) ----
+
+# What one had done to a folder, and not sent yet, when a colleague took it home.
+MEANWHILE = ("renamed", "moved", "took home too", "put an item in", "deleted an item in", "deleted")
+
+
+@pytest.mark.parametrize("decides", ["for his own", "for the server's"])
+@pytest.mark.parametrize("taker", ["Bob", "the admin"])
+def test_what_a_colleague_puts_in_a_folder_he_took_home_has_no_line(team, taker, decides):  # noqa: F811
+    """Red on 62b6a94. One takes six folders of Ops home and puts folders and items in them, for himself. The other
+    had changed each of them and not synced yet, so his desktop keeps them where they were. He saw a line for each
+    thing his colleague put in, at every depth, and could even type in his colleague's folders."""
+    t = team
+    folder = {what: t.bob.create_node(f"F {what}", parent_id=t.ops) for what in MEANWHILE}
+    known = {what: t.bob.create_entry(folder[what], "known", _typed("x")) for what in MEANWHILE}
+    his = t.bob.create_personal_folder("His")
+    assert t.bobs.push()["conflicts"] == []
+    t.client.pull()
+    bob, admin = (t.bob, t.bobs, his, "His", _name("shared folder", t.ops)), (t.admin, t.client, t.mine, "Mine", "Ops")
+    (takes, takers, home, takers_home, _), (other, others, others_home, home_name, ops) = (
+        (bob, admin) if taker == "Bob" else (admin, bob))
+    before = {line for line in tree(other, None) if "/F " not in line}
+
+    other.rename_node(folder["renamed"], "F with another name")
+    other.move_node(folder["moved"], t.sub)
+    other.move_node(folder["took home too"], others_home)
+    other.create_entry(folder["put an item in"], "typed before", _typed("y"))
+    other.delete_entry(known["deleted an item in"])
+    other.delete_node(folder["deleted"])
+    alone = []
+    for top in folder.values():
+        takes.move_node(top, home)
+        for own_key in (True, False):
+            below = takes.create_node("Secret" if own_key else "Plain", parent_id=top, create_dek=own_key)
+            alone += [below, takes.create_entry(below, "deep", _typed("mine alone"))]
+        alone.append(takes.create_entry(top, "alone", _typed("mine alone")))
+    assert takers.push()["conflicts"] == []
+
+    def sync():
+        others.push()
+        others.pull()
+
+    def shut(what):  # it is his colleague's now, and holds what he typed in it himself
+        return f"{_name('shared folder', folder[what])}{DOES_NOT_OPEN}/"
+
+    stay = {"renamed": f"{ops}/F with another name/", "moved": f"{ops}/Sub/F moved/",
+            "took home too": f"{home_name}/F took home too/"}
+    kept = {shut("put an item in"), shut("put an item in") + "typed before", stay["took home too"] + "known"}
+    sync(), sync()
+    assert tree(other, None) == before | kept | {*stay.values()}
+    for what in stay:
+        other.create_entry(folder[what], "typed after", _typed("y"))
+    sync()
+    assert tree(other, None) == before | kept | {*stay.values(), *(line + "typed after" for line in stay.values())}
+
+    questions = [c["id"] for c in others.get_pull_conflicts()]
+    assert set(questions) == {*(folder[what] for what in (*stay, "deleted")),
+                              *(known[what] for what in ("took home too", "deleted an item in", "deleted"))}
+    for question in questions:
+        others.resolve_conflict(question, "local" if decides == "for his own" else "server")
+    sync(), sync()
+    if decides == "for the server's":
+        kept.remove(stay["took home too"] + "known")
+        stay = {what: shut(what) for what in stay}
+    decided = before | kept | {*stay.values(), *(line + "typed after" for line in stay.values())}
+
+    def listed():  # a member's device keeps the old key of such a folder, so his line lacks the words
+        return {line.replace(DOES_NOT_OPEN, "") for line in tree(other, None)}
+
+    decided = {line.replace(DOES_NOT_OPEN, "") for line in decided}
+    assert listed() == decided
+    for object_id in alone:  # nor when such a row waits to be sent from here, as after a loss of the server
+        outbox.queue_write(other.db, object_id)
+    assert listed() == decided
+    assert {line for line in tree(takes, None) if "/F " in line} == {
+        f"{takers_home}/F {what}/{line}" for what in MEANWHILE for line in (
+            "", "known", "alone", "Secret/", "Secret/deep", "Plain/", "Plain/deep")}
+
+
+@pytest.mark.parametrize("left_out", ["the folder", "the folder and its key"])
+def test_a_folder_the_server_leaves_out_brings_no_line_for_what_lies_in_it(team, monkeypatch, left_out):  # noqa: F811
+    """Red on 62b6a94. A pull hangs in the root what it has no folder for. A server that leaves out the row of Bob's
+    private folder made the admin's desktop hang there what lies in it, and the list had a line for it."""
+    t = team
+    before = tree(t.second, None)
+    top = t.bob.create_personal_folder("His")
+    t.bob.create_entry(t.bob.create_node("Inner", parent_id=top), "deep", _typed("x"))
+    in_it = t.bob.create_entry(top, "item", _typed("x"))
+    assert t.bobs.push()["conflicts"] == []
+    hidden, fetch = {top}, SyncClient._fetch_pull_pages
+    if left_out == "the folder and its key":
+        hidden.add(t.bob.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (top,))[0])
+
+    def lying(self, *args, **kwargs):
+        answer = fetch(self, *args, **kwargs)
+        answer["objects"] = [o for o in answer["objects"] if o["id"] not in hidden]
+        return answer
+
+    monkeypatch.setattr(SyncClient, "_fetch_pull_pages", lying)
+    t.second_client.pull()
+    assert t.second.db.fetchone("SELECT node_id FROM entries WHERE id = ?", (in_it,))[0] == t.second.db.get_meta(
+        "root_node_id")
+    assert tree(t.second, None) == before
+
+
+def test_an_item_that_may_be_his_is_never_hidden(team):  # noqa: F811
+    """The server left the key out, or a byte of its number is wrong: it may be his own. Or its key opens and its
+    name is damaged, and a pull hung it in his root."""
+    t = team
+    root = t.admin.db.get_meta("root_node_id")
+    at_the_top = t.admin.create_entry(root, "at the top", _typed("x"))
+    before = tree(t.admin, None)
+    for item in (t.own, t.x, at_the_top):
+        name = bytes(t.admin.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (item,))[0])
+        t.admin.db.execute("UPDATE entries SET encrypted_meta = ? WHERE id = ?", (
+            name[:3] + ulid_to_bytes(new_ulid()) + name[29:], item))
+    lost = {f"{place}{_name('item', item)}{DOES_NOT_OPEN}" for place, item in (
+        ("Mine/", t.own), ("Ops/", t.x), ("", at_the_top))}
+    assert tree(t.admin, None) == before - {"Mine/own", "Ops/x", "at the top"} | lost
+    _damage(t.bob, "entries", t.x)
+    t.bob.db.execute("UPDATE entries SET node_id = ? WHERE id = ?", (t.bob.db.get_meta("root_node_id"), t.x))
+    ops = _name("shared folder", t.ops)
+    assert tree(t.bob, None) == {f"{ops}/", f"{ops}/Sub/", f"{_name('item', t.x)}{DOES_NOT_OPEN}"}
+
+
+def test_a_folder_whose_key_is_dead_is_seen_when_it_lives_on_in_a_deleted_one(team):  # noqa: F811
+    from tests.test_dead_own_key_shuts_nothing import _kill
+    t = team
+    old = t.admin.create_node("Old")
+    assert t.client.push()["conflicts"] == []
+    t.second_client.pull()
+    new = t.second.create_node("New", parent_id=old)  # while the admin deletes Old
+    assert t.second_client.push()["conflicts"] == []
+    t.admin.delete_node(old)
+    assert t.client.push()["conflicts"] == []
+    t.client.pull()
+    before = tree(t.admin, None)
+    _kill(t.admin, t.admin.dek_mgr.get_dek_for_node(new)[0])
+    t.admin.unlock(PASSWORD)
+    assert "New/" in before and tree(t.admin, None) == before - {"New/"} | {f"New{DOES_NOT_OPEN}/"}
+
+
 def _key_waits(vault, folder):
     """``folder`` got a new key, as after somebody was removed, and it is still on its way to this device."""
     db, old_key = vault.db, vault.dek_mgr.get_dek_for_node(folder)[0]
@@ -566,9 +773,19 @@ def test_a_folder_of_the_team_he_may_not_read_is_no_business_of_his(team):  # no
     fin = t.admin.create_node("Fin")
     assert t.client.push()["conflicts"] == []
     _share_with_logged_member(t.url, t.admin, t.carol_id, fin, "read")
+    t.admin.create_entry(t.admin.create_node("Inner", parent_id=fin), "deep", _typed("x"))
+    item = t.admin.create_entry(fin, "item", _typed("x"))
+    assert t.client.push()["conflicts"] == []
     before = tree(t.bob, None)
     t.bobs.pull()
     assert t.bob.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (fin,)) and tree(t.bob, None) == before
+    t.bob.db.execute("UPDATE nodes SET is_deleted = 1 WHERE id = ?", (fin,))  # nor when that lives on in a deleted one
+    assert tree(t.bob, None) == before
+    t.bob.db.execute("PRAGMA foreign_keys = OFF")
+    t.bob.db.execute("DELETE FROM nodes WHERE id = ?", (fin,))  # nor when a pull hangs in his root what lies in it
+    t.bobs._reattach_orphans()
+    assert t.bob.db.fetchone("SELECT node_id FROM entries WHERE id = ?", (item,))[0] == t.bob.db.get_meta("root_node_id")
+    assert tree(t.bob, None) == before
 
 
 def test_what_lives_on_with_a_key_of_its_own_below_a_deleted_folder_is_seen(team):  # noqa: F811

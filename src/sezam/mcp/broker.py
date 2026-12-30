@@ -25,7 +25,8 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from functools import cache
+from typing import Any, Callable, Iterator, Optional
 
 from nacl.exceptions import CryptoError
 
@@ -449,11 +450,22 @@ class MCPBroker:
         anything below a folder whose key is not here: what the owner typed
         there and has not sent yet opens for the owner (vault/own_text.py),
         never for an agent."""
-        return any(
-            not self._vault._opens_node(node["id"])
-            or _policy_tier(node) is not None and _policy_tier(node) >= 2
-            for node in self._iter_node_policy(node_id)
-        )
+        return any(self._hides(node) for node in self._iter_node_policy(node_id))
+
+    def _hides(self, node: dict) -> bool:
+        """What _hidden_by_folder asks of each folder."""
+        return not self._vault._opens_node(node["id"]) or (
+            _policy_tier(node) is not None and _policy_tier(node) >= 2)
+
+    def hidden_for_export(self) -> Callable[[Optional[str]], bool]:
+        """_hidden_by_folder for an export, which asks about every item: each
+        folder is read once."""
+        @cache
+        def hidden(node_id: Optional[str]) -> bool:
+            node = None if node_id is None else self._node_policy(node_id)
+            return node is not None and (self._hides(node) or hidden(node["parent_id"]))
+
+        return hidden
 
     def _get_effective_node_tier(self, node: dict) -> int:
         """Resolve a folder tier from the nearest explicit ancestor."""

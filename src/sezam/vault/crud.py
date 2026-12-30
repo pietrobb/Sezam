@@ -11,7 +11,6 @@ import sqlite3
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from functools import cache
 from hmac import compare_digest
 from pathlib import Path
 from typing import Callable, Optional
@@ -91,6 +90,7 @@ from .sync_limits import (
     payload_too_large,
     require_fits_atomic_unit,
 )
+from .whose import Whose
 
 logger = logging.getLogger(__name__)
 # Review 9 E3: how long an unlock waits for another program's sync (INV-7:
@@ -1096,12 +1096,12 @@ class Vault:
         rows = [row for place in self._same_place(parent_id) for row in self._db.fetchall(
             "SELECT id, parent_id, encrypted_meta, dek_id, version "
             "FROM nodes WHERE parent_id = ? AND is_deleted = 0", (place,))]
-        shared_tops, mine = set(), cache(self._folders_of_mine)
+        shared_tops, whose = set(), self._whose()
         if parent_id == root_id:
             own_tops = set(personal_root_ids(self._db, self.dek_mgr))
             own_tops |= {r["id"] for r in self._db.fetchall(
                 "SELECT id FROM nodes WHERE parent_id IS NULL AND is_deleted = 0") if self.does_not_open(r["id"])}
-            shared_tops = set(self._shared_top_ids(root_id, mine))
+            shared_tops = set(self._shared_top_ids(root_id, whose))
             extra = sorted((own_tops | shared_tops) - {root_id} - {row["id"] for row in rows})
             if extra:
                 rows += self._db.fetchall(
@@ -1122,26 +1122,13 @@ class Vault:
                     "parent_id": row["parent_id"],
                 })
             except Exception:
-                if row["id"] in shared_tops or self._has_a_line(row["id"], mine):
+                if self._has_a_line(row["id"], whose):
                     results.append({
                         "id": row["id"], "name": _sealed_folder_name(row["id"], row["id"] in shared_tops), "tier": None,
                         "ai_read_secret": None, "parent_id": row["parent_id"],
                     })
 
         return sorted(results, key=lambda x: x["name"].lower())
-
-    def _shown_closed(self, row, folder_id: str) -> bool:
-        """Whether a folder or item in ``folder_id`` that does not open here is
-        listed all the same, under a stand-in name (SPEC G4: what is held is
-        never left out without a word).
-
-        In every folder but the root: who sees the folder reads it, so what is
-        in it is for him. Every device also holds the others' private folders;
-        they lie in no folder he sees. But a pull hangs in the root what it has
-        no folder for (_reattach_orphans), so there what is under a key of
-        somebody else's stays out."""
-        return folder_id != self._db.get_meta("root_node_id") or header_key(
-            row["encrypted_meta"]) not in (self._db.get_meta_json("foreign_dek_ids") or [])
 
     @oplock.writes  # R16-M1: the version read is the one replaced (a pull's apply waits)
     def rename_node(self, node_id: str, new_name: str) -> None:
@@ -1934,14 +1921,15 @@ class Vault:
         """List entries in a node (decrypted meta only, values on-demand).
 
         ``closed``: with those that do not open here, for a person to see that
-        they are there (_shown_closed). Who goes on to read what is listed, an
+        they are there (whose.py). Who goes on to read what is listed, an
         AI agent above all, gets what opens. In a folder that does not open
         they stay out: its own line says so for all of them."""
         self._require_unlocked()
-        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place, closed)]
+        whose = self._whose() if closed else None
+        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place, whose)]
         return sorted(found, key=lambda x: x["name"].lower())
 
-    def _entries_in(self, node_id: str, closed: bool) -> list[dict]:
+    def _entries_in(self, node_id: str, whose: Optional[Whose]) -> list[dict]:
         rows = self._db.fetchall(
             "SELECT id, node_id, encrypted_meta, dek_id, version "
             "FROM entries WHERE node_id = ? AND is_deleted = 0",
@@ -1973,7 +1961,7 @@ class Vault:
                     "ai_read_secret": meta.ai_read_secret,
                 })
             except Exception:
-                if closed and missing is None and self._shown_closed(row, node_id):
+                if whose is not None and missing is None and not whose.anothers_alone(row, node_id):
                     results.append({
                         "id": row["id"], "node_id": row["node_id"], "name": _sealed_item_name(row["id"]),
                         "tier": None, "tags": [], "ai_read_secret": None,
@@ -3687,41 +3675,41 @@ class Vault:
             return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
         return None
 
-    def _shared_top_ids(self, root_id: str, mine: Callable[[], set[str]]) -> list[str]:
+    def _whose(self) -> Whose:
+        return Whose(self._db, self.dek_mgr)
+
+    def _shared_top_ids(self, root_id: str, whose: Whose) -> list[str]:
         """Review f474fc4 R18-L7: folders of this account below a folder it
         cannot open (shared from another account's tree). Its root lists them,
         as the web does; their name is sealed under that parent's key. Not one
         below a folder that has a line itself: it stands there."""
         return [r["id"] for r in self._db.fetchall(
-            "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
-            (root_id,),
-        ) if (self._opens_node(r["id"]) or r["id"] in mine()) and not self._has_a_line(r["parent_id"], mine)]
+            "SELECT id, parent_id, encrypted_meta FROM nodes "
+            "WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?", (root_id,),
+        ) if self._is_his(r, whose) and not self._has_a_line(r["parent_id"], whose)]
 
-    def _folders_of_mine(self) -> set[str]:
-        """Folders of this account's also while their key is not here: the team
-        log lets it read them, or it made or changed them or something in them
-        and has not sent it. Whoever waited for the new key of a shared folder
-        saw it vanish."""
-        team, me = confirmed_team(self._db), self._db.get_meta("user_id")
-        return {row[0] for row in self._db.fetchall(
-            f"SELECT node_id FROM entries t WHERE is_deleted = 0 AND {outbox.queued('t')} "
-            f"UNION SELECT id FROM nodes t WHERE is_deleted = 0 AND {outbox.queued('t')}")
-        } | {folder for folder in (team.folders if team is not None else ()) if me in teamlog.readers(team, folder)}
+    def _is_his(self, row, whose: Whose) -> bool:
+        """Whether a folder stands in this account's tree wherever it hangs. One
+        that opens may still be somebody else's: it takes the key of the folder
+        it hangs in here (_apply_node)."""
+        return row["id"] in whose.mine or not whose.anothers_alone(row, row["parent_id"]) and self._opens_node(row["id"])
 
-    def _has_a_line(self, folder_id: str, mine: Callable[[], set[str]]) -> bool:
-        """Whether the folder stands in this account's tree: it opens or is one
-        of ``mine`` (_folders_of_mine), or it hangs below one that does, or in
-        the root (_shown_closed)."""
+    def _has_a_line(self, folder_id: str, whose: Whose) -> bool:
+        """Whether the folder stands in this account's tree: by itself
+        (_is_his), or it hangs below one that does, or in the root."""
         root_id, seen, below = self._db.get_meta("root_node_id"), set(), None
         while folder_id not in seen:
             seen.add(folder_id)
-            row = self._db.fetchone("SELECT parent_id, encrypted_meta, is_deleted FROM nodes WHERE id = ?", (folder_id,))
+            row = self._db.fetchone(
+                "SELECT id, parent_id, encrypted_meta, is_deleted FROM nodes WHERE id = ?", (folder_id,))
             if row is None:
                 return False
             if folder_id == root_id or row["is_deleted"]:  # the root lists what is left in a deleted one
-                return folder_id == root_id if below is None else self._shown_closed(below, root_id)
-            if self._opens_node(folder_id) or folder_id in mine():
+                return folder_id == root_id if below is None else not whose.anothers_alone(below, root_id)
+            if self._is_his(row, whose):
                 return True
+            if whose.anothers_alone(row, row["parent_id"]):
+                return False
             if row["parent_id"] is None:
                 return self.does_not_open(folder_id)
             folder_id, below = row["parent_id"], row
@@ -3756,16 +3744,16 @@ class Vault:
         row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
         return row is not None and self.dek_mgr.does_not_open(row["dek_id"])
 
-    def _build_node_path(self, node_id: str, mine: Optional[Callable[[], set[str]]] = None) -> str:
-        """Build full path for a node (e.g. 'servers/hetzner'). ``mine``: a
-        _folders_of_mine that answers once for many paths."""
+    def _build_node_path(self, node_id: str, whose: Optional[Whose] = None) -> str:
+        """Build full path for a node (e.g. 'servers/hetzner'). ``whose``:
+        for many paths, one that answers for all of them."""
         parts = []
         current = node_id
         root_id = self._db.get_meta("root_node_id")
         # R16-Z SM22: a parent cycle (an unsent move crossed by a pulled one,
         # until the server refuses it) made unlock walk this path forever.
         seen: set[str] = set()
-        mine = mine or cache(self._folders_of_mine)
+        whose = whose or self._whose()
 
         while current and current != root_id and current not in seen:
             seen.add(current)
@@ -3782,8 +3770,8 @@ class Vault:
                 try:
                     parts.append(self._open_node({**dict(row), "id": current}).name)
                 except Exception:
-                    shared_top = bool(parent_id) and self._has_a_line(current, mine) and not self._has_a_line(
-                        parent_id, mine)
+                    shared_top = bool(parent_id) and self._has_a_line(current, whose) and not self._has_a_line(
+                        parent_id, whose)
                     parts.append(_sealed_folder_name(current, shared_top))  # as list_nodes names it
                     if shared_top:
                         break  # R18-L7
@@ -3806,13 +3794,13 @@ class Vault:
             "FROM entries e WHERE e.is_deleted = 0"
         )
 
-        paths, mine = {}, cache(self._folders_of_mine)
+        paths, whose = {}, self._whose()
         for row in rows:
             try:
                 # The data for field keys (not values — standard search)
                 meta, data = self._open_entry(row)
                 if (node_path := paths.get(row["node_id"])) is None:
-                    node_path = paths[row["node_id"]] = self._build_node_path(row["node_id"], mine)
+                    node_path = paths[row["node_id"]] = self._build_node_path(row["node_id"], whose)
                 self._search.add_entry(
                     entry_id=row["id"],
                     node_id=row["node_id"],

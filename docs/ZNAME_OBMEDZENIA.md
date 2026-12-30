@@ -791,6 +791,9 @@ Kto sa môže vrátiť a čo prečíta:
   prihlásenie vtedy skončí.
 - Položky, ktoré na nový server poslal admin, patria jemu; člen, ktorý ich napísal,
   ich číta, ale nemení.
+- Export vo formáte Bitwarden nemá miesto pre pravidlá pre AI agenta. Po jeho
+  importe agent uvidí aj to, čo mu položka alebo priečinok predtým zakazovali;
+  nastavte pravidlá znova. Export vo formáte CSV ich prenesie.
 
 Čo na niečo čaká a ako to ukončiť:
 
