@@ -12,7 +12,7 @@ index b0a930e..60f6287 100644
  **Web: uloženie v živom priečinku pod zmazaným (stavový test SM72).** Web vytvoril priečinok v priečinku, ktorý desktop medzitým (bez pullu) zmazal; zmazanie prešlo, takže server drží živý priečinok pod zmazaným a stránka ho ukazuje navrchu. Uloženie priečinka či záznamu v ňom hľadalo osobný priečinok nad ním, narazilo na zmazaného rodiča a hodilo „Parent folder is unavailable.“. `resolveInheritedPersonalDekId` teraz pokračuje cez tombstone zmazaného priečinka (`trashedNode`: zapečatené meno povie, či bol osobný); nečitateľný tombstone naďalej zlyhá zatvorene. R16-N29: blob tombstonu môže byť zapečatený aj o viac verzií nižšie (zmazanie ponechané cez konflikt „keep mine“ ide o verziu nad serverovou), takže `trashedNode` ho skúša na každej verzii pod ním ako desktop `sealed.py`.
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 362c86c..16793ee 100644
+index 362c86c..8a77c40 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -1261,7 +1261,7 @@ MUTANTS = (
@@ -103,13 +103,21 @@ index 362c86c..16793ee 100644
          "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
      ),
      Mutant(
-@@ -2307,8 +2307,7 @@ MUTANTS = (
+@@ -2300,15 +2300,14 @@ MUTANTS = (
+         "RL8", "revert", "src/sezam/vault/sync_resync.py",
+         "        held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {\n",
+         "        held = {row[\"id\"] for row in self._db.fetchall(\"SELECT id FROM deks\")} if True else {\n",
+-        ("tests/test_reseal_after_archive_pruned.py",),
++        ("tests/test_guard_removals.py::test_what_a_removed_writer_sent_last_stays_with_whoever_took_it[desktop]",),
+         "R13 d12-sa1: a full resync's 'held' comes from the mirror it prunes, not from what the device opens",
+     ),
+     Mutant(
          "GW1", "revert", "src/sezam/vault/sync_pull.py",
          "            answer_what_says_the_same(self)\n",
          "",
 -        ("tests/test_reseal_after_archive_pruned.py",
 -         "tests/test_reseal_ownership_rules.py"),
-+        ("tests/test_reseal_ownership_rules.py",),
++        ("tests/test_a_needless_question_goes.py",),
          "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
      ),
      Mutant(
@@ -173,7 +181,7 @@ index 362c86c..16793ee 100644
          "a delete sent again after the server lost it stays on a key nobody else has",
      ),
      Mutant(
-@@ -17175,6 +17174,117 @@ MUTANTS += (
+@@ -17175,6 +17174,111 @@ MUTANTS += (
      ),
  )
  
@@ -259,17 +267,11 @@ index 362c86c..16793ee 100644
 +        "a removal cut before the folder's new key is forgotten: the removed person keeps the folder's key",
 +    ),
 +    Mutant(
-+        "GX11", "revert", "src/sezam/vault/key_store.py",
-+        """    if dek_mgr is None or not has_store(db):
-+        return 0
-+    added = 0
-+""",
-+        """    if True:
-+        return 0
-+    added = 0
-+""",
++        "GX11", "revert", "src/sezam/vault/crud.py",
++        "            self.dek_mgr.rewrap_all_deks(new_kek, bump_version=key_epoch is None)\n            from ..crypto.aead",
++        "            from ..crypto.aead",
 +        (GX_B + "test_connect_after_a_lost_change_of_keys_shuts_nobody_out",),
-+        "'connect' after a lost change of keys: the folders of a member do not open any more",
++        "'connect' after a lost change of keys: the folder keys stay under a password key this computer no longer has",
 +    ),
 +    Mutant(
 +        "GX12", "revert", "src/sezam/vault/snapshots.py",

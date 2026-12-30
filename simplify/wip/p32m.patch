@@ -11,7 +11,7 @@ index b71cc0e..941791b 100644
  | `crud:recover_refusal` | — | — | — | test_recover_refusal_v2.py |
  | `crud:recover_with_password` | replaces this device's keys with the account's (password recovery) | whoever knows the account password | `POST /api/auth/recover` | test_legacy_account_kdf_review_n2.py |
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 2186f7b..f3f4eeb 100644
+index 2186f7b..36e390f 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -713,6 +713,13 @@ Konflikty a neodoslané zmeny:
@@ -28,6 +28,16 @@ index 2186f7b..f3f4eeb 100644
  - Keď jedno zariadenie presúva priečinok do tímového priečinka a stránka alebo
    telefón doň práve píše, nové zariadenia tú položku neukážu, alebo sa vráti do
    pôvodného priečinka.
+@@ -787,6 +794,9 @@ Kto sa môže vrátiť a čo prečíta:
+   prihlásenie vtedy skončí.
+ - Položky, ktoré na nový server poslal admin, patria jemu; člen, ktorý ich napísal,
+   ich číta, ale nemení.
++- Export vo formáte Bitwarden nemá miesto pre pravidlá pre AI agenta. Po jeho
++  importe agent uvidí aj to, čo mu položka alebo priečinok predtým zakazovali;
++  nastavte pravidlá znova. Export vo formáte CSV ich prenesie.
+ 
+ Čo na niečo čaká a ako to ukončiť:
+ 
 diff --git a/scripts/mutants.py b/scripts/mutants.py
 index dfbb47a..37c86c3 100644
 --- a/scripts/mutants.py
@@ -1001,7 +1011,7 @@ index afe382f..a360614 100644
 +    assert "ops-pw" in text and "b-pw" in text
 diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
 new file mode 100644
-index 0000000..dea2ed5
+index 0000000..2e9a419
 --- /dev/null
 +++ b/tests/test_what_is_held_is_listed.py
 @@ -0,0 +1,800 @@
@@ -1712,15 +1722,15 @@ index 0000000..dea2ed5
 +
 +
 +def test_a_folder_whose_key_is_dead_is_seen_when_it_lives_on_in_a_deleted_one(tmp_path):
++    from tests.test_dead_own_key_shuts_nothing import _kill
 +    vault = _vault(tmp_path / "v", "admin")
 +    old = vault.create_node("Old")
 +    new = vault.create_node("New", parent_id=old)
 +    vault.create_entry(new, "item", _typed("x"))
-+    _key_waits(vault, new)
-+    vault.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = (SELECT dek_id FROM nodes WHERE id = ?)", (b"\1" * 72, new))
-+    vault.db.set_meta_json("foreign_dek_ids", [])  # his own key, and nothing opens it
++    _kill(vault, vault.dek_mgr.get_dek_for_node(new)[0])
++    vault.unlock(PASSWORD)
 +    vault.db.execute("UPDATE nodes SET is_deleted = 1 WHERE id = ?", (old,))
-+    assert tree(vault, None) == {f"New{DOES_NOT_OPEN}/", f"New{DOES_NOT_OPEN}/item"}
++    assert tree(vault, None) == {f"New{DOES_NOT_OPEN}/"}
 +    vault.lock()
 +
 +
@@ -1817,395 +1827,3 @@ index c94cf58..3e057f7 100644
      for name, vault in (("me", t.second), ("bob", t.bob), ("carol", t.carol)):
          assert {shown(vault, i) for i in texts} == {TEXT if name in ["me", *who] else None}, name
  
-diff --git a/tests/test_zz_fuzz_tmp.py b/tests/test_zz_fuzz_tmp.py
-new file mode 100644
-index 0000000..fae4634
---- /dev/null
-+++ b/tests/test_zz_fuzz_tmp.py
-@@ -0,0 +1,100 @@
-+"""Random team stories. After each round of syncs, for each desktop: what opens stands in the tree (once), and no line
-+stands for a row whose name only one other account opens and the log does not know."""
-+import random, re
-+import pytest
-+from sezam.vault.misplaced import header_key
-+from sezam.vault.reseal_plan import confirmed_team
-+from tests.test_integration_client_server import _vault, server, _client  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+
-+def lines(vault):
-+    """ids listed, by walking list_nodes and list_entries."""
-+    out, todo = [], [None]
-+    while todo:
-+        at = todo.pop()
-+        kids = vault.list_nodes(at)
-+        out += [("nodes", k["id"], k["name"], at) for k in kids]
-+        out += [("entries", e["id"], e["name"], at) for e in vault.list_entries(at or vault.db.get_meta("root_node_id"), closed=True)]
-+        todo += [k["id"] for k in kids]
-+        assert len(out) < 2000
-+    return out
-+
-+def opens(vault, key):
-+    try:
-+        vault.dek_mgr.unlock_dek(key); return True
-+    except Exception: return False
-+
-+@pytest.mark.parametrize("seed", range(int(__import__("os").environ.get("FROM", 0)), int(__import__("os").environ.get("TO", 40))))
-+def test_f(team, seed):
-+    t = team; rnd = random.Random(seed)
-+    people = {"admin": (t.admin, t.client, "admin"), "second": (t.second, t.second_client, "admin"), "bob": (t.bob, t.bobs, "bob"), "carol": (t.carol, _client(t.carol, t.url), "carol")}
-+    bp = t.bob.create_personal_folder("BobP"); cp = t.carol.create_personal_folder("CarolP")
-+    tops = [t.bob.create_node(f"T{i}", parent_id=t.ops) for i in range(3)]
-+    for i in tops: t.bob.create_entry(i, "known", _typed("x"))
-+    homes = {"admin": t.mine, "second": t.mine, "bob": bp, "carol": cp}
-+    for _ in range(2):
-+        for v, c, _a in people.values(): c.push(); c.pull()
-+    log, bad = [], []
-+    n = 0
-+    for step in range(rnd.randint(45, 70)):
-+        who = rnd.choice(["admin", "admin", "second", "bob", "bob", "bob", "carol"]); v, c, _a = people[who]
-+        nodes = [x[1] for x in lines(v) if x[0] == "nodes"]; items = [x[1] for x in lines(v) if x[0] == "entries"]
-+        hot = [i for i in tops if i in nodes] * 4; into = [i for i in (homes[who], homes[who], t.ops, t.sub, *hot[:3]) if i in nodes] or nodes
-+        def pick(those): return rnd.choice(hot) if hot and rnd.random() < .6 else rnd.choice(those)
-+        what = rnd.choice(["sync", "sync", "sync", "folder", "folder", "item", "item", "move", "move", "move", "rename", "delete", "moveitem", "decide", "resync"])
-+        try:
-+            n += 1
-+            if what == "sync": c.push(); c.pull()
-+            elif what == "folder": v.create_node(f"n{n}", parent_id=pick(nodes), create_dek=rnd.random() < .5)
-+            elif what == "item": v.create_entry(pick(nodes), f"i{n}", _typed("x"))
-+            elif what == "move": v.move_node(pick([i for i in nodes if i not in (t.ops, t.mine)]), rnd.choice(into))
-+            elif what == "rename": v.rename_node(pick(nodes), f"r{n}")
-+            elif what == "delete": v.delete_node(pick([i for i in nodes if i not in (t.ops, t.mine)]))
-+            elif what == "moveitem": v.move_entry(rnd.choice(items), rnd.choice(nodes))
-+            elif what == "decide":
-+                qs = c.get_pull_conflicts(); 
-+                if qs: c.resolve_conflict(rnd.choice(qs)["id"], rnd.choice(["local", "server"]))
-+            elif what == "resync": c.full_resync(confirmed=True, dirty_export_path=t.tmp_path / f"d{n}.db")
-+            log.append((who, what))
-+        except (RuntimeError, ValueError, KeyError, IndexError) as e:
-+            log.append((who, what, type(e).__name__, str(e)[:60]))
-+        except Exception as e:
-+            log.append((who, what, "!!", type(e).__name__, str(e)[:80]))
-+        if what not in ("sync", "decide", "resync"): continue
-+        # the check
-+        for name, (vault, client, acc) in [(who, people[who])]:
-+            seen = lines(vault); ids = [(a, b) for a, b, _n, _p in seen]
-+            dup = {x for x in ids if ids.count(x) > 1}
-+            if dup: bad.append((step, name, "twice", [s for s in seen if (s[0], s[1]) in dup]))
-+            team_ = confirmed_team(vault.db)
-+            for table, oid, nm, at in seen:
-+                row = vault.db.fetchone(f"SELECT encrypted_meta FROM {table} WHERE id = ?", (oid,)); key = header_key(row[0])
-+                if re.search(r"^\((shared )?(folder|item) ", nm) and not opens(vault, key) and (team_ is None or key not in team_.dek_index):
-+                    accounts = {a for (o, _c, a) in people.values() if opens(o, key)}
-+                    mine_in_it = any(a == "entries" and p == oid and not n2.startswith("(item") for a, _i, n2, p in seen) or oid in (team_.folders if team_ else ())
-+                    if acc not in accounts and not mine_in_it: bad.append((step, name, "stranger's", nm, accounts))
-+            for table in ("nodes", "entries"):
-+                for row in vault.db.fetchall(f"SELECT id, encrypted_meta, {'parent_id' if table == 'nodes' else 'node_id'} AS p FROM {table} WHERE is_deleted = 0"):
-+                    if row["p"] is None and table == "nodes": continue
-+                    if (table, row["id"]) not in ids and opens(vault, header_key(row["encrypted_meta"])):
-+                        up = vault.db.fetchone("SELECT id, encrypted_meta FROM nodes WHERE id = ?", (row["p"],))
-+                        if ("nodes", up["id"]) not in ids and not opens(vault, header_key(up["encrypted_meta"])) and up["id"] not in confirmed_team(vault.db).folders: continue  # on its way to a folder that is not his
-+                        above = set(); q = row["p"]
-+                        while q and q not in above:
-+                            above.add(q); r = vault.db.fetchone("SELECT parent_id FROM nodes WHERE id=?", (q,)); q = r and r[0]
-+                        bad.append((step, name, "NOT LISTED", table, row["id"][-6:], "circle" if q else ""))
-+                        try: nm2 = vault.read_entry(row["id"])["name"]
-+                        except Exception as e: nm2 = repr(e)
-+                        path = []; q = row["p"]
-+                        while q and len(path) < 9:
-+                            r = vault.db.fetchone("SELECT id, parent_id, is_deleted, encrypted_meta, dek_id, version FROM nodes WHERE id=?", (q,))
-+                            k = header_key(r["encrypted_meta"]); T = confirmed_team(vault.db)
-+                            own = [n for n, (o, _c, _a) in people.items() if opens(o, k)]
-+                            path.append((q[-6:], "del" if r["is_deleted"] else "", "name opens for", own, "log" if k in T.dek_index else "", "why", vault.why_closed(q) and "closed", "team" if q in T.folders else ""))
-+                            q = r["parent_id"]
-+                        k = header_key(row["encrypted_meta"])
-+                        bad.append((step, name, "  ", nm2, "key of", T.dek_index.get(k), "queued", bool(vault.db.fetchone("SELECT 1 FROM outbox WHERE object_id=?", (row["id"],))), path, log[-6:]))
-+    for b in dict.fromkeys(map(str, [x[1:] for x in bad])): print("  BAD", b[:1500])
-+    if bad: print("  LOG", log)
-+    print("  STAT", sum(len(l) == 2 for l in log), len(log), [l[2:] for l in log if len(l) > 2][:4])
-+    assert not bad
-diff --git a/tests/test_zz_probe2_tmp.py b/tests/test_zz_probe2_tmp.py
-new file mode 100644
-index 0000000..fa754f5
---- /dev/null
-+++ b/tests/test_zz_probe2_tmp.py
-@@ -0,0 +1,40 @@
-+from __future__ import annotations
-+import pytest
-+from sezam.vault.revocation import revoke_member
-+from tests.test_integration_client_server import _vault, server, _client  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+from tests.test_what_is_held_is_listed import tree
-+from tests.test_zz_probe_tmp import show
-+
-+@pytest.mark.parametrize("did", ["renamed", "typed in", "deleted"])
-+@pytest.mark.parametrize("remove", ["carol", "bob"])
-+def test_q(team, did, remove):
-+    t = team
-+    f = t.bob.create_node("F", parent_id=t.ops)
-+    home = t.bob.create_personal_folder("His")
-+    t.bobs.push(); t.client.pull()
-+    if did == "renamed": t.admin.rename_node(f, "F renamed")
-+    elif did == "typed in": t.admin.create_entry(f, "typed", _typed("y"))
-+    else: t.admin.delete_node(f)
-+    t.bob.move_node(f, home)
-+    secret = t.bob.create_node("Secret", parent_id=f)
-+    t.bob.create_entry(secret, "deep", _typed("x"))
-+    plain = t.bob.create_node("Plain", parent_id=f, create_dek=False)
-+    t.bob.create_entry(plain, "deep2", _typed("x"))
-+    t.bobs.push()
-+    t.client.push(); t.client.pull(); t.client.pull()
-+    for n, i in (("F", f), ("Secret", secret), ("Plain", plain)):
-+        r = t.admin.db.fetchone("SELECT dek_id FROM nodes WHERE id=?", (i,)); print("  ", n, r[0][-6:], "opens", t.admin._opens_node(i))
-+    try:
-+        print("   revoke", revoke_member(t.admin, t.client, t.carol_id if remove == "carol" else t.bob_id))
-+    except Exception as e:
-+        print("   revoke ERR", type(e).__name__, e)
-+    for _ in range(2):
-+        try: print("   push", t.client.push().get("conflicts")); t.client.pull()
-+        except Exception as e: print("   ERR", type(e).__name__, e)
-+    from sezam.vault import pending_states
-+    print("   queue", pending_states.revocation_queue(t.admin.db))
-+    show("admin", t.admin)
-+    try: t.bobs.push(); t.bobs.pull()
-+    except Exception as e: print("   bob ERR", e)
-+    show("bob", t.bob)
-diff --git a/tests/test_zz_probe3_tmp.py b/tests/test_zz_probe3_tmp.py
-new file mode 100644
-index 0000000..fa50361
---- /dev/null
-+++ b/tests/test_zz_probe3_tmp.py
-@@ -0,0 +1,22 @@
-+from tests.test_integration_client_server import _vault, server, _client  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+from sezam import cli
-+import pytest
-+@pytest.mark.parametrize("who", ["bob", "admin"])
-+def test_r(team, capfd, who):
-+    t = team
-+    f = t.bob.create_node("F", parent_id=t.ops)
-+    his = t.bob.create_personal_folder("His")
-+    t.bobs.push(); t.client.pull()
-+    takes, takers, home, other, others = (t.bob, t.bobs, his, t.admin, t.client) if who == "bob" else (t.admin, t.client, t.mine, t.bob, t.bobs)
-+    other.rename_node(f, "F2")
-+    takes.move_node(f, home); takers.push()
-+    others.push(); others.pull()
-+    other.create_entry(f, "typed after", _typed("y"))
-+    others.push(); others.pull()
-+    others.resolve_conflict(f, "server")
-+    out = [cli.__file__, who, str(other.get_tree()), str(other.why_closed(f))]
-+    for _ in range(2):
-+        r = others.push(); others.pull(); out.append(str(r.get("conflicts")) + str({k: v for k, v in r.items() if k not in ("conflicts", "accepted")})[:600])
-+    out.append(str(other.get_tree())); out.append(str(other.why_closed(f)))
-+    with capfd.disabled(): print("\n   ".join(out))
-diff --git a/tests/test_zz_probe_tmp.py b/tests/test_zz_probe_tmp.py
-new file mode 100644
-index 0000000..2f2376f
---- /dev/null
-+++ b/tests/test_zz_probe_tmp.py
-@@ -0,0 +1,54 @@
-+from __future__ import annotations
-+import pytest
-+from sezam.vault.revocation import revoke_member
-+from tests.test_integration_client_server import _vault, server, _client  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+from tests.test_what_is_held_is_listed import tree
-+
-+def show(title, vault):
-+    print("   ", title, sorted(tree(vault, None)))
-+
-+@pytest.mark.parametrize("then", ["waits", "local", "server"])
-+@pytest.mark.parametrize("did", ["renamed", "moved", "taken home too", "typed in", "deleted"])
-+@pytest.mark.parametrize("who", ["bob", "admin"])
-+def test_p(team, who, did, then):
-+    t = team
-+    f = t.bob.create_node("F", parent_id=t.ops)
-+    t.bobs.push(); t.client.pull()
-+    bobhome = t.bob.create_personal_folder("His")
-+    t.bobs.push(); t.client.pull()
-+    if who == "bob":
-+        taker, takers, home, other, others, ohome = t.bob, t.bobs, bobhome, t.admin, t.client, t.mine
-+    else:
-+        taker, takers, home, other, others, ohome = t.admin, t.client, t.mine, t.bob, t.bobs, bobhome
-+    typed = None
-+    if did == "renamed": other.rename_node(f, "F renamed")
-+    elif did == "moved": other.move_node(f, t.sub)
-+    elif did == "taken home too": other.move_node(f, ohome)
-+    elif did == "typed in": typed = other.create_entry(f, "typed", _typed("y"))
-+    else: other.delete_node(f)
-+    before = set(tree(other, None))
-+    taker.move_node(f, home)
-+    print("push1", takers.push().get("conflicts"))
-+    secret = taker.create_node("Secret", parent_id=f)
-+    taker.create_entry(secret, "deep", _typed("x"))
-+    plain = taker.create_node("Plain", parent_id=f, create_dek=False)
-+    taker.create_entry(plain, "deep2", _typed("x"))
-+    taker.create_entry(f, "alone", _typed("x"))
-+    print("push2", takers.push().get("conflicts"))
-+    for _ in range(2):
-+        print("other push", others.push().get("conflicts")); r = others.pull(); print("  pull conflicts", [c["id"] for c in others.get_pull_conflicts()], r.get("conflicts") and len(r["conflicts"]))
-+    pass
-+    show("other after", other); show("taker", taker)
-+    if then != "waits":
-+        try:
-+            others.resolve_conflict(f, then)
-+        except KeyError as e:
-+            print("   no conflict", e)
-+        for _ in range(2):
-+            for n, c in (("other", others), ("taker", takers)):
-+                try: print("  ", n, c.push().get("conflicts"), len(c.pull().get("conflicts") or []))
-+                except Exception as e: print("  ", n, "ERR", e)
-+        show("other resolved " + then, other); show("taker", taker)
-+        show("second", (t.second_client.pull(), t.second)[1])
-+        carols = _client(t.carol, t.url); carols.pull(); show("carol", t.carol)
-diff --git a/tests/test_zz_review_tmp.py b/tests/test_zz_review_tmp.py
-new file mode 100644
-index 0000000..7b81900
---- /dev/null
-+++ b/tests/test_zz_review_tmp.py
-@@ -0,0 +1,107 @@
-+"""Review of p32m: what the new rule shows too much. Copy to tests/ and run; needs nothing else.
-+
-+On 62b6a94 all red but the last one (that one guards a line no test of the package guards)."""
-+from __future__ import annotations
-+
-+import pytest
-+
-+from sezam import cli
-+from sezam.importers.csv_import import import_csv
-+from sezam.mcp.approval import ApprovalManager
-+from sezam.mcp.broker import MCPBroker
-+from sezam.vault.sync_client import SyncClient
-+from tests.test_integration_client_server import _vault, server  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+from tests.test_what_is_held_is_listed import tree
-+
-+
-+
-+@pytest.mark.parametrize("did", ["renamed", "moved"])
-+def test_what_bob_puts_in_the_folder_he_took_home_has_no_line_with_the_admin(team, did):  # noqa: F811
-+    t = team
-+    his = t.bob.create_personal_folder("His")
-+    f = t.bob.create_node("F", parent_id=t.ops)
-+    t.bobs.push()
-+    t.client.pull()
-+    t.admin.rename_node(f, "F") if did == "renamed" else t.admin.move_node(f, t.sub)
-+    before = set(tree(t.admin, None))
-+    t.bob.move_node(f, his)
-+    t.bobs.push()
-+    secret = t.bob.create_node("Secret", parent_id=f)
-+    t.bob.create_entry(secret, "deep", _typed("x"))
-+    t.bob.create_entry(f, "alone", _typed("x"))
-+    assert t.bobs.push()["conflicts"] == []
-+    t.client.push()
-+    t.client.pull()
-+    assert set(tree(t.admin, None)) == before  # F waits for his decision; nothing of what is Bob's alone
-+    typed = t.admin.create_entry(f, "admin typed", _typed("y"))  # his own text stays listed
-+    t.client.push()
-+    t.client.pull()
-+    assert {line.rsplit("/", 1)[-1] for line in set(tree(t.admin, None)) - before} == {"admin typed"}, typed
-+
-+
-+@pytest.mark.parametrize("key_too", [False, True], ids=["the folder", "the folder and its key"])
-+def test_a_folder_whose_top_the_server_leaves_out_has_no_line(team, monkeypatch, key_too):  # noqa: F811
-+    t = team
-+    before = tree(t.second, None)
-+    top = t.bob.create_personal_folder("Bobs private")
-+    t.bob.create_entry(t.bob.create_node("Inner", parent_id=top), "i", _typed("1"))
-+    t.bob.create_entry(top, "j", _typed("1"))
-+    hidden = {top} | ({t.bob.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (top,))[0]} if key_too else set())
-+    t.bobs.push()
-+    real = SyncClient._fetch_pull_pages
-+
-+    def lying(self, *args, **kwargs):
-+        out = real(self, *args, **kwargs)
-+        out["objects"] = [o for o in out["objects"] if o["id"] not in hidden]
-+        return out
-+
-+    monkeypatch.setattr(SyncClient, "_fetch_pull_pages", lying)
-+    t.second_client.pull()
-+    assert tree(t.second, None) == before
-+
-+
-+@pytest.mark.parametrize("what", ["an item", "a folder"])
-+def test_what_was_closed_to_the_ai_stays_closed_after_export_and_import(team, tmp_path, what):  # noqa: F811
-+    t = team
-+    old = t.admin.create_node("NoAI", tier=2)
-+    t.client.push()
-+    t.second_client.pull()
-+    place = old if what == "an item" else t.second.create_node("New", parent_id=old)
-+    t.second.create_entry(place, "bank card", _typed("pin"))
-+    t.second_client.push()
-+    t.admin.delete_node(old)
-+    t.client.push()
-+    t.client.pull()
-+
-+    def agent_sees(vault):
-+        agent = MCPBroker(vault, ApprovalManager())
-+        agent._require_access = lambda: None  # the switch is not what this is about
-+        return [path for path, _entry, _tier in agent._visible_entries() if "bank card" in path]
-+
-+    assert agent_sees(t.admin) == []
-+    cli._export_csv(t.admin, str(tmp_path / "x.csv"))
-+    fresh = _vault(tmp_path / "fresh", "fresh")
-+    import_csv(fresh, tmp_path / "x.csv")
-+    seen = agent_sees(fresh)
-+    assert "bank card" in "".join(tree(fresh, None))
-+    fresh.lock()
-+    assert seen == []
-+
-+
-+def test_the_inner_folder_is_older_than_the_one_it_lies_in(team):  # noqa: F811
-+    """Its row comes first in the repair, before the one above has the shared key (own mutation R1)."""
-+    t = team
-+    inner = t.admin.create_node("Inner")
-+    t.admin.create_entry(inner, "deep", _typed("1"))
-+    t.client.push()
-+    t.bobs.pull()
-+    outer = t.admin.create_node("Outer")
-+    t.admin.move_node(inner, outer)
-+    t.client.push()
-+    t.bobs.pull()
-+    t.admin.move_node(outer, t.sub)
-+    t.client.push()
-+    t.bobs.pull()
-+    seen = [line.split("Sub/", 1)[1] for line in tree(t.bob, None) if "Sub/" in line and not line.endswith("Sub/")]
-+    assert sorted(seen) == ["Outer/", "Outer/Inner/", "Outer/Inner/deep"]
-diff --git a/tests/test_zz_speed_tmp.py b/tests/test_zz_speed_tmp.py
-new file mode 100644
-index 0000000..6073d16
---- /dev/null
-+++ b/tests/test_zz_speed_tmp.py
-@@ -0,0 +1,33 @@
-+from __future__ import annotations
-+import time
-+from sezam import cli
-+from tests.test_integration_client_server import _vault, server, _client, _share_with_logged_member  # noqa: F401
-+from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
-+
-+def test_speed(team, tmp_path, capfd):
-+    t = team
-+    for i in range(29):
-+        f = t.admin.create_node(f"S{i}")
-+        t.client.push()
-+        _share_with_logged_member(t.url, t.admin, t.bob_id, f, "read")
-+        t.admin.create_entry(f, "i", _typed("x"))
-+    for i in range(400):
-+        a = t.admin.create_node(f"P{i}", parent_id=t.mine)
-+        for j in range(4):
-+            t.admin.create_node(f"Q{j}", parent_id=a)
-+    t.client.push()
-+    t0 = time.time(); t.bobs.pull(); t1 = time.time()
-+    out = [f"first pull {t1-t0:.2f}"]
-+    for what, do in (("list root", lambda: t.bob.list_nodes()), ("tree", lambda: t.bob.get_tree()), ("index", lambda: t.bob._rebuild_search_index()), ("pull", lambda: t.bobs.pull()),
-+                     ("export collect", lambda: cli._collect_all_entries(t.bob)), ("admin export collect", lambda: cli._collect_all_entries(t.admin))):
-+        best = 9e9
-+        for _ in range(3):
-+            t0 = time.time(); do(); best = min(best, time.time() - t0)
-+        out.append(f"{what} {best:.3f}")
-+    big = t.admin.create_node("Big")
-+    for i in range(1500):
-+        t.admin.create_entry(big, f"e{i}", _typed("x"))
-+    t0 = time.time(); n = len(cli._collect_all_entries(t.admin)); out.append(f"export collect {n} items {time.time()-t0:.2f}")
-+    t0 = time.time(); t.admin.get_tree(); out.append(f"tree {time.time()-t0:.2f}")
-+    with capfd.disabled():
-+        print("\n   ".join([cli.__file__, *out]))
