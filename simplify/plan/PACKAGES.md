@@ -155,3 +155,8 @@ Each needs a test on all three programs: both folders stand at the top with all 
 - 5.2: every tests/test_guard_*.py story also on page and phone where it runs on the desktop alone today (test_guard_an_ordinary_week: the hand-over story).
 - To tell in 5.3 (documents) or solve in 3.3: an admin who hands the role over loses what he made and never shared by name, until the next admin shares it with him. The program should offer that at the hand-over.
 
+## From the recheck of the import package (imp.review2.md, 30 December)
+- **4.2a a2 (server), required test:** a member deletes a synced folder that has something in it: the deletion of the folder arrives, the server refuses the deletion of its contents ("write_acl denied") on every sync from then on. 8 of 8 cases, all without an import. Belongs with the tier-2 entry of a member that never leaves the device.
+- 4.2b: "Tier 2 (Deny)" chosen in the window with overwrite leaves an entry with the same text at its lower tier: say it or do it. Overwrite can put colleagues' older text over an own entry of the same path that was never in the file (the history keeps his): put it beside his.
+- 5.3: a KeePass entry over 1 MB only by its earlier versions is named and not imported: take today's. Documents: tags only an earlier version had; which folder comes first by spelling; {REF:...}; dates of 1Password as seconds.
+
