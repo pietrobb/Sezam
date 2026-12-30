@@ -134,3 +134,11 @@ Each needs a test on all three programs: both folders stand at the top with all 
 - 3.3c, note 4: a waiting removal can go out before the page notices the loss (`/api/team-log` does not name the last change seen).
 - C3, note 7: keep r13_handover_signs_the_record_a_forger_signed until E2 or let mutant FG1 go with it. Note 6: `GET /api/team-log` and `readmit_member` need a living test's name in the authority map. Note 9: six names in owed.json are in no file; say so at the tag.
 - 4.3 (page), note 8: a new password that meets the loss before any download shows the server's raw sentence.
+
+## Notes of the L1-6 review (l16.review.md, l16.review2.md), all older
+- X or 5.2: the second served_again(...) call in sync_push.py is held by no test; take it out.
+- 4.8: the page asks one needless question after 200 days away and a new password.
+- 5.3 (or the next package at cli.py): desktop connect to a server that sends nothing prints the error and then "Pripojeny k serveru."
+- 5.3: TECHNICKA_DOKUMENTACIA.md 1015, 1292; SYNC_SINGLE_SOURCE.md 48, 65, 131, 352, 481, 537 still tell of the clearing.
+- L2: server/app/unsigned_fields.py says the page reads no error or code of a push result; it does.
+- 5.2: test_phone_dead_own_key "an item with a key of its own" [folder] failed once in a long run, 5 of 5 alone.
