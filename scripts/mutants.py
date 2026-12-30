@@ -17505,6 +17505,14 @@ MUTANTS += (
         (HELD + "test_what_an_admin_before_her_shared_stands_in_her_tree[the one she had]",),
         "a folder the admin before her shared out of his private one stands nowhere in the tree of who is admin now",
     ),
+    Mutant(
+        "WL48", "revert", "mobile/lib/services/vault_service.dart",
+        '        trusted &&\n        _encryptionSecretKey != null &&\n        _encryptionPublicKey != null) {\n',
+        '        await readConfirmedTeamGenesis(_userId!) == team.genesisHash &&\n'
+        '        _encryptionSecretKey != null &&\n        _encryptionPublicKey != null) {\n',
+        ("tests/test_the_founder_is_not_the_admin.py::test_a_founder_reads_what_the_next_admin_seals_for_her[phone]",),
+        "the phone of who founded the team opens no folder whose key another admin sealed for her",
+    ),
 )
 
 

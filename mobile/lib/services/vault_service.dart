@@ -602,10 +602,12 @@ class VaultService {
       }
     }
     final team = log?.team;
+    // Not the confirmed genesis: a founder confirms none, his own keys are the
+    // trust. His phone opened no key another admin had sealed for him.
     if (team != null &&
+        trusted &&
         _encryptionSecretKey != null &&
-        _encryptionPublicKey != null &&
-        await readConfirmedTeamGenesis(_userId!) == team.genesisHash) {
+        _encryptionPublicKey != null) {
       // Review 9 Q3: a box that names another key than the one this phone
       // holds for the same folder key locked the whole vault. Neither copy is
       // trusted: that key is held back (its folder stays unreadable and is
