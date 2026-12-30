@@ -663,8 +663,11 @@ Odobratie člena a nový kľúč priečinka:
 - Ak je v zmazanom podpriečinku živá položka, stránka výmenu kľúča opakuje pri
   každej synchronizácii; dokončí ju desktop.
 - Stránka aj `sezam push` bez predošlého `sezam pull` najprv odosielajú: kým o
-  odobratí člena nevedia, pošlú zmenu raz pod kľúčom, ktorý má aj on. Server ju
+  odobratí člena nevedia, pošlú zmenu pod kľúčom, ktorý má aj on. Server ju
   neuloží a odíde znova pod novým; prečítal by ju, len keby mu ju server sám dal.
+  Zvyčajne je to raz. Ak si však admin zároveň zmenil vlastné kľúče, stránka
+  o odobratí nevie, kým nepotvrdíte jeho nový odtlačok, a pošle ju pri každej
+  synchronizácii.
 - Odobratý člen si ponechá, čo už otvoril, aj poslednú verziu položky zmazanej
   pred výmenou kľúča; príkaz, po ktorom by jeho zariadenie kľúče zabudlo, nie je.
 - Priečinky, ktoré ako prvý zdieľal bývalý admin, vie premenovať len on, kým je
