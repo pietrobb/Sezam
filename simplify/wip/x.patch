@@ -1872,7 +1872,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..4ff822f 100644
+index 11e9c0f..f0d421a 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -1884,6 +1884,15 @@ index 11e9c0f..4ff822f 100644
  SEAL = "tests/test_a_public_key_nothing_can_be_sealed_to.py::"
  DATABASE = "server/app/database.py"
  WHOLE = "server/app/whole.py"
+@@ -103,7 +105,7 @@ SERVER_TL = (
+     "tests/test_review14_team_log_restore_forged_genesis.py", "tests/test_review9_team_log_restore.py",
+ )
+ 
+-SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
++SAT = "tests/test_web_set_aside_held_not_lost.py"
+ I16C = "tests/test_r13_i16_imported_conflict_is_the_users.py"
+ I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
+ RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 @@ -187,6 +189,7 @@ BELOW_RULES = "tests/test_r13_phone_conflict_below_refused_folder.py::test_the_p
  UE = "tests/test_phone_unsent_edit.py::"
  PHONE_RULES = UE + "test_the_phones_rules[phone_unsent_edit]"
@@ -1892,7 +1901,20 @@ index 11e9c0f..4ff822f 100644
  PHONE_PUSH_RULES = UE + "test_the_phones_rules[push_edit_during_push]"
  PHONE_REVIEW13 = UE + "test_the_phones_rules[review13_phone_sync]"
  
-@@ -874,14 +877,6 @@ MUTANTS = (
+@@ -310,9 +313,10 @@ MUTANTS = (
+         "R17", "revert", "src/sezam/vault/sync_pull.py",
+         "                    if not signed_by_a_retired_key(obj, signer):\n",
+         "                    if True:\n",
+-        ("tests/test_sync_state_machine.py::test_a_member_pull_holds_back_only_what_a_retired_key_signed",),
++        ("tests/test_archived_key_bound_v4.py"
++         "::test_member_desktop_rejects_an_envelope_the_leaked_key_signed_after_rotation",),
+         "capability run 792 (#513): a pull holds back only what a key the log retired signed, "
+-        "or one such object refuses a member's whole pull and its rejoin",
++        "or one such object refuses a member's whole pull",
+     ),
+     Mutant(
+         "R18", "revert", "src/sezam/vault/sync_resync.py",
+@@ -874,14 +878,6 @@ MUTANTS = (
          ("tests/test_r11_rollback_one_reply.py",),
          "R11-P0-4: 'sezam pull --full-resync --yes' takes the server's state without the password",
      ),
@@ -1907,7 +1929,7 @@ index 11e9c0f..4ff822f 100644
      Mutant(
          "RG5", "revert", "web/static/js/app.js",
          "    if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);\n",
-@@ -903,26 +898,12 @@ MUTANTS = (
+@@ -903,26 +899,12 @@ MUTANTS = (
          ("tests/test_r11_rollback_one_reply.py",),
          "R11-P0-4: a restored copy from before the full resync asks for the same full resync again",
      ),
@@ -1935,7 +1957,7 @@ index 11e9c0f..4ff822f 100644
           "tests/test_sync_state_machine.py::test_sync_state_machine_from_zero_list_leaves_out_held_objects"),
          "R12-N1: an unsigned list from 0 that leaves out held objects deletes them on the desktop",
      ),
-@@ -930,9 +911,36 @@ MUTANTS = (
+@@ -930,9 +912,36 @@ MUTANTS = (
          "N1b", "revert", "mobile/lib/services/sync_service.dart",
          "        ? notServedRows(await _db.getAllObjects(), servedIds)\n",
          "        ? const <String>{}\n",
@@ -1973,7 +1995,7 @@ index 11e9c0f..4ff822f 100644
      # SM64, SM59: a key whose folder this device does not have.
      Mutant(
          "OF1", "revert", "src/sezam/vault/sync_orphans.py",
-@@ -970,6 +978,22 @@ MUTANTS = (
+@@ -970,6 +979,22 @@ MUTANTS = (
          ("tests/test_tombstone_gc_orphans_r5k1.py",),
          "SM51: an item shown below the root stays there on this device after its folder came",
      ),
@@ -1996,7 +2018,7 @@ index 11e9c0f..4ff822f 100644
      Mutant(
          "N1c", "revert", "core/src/pull.rs",
          "        .filter(|h| h.confirmed && !h.queued && !h.is_deleted && !served.contains(h.id.as_str()))\n",
-@@ -1261,7 +1285,7 @@ MUTANTS = (
+@@ -1261,7 +1286,7 @@ MUTANTS = (
          "TL2", "open", "src/sezam/vault/sync_client.py",
          "                raise KeyEpochStale() from exc\n            if server_error(exc, 401):\n",
          "                raise\n            if server_error(exc, 401):\n",
@@ -2005,7 +2027,16 @@ index 11e9c0f..4ff822f 100644
          "a device whose key a sibling's rotation retired is not told to take the keys over",
      ),
      # R12 seed 120504 TL-f: the oracle excuses a refused rejoin only for a
-@@ -1532,14 +1556,14 @@ MUTANTS = (
+@@ -1496,7 +1521,7 @@ MUTANTS = (
+         "INV-2: a restore takes a second admin on the way where the author changes (the stolen-key history)",
+     ),
+     Mutant(
+-        "FG1o", "open", "tests/test_sync_state_machine.py",
++        "FG1o", "open", "tests/old_loss_steps.py",
+         "            return records + [_FORGER_SIGNS(body, key)]\n",
+         "            return records + [teamlog.sign_record(body, key)]\n",
+         ("tests/test_r13_handover_signs_the_record_a_forger_signed.py",),
+@@ -1532,14 +1557,14 @@ MUTANTS = (
          "        return {}\n"
          "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
          "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
@@ -2022,7 +2053,7 @@ index 11e9c0f..4ff822f 100644
          "R13 sa3: a full resync keeps what waited for a key change though the server no longer serves it",
      ),
      Mutant(
-@@ -1593,7 +1617,7 @@ MUTANTS = (
+@@ -1593,7 +1618,7 @@ MUTANTS = (
      ),
      Mutant(
          "RA2", "branch", "src/sezam/vault/sync_reask.py",
@@ -2031,7 +2062,7 @@ index 11e9c0f..4ff822f 100644
          "    held = {}\n",
          ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
          "R13 x2: a copy held back for a retired key is never asked for again",
-@@ -1645,14 +1669,14 @@ MUTANTS = (
+@@ -1645,14 +1670,14 @@ MUTANTS = (
          "EH2", "revert", "src/sezam/vault/sync_writers.py",
          "            and (to_removed(obj) or (target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
          "            and ((target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
@@ -2048,7 +2079,179 @@ index 11e9c0f..4ff822f 100644
          "r12 sa: a removed member's kept envelope is dropped, not withdrawn, once another account re-keyed its folder",
      ),
      Mutant(
-@@ -2171,8 +2195,8 @@ MUTANTS = (
+@@ -1742,9 +1767,7 @@ MUTANTS = (
+         "        try {\n            await saveModalObject(mode, entryId, name, parentRef);\n",
+         "        try {\n            if (mode === 'folder' && !entryId) await saveModalObject(mode, entryId, `${name}'`, parentRef)"
+         ".catch(() => {});\n            await saveModalObject(mode, entryId, name, parentRef);\n",
+-        ("tests/test_web_phantom_refused.py::test_the_refused_write_the_page_keeps_queued_is_the_users_own",
+-         "tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
+-         "[TeamLogMachine-r13-tldk3-web-write-refused-for-the-lost-log-stays-queued]"),
++        ("tests/test_web_phantom_refused.py::test_the_refused_write_the_page_keeps_queued_is_the_users_own",),
+         "INV-7 oracle: the page queues a folder the user never made beside the one refused for the lost log",
+     ),
+     # Plan WP0b, R13 deep tldk1: a removed member's desktop keeps its older
+@@ -1900,48 +1923,6 @@ MUTANTS = (
+         (WRT + "::test_nothing_is_pulled_without_need",),
+         'R13 i21: every queued team change pulls first',
+     ),
+-    Mutant(
+-        "QR6", "open", "tests/test_sync_state_machine.py",
+-        ' & self.removals_ordered\n',
+-        '\n',
+-        (WRT + "::test_any_other_refused_rejoin_is_still_reported",),
+-        'R13 i21: a member refused though no admin ordered the removal passes',
+-    ),
+-    Mutant(
+-        "QR7", "open", "tests/test_sync_state_machine.py",
+-        'waited = self._removals_that_wait(self.devices) & self.removals_ordered',
+-        'waited = set(self.removals_ordered)',
+-        (WRT + "::test_any_other_refused_rejoin_is_still_reported",),
+-        'R13 i21: a member refused passes though no removal waited when the database was lost',
+-    ),
+-    Mutant(
+-        "QR8", "open", "tests/test_sync_state_machine.py",
+-        '        if now is None or now.active:\n            return\n        try:\n            told',
+-        '        try:\n            told',
+-        (WRT + "::test_any_other_refused_rejoin_is_still_reported",),
+-        'R13 i21: a member the log still names is locked out and it passes',
+-    ),
+-    Mutant(
+-        "QR9", "open", "tests/test_sync_state_machine.py",
+-        '        assert "removed from the team" in told and "export',
+-        '        assert "export',
+-        (WRT + "::test_a_removed_member_who_is_not_told_is_reported",),
+-        "R13 i21: a removed member's desktop that does not name the removal passes",
+-    ),
+-    Mutant(
+-        "QR10", "open", "tests/test_sync_state_machine.py",
+-        '"removed from the team" in told and "export your own items" in told, (\n            f"{member.name}: is',
+-        '"removed from the team" in told, (\n            f"{member.name}: is',
+-        (WRT + "::test_a_removed_member_who_is_not_told_is_reported",),
+-        "R13 i21: a removed member's desktop that names no way to keep their items passes",
+-    ),
+-    Mutant(
+-        "QR11", "open", "tests/test_sync_state_machine.py",
+-        '        assert snapshot(member.vault) == held, f',
+-        '        assert True, f',
+-        (WRT + "::test_a_refused_rejoin_that_changes_the_vault_is_reported",),
+-        'R13 i21: a refused rejoin that changes what the member holds passes',
+-    ),
+     Mutant(
+         "QR12", "open", "tests/test_sync_state_machine.py",
+         '                assert member in str(exc) and "stays',
+@@ -1993,111 +1974,6 @@ MUTANTS = (
+     ),
+     # R13 i18: a grant waits for a member whose account a restore took; the
+     # settle walks the way out the wait names, and only then.
+-    Mutant(
+-        "MB1", "open", "tests/test_sync_state_machine.py",
+-        '                self._bring_back_who_a_device_waits_for(device)\n',
+-        '                pass\n',
+-        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+-        'R13 i18: the settle leaves a member whose account a restore took to wait',
+-    ),
+-    Mutant(
+-        "MB2", "open", "tests/test_sync_state_machine.py",
+-        'self._member_status(user_id) is None and user_id in',
+-        'user_id in',
+-        (MBT + "::test_a_wait_for_an_account_the_server_has_is_not_walked",),
+-        'R13 i18: a member with an account is made to rejoin, a stale wait passes',
+-    ),
+-    Mutant(
+-        "MB3", "open", "tests/test_sync_state_machine.py",
+-        ' and user_id in self.accounts_lost_by_restore):\n',
+-        '):\n',
+-        (MBT + "::test_any_other_wait_still_does_not_settle",),
+-        'R13 i18: an account lost any other way than by a restore is brought back and nobody hears of it',
+-    ),
+-    Mutant(
+-        "MB4", "open", "tests/test_sync_state_machine.py",
+-        '            keys = {key for key in keys if teamlog.may_hold_key(state, user_id, key)}\n',
+-        '',
+-        (MBT + "::test_any_other_wait_still_does_not_settle",),
+-        'R13 i18: a wait for a key the log does not give the member is walked',
+-    ),
+-    Mutant(
+-        "MB5", "open", "tests/test_sync_state_machine.py",
+-        '"SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (envelope, user_id))}\n            keys = {key',
+-        '"SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id != ?", (envelope, user_id))}\n            keys = {key',
+-        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+-        "R13 i18: the keys that wait are read from other members' envelopes",
+-    ),
+-    Mutant(
+-        "MB6", "open", "tests/test_sync_state_machine.py",
+-        '            assert (user_id in told.summary and ',
+-        '            assert (',
+-        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+-        'R13 i18: a wait that does not name the member passes',
+-    ),
+-    Mutant(
+-        "MB7", "open", "tests/test_sync_state_machine.py",
+-        '"restored from a backup" in told.summary\n                    and ',
+-        'True\n                    and ',
+-        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+-        'R13 i18: a wait that names another cause than the restore passes',
+-    ),
+-    Mutant(
+-        "MB8", "open", "tests/test_sync_state_machine.py",
+-        '"\'sezam server rejoin\'" in told.resolve and ',
+-        '',
+-        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+-        'R13 i18: a wait that does not name the rejoin passes',
+-    ),
+-    Mutant(
+-        "MB9", "open", "tests/test_sync_state_machine.py",
+-        ' and "\'sezam revoke-user USER_ID\'" in told.drop), (',
+-        '), (',
+-        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+-        'R13 i18: a wait without a way out for a member who never comes back passes',
+-    ),
+-    Mutant(
+-        "MB10", "open", "tests/test_sync_state_machine.py",
+-        '            self.envelopes_lost_by_restore -= {(user_id, key) for key in keys}\n',
+-        '',
+-        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+-        'R13 i18: the settle shares the folder again, so an envelope that never goes out passes',
+-    ),
+-    Mutant(
+-        "MB11", "open", "tests/test_sync_state_machine.py",
+-        '        if came:\n',
+-        '        if False:\n',
+-        (MBT + "::test_a_folder_shared_before_that_did_not_wait_is_shared_again",),
+-        'R13 i18: step 4 is left out for a member who came back',
+-    ),
+-    Mutant(
+-        "MB12", "open", "tests/test_sync_state_machine.py",
+-        '        self._check_who_was_brought_back()\n',
+-        '',
+-        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+-        'R13 i18: nobody checks what the rejoin healed',
+-    ),
+-    Mutant(
+-        "MB13", "open", "tests/test_sync_state_machine.py",
+-        '            assert not waits, f"{waits} still wait',
+-        '            assert True, f"{waits} still wait',
+-        (MBT + "::test_a_way_out_that_does_not_heal_is_reported",),
+-        'R13 i18: a device that still waits for a member who came back passes',
+-    ),
+-    Mutant(
+-        "MB14", "open", "tests/test_sync_state_machine.py",
+-        '                    member.vault.dek_mgr.unlock_dek(key)\n                except (CryptoError',
+-        '                    pass\n                except (CryptoError',
+-        (MBT + "::test_a_way_out_that_does_not_heal_is_reported",),
+-        'R13 i18: a member who came back and does not open the folder passes',
+-    ),
+-    Mutant(
+-        "MB15", "open", "tests/test_sync_state_machine.py",
+-        '                    continue  # a change that waited took it back while the settle ran\n',
+-        '                    pass\n',
+-        (MBT + "::test_a_folder_taken_back_meanwhile_is_not_asked_for",),
+-        "R13 i18: a member removed meanwhile is asked for the folder's new key",
+-    ),
+     Mutant(
+         "MB16", "revert", "src/sezam/vault/pending_states.py",
+         ', or was restored from a backup older than the account)',
+@@ -2171,8 +2047,8 @@ MUTANTS = (
          "    if verdict not in ROLLBACK_SHOWN:\n        return resp, None\n",
          "",
          ("tests/test_r13_saved_copy_restores_in_one_step.py",),
@@ -2059,7 +2262,7 @@ index 11e9c0f..4ff822f 100644
      ),
      Mutant(
          "SC3", "open", "web/static/js/app.js",
-@@ -2181,7 +2205,7 @@ MUTANTS = (
+@@ -2181,7 +2057,7 @@ MUTANTS = (
          "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== "
          "'entry'));\n"
          "    if (queued.length || conflicts.length)",
@@ -2068,7 +2271,7 @@ index 11e9c0f..4ff822f 100644
          "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
          "its entries out; the state machine counts them exported (_check_web_takeover_download)",
      ),
-@@ -2189,7 +2213,7 @@ MUTANTS = (
+@@ -2189,7 +2065,7 @@ MUTANTS = (
          "TE1", "revert", "server/app/dependencies.py",
          "    if issued_before_account(payload, current_user[6]):\n",
          "    if False:\n",
@@ -2077,7 +2280,7 @@ index 11e9c0f..4ff822f 100644
          "R13 reseed-authority (d13-tle1): a reseed or rejoin makes the account row again and a token revoked "
          "before the loss matches its epoch again",
      ),
-@@ -2235,7 +2259,7 @@ MUTANTS = (
+@@ -2235,7 +2111,7 @@ MUTANTS = (
          "RL1", "revert", "src/sezam/vault/sync_rekey.py",
          "            if row[\"mine\"] or cand.logged(found[0]):\n",
          "            if row[\"mine\"]:\n",
@@ -2086,7 +2289,7 @@ index 11e9c0f..4ff822f 100644
          "R13 d12-sa1: another writer's item counts as replaced only by the re-key's archive (dek_archive), "
          "which a full resync prunes",
      ),
-@@ -2243,7 +2267,7 @@ MUTANTS = (
+@@ -2243,7 +2119,7 @@ MUTANTS = (
          "RL2", "revert", "src/sezam/vault/reseal_plan.py",
          "        named = self.logged(bytes_to_ulid(dek_id), tomb)\n",
          "        named = None\n",
@@ -2095,7 +2298,7 @@ index 11e9c0f..4ff822f 100644
          "R13 d12-sa1: the reseal's candidates come from the mirror again (deks rows bound to no folder)",
      ),
      Mutant(
-@@ -2271,7 +2295,7 @@ MUTANTS = (
+@@ -2271,7 +2147,7 @@ MUTANTS = (
          "RL9", "revert", "src/sezam/vault/reseal_plan.py",
          "        return current_held and mine and unsent\n",
          "        return False\n",
@@ -2104,7 +2307,7 @@ index 11e9c0f..4ff822f 100644
          "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
      ),
      Mutant(
-@@ -2300,15 +2324,14 @@ MUTANTS = (
+@@ -2300,15 +2176,14 @@ MUTANTS = (
          "RL8", "revert", "src/sezam/vault/sync_resync.py",
          "        held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {\n",
          "        held = {row[\"id\"] for row in self._db.fetchall(\"SELECT id FROM deks\")} if True else {\n",
@@ -2122,7 +2325,7 @@ index 11e9c0f..4ff822f 100644
          "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
      ),
      Mutant(
-@@ -2545,7 +2568,8 @@ MUTANTS = (
+@@ -2545,7 +2420,8 @@ MUTANTS = (
          "sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
          "sent, objects: Object.fromEntries(Object.entries(objects).filter(([, o]) => o.object_type "
          "!== 'entry')) };\n",
@@ -2132,7 +2335,7 @@ index 11e9c0f..4ff822f 100644
          "R13 set-aside-check: the page's set-aside record drops the edit it set aside (the restore cannot "
          "give it back)",
      ),
-@@ -2553,7 +2577,8 @@ MUTANTS = (
+@@ -2553,7 +2429,8 @@ MUTANTS = (
          "SA4", "revert", "web/static/js/app.js",
          "    await withWebSyncLock(async () => {\n        const outbox = { ...restored, ...state.outbox };\n",
          "    await withWebSyncLock(async () => {\n        const outbox = { ...state.outbox };\n",
@@ -2142,7 +2345,199 @@ index 11e9c0f..4ff822f 100644
          "R13 set-aside-check: restoring the set-aside changes discards the record without queueing them",
      ),
      Mutant(
-@@ -2853,8 +2878,8 @@ MUTANTS = (
+@@ -2572,29 +2449,6 @@ MUTANTS = (
+     ),
+     # R13 d26-tl: the page's sign-in while a desktop holds the rotation the log
+     # waits for: the oracle's wait, and what the refusal tells the user.
+-    Mutant(
+-        "RW1", "open", "tests/test_sync_state_machine.py",
+-        "        if \"retired by an identity rotation\" not in (result[\"error\"] or \"\") or sibling is None:\n",
+-        "        if \"retired by an identity rotation\" not in (result[\"error\"] or \"\"):\n",
+-        (RWT + "::test_a_refused_sign_in_without_a_device_that_ends_it_fails_the_oracle",
+-         RWT + "::test_a_page_still_refused_after_the_rotation_landed_fails_the_settle"),
+-        "R13 d26-tl: any sign-in refused for a retired key counts as a wait, also a lasting lockout nobody ends",
+-    ),
+-    Mutant(
+-        "RW2", "revert", "tests/test_sync_state_machine.py",
+-        "        self.web_ended = True\n        result = self.web.do(\"login\", username=\"admin\"",
+-        "        result = self.web.do(\"login\", username=\"admin\"",
+-        (RWT + "::test_a_refused_sign_in_without_a_device_that_ends_it_fails_the_oracle",),
+-        "R13 d26-tl: a failed sign-in counts as a session, so the settle's Retry on its unloaded queue is a "
+-        "second failure",
+-    ),
+-    Mutant(
+-        "RW3", "open", "tests/test_sync_state_machine.py",
+-        "            self.web_ended or self.web_view[\"dirty\"] or self.web_view[\"conflicts\"]\n",
+-        "            self.web_view.get(\"dirty\") or self.web_view.get(\"conflicts\")\n",
+-        (RWT + "::test_the_settle_is_not_quiet_while_the_page_waits_to_sign_in",),
+-        "R13 d26-tl: the settle ends with the page still refused; nothing demands that the wait ends",
+-    ),
+     Mutant(
+         "RW4", "revert", "server/app/dependencies.py",
+         "        if user[\"is_admin\"] else\n",
+@@ -2610,69 +2464,8 @@ MUTANTS = (
+         "R13 d26-tl: a member who lost the rotated device is told to have the server emptied, not of the "
+         "admin's key reset",
+     ),
+-    Mutant(
+-        "RW6", "open", "tests/test_sync_state_machine.py",
+-        "        if \"retired by an identity rotation\" not in (result[\"error\"] or \"\") or sibling is None:\n",
+-        "        if not result[\"error\"] or sibling is None:\n",
+-        (RWT + "::test_only_the_refusal_itself_is_excused_during_the_wait",),
+-        "R13 d26-tl: any failed sign-in counts as a wait while a desktop holds a rotation (a wrong password, a "
+-        "queue that does not open)",
+-    ),
+-    Mutant(
+-        "RW7", "open", "tests/test_sync_state_machine.py",
+-        "        assert not self.web_view[\"unlocked\"] and not self.web_view[\"token\"], (\n"
+-        "            f\"W: a refused sign-in left a session",
+-        "        assert True, (\n"
+-        "            f\"W: a refused sign-in left a session",
+-        (RWT + "::test_only_the_refusal_itself_is_excused_during_the_wait",),
+-        "R13 d26-tl: a refused sign-in that leaves the page unlocked passes as a wait",
+-    ),
+     # R13 i19: a new phone's sign-in while a desktop holds the rotation the log
+     # waits for, and the held deletes the server collected.
+-    Mutant(
+-        "PR1", "open", "tests/test_sync_state_machine.py",
+-        "        if sibling is None or not self._server_log_retired_the_account_key():\n",
+-        "        if not self._server_log_retired_the_account_key():\n",
+-        (PWR + "::test_a_refusal_no_desktop_ends_is_reported",),
+-        "R13 i19: a phone refused for a retired key passes as waiting though no desktop can end it",
+-    ),
+-    Mutant(
+-        "PR2", "open", "tests/test_sync_state_machine.py",
+-        "        if sibling is None or not self._server_log_retired_the_account_key():\n",
+-        "        if sibling is None:\n",
+-        (PWR + "::test_a_refusal_while_the_servers_log_retired_nothing_is_reported",),
+-        "R13 i19: a server that refuses a key its log still names locks the phone out, unnoticed",
+-    ),
+-    Mutant(
+-        "PR3", "open", "tests/test_sync_state_machine.py",
+-        "        if \"retired by an identity rotation\" in error:\n"
+-        "            return self._phone",
+-        "        if error:\n"
+-        "            return self._phone",
+-        (PWR + "::test_another_failure_during_the_wait_is_reported",),
+-        "R13 i19: any failed first sign-in of the phone is read as the wait for the rotation",
+-    ),
+-    Mutant(
+-        "PR4", "open", "tests/test_sync_state_machine.py",
+-        "        left = [k for k in (\"unlocked\", \"open\", \"session\") if result[\"view\"][k]]\n",
+-        "        left = []\n",
+-        (PWR + "::test_a_refused_sign_in_that_leaves_something_is_reported",),
+-        "R13 i19: a refused sign-in that leaves a session or an open vault passes as the wait",
+-    ),
+-    Mutant(
+-        "PR5", "open", "tests/test_sync_state_machine.py",
+-        "        assert all(told in error for told in self.PHONE_TOLD_ROTATION), (\n",
+-        "        assert True, (\n",
+-        (PWR + "::test_a_user_not_told_what_to_wait_for_is_reported",),
+-        "R13 i19: a refusal that does not say which device ends the wait passes",
+-    ),
+-    Mutant(
+-        "PR6", "open", "tests/test_sync_state_machine.py",
+-        "            member.signing_pk != bytes(account.get(\"signing_pk\") or b\"\").hex())\n",
+-        "            True)\n",
+-        (PWR + "::test_a_refusal_while_the_servers_log_retired_nothing_is_reported",),
+-        "R13 i19: the account's own current key counts as one the server's log retired",
+-    ),
+     # R13 i14: a DEK wrap that does not open, after the server went back.
+     Mutant(
+         "WO6", "open", "tests/test_sync_state_machine.py",
+@@ -2746,64 +2539,6 @@ MUTANTS = (
+         (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+         "R13 i17: a fork or a log that went back (a lying server) reads as a wait for the admin's desktop",
+     ),
+-    Mutant(
+-        "PL7", "open", "tests/test_sync_state_machine.py",
+-        "                or not hasattr(self, \"_server_log\") or self._server_log() or not holders):\n",
+-        "                or not hasattr(self, \"_server_log\") or not holders):\n",
+-        (PWL + "::test_the_wait_is_judged_at_each_sign_in",),
+-        "R13 i17: a phone refused though the server has the log passes as waiting",
+-    ),
+-    Mutant(
+-        "PL8", "open", "tests/test_sync_state_machine.py",
+-        "                or not hasattr(self, \"_server_log\") or self._server_log() or not holders):\n",
+-        "                or not hasattr(self, \"_server_log\") or self._server_log()):\n",
+-        (PWL + "::test_a_wait_no_desktop_can_end_is_reported",),
+-        "R13 i17: a wait no desktop can end passes",
+-    ),
+-    Mutant(
+-        "PL9", "open", "tests/test_sync_state_machine.py",
+-        "        if (\"does not match the independently confirmed genesis\" not in error\n"
+-        "                or not",
+-        "        if (not error\n"
+-        "                or not",
+-        (PWL + "::test_another_failure_while_the_log_is_lost_is_reported",),
+-        "R13 i17: any failed first sign-in passes as the wait while the log is lost",
+-    ),
+-    Mutant(
+-        "PL10", "open", "tests/test_sync_state_machine.py",
+-        "        self.phone_waits = action == \"connect\" and self._phone_sign_in_waits(result)\n",
+-        "        self.phone_waits = self._phone_sign_in_waits(result)\n",
+-        (PWL + "::test_a_phone_that_holds_the_vault_does_not_wait",),
+-        "R13 i17: a phone that holds the vault is locked out by a lost log, unnoticed",
+-    ),
+-    Mutant(
+-        "PL11", "open", "tests/test_sync_state_machine.py",
+-        "        assert not (view[\"unlocked\"] or view[\"open\"] or view[\"session\"]), (\n",
+-        "        assert True, (\n",
+-        (PWL + "::test_a_refused_sign_in_that_leaves_something_is_reported",),
+-        "R13 i17: a refused sign-in that leaves a session or an open vault passes as the wait",
+-    ),
+-    Mutant(
+-        "PL12", "open", "tests/test_sync_state_machine.py",
+-        "        assert all(told in error for told in self.PHONE_TOLD) and \"Zabudnúť\" not in error, (\n",
+-        "        assert \"Zabudnúť\" not in error or all(told in error for told in self.PHONE_TOLD), (\n",
+-        (PWL + "::test_a_user_not_told_what_to_wait_for_is_reported",),
+-        "R13 i17: a refusal that also sends the user to Settings passes",
+-    ),
+-    Mutant(
+-        "PL13", "open", "tests/test_sync_state_machine.py",
+-        "        assert all(told in error for told in self.PHONE_TOLD) and \"Zabudnúť\" not in error, (\n",
+-        "        assert \"Zabudnúť\" not in error, (\n",
+-        (PWL + "::test_a_user_not_told_what_to_wait_for_is_reported",),
+-        "R13 i17: a refusal that does not say what ends the wait passes",
+-    ),
+-    Mutant(
+-        "PL14", "open", "tests/test_sync_state_machine.py",
+-        "            self.phone_waits or self.phone_view.get(\"dirty\")",
+-        "            self.phone_view.get(\"dirty\")",
+-        (PWL + "::test_the_wait_is_judged_at_each_sign_in",),
+-        "R13 i17: the settle ends with a phone that never signed in",
+-    ),
+     Mutant(
+         "PL15", "open", "mobile/lib/services/team_log_client.dart",
+         "    refusal.cause == 'anchor_conflict'\n",
+@@ -2818,7 +2553,7 @@ MUTANTS = (
+         "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts\n"
+         "                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+         "        decided = set(self.web_set_aside_held) if conflicts else set()\n",
+-        (SAT + "::test_sadk2_a_choice_for_another_object_does_not_excuse_the_dropped_rename",),
++        (SAT + "::test_a_choice_for_another_object_does_not_excuse_the_dropped_rename",),
+         "R13 sadk2: any 'use the server's version' choice excuses every write held set aside, also one the "
+         "restore dropped while another object was in conflict",
+     ),
+@@ -2829,7 +2564,7 @@ MUTANTS = (
+         "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts\n"
+         "                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+         "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts}\n",
+-        (SAT + "::test_sadk2_a_conflict_for_the_same_object_without_the_rename_is_still_caught",),
++        (SAT + "::test_a_conflict_for_the_same_object_without_the_rename_is_still_caught",),
+         "R13 sadk2: the discharge ignores what the conflicted copy holds; a restore that dropped the rename and "
+         "left its folder in conflict with the server's copy is excused by the choice for that folder",
+     ),
+@@ -2841,7 +2576,7 @@ MUTANTS = (
+         "                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+         "        decided = {e for e in self.web_set_aside_held\n"
+         "                   if tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+-        (SAT + "::test_sadk2_a_rename_shown_but_not_in_conflict_is_still_caught",),
++        (SAT + "::test_a_rename_shown_but_not_in_conflict_is_still_caught",),
+         "R13 sadk2: the discharge ignores which object the choice was made for; a restore that dropped the "
+         "rename, still shown by the page, is excused by the choice for another object in conflict",
+     ),
+@@ -2853,8 +2588,8 @@ MUTANTS = (
          "            lost_grant_keys.note_dropped_envelopes(\n"
          "                self._db, self._user_id, set(ids_by_type[\"envelope\"]) | set(log_named_envelopes))\n",
          "",
@@ -2153,7 +2548,23 @@ index 11e9c0f..4ff822f 100644
          "R13 removed-holds-key: the full resync drops an envelope the server lost without a trace; the member "
          "removed then (or before) keeps the folder's current key, nothing re-keys it",
      ),
-@@ -3047,11 +3072,9 @@ MUTANTS = (
+@@ -2896,15 +2631,6 @@ MUTANTS = (
+         "R13 removed-holds-key: a member the log does not name is taken for removed; another device or account "
+         "may make their lost member.add again later and the re-key withholds the folder from them (x1)",
+     ),
+-    Mutant(
+-        "LG7", "open", "tests/test_sync_state_machine.py",
+-        "        return {u for u in removed if self._member_status(u) is None}\n",
+-        "        return set()\n",
+-        ("tests/test_r13_d13_sae1_saved_copy_holds_it.py::"
+-         "test_the_oracle_names_a_removed_member_the_server_does_not_know_holding_a_key",),
+-        "R13 removed-holds-key: _check_members skips a member the log removed and the server does not know "
+-        "(status None), which held F1's key in the d13-sae1 -v2 pins",
+-    ),
+     Mutant(
+         "LG8", "open", "src/sezam/vault/lost_grant_keys.py",
+         "        \"SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ? AND user_id != ?\",\n",
+@@ -3047,11 +2773,9 @@ MUTANTS = (
      # epoch ends the session, named, as the pull's newer epoch does.
      Mutant(
          "KE1", "open", "web/static/js/app.js",
@@ -2167,7 +2578,7 @@ index 11e9c0f..4ff822f 100644
          ("tests/test_r13_web_stale_key_epoch.py",),
          "R13 d13-tle1: a save or Retry refused 409 stale_key_epoch shows the server's raw text and the "
          "session goes on; every Retry repeats the same 409",
-@@ -3975,10 +3998,38 @@ MUTANTS = (
+@@ -3975,10 +3699,38 @@ MUTANTS = (
      ),
      Mutant(
          "PU12", "revert", "web/static/js/app.js",
@@ -2210,7 +2621,29 @@ index 11e9c0f..4ff822f 100644
      ),
      Mutant(
          "PU13", "open", "web/static/js/app.js",
-@@ -11587,20 +11638,6 @@ MUTANTS += (
+@@ -4420,8 +4172,8 @@ MUTANTS = (
+         "            Object.values(held).filter(obj => restored[obj.id] && outbox[obj.id] === "
+         "restored[obj.id]),\n",
+         "            [],\n",
+-        ("tests/test_r13_web_set_aside_held_not_lost.py::"
+-         "test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it",),
++        ("tests/test_web_set_aside_held_not_lost.py::"
++         "test_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it",),
+         "package 3.2: what came back from the set-aside record never meets the copies the pulls brought "
+         "meanwhile",
+     ),
+@@ -8300,9 +8052,7 @@ MUTANTS += (
+         ' not in served_dek_ids and not self._db.fetchone(\n                    "SELECT 1 FROM nodes WHERE id = ? AND '
+         'dek_id = ?", (data["folder"], data["dek_id"])\n                ):\n                    continue',
+         " not in served_dek_ids:\n                    continue",
+-        (f"{RESTORE_REKEY}::test_a_lost_re_key_stays_with_those_before_it",
+-         "tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
+-         "[TeamLogMachine-r13-d14-tlb-role-handed-over-a-restored-log]"),
++        (f"{RESTORE_REKEY}::test_a_lost_re_key_stays_with_those_before_it",),
+         "restore-fix review 1 B2: the folder is kept on a key no record names: 'folder key missing from the team log'",
+     ),
+     Mutant(
+@@ -11587,20 +11337,6 @@ MUTANTS += (
          ('tests/test_r13_phone_refused_identity_keeps_no_session.py',),
          'a sign-in the phone refused leaves it signed in: a sync without an account throws',
      ),
@@ -2231,7 +2664,7 @@ index 11e9c0f..4ff822f 100644
      Mutant(
          "SE32", 'branch', 'mobile/lib/services/sync_service.dart',
          "    for (var round = 1; round <= 3; round++) {\n",
-@@ -11608,62 +11645,20 @@ MUTANTS += (
+@@ -11608,62 +11344,20 @@ MUTANTS += (
          (UE + "test_who_types_all_the_time_gets_three_rounds",),
          "a push goes on as long as something changes here, or as a server refuses every base: Sync never ends",
      ),
@@ -2297,7 +2730,7 @@ index 11e9c0f..4ff822f 100644
  )
  
  # R13 lost grant D: a grant made again brings its key; half a lost readmit.
-@@ -12078,8 +12073,7 @@ MUTANTS += (
+@@ -12078,8 +11772,7 @@ MUTANTS += (
          "MD1", "revert", GK_PY,
          "shown |= set(range(at + 1, keys.index(new) + 1))",
          "shown |= {keys.index(new)}",
@@ -2307,7 +2740,7 @@ index 11e9c0f..4ff822f 100644
          "a key the server lost holds the next one back from every member who has none, for good",
      ),
      Mutant(
-@@ -12093,7 +12087,7 @@ MUTANTS += (
+@@ -12093,7 +11786,7 @@ MUTANTS += (
          "MD3", "revert", RU_JS,
          "!webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)",
          "true",
@@ -2316,7 +2749,17 @@ index 11e9c0f..4ff822f 100644
          "page: a key the server lost holds the next one back from every member who has none, for good",
      ),
      Mutant(
-@@ -14876,7 +14870,7 @@ MUTANTS += (
+@@ -14161,8 +13854,7 @@ MUTANTS += (
+         "KC43", "open", "src/sezam/vault/sync_resync.py",
+         '            and server_versions[obj["id"]] >= own_wraps.get(obj["id"], (b"", 0))[1]\n',
+         '',
+-        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
+-         "[SecondAdminMachine-r13-d26-sa-reseed-behind-the-log]",),
++        ("tests/test_r13_d26_sa_reseed_behind_the_log.py::test_the_program_of_the_deep_run",),
+         "a server that sends an old copy of a key after a password change takes the wrap that opens",
+     ),
+     Mutant(
+@@ -14876,7 +14568,7 @@ MUTANTS += (
          "US21", "branch", "mobile/lib/services/sync_service.dart",
          "        if (await _db.getObject(id) == null) '$id: $why',\n",
          "        if (id == why) '$id: $why',\n",
@@ -2325,7 +2768,7 @@ index 11e9c0f..4ff822f 100644
          "a refusal the server answers for an item that is not here is not shown",
      ),
      Mutant(
-@@ -15002,8 +14996,8 @@ MUTANTS += (
+@@ -15002,8 +14694,8 @@ MUTANTS += (
          "US39", "branch", "mobile/lib/services/vault_service.dart",
          "          row['is_deleted'] != 1 &&\n          version == base &&\n",
          "          version == base &&\n",
@@ -2336,7 +2779,7 @@ index 11e9c0f..4ff822f 100644
      ),
      Mutant(
          "US40", "branch", "mobile/lib/services/vault_service.dart",
-@@ -16457,8 +16451,7 @@ MUTANTS += (
+@@ -16457,8 +16149,7 @@ MUTANTS += (
          "DC14", "revert", "src/sezam/vault/sync_collect.py",
          'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
          "carried is None or (",
@@ -2346,7 +2789,7 @@ index 11e9c0f..4ff822f 100644
          "a delete sent again after the server lost it stays on a key nobody else has",
      ),
      Mutant(
-@@ -17208,8 +17201,8 @@ MUTANTS += (
+@@ -17208,8 +16899,8 @@ MUTANTS += (
      ),
      Mutant(
          "WL5", "revert", "src/sezam/vault/whose.py",
@@ -2357,7 +2800,7 @@ index 11e9c0f..4ff822f 100644
          (HELD + "test_what_a_colleague_puts_in_a_folder_he_took_home_has_no_line[Bob-for his own]",),
          "what a colleague puts, for himself, in a folder he took home has a line at everybody whose change to it waits",
      ),
-@@ -17391,22 +17384,22 @@ MUTANTS += (
+@@ -17391,22 +17082,22 @@ MUTANTS += (
      # Whose is what does not open: the key of its name says it (whose.py), and an export asks the broker.
      Mutant(
          "WL31", "open", "src/sezam/vault/whose.py",
@@ -2386,7 +2829,7 @@ index 11e9c0f..4ff822f 100644
          (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
          "an own item in the root is left out without a word when its key is not here",
      ),
-@@ -17497,11 +17490,342 @@ MUTANTS += (
+@@ -17497,11 +17188,342 @@ MUTANTS += (
      ),
      Mutant(
          "WL46", "revert", "src/sezam/vault/whose.py",
@@ -4533,10 +4976,10 @@ index 0000000..c3f628a
 +    return vault
 diff --git a/tests/old_loss_programs.json b/tests/old_loss_programs.json
 new file mode 100644
-index 0000000..42193e5
+index 0000000..8a6149a
 --- /dev/null
 +++ b/tests/old_loss_programs.json
-@@ -0,0 +1,3634 @@
+@@ -0,0 +1,3077 @@
 +{
 + "TeamLogMachine-r12-seed120504-tl2": {
 +  "file": "test_sync_state_machine.py",
@@ -7290,380 +7733,6 @@ index 0000000..42193e5
 +   }
 +  ]
 + },
-+ "TeamLogMachine-r13-d13-tle1-min-reseed-revives-no-revoked-token": {
-+  "file": "test_sync_state_machine.py",
-+  "target": "TeamLogMachine",
-+  "why": "R13 random deep run d13-tle1 (minimal, 5 steps): a key change revoked the page's token; the server lost its database and a device reseeded it with token_epoch 0, the replayed log bumped it once and the page's revoked token matched again (its push got 409 stale_key_epoch, shown raw). The server now refuses a token issued before the account's row (R13 reseed-authority); the page's session ends by name (401).",
-+  "steps": [
-+   {
-+    "rule": "change_password",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "open_web_tab",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "change_password",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-+    "args": {},
-+    "draws": [
-+     [
-+      "reseeder",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "web_edit_entry",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "entry",
-+      "index",
-+      1
-+     ]
-+    ]
-+   }
-+  ]
-+ },
-+ "TeamLogMachine-r13-d13-tle1-reseed-revives-no-revoked-token": {
-+  "file": "test_sync_state_machine.py",
-+  "target": "TeamLogMachine",
-+  "why": "R13 random deep run d13-tle1: an identity rotation revoked the page's token, a reseed made it valid again (see the minimal program). Refused as issued before the account's row (R13 reseed-authority).",
-+  "steps": [
-+   {
-+    "rule": "change_password",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "invite_member",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "concurrent_change",
-+    "args": {
-+     "push_first": false
-+    },
-+    "draws": [
-+     [
-+      "devices",
-+      "value",
-+      [
-+       "A",
-+       "B"
-+      ]
-+     ],
-+     [
-+      "object",
-+      "index",
-+      0
-+     ],
-+     [
-+      "A op",
-+      "index",
-+      0
-+     ],
-+     [
-+      "B op",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "server_lies_about_the_log",
-+    "args": {
-+     "kind": "grant self",
-+     "lie": "truncate"
-+    },
-+    "draws": [
-+     [
-+      "target",
-+      "value",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "connect_another_device",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "open_web_tab",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "web_resolve_conflicts",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "ai_off",
-+    "args": {
-+     "down": true,
-+     "held": true
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "server_makes_up_a_member",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      0
-+     ],
-+     [
-+      "eve_writes",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "delete_entry",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "entry",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "web_rename_folder",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "folder",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "full_resync",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "edit_entry",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "entry",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "pull",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "web_reload",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "rotate_identity",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "with_a_leaked_retired_key_the_server_forges",
-+    "args": {
-+     "how": "new_device"
-+    },
-+    "draws": [
-+     [
-+      "leaked key",
-+      "index",
-+      0
-+     ],
-+     [
-+      "object",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "pull",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "operator_loses_the_log",
-+    "args": {
-+     "path": "restore",
-+     "race": null
-+    },
-+    "draws": []
-+   },
-+   {
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-+    "args": {},
-+    "draws": [
-+     [
-+      "reseeder",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "web_refresh",
-+    "args": {
-+     "failure": "after"
-+    },
-+    "draws": []
-+   },
-+   {
-+    "rule": "revoke",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "appoint_admin",
-+    "args": {},
-+    "draws": [
-+     [
-+      "member",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "web_edit_entry",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "entry",
-+      "index",
-+      1
-+     ]
-+    ]
-+   }
-+  ]
-+ },
 + "SecondAdminMachine-r13-d12-sa1-min-backup-handover-restore": {
 +  "file": "test_sync_state_machine.py",
 +  "target": "SecondAdminMachine",
@@ -7702,189 +7771,6 @@ index 0000000..42193e5
 +    "rule": "server_restore",
 +    "args": {},
 +    "draws": []
-+   }
-+  ]
-+ },
-+ "SecondAdminMachine-r13-sadk2-web-restore-reseals-from-the-kept-key": {
-+  "file": "test_sync_state_machine.py",
-+  "target": "SecondAdminMachine",
-+  "why": "R13 random deep run (sadk2): a reseed left out a folder key of the second generation the page had opened; the page rebuilt its keys from the server only, and the restore of a change set aside by the takeover of the account keys re-signed it under that key: 'W: restore set-aside changes ... sealed with an old key generation' for good. Plan WP8 (R1/R3): the page keeps every key a pull opened in IndexedDB (sealed under the KEK, provenance in the AAD, each use the core's held_key_use); the old password of the set-aside restore re-wraps the kept keys (review C10) and the restore seals the change again under the folder's current key. Since reseed-authority (c48dc15) W's rename gets error.session_ended and waits in the page's set-aside record under the old KEK (D2); the settle's reload accepts the restored server, the restore (old password) seals the rename again from the kept key of the replaced generation under the folder's current key and posts it; the server answers a version conflict (its copy, re-keyed above the rename's base after the reseed, is newer), and the settle's 'use the server's version' for that very object discards it: a user's decision (_web_discarded_set_aside, R13 sadk2), not a loss. Known open from ebed27d until then (review B3-1 of WP8, B3). tests/test_r13_web_set_aside_held_not_lost.py checks this path with its own eyes; tests/test_r13_web_key_store.py::test_a_change_set_aside_under_a_replaced_key_goes_out_under_the_new_one pins the reseal outside the oracle.",
-+  "steps": [
-+   {
-+    "rule": "open_second_process",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "ai_off",
-+    "args": {
-+     "down": false,
-+     "held": true
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "second_admin_revokes",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "admin",
-+      "index",
-+      0
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "grant",
-+    "args": {
-+     "access": "read"
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "member",
-+      "index",
-+      0
-+     ],
-+     [
-+      "folder",
-+      "index",
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "restore_from_trash",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "open_web_tab",
-+    "args": {},
-+    "draws": []
-+   },
-+   {
-+    "rule": "rotate_identity",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "open_second_process",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "operator_loses_the_log",
-+    "args": {
-+     "path": "append",
-+     "race": "appoint self"
-+    },
-+    "draws": [
-+     [
-+      "forger",
-+      "index",
-+      0
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "create_folder",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "parent",
-+      "index",
-+      2
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "edit_entry",
-+    "args": {},
-+    "draws": [
-+     [
-+      "device",
-+      "index",
-+      0
-+     ],
-+     [
-+      "entry",
-+      "index",
-+      2
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "web_rename_folder",
-+    "args": {
-+     "failure": null
-+    },
-+    "draws": [
-+     [
-+      "folder",
-+      "index",
-+      1
-+     ]
-+    ]
-+   },
-+   {
-+    "rule": "operator_loses_the_server_and_a_device_reseeds",
-+    "args": {},
-+    "draws": [
-+     [
-+      "reseeder",
-+      "index",
-+      1
-+     ]
-+    ]
 +   }
 +  ]
 + },
@@ -32946,6 +32832,119 @@ index 0000000..c610cdc
 +    _client(again, url).pull()  # the server sends the folder again
 +    again.lock()
 +    assert "1 object(s)" in run(["status"]).output
+diff --git a/tests/test_a_loss_step_by_step.py b/tests/test_a_loss_step_by_step.py
+new file mode 100644
+index 0000000..a6edc5e
+--- /dev/null
++++ b/tests/test_a_loss_step_by_step.py
+@@ -0,0 +1,107 @@
++"""The loss step of the random test (tests/test_sync_state_machine.py, ``_loss``), once for each program, by hand.
++
++The server is put back to an older backup in the middle of an ordinary week. The step then asks each program for
++four things: it says that the server went back, it opens without the server, it keeps and shows everything, and it
++sends nothing. After "yes" every text that is gone from the screen comes out of the copy or the file it saved.
++
++Every deletion of the old recovery (docs/SIMPLIFICATION.md, step 4) relies on that step. These four short weeks show
++that it sees a mistake: the mutants LW1 to LW10 in scripts/mutants.py each break one program in a way a careless
++deletion could, and each turns one of these tests red.
++"""
++from __future__ import annotations
++
++from collections import Counter
++
++import pytest
++
++from tests import property_seeds
++from tests import test_sync_state_machine as sm
++from tests.test_sync_state_machine import loopback_server  # noqa: F401 (the fixture)
++
++pytestmark = pytest.mark.usefixtures("real_clock")
++
++
++class _Answers:
++    """Stands in for Hypothesis. A draw gets the first thing on offer that has the word this test gave for its label
++    in its name, or else the first thing on offer."""
++
++    def __init__(self, answers: dict[str, str]):
++        self.answers = answers
++
++    def draw(self, strategy, label=None):
++        offered = property_seeds._sampled(strategy)
++        word = self.answers.get(label, "")
++        return next((one for one in offered if word in str(one)), offered[0])
++
++
++YES = {f"{name}: takes the server's state": "yes" for name in ("A", "B", "m2", "W", "P")}
++
++
++@pytest.fixture
++def machine(loopback_server, monkeypatch):  # noqa: F811
++    monkeypatch.setattr(sm, "coverage_event", lambda _name: None)  # outside a Hypothesis run
++    monkeypatch.setattr(sm.SyncMachine, "losses", Counter())
++    sm.TeamLogMachine.server = loopback_server
++    return sm.TeamLogMachine()
++
++
++def _the_week_is_lost(machine, work) -> None:
++    """A backup; ``work``; each open program types once more and does not send it; the server is put back to the
++    backup. Everybody says yes in the end, and the week goes on until all devices show the same."""
++    try:
++        machine._settle(lambda _obj: "server")
++        machine.the_operator_makes_backups()
++        machine.backups[:] = machine.backups[-1:]
++        work()
++        machine._loss(_Answers(YES))
++    finally:
++        machine.teardown()
++
++
++def _saved(machine, kind: str) -> None:
++    """The step really asked this program, and something was only in its saved copy."""
++    assert machine.losses[f"{kind}: yes"] and machine.losses[f"{kind}: texts only in the saved copy"], (
++        dict(machine.losses), machine._trace())
++
++
++def _ordinary_work(machine):
++    """Each open program types, deletes something and sends both."""
++    return lambda: machine._a_week_of_work(_Answers({"op": "delete"}))
++
++
++def test_desktop(machine):
++    _the_week_is_lost(machine, _ordinary_work(machine))
++    _saved(machine, "desktop")
++
++
++@pytest.mark.skipif(not sm.NODE, reason="the page needs Node 24.7 or newer")
++def test_page(machine):
++    machine.open_web_tab()
++    _the_week_is_lost(machine, _ordinary_work(machine))
++    _saved(machine, "page")
++
++
++def test_phone(machine):
++    sm._phone_or_skip()
++    machine.open_phone()
++    _the_week_is_lost(machine, _ordinary_work(machine))
++    _saved(machine, "phone")
++
++
++def test_a_folder_that_left_the_shared_one_in_the_lost_week(machine):
++    """It had a key of its own in that week. The backup has it in the shared folder, under the team's key: that is
++    the key every device ends on, or the colleague never reads what is typed there from now on."""
++    vault = machine.devices["A"].vault
++    shared = machine._folders("A")[0]
++    member = machine._active_members()[0]
++    machine._grant("A", member, shared, "write")
++    machine._local("A", "a folder in the shared one", lambda v: v.create_node("Suppliers", shared))
++    below = next(row["id"] for row in vault.db.fetchall("SELECT id FROM nodes WHERE parent_id = ?", (shared,)))
++    machine._push("A")
++
++    def work():
++        machine._local("A", "takes it out", lambda v: v.move_node(below, v.db.get_meta("root_node_id")))
++        machine._push("A")
++        machine._pull("B")
++
++    _the_week_is_lost(machine, work)
 diff --git a/tests/test_ai_r3_reseed.py b/tests/test_ai_r3_reseed.py
 index ac3338e..6805525 100644
 --- a/tests/test_ai_r3_reseed.py
@@ -35737,6 +35736,19 @@ index e319f33..11519f9 100644
  
  
  @pytest.fixture(autouse=True)
+diff --git a/tests/test_r12_known_open.py b/tests/test_r12_known_open.py
+index dbf5772..2f3027e 100644
+--- a/tests/test_r12_known_open.py
++++ b/tests/test_r12_known_open.py
+@@ -92,7 +92,7 @@ Known open on ebed27d, not caused by WP8 (review B3-1 of WP8, B3):
+         the user's choice discards it. The choice for that object discharges
+         the held write (_web_use_server); property_programs.json
+         SecondAdminMachine-r13-sadk2-web-restore-reseals-from-the-kept-key,
+-        tests/test_r13_web_set_aside_held_not_lost.py (the path with its own
++        tests/test_web_set_aside_held_not_lost.py (the path with its own
+         eyes; a dropped rename is still named gone).
+ 
+ The programs live in known_open_programs.json, not property_programs.json,
 diff --git a/tests/test_r12_n1_from_zero_omits.py b/tests/test_r12_n1_from_zero_omits.py
 deleted file mode 100644
 index 54262ea..0000000
@@ -36269,18 +36281,36 @@ index d8917b2..cbdf492 100644
                                        unlabelled_audit_key=False, with_dan=False):
      """Steps 1-4 of the module docstring; ``new_tab_first``: right after the
 diff --git a/tests/test_r13_d26_sa_reseed_behind_the_log.py b/tests/test_r13_d26_sa_reseed_behind_the_log.py
-index cf700ee..6988b21 100644
+index cf700ee..152fd90 100644
 --- a/tests/test_r13_d26_sa_reseed_behind_the_log.py
 +++ b/tests/test_r13_d26_sa_reseed_behind_the_log.py
-@@ -25,7 +25,7 @@ from sezam import cli, teamlog
+@@ -25,9 +25,13 @@ from sezam import cli, teamlog
  from sezam.vault import revocation, trash
  from sezam.vault.reseed import rejoin_server, reseed_server
  from sezam.vault.team_migration import hand_over_admin
 -from tests.test_ai_r3_reseed import _wipe
++from tests import test_sync_state_machine as sm
++from tests.old_loss_steps import SecondAdminMachine, old_program
++from tests.property_seeds import replay_program
 +from tests.restored_team import _wipe
  from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
  from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
++from tests.test_sync_state_machine import loopback_server  # noqa: F401
  from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
+ 
+ 
+@@ -133,3 +137,11 @@ def test_an_item_the_laptop_never_saw_is_named_and_comes_back_under_the_new_key(
+         admin.lock()
+     finally:
+         laptop.lock()
++
++
++def test_the_program_of_the_deep_run(loopback_server, monkeypatch, real_clock):  # noqa: F811
++    """The steps the random test found this with, kept word for word. The server's old copy of a key after a change
++    of the password does not take the place of the wrap that opens (mutant KC43)."""
++    monkeypatch.setattr(sm, "coverage_event", lambda _name: None)  # outside a Hypothesis run
++    SecondAdminMachine.server = loopback_server
++    replay_program(SecondAdminMachine, old_program("SecondAdminMachine-r13-d26-sa-reseed-behind-the-log"))
 diff --git a/tests/test_r13_f1114_rejoin_resumes.py b/tests/test_r13_f1114_rejoin_resumes.py
 index 543d2bb..1868bb0 100644
 --- a/tests/test_r13_f1114_rejoin_resumes.py
@@ -37593,35 +37623,19 @@ index 818ecbf..a3c3222 100644
  from tests.test_review_web import pytestmark  # noqa: F401
  from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member
  from tests.web_tab import WebTab
-diff --git a/tests/test_r13_web_set_aside_held_not_lost.py b/tests/test_r13_web_set_aside_held_not_lost.py
-index f9bbdf4..ceed7a6 100644
---- a/tests/test_r13_web_set_aside_held_not_lost.py
-+++ b/tests/test_r13_web_set_aside_held_not_lost.py
-@@ -54,7 +54,8 @@ import pytest
- from hypothesis import HealthCheck, Phase, given, settings, strategies as st
- 
- from tests import property_seeds, web_tab
--from tests.test_sync_state_machine import WEB, SecondAdminMachine, TeamLogMachine, loopback_server, snapshot  # noqa: F401
-+from tests.old_loss_steps import SecondAdminMachine, TeamLogMachine, old_program
-+from tests.test_sync_state_machine import WEB, loopback_server, snapshot  # noqa: F401
- 
- MIN = "TeamLogMachine-r13-d13-tle1-min-reseed-revives-no-revoked-token"
- FULL = "TeamLogMachine-r13-d13-tle1-reseed-revives-no-revoked-token"
-@@ -62,8 +63,7 @@ SADK2 = "SecondAdminMachine-r13-sadk2-web-restore-reseals-from-the-kept-key"
- 
- 
- def _program(name: str, extra: tuple[str, ...] = ()) -> dict:
--    program = copy.deepcopy(next(p for p in property_seeds.load_programs("test_sync_state_machine.py")
--                                 if p["name"] == name))
-+    program = copy.deepcopy(old_program(name))
-     program["steps"] += [{"rule": rule, "args": {}, "draws": []} for rule in extra]
-     return program
- 
 diff --git a/tests/test_r13_x1_rejoin_replaced_copy_saved.py b/tests/test_r13_x1_rejoin_replaced_copy_saved.py
-index 89198ed..115efaa 100644
+index 89198ed..6e3aaaf 100644
 --- a/tests/test_r13_x1_rejoin_replaced_copy_saved.py
 +++ b/tests/test_r13_x1_rejoin_replaced_copy_saved.py
-@@ -22,7 +22,8 @@ from sezam.vault.sync_apply import ApplyMixin
+@@ -12,7 +12,6 @@ with that file.
+ 
+ from __future__ import annotations
+ 
+-import json
+ import sqlite3
+ from pathlib import Path
+ 
+@@ -22,7 +21,8 @@ from sezam.vault.sync_apply import ApplyMixin
  from sezam.vault.sync_common import pull_warnings
  from sezam.vault.sync_pull import PullMixin
  from tests.property_seeds import _run_program
@@ -37631,7 +37645,7 @@ index 89198ed..115efaa 100644
  
  PROGRAM = "SecondAdminMachine-r13-x1-reseed"
  
-@@ -40,7 +41,7 @@ def _row(path, kind: str, obj_id: str):
+@@ -40,7 +40,7 @@ def _row(path, kind: str, obj_id: str):
  
  def test_a_copy_the_rejoin_held_back_is_saved_and_reported_when_replaced(loopback_server, monkeypatch):  # noqa: F811
      monkeypatch.setattr(smm, "coverage_event", lambda _name: None)
@@ -38007,10 +38021,19 @@ index 9a0bcc9..ec82ad8 100644
      @settings(max_examples=1, database=None, deadline=None, phases=[Phase.generate],
                suppress_health_check=list(HealthCheck))
 diff --git a/tests/test_reseal_after_archive_pruned.py b/tests/test_reseal_after_archive_pruned.py
-index 3944ca7..ff212db 100644
+index 3944ca7..389febe 100644
 --- a/tests/test_reseal_after_archive_pruned.py
 +++ b/tests/test_reseal_after_archive_pruned.py
-@@ -40,7 +40,8 @@ from sezam.vault.pending_states import pending_states
+@@ -27,8 +27,6 @@ folder's current key is held here.
+ from __future__ import annotations
+ 
+ import copy
+-import json
+-from pathlib import Path
+ 
+ import pytest
+ 
+@@ -40,7 +38,8 @@ from sezam.vault.pending_states import pending_states
  from tests import property_seeds
  from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
  from tests.test_rollback_commit_token_sm7 import _restore, sees_rollback
@@ -38020,7 +38043,7 @@ index 3944ca7..ff212db 100644
  from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
  from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member
  
-@@ -70,8 +71,7 @@ def test_the_three_step_reduction_of_d12_sa1_settles(loopback_server):  # noqa:
+@@ -70,8 +69,7 @@ def test_the_three_step_reduction_of_d12_sa1_settles(loopback_server):  # noqa:
  
  
  def test_the_reduction_is_pinned():
@@ -42855,12 +42878,58 @@ index 66bb4af..6d12fe1 100644
  from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
  from tests.test_review_web import pytestmark  # noqa: F401
  from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member
-diff --git a/tests/test_web_set_aside_held_not_lost.py b/tests/test_web_set_aside_held_not_lost.py
-new file mode 100644
-index 0000000..11e3027
---- /dev/null
+diff --git a/tests/test_r13_web_set_aside_held_not_lost.py b/tests/test_web_set_aside_held_not_lost.py
+similarity index 72%
+rename from tests/test_r13_web_set_aside_held_not_lost.py
+rename to tests/test_web_set_aside_held_not_lost.py
+index f9bbdf4..0ac26bb 100644
+--- a/tests/test_r13_web_set_aside_held_not_lost.py
 +++ b/tests/test_web_set_aside_held_not_lost.py
-@@ -0,0 +1,402 @@
+@@ -1,91 +1,74 @@
+-"""R13 d13-tle1 on 3fd372c: a write the page holds set aside when the user
+-accepts the restored server is not lost, and is followed until it is back.
+-
+-W signs in with the old password; A changes the password and the server is
+-lost and reseeded. W's edit is posted and refused (error.session_ended: the
+-token was issued before the account's row was made again, e042a12). On the
+-reload with the new password the page sets its queue aside, sealed under the
+-old KEK (D2), and asks whether the server was restored. The user says yes: the
+-edit is neither queued nor in the takeover download (that file cannot hold a
+-record under another KEK), it is in the set-aside record, and the named way
+-out, restore_set_aside with the previous password, posts it.
+-
+-The state machine's download check (_check_web_takeover_download, 551928c)
+-counted that edit as lost. It now leaves out a write the set-aside record
+-holds, read from the record itself (_web_held_set_aside), and follows it: on
+-the server, queued again, or still in the record, never silently gone
+-(_check_web_set_aside_held, at each step and at the settle, whose way out
+-performs the restore).
+-
+-These tests check with their own eyes what that narrowing relies on, and
+-attack it:
+-- the pinned programs: at the accept, the edit is not queued, not in the
+-  download, and in the set-aside record; the restore posts it (200), and A
+-  holds it at the end;
+-- a page whose set-aside record does not give the edit back: the download
+-  check still wants it in the file (the flag alone exempts nothing);
+-- a page whose restore drops the edit it held set aside: the run fails as
+-  "held set aside ... is gone". In the pins the reload that accepts and
+-  restores is the teardown settle's, so the settle's own check catches it;
+-  with one more program step (web_reload) the accept and the restore happen
+-  at a step, and the per-step invariant (web_set_aside_writes_not_gone)
+-  catches it at that step, before the settle; an honest page passes there.
+-
+-R13 sadk2 (SecondAdminMachine): the restore queues the held rename again,
+-and it meets a newer server copy (re-keyed above the rename's base after the
+-reseed): a conflict, which the settle's "use the server's version" for that
+-very object discards. The check followed the write only between steps, so
+-it called that choice a loss. The choice for that object discharges it
+-(_web_use_server) when the page showed the rename for it at the choice;
+-these tests check the path with their own eyes, and that a restore dropping
+-the rename is still named gone, also while the user resolves a conflict of
+-another object, or of that same folder shown without the rename (its local
+-version the server's copy), or of another object while the page still shows
+-the dropped rename (the object condition alone stops that one).
 +"""What waits on the page under an earlier password is not lost when the user takes the server's state after a loss,
 +and the random test watches it until it is back.
 +
@@ -42880,15 +42949,42 @@ index 0000000..11e3027
 +and "use the server's version" for that very folder is what lets the name go.
 +
 +They stood in test_r13_web_set_aside_held_not_lost.py, where a device set the emptied server up again (package X, C3).
-+"""
-+
-+from __future__ import annotations
-+
-+import json
-+import shutil
-+
-+import pytest
-+
+ """
+ 
+ from __future__ import annotations
+ 
+-import copy
+ import json
+ import shutil
+ 
+ import pytest
+-from hypothesis import HealthCheck, Phase, given, settings, strategies as st
+-
+-from tests import property_seeds, web_tab
+-from tests.test_sync_state_machine import WEB, SecondAdminMachine, TeamLogMachine, loopback_server, snapshot  # noqa: F401
+-
+-MIN = "TeamLogMachine-r13-d13-tle1-min-reseed-revives-no-revoked-token"
+-FULL = "TeamLogMachine-r13-d13-tle1-reseed-revives-no-revoked-token"
+-SADK2 = "SecondAdminMachine-r13-sadk2-web-restore-reseals-from-the-kept-key"
+-
+-
+-def _program(name: str, extra: tuple[str, ...] = ()) -> dict:
+-    program = copy.deepcopy(next(p for p in property_seeds.load_programs("test_sync_state_machine.py")
+-                                 if p["name"] == name))
+-    program["steps"] += [{"rule": rule, "args": {}, "draws": []} for rule in extra]
+-    return program
+-
+-
+-def _run(machine_class, name: str, extra: tuple[str, ...] = ()) -> None:
+-    program = _program(name, extra)
+-
+-    @settings(max_examples=1, database=None, deadline=None, phases=[Phase.generate],
+-              suppress_health_check=list(HealthCheck))
+-    @given(st.none())
+-    def once(_):
+-        property_seeds._run_program(machine_class, program)
+ 
+-    once()
 +from tests import web_tab
 +from tests.test_sync_state_machine import WEB, Backup, TeamLogMachine, _Scripted, loopback_server, snapshot  # noqa: F401
 +
@@ -42925,344 +43021,239 @@ index 0000000..11e3027
 +            machine.web_set_aside_writes_not_gone()  # as after each step of a run at random
 +    finally:
 +        machine.teardown()
-+
-+
-+def _last_web_write(machine):
-+    return [e for e in machine.events.values() if e.device == WEB and e.kind == "write"][-1]
-+
-+
+ 
+ 
+ def _last_web_write(machine):
+     return [e for e in machine.events.values() if e.device == WEB and e.kind == "write"][-1]
+ 
+ 
+-@pytest.mark.parametrize("name", [MIN, FULL])
+-def test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore(loopback_server, name):  # noqa: F811
 +def test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore(loopback_server):  # noqa: F811
-+    TeamLogMachine.server = loopback_server
-+    seen: dict = {}
-+
-+    class Watched(TeamLogMachine):
-+        def _web_accepted_restore(self, result):
-+            super()._web_accepted_restore(result)
-+            if not any("rollback_confirm" in c for c in result.get("confirms") or []):
-+                return
-+            edit = _last_web_write(self)
-+            data = self.web.do("read_set_aside", passwords=[self.web_password]).get("data") or {}
-+            seen["accept"] = {
-+                "edit": edit,
-+                "queued": edit.obj in set(result["view"]["dirty"]) | set(result["view"]["conflicts"]),
-+                "downloaded": any(edit.obj in {o.get("id") for o in json.loads(t).get("objects") or []}
-+                                  for t in result.get("downloads") or []),
-+                "in_record": any(edit.obj in r["objects"] for r in (data.get("records") or {}).values()
-+                                 if r["password"]),
-+            }
-+
-+        def _web_do(self, action, label, **step):
-+            result = super()._web_do(action, label, **step)
-+            if action == "restore_set_aside" and "accept" in seen:
-+                obj = seen["accept"]["edit"].obj
-+                seen["posted"] = [c.get("status") for c in result["calls"] if c["method"] == "POST"
-+                                  and c.get("path") == "/api/sync" and obj in (c.get("objects") or [])]
-+            return result
-+
-+        def _withhold_archives_from_a_new_device(self):
-+            super()._withhold_archives_from_a_new_device()
-+            if "accept" in seen and "end" not in seen:
-+                edit = seen["accept"]["edit"]
-+                seen["end"] = edit.id in self._closure(edit.obj, snapshot(self.devices["A"].vault).get(edit.obj))
-+
+     TeamLogMachine.server = loopback_server
+     seen: dict = {}
+ 
+@@ -119,7 +102,7 @@ def test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore(loopback_serv
+                 edit = seen["accept"]["edit"]
+                 seen["end"] = edit.id in self._closure(edit.obj, snapshot(self.devices["A"].vault).get(edit.obj))
+ 
+-    _run(Watched, name)
 +    _run(Watched)
-+    accept = seen["accept"]
-+    assert accept["edit"].state[1].startswith("E"), accept
-+    assert not accept["queued"] and not accept["downloaded"] and accept["in_record"], accept
-+    assert 200 in seen.get("posted", []), seen
-+    assert seen.get("end") is True, seen
-+
-+
-+def _patched_page(tmp_path, monkeypatch, old: str, new: str) -> None:
-+    text = web_tab.APP_JS.read_text(encoding="utf-8")
-+    assert text.count(old) == 1, "the page no longer has the code this attack changes"
-+    patched = tmp_path / "js" / "app.js"  # next to the teamlog.js the tab loads beside it
-+    patched.parent.mkdir()
-+    shutil.copy(web_tab.APP_JS.with_name("teamlog.js"), patched.with_name("teamlog.js"))
-+    patched.write_text(text.replace(old, new), encoding="utf-8")
-+    monkeypatch.setattr(web_tab, "APP_JS", patched)
-+
-+
-+def test_a_record_that_does_not_give_the_edit_back_still_needs_the_download(  # noqa: F811
-+        loopback_server, tmp_path, monkeypatch):
-+    """The page has a set-aside record (the view's flag is up), but opened
-+    with the old password it holds no node or entry: the edit is lost, and the
-+    download check still wants it in the file."""
-+    _patched_page(
-+        tmp_path, monkeypatch,
-+        "            return { oldKek, items, conflicts, sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
-+        "            return { oldKek, items, conflicts, sent, objects: Object.fromEntries(Object.entries(\n"
-+        "                    { ...Object.fromEntries(items), ...objects }).filter(\n"
-+        "                    ([, o]) => !['node', 'entry'].includes(o.object_type))) };\n",
-+    )
-+    TeamLogMachine.server = loopback_server
-+    with pytest.raises(AssertionError, match=r"W: the restored server was accepted without \['[0-9A-Z]{26}'\] "
-+                                             r"in the downloaded file"):
+     accept = seen["accept"]
+     assert accept["edit"].state[1].startswith("E"), accept
+     assert not accept["queued"] and not accept["downloaded"] and accept["in_record"], accept
+@@ -152,7 +135,7 @@ def test_a_record_that_does_not_give_the_edit_back_still_needs_the_download(  #
+     TeamLogMachine.server = loopback_server
+     with pytest.raises(AssertionError, match=r"W: the restored server was accepted without \['[0-9A-Z]{26}'\] "
+                                              r"in the downloaded file"):
+-        _run(TeamLogMachine, MIN)
 +        _run(TeamLogMachine)
-+
-+
-+DROP_ON_RESTORE = (
-+    "        for (const object of Object.values(objects)) {\n"
-+    "            if (items.some(([, item]) => item === object)) {\n",
-+    "        for (const object of Object.values(objects)) {\n"
-+    "            if (['node', 'entry'].includes(object.object_type)) continue;\n"
-+    "            if (items.some(([, item]) => item === object)) {\n",
-+)
-+GONE = r"held set aside when the restored server was accepted, is gone"
-+
-+
-+def test_an_edit_held_set_aside_that_the_restore_drops_is_caught(loopback_server, tmp_path, monkeypatch):  # noqa: F811
-+    """The edit really is in the set-aside record at the accept; the restore
-+    then discards the record without queueing it. The follow-up names it (here
+ 
+ 
+ DROP_ON_RESTORE = (
+@@ -168,11 +151,11 @@ GONE = r"held set aside when the restored server was accepted, is gone"
+ def test_an_edit_held_set_aside_that_the_restore_drops_is_caught(loopback_server, tmp_path, monkeypatch):  # noqa: F811
+     """The edit really is in the set-aside record at the accept; the restore
+     then discards the record without queueing it. The follow-up names it (here
+-    the settle's own check: the pin's accept and restore are the settle's)."""
 +    the settle's own check: the accept and the restore are the settle's)."""
-+    _patched_page(tmp_path, monkeypatch, *DROP_ON_RESTORE)
-+    TeamLogMachine.server = loopback_server
-+    with pytest.raises(AssertionError, match=GONE):
+     _patched_page(tmp_path, monkeypatch, *DROP_ON_RESTORE)
+     TeamLogMachine.server = loopback_server
+     with pytest.raises(AssertionError, match=GONE):
+-        _run(TeamLogMachine, MIN)
 +        _run(TeamLogMachine)
-+
-+
-+def _where_the_follow_up_ran(seen: list):
-+    """TeamLogMachine noting, for each follow-up check that held a write, the
-+    step it ran after ('settle' inside the teardown's settle) and how it ended
-+    ('gone', or what it still held)."""
-+    class Where(TeamLogMachine):
-+        def _settle(self, choose):
-+            self._in_settle = True
-+            try:
-+                return super()._settle(choose)
-+            finally:
-+                self._in_settle = False
-+
-+        def _check_web_set_aside_held(self):
-+            if not self.web_set_aside_held:
-+                return super()._check_web_set_aside_held()
-+            where = "settle" if getattr(self, "_in_settle", False) else self.log[-1]
-+            try:
-+                super()._check_web_set_aside_held()
-+            except AssertionError:
-+                seen.append((where, "gone"))
-+                raise
-+            seen.append((where, sorted(self.web_set_aside_held)))
-+    return Where
-+
-+
-+def test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step(  # noqa: F811
-+        loopback_server, tmp_path, monkeypatch):
+ 
+ 
+ def _where_the_follow_up_ran(seen: list):
+@@ -202,7 +185,7 @@ def _where_the_follow_up_ran(seen: list):
+ 
+ def test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step(  # noqa: F811
+         loopback_server, tmp_path, monkeypatch):
+-    """The same dropping restore, but the page reloads at a program step
 +    """The same dropping restore, but the page reloads at a step
-+    (web_reload), so the accept and the restore happen there, not in the
-+    settle: the per-step invariant names the loss right after that step,
-+    before the teardown's settle runs at all."""
-+    _patched_page(tmp_path, monkeypatch, *DROP_ON_RESTORE)
-+    TeamLogMachine.server = loopback_server
-+    seen: list = []
-+    with pytest.raises(AssertionError, match=GONE):
+     (web_reload), so the accept and the restore happen there, not in the
+     settle: the per-step invariant names the loss right after that step,
+     before the teardown's settle runs at all."""
+@@ -210,7 +193,7 @@ def test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step(  # noqa: F8
+     TeamLogMachine.server = loopback_server
+     seen: list = []
+     with pytest.raises(AssertionError, match=GONE):
+-        _run(_where_the_follow_up_ran(seen), MIN, ("web_reload",))
 +        _run(_where_the_follow_up_ran(seen), extra=("web_reload",))
-+    assert seen and seen[0][1] == "gone", seen
-+    assert seen[0][0] != "settle" and "W: restore set-aside changes" in seen[0][0], seen
-+
-+
-+def test_an_honest_restore_at_a_step_passes_and_discharges_at_that_step(loopback_server):  # noqa: F811
-+    """The honest page on the same step path: no false alarm, and the write
-+    the accept held set aside is discharged by the per-step check right after
-+    the step whose restore posted it (nothing is left for the settle)."""
-+    TeamLogMachine.server = loopback_server
-+    seen: list = []
+     assert seen and seen[0][1] == "gone", seen
+     assert seen[0][0] != "settle" and "W: restore set-aside changes" in seen[0][0], seen
+ 
+@@ -221,7 +204,7 @@ def test_an_honest_restore_at_a_step_passes_and_discharges_at_that_step(loopback
+     the step whose restore posted it (nothing is left for the settle)."""
+     TeamLogMachine.server = loopback_server
+     seen: list = []
+-    _run(_where_the_follow_up_ran(seen), MIN, ("web_reload",))
 +    _run(_where_the_follow_up_ran(seen), extra=("web_reload",))
-+    assert seen and seen[0][1] == [], seen
-+    assert seen[0][0] != "settle" and "W: restore set-aside changes" in seen[0][0], seen
-+    assert all(where != "settle" for where, _ in seen), seen
-+
-+
-+def test_the_settle_restores_what_the_user_left_set_aside(loopback_server):  # noqa: F811
-+    """The user signs in and leaves the set-aside banner alone: the edit stays
-+    in the record, and the settle takes the way out the banner names
-+    (restore with the previous password), so it reaches the server."""
-+    TeamLogMachine.server = loopback_server
-+    seen: dict = {"left": 0, "restored": []}
-+
-+    class LeavesTheBanner(TeamLogMachine):
-+        def _web_do(self, action, label, **step):
-+            if action == "restore_set_aside" and not seen["left"]:
-+                seen["left"] += 1
-+                return super()._web_do("refresh", "refresh (the set-aside banner left alone)", confirm=True)
-+            if action == "restore_set_aside":
-+                seen["restored"].append(label)
-+            return super()._web_do(action, label, **step)
-+
-+        def _withhold_archives_from_a_new_device(self):
-+            super()._withhold_archives_from_a_new_device()
-+            seen.setdefault("held_at_end", dict(self.web_set_aside_held))
-+
+     assert seen and seen[0][1] == [], seen
+     assert seen[0][0] != "settle" and "W: restore set-aside changes" in seen[0][0], seen
+     assert all(where != "settle" for where, _ in seen), seen
+@@ -247,23 +230,23 @@ def test_the_settle_restores_what_the_user_left_set_aside(loopback_server):  # n
+             super()._withhold_archives_from_a_new_device()
+             seen.setdefault("held_at_end", dict(self.web_set_aside_held))
+ 
+-    _run(LeavesTheBanner, MIN)
 +    _run(LeavesTheBanner)
-+    assert seen["left"] == 1 and seen["restored"], seen
-+    assert seen["held_at_end"] == {}, seen
-+
-+
+     assert seen["left"] == 1 and seen["restored"], seen
+     assert seen["held_at_end"] == {}, seen
+ 
+ 
+-def test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it(loopback_server):  # noqa: F811
+-    """The sadk2 pin with its own eyes: W's rename is held set aside at the
 +def test_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_it(loopback_server):  # noqa: F811
 +    """The story with a rename: it is held set aside at the
-+    accept (not queued, not downloaded, in the record). Package 3.2: the
-+    restore puts it back as it lay, shown under the key it was typed under;
-+    the server's newer copy of that folder makes it a question, and a change
-+    with an open question is not sent; "use the server's version" is chosen
-+    for that very object, and the run passes with the rename discarded by that
-+    choice."""
+     accept (not queued, not downloaded, in the record). Package 3.2: the
+     restore puts it back as it lay, shown under the key it was typed under;
+     the server's newer copy of that folder makes it a question, and a change
+     with an open question is not sent; "use the server's version" is chosen
+     for that very object, and the run passes with the rename discarded by that
+     choice."""
+-    SecondAdminMachine.server = loopback_server
 +    TeamLogMachine.server = loopback_server
-+    seen: dict = {"chosen": []}
-+
+     seen: dict = {"chosen": []}
+ 
+-    class Watched(SecondAdminMachine):
 +    class Watched(TeamLogMachine):
-+        def _web_accepted_restore(self, result):
-+            super()._web_accepted_restore(result)
-+            if not any("rollback_confirm" in c for c in result.get("confirms") or []) or "accept" in seen:
-+                return
-+            edit = _last_web_write(self)
-+            data = self.web.do("read_set_aside", passwords=self._web_passwords()).get("data") or {}
-+            seen["accept"] = {
-+                "edit": edit,
-+                "held": edit.id in self.web_set_aside_held,
-+                "queued": edit.obj in set(result["view"]["dirty"]) | set(result["view"]["conflicts"]),
-+                "downloaded": any(edit.obj in {o.get("id") for o in json.loads(t).get("objects") or []}
-+                                  for t in result.get("downloads") or []),
-+                "in_record": any(edit.obj in r["objects"] for r in (data.get("records") or {}).values()
-+                                 if r["password"]),
-+            }
-+
-+        def _web_do(self, action, label, **step):
-+            if action == "use_server" and "accept" in seen:
-+                seen["chosen"].append(list(self.web_view["conflicts"]))
-+            result = super()._web_do(action, label, **step)
-+            if action == "restore_set_aside" and "accept" in seen:
-+                obj = seen["accept"]["edit"].obj
-+                seen["shown"] = self._web_snap(result["view"]).get(obj)
-+                seen["posted"] = [c.get("status") for c in result["calls"] if c["method"] == "POST"
-+                                  and c.get("path") == "/api/sync" and obj in (c.get("objects") or [])]
-+                seen["conflict_after_restore"] = obj in result["view"]["conflicts"]
-+            return result
-+
-+        def _withhold_archives_from_a_new_device(self):
-+            super()._withhold_archives_from_a_new_device()
-+            if "accept" in seen and "end" not in seen:
-+                edit = seen["accept"]["edit"]
-+                seen["end"] = {"held": dict(self.web_set_aside_held), "traced": edit.id in self.traced,
-+                               "on_server": edit.id in self.server_known.get(edit.obj, ())}
-+
+         def _web_accepted_restore(self, result):
+             super()._web_accepted_restore(result)
+             if not any("rollback_confirm" in c for c in result.get("confirms") or []) or "accept" in seen:
+@@ -274,8 +257,9 @@ def test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_
+                 "edit": edit,
+                 "held": edit.id in self.web_set_aside_held,
+                 "queued": edit.obj in set(result["view"]["dirty"]) | set(result["view"]["conflicts"]),
+-                "downloaded": any(edit.obj in {o.get("id") for o in json.loads(t).get("objects") or []}
+-                                  for t in result.get("downloads") or []),
++                # The file has the folder too, for the server lost what lies in it: as it was, under its old name.
++                "downloaded": any(edit.obj == o["id"] and o["version"] > 1
++                                  for t in result.get("downloads") or [] for o in json.loads(t)["objects"]),
+                 "in_record": any(edit.obj in r["objects"] for r in (data.get("records") or {}).values()
+                                  if r["password"]),
+             }
+@@ -299,7 +283,7 @@ def test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_
+                 seen["end"] = {"held": dict(self.web_set_aside_held), "traced": edit.id in self.traced,
+                                "on_server": edit.id in self.server_known.get(edit.obj, ())}
+ 
+-    _run(Watched, SADK2)
 +    _run(Watched, renamed=True)
-+    accept = seen["accept"]
-+    assert accept["held"] and not accept["queued"] and not accept["downloaded"] and accept["in_record"], accept
-+    obj = accept["edit"].obj
-+    assert seen["shown"] == tuple(accept["edit"].state), seen
-+    assert not seen["posted"] and seen.get("conflict_after_restore"), seen
-+    assert [obj] in seen["chosen"], seen
-+    assert seen["end"] == {"held": {}, "traced": True, "on_server": False}, seen
-+
-+
+     accept = seen["accept"]
+     assert accept["held"] and not accept["queued"] and not accept["downloaded"] and accept["in_record"], accept
+     obj = accept["edit"].obj
+@@ -309,13 +293,13 @@ def test_sadk2_the_restore_asks_about_the_rename_and_the_choice_for_it_discards_
+     assert seen["end"] == {"held": {}, "traced": True, "on_server": False}, seen
+ 
+ 
+-def test_sadk2_a_restore_that_drops_the_rename_is_still_caught(loopback_server, tmp_path, monkeypatch):  # noqa: F811
+-    """The same program on a page whose restore drops the rename it held set
 +def test_a_restore_that_drops_the_rename_is_still_caught(loopback_server, tmp_path, monkeypatch):  # noqa: F811
 +    """The same on a page whose restore drops the rename it held set
-+    aside: no conflict, no choice for it, and the settle names it gone."""
-+    _patched_page(tmp_path, monkeypatch, *DROP_ON_RESTORE)
+     aside: no conflict, no choice for it, and the settle names it gone."""
+     _patched_page(tmp_path, monkeypatch, *DROP_ON_RESTORE)
+-    SecondAdminMachine.server = loopback_server
 +    TeamLogMachine.server = loopback_server
-+    with pytest.raises(AssertionError, match=GONE):
+     with pytest.raises(AssertionError, match=GONE):
+-        _run(SecondAdminMachine, SADK2)
 +        _run(TeamLogMachine, renamed=True)
-+
-+
-+# The restore drops the rename and leaves another object (the renamed
-+# folder's parent) in conflict: the user's choice is made, not for it.
-+DROP_WITH_ANOTHER_CONFLICT = (
-+    DROP_ON_RESTORE[0],
-+    "        for (const object of Object.values(objects)) {\n"
-+    "            if (['node', 'entry'].includes(object.object_type) && state.syncObjects?.[object.parent_ref]) {\n"
-+    "                const other = state.syncObjects[object.parent_ref];\n"
-+    "                state.syncConflicts = { ...state.syncConflicts, [other.id]: {\n"
-+    "                    local_object: { ...other }, server_object: other, detected_at: Date.now() } };\n"
-+    "                continue;\n"
-+    "            }\n"
-+    "            if (items.some(([, item]) => item === object)) {\n",
-+)
-+
-+
+ 
+ 
+ # The restore drops the rename and leaves another object (the renamed
+@@ -333,15 +317,15 @@ DROP_WITH_ANOTHER_CONFLICT = (
+ )
+ 
+ 
+-def test_sadk2_a_choice_for_another_object_does_not_excuse_the_dropped_rename(loopback_server, tmp_path, monkeypatch):  # noqa: F811
 +def test_a_choice_for_another_object_does_not_excuse_the_dropped_rename(loopback_server, tmp_path, monkeypatch):  # noqa: F811
-+    """The restore drops the rename while another object is in conflict, and
-+    the settle chooses "use the server's version" for that other object: the
-+    choice discharges no held write of another object, the rename is gone."""
-+    _patched_page(tmp_path, monkeypatch, *DROP_WITH_ANOTHER_CONFLICT)
+     """The restore drops the rename while another object is in conflict, and
+     the settle chooses "use the server's version" for that other object: the
+     choice discharges no held write of another object, the rename is gone."""
+     _patched_page(tmp_path, monkeypatch, *DROP_WITH_ANOTHER_CONFLICT)
+-    SecondAdminMachine.server = loopback_server
 +    TeamLogMachine.server = loopback_server
-+    chosen: list = []
-+
+     chosen: list = []
+ 
+-    class Watched(SecondAdminMachine):
 +    class Watched(TeamLogMachine):
-+        def _web_do(self, action, label, **step):
-+            if action == "use_server" and self.web_set_aside_held:
-+                chosen.append((list(self.web_view["conflicts"]),
-+                               sorted(self.events[e].obj for e in self.web_set_aside_held)))
-+            return super()._web_do(action, label, **step)
-+
-+    with pytest.raises(AssertionError, match=GONE):
+         def _web_do(self, action, label, **step):
+             if action == "use_server" and self.web_set_aside_held:
+                 chosen.append((list(self.web_view["conflicts"]),
+@@ -349,12 +333,12 @@ def test_sadk2_a_choice_for_another_object_does_not_excuse_the_dropped_rename(lo
+             return super()._web_do(action, label, **step)
+ 
+     with pytest.raises(AssertionError, match=GONE):
+-        _run(Watched, SADK2)
 +        _run(Watched, renamed=True)
-+    assert chosen and all(not set(conflicts) & set(held) for conflicts, held in chosen), chosen
-+
-+
-+# The restore drops the rename and puts the SAME folder in conflict, with the
+     assert chosen and all(not set(conflicts) & set(held) for conflicts, held in chosen), chosen
+ 
+ 
+ # The restore drops the rename and puts the SAME folder in conflict, with the
+-# server's copy (without the rename) as the local version (review 1, B1): the
 +# server's copy (without the rename) as the local version: the
-+# choice is made for that object, but not for the rename it held set aside.
-+DROP_WITH_A_CONFLICT_WITHOUT_IT = (
-+    DROP_ON_RESTORE[0],
-+    "        for (const object of Object.values(objects)) {\n"
-+    "            if (['node', 'entry'].includes(object.object_type) && state.syncObjects?.[object.id]) {\n"
-+    "                const mine = state.syncObjects[object.id];\n"
-+    "                state.syncConflicts = { ...state.syncConflicts, [mine.id]: {\n"
-+    "                    local_object: { ...mine }, server_object: mine, detected_at: Date.now() } };\n"
-+    "                continue;\n"
-+    "            }\n"
-+    "            if (items.some(([, item]) => item === object)) {\n",
-+)
-+
-+
+ # choice is made for that object, but not for the rename it held set aside.
+ DROP_WITH_A_CONFLICT_WITHOUT_IT = (
+     DROP_ON_RESTORE[0],
+@@ -369,7 +353,7 @@ DROP_WITH_A_CONFLICT_WITHOUT_IT = (
+ )
+ 
+ 
+-def test_sadk2_a_conflict_for_the_same_object_without_the_rename_is_still_caught(  # noqa: F811
 +def test_a_conflict_for_the_same_object_without_the_rename_is_still_caught(  # noqa: F811
-+        loopback_server, tmp_path, monkeypatch):
-+    """The restore drops the rename and leaves that same folder in conflict,
-+    shown with the server's name (the local version is the server's copy);
-+    the settle chooses "use the server's version" for exactly that folder.
-+    The choice discharges only a held write the page showed for its object,
-+    so the rename is still named gone."""
-+    _patched_page(tmp_path, monkeypatch, *DROP_WITH_A_CONFLICT_WITHOUT_IT)
+         loopback_server, tmp_path, monkeypatch):
+     """The restore drops the rename and leaves that same folder in conflict,
+     shown with the server's name (the local version is the server's copy);
+@@ -377,10 +361,10 @@ def test_sadk2_a_conflict_for_the_same_object_without_the_rename_is_still_caught
+     The choice discharges only a held write the page showed for its object,
+     so the rename is still named gone."""
+     _patched_page(tmp_path, monkeypatch, *DROP_WITH_A_CONFLICT_WITHOUT_IT)
+-    SecondAdminMachine.server = loopback_server
 +    TeamLogMachine.server = loopback_server
-+    chosen: list = []
-+
+     chosen: list = []
+ 
+-    class Watched(SecondAdminMachine):
 +    class Watched(TeamLogMachine):
-+        def _web_do(self, action, label, **step):
-+            if action == "use_server" and self.web_set_aside_held:
-+                shown = self._web_snap(self.web_view)
-+                chosen.append([(self.events[e].obj, tuple(self.events[e].state), shown.get(self.events[e].obj))
-+                               for e in self.web_set_aside_held if self.events[e].obj in self.web_view["conflicts"]])
-+            return super()._web_do(action, label, **step)
-+
-+    with pytest.raises(AssertionError, match=GONE):
+         def _web_do(self, action, label, **step):
+             if action == "use_server" and self.web_set_aside_held:
+                 shown = self._web_snap(self.web_view)
+@@ -389,14 +373,14 @@ def test_sadk2_a_conflict_for_the_same_object_without_the_rename_is_still_caught
+             return super()._web_do(action, label, **step)
+ 
+     with pytest.raises(AssertionError, match=GONE):
+-        _run(Watched, SADK2)
 +        _run(Watched, renamed=True)
-+    # The choice was made for the held write's own object, shown without it.
-+    assert chosen and any(chosen), chosen
-+    assert all(state != view for row in chosen for _obj, state, view in row), chosen
-+
-+
+     # The choice was made for the held write's own object, shown without it.
+     assert chosen and any(chosen), chosen
+     assert all(state != view for row in chosen for _obj, state, view in row), chosen
+ 
+ 
+-def test_sadk2_a_rename_shown_but_not_in_conflict_is_still_caught(loopback_server, tmp_path, monkeypatch):  # noqa: F811
+-    """Review 2 (B1): the restore drops the rename while another object (its
 +def test_a_rename_shown_but_not_in_conflict_is_still_caught(loopback_server, tmp_path, monkeypatch):  # noqa: F811
 +    """The restore drops the rename while another object (its
-+    parent) is in conflict, and the page still SHOWS the rename at the choice
-+    (display only: not queued, not in conflict, not in the record), modelled
-+    by the view the choice is checked against. The settle chooses "use the
-+    server's version" for that other object: the content condition alone
-+    would match the rename and excuse it; the object condition (its own
-+    object in the conflict list) does not, so the rename is named gone."""
-+    _patched_page(tmp_path, monkeypatch, *DROP_WITH_ANOTHER_CONFLICT)
+     parent) is in conflict, and the page still SHOWS the rename at the choice
+     (display only: not queued, not in conflict, not in the record), modelled
+     by the view the choice is checked against. The settle chooses "use the
+@@ -404,16 +388,16 @@ def test_sadk2_a_rename_shown_but_not_in_conflict_is_still_caught(loopback_serve
+     would match the rename and excuse it; the object condition (its own
+     object in the conflict list) does not, so the rename is named gone."""
+     _patched_page(tmp_path, monkeypatch, *DROP_WITH_ANOTHER_CONFLICT)
+-    SecondAdminMachine.server = loopback_server
 +    TeamLogMachine.server = loopback_server
-+    seen: list = []
-+
+     seen: list = []
+ 
+-    class ShowsIt(SecondAdminMachine):
 +    class ShowsIt(TeamLogMachine):
-+        def _web_discarded_set_aside(self, conflicts, shown):
-+            held = {self.events[e].obj: tuple(self.events[e].state) for e in self.web_set_aside_held}
-+            seen.append((list(conflicts), sorted(held)))
-+            return super()._web_discarded_set_aside(conflicts, {**shown, **held})
-+
-+    with pytest.raises(AssertionError, match=GONE):
+         def _web_discarded_set_aside(self, conflicts, shown):
+             held = {self.events[e].obj: tuple(self.events[e].state) for e in self.web_set_aside_held}
+             seen.append((list(conflicts), sorted(held)))
+             return super()._web_discarded_set_aside(conflicts, {**shown, **held})
+ 
+     with pytest.raises(AssertionError, match=GONE):
+-        _run(ShowsIt, SADK2)
 +        _run(ShowsIt, renamed=True)
-+    # The choice was made while the rename was held, for another object only.
-+    assert seen and all(held and not set(conflicts) & set(held) for conflicts, held in seen), seen
+     # The choice was made while the rename was held, for another object only.
+     assert seen and all(held and not set(conflicts) & set(held) for conflicts, held in seen), seen
 diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
 index b8ba247..3b41f8f 100644
 --- a/tests/test_what_is_held_is_listed.py
