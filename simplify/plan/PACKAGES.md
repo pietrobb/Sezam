@@ -131,6 +131,8 @@ Each needs a test on all three programs: both folders stand at the top with all 
 - 4.3 (page) + 4.8, note 1: window 2 never saw the lost week and stores its state as the common one; window 1 said "No" and is reloaded: not asked again, and what it had SENT in the lost week is gone and in no file. Script x1.review/older_losses.py.
 - 4.3 (page) + 4.8, note 2: after "No" another device changes the password on the put-back server; she signs in with the new one and says "Yes": the saved file names the new password's settings, so neither password opens it.
 - P1, note 3: "Use the server's version" after "No" with a shorter log still puts the log back. Note 5: give `body?.team_log?.length` a test or take it out.
+- P1 (recheck x1.review2.md, one-line repairs tried in x1.review2/repairs.diff, stories in x1.review2/stories.py): (a) a private top folder made offline and then a team log this browser refuses: only the folder's key goes out, folder and item vanish from the screen until the log fits (webPersonalTree); (b) a removal is in the log but its last request got lost, then the role is handed over: every Retry stops at 'Admin required' and a text typed offline never goes out (finishWebRevocation: 403 as 404).
+- 3.3c (same recheck): after the role is handed over each Retry says 'the team log does not allow this change' although all texts went out.
 - 3.3c, note 4: a waiting removal can go out before the page notices the loss (`/api/team-log` does not name the last change seen).
 - C3, note 7: keep r13_handover_signs_the_record_a_forger_signed until E2 or let mutant FG1 go with it. Note 6: `GET /api/team-log` and `readmit_member` need a living test's name in the authority map. Note 9: six names in owed.json are in no file; say so at the tag.
 - 4.3 (page), note 8: a new password that meets the loss before any download shows the server's raw sentence.
@@ -147,3 +149,9 @@ Each needs a test on all three programs: both folders stand at the top with all 
 - **4.2a a2 (server), required test, a lost text:** a member closes an entry to AI agents (tier 2) on top of his vault or in an ordinary folder there. The server refuses it on every push ("invalid personal DEK metadata"); a new folder with such an entry is refused with everything in it. The entry never leaves the device. In a folder made with "create-personal" it arrives. Test: every place of a member x every AI rule x new and old folder: after one push a second device has it.
 - 5.3 or after the release: CSV and Bitwarden exports have no empty folders, tags, AI rules or allowed actions (say so at the export). History passwords in files of other programs are neither imported nor named.
 - 4.5 or 5.3: a member with 200 private folders on top waits 49 s for an import of 2,000 entries (the vault looks at each folder for every entry).
+
+## Found on 30 December from the red CI run (the admin role goes away and comes back)
+- 5.2 (random test, model): a phone and a page that belong to the FOUNDER while somebody else is admin; the role given away and back in ordinary use; the admin before shares a folder out of his private one. Both faults of 30 December (36e94f2 desktop, 91bca11 phone) lay there and no random run could meet them.
+- 5.2: every tests/test_guard_*.py story also on page and phone where it runs on the desktop alone today (test_guard_an_ordinary_week: the hand-over story).
+- To tell in 5.3 (documents) or solve in 3.3: an admin who hands the role over loses what he made and never shared by name, until the next admin shares it with him. The program should offer that at the hand-over.
+

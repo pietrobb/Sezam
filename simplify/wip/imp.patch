@@ -11,7 +11,7 @@ index 941791b..0d9ea1b 100644
  | `unlock_with_kek` | opens the vault with a KEK (broker session) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_ai_s1b_control.py |
  | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index b0a930e..98a8d99 100644
+index b0a930e..1cd583b 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -2889,7 +2889,7 @@ TOTP seed je uložený ako field v `encrypted_data`:
@@ -41,7 +41,7 @@ index b0a930e..98a8d99 100644
 +
 +Rovnaký text znamená rovnaké kľúče a hodnoty polí; veľkosť písmen v mene, prázdne polia a poradie sa nerátajú. Prílohy (KeePass, 1Password) a passkey (Bitwarden) nemajú v Sezame miesto: položka vojde a chýbajúca príloha je vymenovaná.
 +
-+**Súbor iného programu** príde celý: aj to, čo položka hovorila predtým (celé staršie verzie z KeePass, staršie heslá z Bitwardenu a 1Password; skryté polia `old …`), poznámka priečinka (záznam `Notes of this folder`), názvy sekcií 1Password (`Sekcia: pole`) a kolekcie organizácie Bitwarden (ako priečinky). Bez slova sa vynechajú len dátumy, ikony, farby, obľúbené, polia bez hodnoty a nastavenia programu. `test_every_text_in_a_file_of_another_program_is_in_the_vault_or_named` to drží: čo má súbor a nie je v trezore ani vymenované, musí byť v zozname `LEFT_OUT_SILENTLY`.
++**Súbor iného programu** príde celý: aj to, čo položka hovorila predtým (celé staršie verzie z KeePass, staršie heslá z Bitwardenu a 1Password; skryté polia `old …`), poznámka priečinka (záznam `Notes of this folder`), názvy sekcií 1Password (`Sekcia: pole`) a kolekcie organizácie Bitwarden (ako priečinky). Bez slova sa vynechajú len meno účtu v tom programe, dátumy, ikony, farby, obľúbené, polia bez hodnoty a nastavenia programu. `test_every_text_in_a_file_of_another_program_is_in_the_vault_or_named` to drží: čo má súbor a nie je v trezore ani vymenované, musí byť v zozname `LEFT_OUT_SILENTLY`.
 +
 +**Kto položku uvidí:** súbor má meno priečinka, nie to, čí je. Pri zápise platí na každej úrovni cesty: priečinok napísaný rovnako, potom vlastný pred zdieľaným. Čo mohlo byť zo zdieľaného, tak ostane súkromné a človek to presunie sám. Ak je toho mena viac zdieľaných s rôznymi čitateľmi, položka ide do `Personal`. Ak je len jeden a je zdieľaný, položka ide doň a import ju vymenuje pod „Others can read these now“. Predvolený tier okna nikdy neotvorí záznam, ktorý je v trezore uzavretejší.
 +
@@ -50,7 +50,7 @@ index b0a930e..98a8d99 100644
  ## Appendix C: Chybové scenáre
  
 diff --git a/docs/index.html b/docs/index.html
-index 33036c6..5267440 100644
+index 33036c6..bd46e9c 100644
 --- a/docs/index.html
 +++ b/docs/index.html
 @@ -547,8 +547,8 @@ X25519 &mdash; ENCRYPTION pair (envelope encryption)
@@ -90,7 +90,7 @@ index 33036c6..5267440 100644
 +</ul>
 +<p>From another password manager every text comes in, also what an entry said before (KeePass keeps whole earlier versions, Bitwarden and 1Password earlier passwords): it is in hidden fields whose names start with <code>old</code>. What is written on a folder is in an entry <code>Notes of this folder</code>.</p>
 +<p>Files attached to an entry and passkeys have no place in Sezam. The entry comes in, and what is missing is named. A Bitwarden file does not say which entries have attached files, so look for them in Bitwarden before you delete it.</p>
-+<p>These do not come in and are not named: dates (of changes, of expiry), icons, colours, favourites, fields without a value, and the other program's settings for an entry (auto-type, asking for the master password again).</p>
++<p>These do not come in and are not named: the name of your account in the other program, dates (of changes, of expiry), icons, colours, favourites, fields without a value, and the other program's settings for an entry (auto-type, asking for the master password again).</p>
 +
  <h3>CSV format</h3>
  <div class="code-block"><pre>folder,name,field_key,field_value,sensitive,tier
@@ -3097,10 +3097,10 @@ index a5ddfad..8239e8c 100644
      broken.lock()
 diff --git a/tests/test_an_import_names_what_it_leaves_out.py b/tests/test_an_import_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..59587a9
+index 0000000..4a38f98
 --- /dev/null
 +++ b/tests/test_an_import_names_what_it_leaves_out.py
-@@ -0,0 +1,1247 @@
+@@ -0,0 +1,1248 @@
 +"""A backup that cannot be taken back is a lost backup.
 +
 +The promise, for every format, for everybody and for each of the three ways to treat a conflict: after 'sezam import'
@@ -3889,7 +3889,8 @@ index 0000000..59587a9
 +        note, day = {"type": 2, "secureNote": {"type": 0}}, "2024-12-01T12:00:00.000Z"
 +        return {"encrypted": False, "folders": [{"id": "f1", "name": "folder one/folder two"}], "collections": [
 +            {"id": "c1", "organizationId": "o", "name": "collection one", "externalId": None},
-+            {"id": "c2", "organizationId": "o", "name": "collection two", "externalId": None}], "items": [
++            {"id": "c2", "organizationId": "o", "name": "collection two", "externalId": None},
++            {"id": "c3", "organizationId": "o", "name": "collection three", "externalId": None}], "items": [
 +            {"id": "i1", "organizationId": None, "folderId": "f1", "collectionIds": None, "type": 1, "reprompt": 1,
 +             "name": "the login", "notes": "note of the login", "favorite": True, "creationDate": day,
 +             "revisionDate": day, "deletedDate": None, "login": {
@@ -3902,7 +3903,7 @@ index 0000000..59587a9
 +             "passwordHistory": [{"lastUsedDate": day, "password": f"{SECRET} before"},
 +                                 {"lastUsedDate": day, "password": f"{SECRET} long before"}]},
 +            {**note, "name": "in one collection", "collectionIds": ["c1"], "notes": "note one"},
-+            {**note, "name": "in two collections", "collectionIds": ["c2", "c1"], "notes": "note two"},
++            {**note, "name": "in two collections", "collectionIds": ["c2", "c3"], "notes": "note two"},
 +            {"type": 3, "name": "the card", "card": {"cardholderName": f"{SECRET} holder", "number": f"{SECRET} number",
 +                                                     "code": f"{SECRET} code"}},
 +            {"type": 4, "name": "the person", "identity": {"ssn": f"{SECRET} ssn", "city": f"{SECRET} city"}},
@@ -4716,3 +4717,51 @@ index b8ba247..688deb0 100644
      assert tree(t.admin, None) == before
  
  
+diff --git a/tests/test_zz_speed.py b/tests/test_zz_speed.py
+new file mode 100644
+index 0000000..3ff198d
+--- /dev/null
++++ b/tests/test_zz_speed.py
+@@ -0,0 +1,42 @@
++"""How long an import of 2,000 items into 200 folders takes (copied to tests/ to run; prints only)."""
++import time, shutil
++import pytest
++from tests.test_integration_client_server import _vault, server  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import team  # noqa: F401
++
++
++def go(vault, path, mode):
++    try:
++        from sezam.importers import import_items, read_items
++        run = lambda: import_items(vault, read_items("csv", path), conflict_mode=mode)
++    except ImportError:
++        from sezam.importers.csv_import import import_csv
++        from sezam.vault.snapshots import take_snapshot
++        run = lambda: (take_snapshot(vault.db, "import"), import_csv(vault, path, conflict_mode=mode))[1]
++    start = time.perf_counter()
++    done = run()
++    return round(time.perf_counter() - start, 2), str(done).splitlines()[0][:60]
++
++
++def write(path, tier, tops=20):
++    with open(path, "w") as f:
++        f.write("folder,name,field_key,field_value,sensitive,tier\n")
++        for i in range(2000):
++            n = i % 200
++            f.write(f"Top{n % tops}/F{n},item{i},username,u{i},0,{tier}\nTop{n % tops}/F{n},item{i},password,p{i},1,{tier}\n")
++
++
++@pytest.mark.parametrize("tier", ["", "2"])
++def test_alone(tmp_path, tier):
++    write(tmp_path / "x.csv", tier)
++    vault = _vault(tmp_path / "v", "admin")
++    print("\nSPEED alone tier", repr(tier), "new", go(vault, tmp_path / "x.csv", "duplicate"),
++          "again/skip", go(vault, tmp_path / "x.csv", "skip"))
++    vault.lock()
++
++
++@pytest.mark.parametrize("tier", ["", "2"])
++def test_admin(team, tmp_path, tier):  # noqa: F811
++    write(tmp_path / "x.csv", tier)
++    print("\nSPEED admin tier", repr(tier), "new", go(team.admin, tmp_path / "x.csv", "duplicate"),
++          "again/skip", go(team.admin, tmp_path / "x.csv", "skip"))

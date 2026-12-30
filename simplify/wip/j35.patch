@@ -1863,7 +1863,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..bc22df5 100644
+index 11e9c0f..fc6bf2a 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -2157,6 +2157,67 @@ index 11e9c0f..bc22df5 100644
      ),
      Mutant(
          "US40", "branch", "mobile/lib/services/vault_service.dart",
+@@ -17208,8 +17204,8 @@ MUTANTS += (
+     ),
+     Mutant(
+         "WL5", "revert", "src/sezam/vault/whose.py",
+-        '        return whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
+-        '        return whose in (ANOTHERS, THE_TEAMS) and in_root\n',
++        '            alone = whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
++        '            alone = whose in (ANOTHERS, THE_TEAMS) and in_root\n',
+         (HELD + "test_what_a_colleague_puts_in_a_folder_he_took_home_has_no_line[Bob-for his own]",),
+         "what a colleague puts, for himself, in a folder he took home has a line at everybody whose change to it waits",
+     ),
+@@ -17391,22 +17387,22 @@ MUTANTS += (
+     # Whose is what does not open: the key of its name says it (whose.py), and an export asks the broker.
+     Mutant(
+         "WL31", "open", "src/sezam/vault/whose.py",
+-        '        return whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
+-        '        return whose == ANOTHERS\n',
++        '            alone = whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
++        '            alone = whose == ANOTHERS\n',
+         (HELD + "test_a_folder_of_the_team_he_may_not_read_is_no_business_of_his",),
+         "what a pull hung in the root out of a shared folder he may not read has a line there",
+     ),
+     Mutant(
+         "WL32", "open", "src/sezam/vault/whose.py",
+-        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n',
+-        '            return False and (\n',
++        '            alone = in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
++        '            alone = False\n',
+         (HELD + "test_a_folder_the_server_leaves_out_brings_no_line_for_what_lies_in_it[the folder and its key]",),
+         "a server that leaves out a colleague's private folder and its key brings what lies in it into the list",
+     ),
+     Mutant(
+         "WL33", "revert", "src/sezam/vault/whose.py",
+-        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n',
+-        '            return in_root and (\n',
++        '            alone = in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
++        '            alone = in_root\n',
+         (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
+         "an own item in the root is left out without a word when its key is not here",
+     ),
+@@ -17497,11 +17493,18 @@ MUTANTS += (
+     ),
+     Mutant(
+         "WL46", "revert", "src/sezam/vault/whose.py",
+-        '                not self._opens_by_itself(row["id"]))\n',
+-        '                True)\n',
++        '        return alone and not self._opens_by_itself(row["id"])\n',
++        '        return alone\n',
+         (HELD + "test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out",),
+         "an own folder whose items open stands nowhere when the server leaves out the folder above it",
+     ),
++    Mutant(
++        "WL47", "revert", "src/sezam/vault/whose.py",
++        '        return alone and not self._opens_by_itself(row["id"])\n',
++        '        return alone and (whose != NOBODY_KNOWS or not self._opens_by_itself(row["id"]))\n',
++        (HELD + "test_what_an_admin_before_her_shared_stands_in_her_tree[the one she had]",),
++        "a folder the admin before her shared out of his private one stands nowhere in the tree of who is admin now",
++    ),
+ )
+ 
+ 
 diff --git a/server/app/unsigned_fields.py b/server/app/unsigned_fields.py
 index 1aa75b3..3d4b9e3 100644
 --- a/server/app/unsigned_fields.py
@@ -3139,6 +3200,30 @@ index 8fb5367..25a33ca 100644
              self._db.execute("DELETE FROM vault_meta WHERE key = ?", (pending_states.JOINED_UNPULLED,))
              self._advance_commit_anchor(max_seq, resp.get("max_token"), reset=True)
              self._db.commit()
+diff --git a/src/sezam/vault/whose.py b/src/sezam/vault/whose.py
+index fcfb405..fcd600d 100644
+--- a/src/sezam/vault/whose.py
++++ b/src/sezam/vault/whose.py
+@@ -90,11 +90,16 @@ class Whose:
+         nobody can tell which one                          pull hung there
+         ============================ ===================== =====================
+ 
++        A folder with a key of its own that opens here is his, whatever its
++        name says: who is admin after somebody else reads what that one shared
++        out of his private folder, and its name lies under that one's own key.
++
+         While the log of the team is refused, nobody can tell a key of the
+         team from one of somebody else's: then it counts as the team's.
+         """
+         whose, in_root = self._key(header_key(row["encrypted_meta"])), folder_id == self._db.get_meta("root_node_id")
+         if whose == NOBODY_KNOWS:  # damaged, or the server left the key out
+-            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (
+-                not self._opens_by_itself(row["id"]))
+-        return whose == ANOTHERS or whose == THE_TEAMS and in_root
++            alone = in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})
++        else:
++            alone = whose == ANOTHERS or whose == THE_TEAMS and in_root
++        return alone and not self._opens_by_itself(row["id"])
 diff --git a/tests/cleared_marks_until_l1_6.py b/tests/cleared_marks_until_l1_6.py
 deleted file mode 100644
 index 054ecd6..0000000
@@ -5750,6 +5835,45 @@ index 271dacb..0000000
 -    assert "live_state_hash: liveStateHash" in APP
 -    assert "gcFloor: Number(data.gc_floor_seq)" in APP
 -    assert "last_sync_seq: syncPosition" in APP
+diff --git a/tests/test_what_is_held_is_listed.py b/tests/test_what_is_held_is_listed.py
+index b8ba247..3b41f8f 100644
+--- a/tests/test_what_is_held_is_listed.py
++++ b/tests/test_what_is_held_is_listed.py
+@@ -913,3 +913,34 @@ def test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out(t
+     lines, found = tree(third, None), [hit["path"] for hit in third.search("deep")]
+     third.lock()
+     assert f"{_name('folder', x)}/deep" in lines and found == [_name("folder", x)]
++
++
++@pytest.mark.parametrize("device", ["the one she had", "a new one"])
++def test_what_an_admin_before_her_shared_stands_in_her_tree(team, device):  # noqa: F811
++    """Bob is the admin for a week. He shares Projects with Carol, out of his private folder, and hands the role
++    back. The admin reads Projects now. Its name lies under Bob's own key, so it does not open for her, and
++    b39578e left the folder out of her tree with all that is in it. Bob's private things have no line."""
++    from sezam.vault.team_migration import hand_over_admin
++
++    t = team
++    before = tree(t.admin, None)
++    hand_over_admin(t.admin, t.client, t.bob_id, lambda _fingerprint: True)
++    t.bobs.pull()
++    assert t.bobs.push()["conflicts"] == []
++    projects = t.bob.create_node("Projects")
++    t.bob.create_entry(projects, "plan", _typed("p1"))
++    t.bob.create_entry(t.bob.create_node("Below", parent_id=projects), "deep", _typed("p2"))
++    t.bob.create_entry(t.bob.create_node("For him alone"), "bank", _typed("his"))
++    assert t.bobs.push()["conflicts"] == []
++    _share_with_logged_member(t.url, t.bob, t.carol_id, projects, "read")
++    hand_over_admin(t.bob, t.bobs, t.admin.db.get_meta("user_id"), lambda _fingerprint: True)
++    if device == "a new one":
++        hers, client = _new_desktop(t.url, t.tmp_path, "third")
++    else:
++        hers, client = t.admin, t.client
++    client.pull()
++    hers.lock(), hers.unlock(PASSWORD)
++    name = _name("shared folder", projects)
++    assert tree(hers, None) == before | {f"{name}/", f"{name}/plan", f"{name}/Below/", f"{name}/Below/deep"}
++    assert hers.find_entry_by_path(f"{name}/Below/deep")["fields"][0]["value"] == "p2"
++    hers.lock()
 diff --git a/tests/vectors/next_cursor.json b/tests/vectors/next_cursor.json
 index e10cec4..e8d07ba 100644
 --- a/tests/vectors/next_cursor.json
