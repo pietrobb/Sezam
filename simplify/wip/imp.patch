@@ -1,3 +1,15 @@
+diff --git a/docs/AUTHORITY_MAP.md b/docs/AUTHORITY_MAP.md
+index 941791b..0d9ea1b 100644
+--- a/docs/AUTHORITY_MAP.md
++++ b/docs/AUTHORITY_MAP.md
+@@ -213,6 +213,7 @@ Local changes; the push sends them and the server decides there.
+ | `set_password_after_shares` | the KEK wrap of a vault without a server, after its shares opened it | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `org_recovery_server:reset_with_shares` |
+ | `settle_handover_envelopes` | drops or marks sent the envelopes of a handover that failed or landed | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.team_migration:hand_over_admin` |
+ | `setup_org_recovery` | printed shares of a vault without a server | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_org_recovery_resetup_review_n4.py |
++| `takes_no_tier2` | — | — | — | test_an_import_names_what_it_leaves_out.py |
+ | `unlock` | opens the vault with the master password | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
+ | `unlock_with_kek` | opens the vault with a KEK (broker session) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_ai_s1b_control.py |
+ | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
 index b0a930e..50f7ae5 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
@@ -100,9 +112,20 @@ index 33036c6..04967ed 100644
  
  <h3>Export</h3>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 580d92a..205ccea 100644
+index 580d92a..673bb53 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
+@@ -1146,8 +1146,8 @@ MUTANTS = (
+     ),
+     Mutant(
+         "R12d", "revert", "src/sezam/vault/crud.py",
+-        "        if above + below >= MAX_FOLDERS_ABOVE:\n            raise ValueError(\n",
+-        "        if above + below > MAX_FOLDERS_ABOVE:\n            raise ValueError(\n",
++        "        if above + below >= MAX_FOLDERS_ABOVE:\n            raise Refused(\n",
++        "        if above + below > MAX_FOLDERS_ABOVE:\n            raise Refused(\n",
+         ("tests/test_r12_own_folders_past_the_depth_limit.py",),
+         "R12: the desktop keeps a folder with 64 folders above it, which the other devices refuse",
+     ),
 @@ -17174,6 +17174,7 @@ MUTANTS += (
      ),
  )
@@ -111,7 +134,35 @@ index 580d92a..205ccea 100644
  HELD = "tests/test_what_is_held_is_listed.py::"
  
  MUTANTS += (
-@@ -17467,17 +17468,17 @@ MUTANTS += (
+@@ -17334,7 +17335,7 @@ MUTANTS += (
+     ),
+     Mutant(
+         "WL23", "branch", "src/sezam/cli.py",
+-        '    skipped["entries"] += live - sum(1 for entry in entries if entry["node_id"] == node_id)\n',
++        '    skipped["entries"] += live + left_there - len(entries)\n',
+         '    skipped["entries"] += live - len(entries)\n',
+         (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[an item-moved]",),
+         'what was left in a deleted folder hides from the export that something else does not open',
+@@ -17398,14 +17399,16 @@ MUTANTS += (
+     ),
+     Mutant(
+         "WL32", "open", "src/sezam/vault/whose.py",
+-        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
++        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n'
++        '                not self._opens_by_itself(row["id"]))\n',
+         '            return False\n',
+         (HELD + "test_a_folder_the_server_leaves_out_brings_no_line_for_what_lies_in_it[the folder and its key]",),
+         "a server that leaves out a colleague's private folder and its key brings what lies in it into the list",
+     ),
+     Mutant(
+         "WL33", "revert", "src/sezam/vault/whose.py",
+-        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
++        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n'
++        '                not self._opens_by_itself(row["id"]))\n',
+         '            return in_root\n',
+         (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
+         "an own item in the root is left out without a word when its key is not here",
+@@ -17467,17 +17470,17 @@ MUTANTS += (
          "a folder whose key is dead stands nowhere once the folder it lies in is deleted",
      ),
      Mutant(
@@ -136,7 +187,7 @@ index 580d92a..205ccea 100644
          (HELD + "test_an_item_closed_to_an_ai_agent_does_not_come_back_open",),
          "an item the file calls closed to an AI agent goes into a shared folder the agent sees",
      ),
-@@ -17502,6 +17503,580 @@ MUTANTS += (
+@@ -17502,6 +17505,580 @@ MUTANTS += (
          (HELD + "test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out",),
          "an own folder whose items open stands nowhere when the server leaves out the folder above it",
      ),
@@ -717,6 +768,18 @@ index 580d92a..205ccea 100644
  )
  
  
+diff --git a/src/sezam/authority.py b/src/sezam/authority.py
+index e762125..dd3c8d9 100644
+--- a/src/sezam/authority.py
++++ b/src/sezam/authority.py
+@@ -124,6 +124,7 @@ VAULT: dict[str, Op] = {
+                                        part_of=("sezam.vault.team_migration:hand_over_admin",)),
+     "setup_org_recovery": local("printed shares of a vault without a server",
+                                 "tests/test_org_recovery_resetup_review_n4.py"),
++    "takes_no_tier2": read("tests/test_an_import_names_what_it_leaves_out.py"),
+     "unlock": local("opens the vault with the master password", "tests/test_e2e_scenarios.py"),
+     "unlock_with_kek": local("opens the vault with a KEK (broker session)", "tests/test_ai_s1b_control.py"),
+     "update_entry": pushed("an entry's fields", "tests/test_sync_state_machine.py"),
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
 index bebdb88..b4a46eb 100644
 --- a/src/sezam/cli.py
@@ -1569,7 +1632,7 @@ index c0e9397..65a9387 100644
      def _show_export_dialog(self):
          if not self._vault or not self._vault.is_unlocked:
 diff --git a/src/sezam/importers/__init__.py b/src/sezam/importers/__init__.py
-index d523180..521361e 100644
+index d523180..9ce0b39 100644
 --- a/src/sezam/importers/__init__.py
 +++ b/src/sezam/importers/__init__.py
 @@ -1,57 +1,86 @@
@@ -1646,8 +1709,10 @@ index d523180..521361e 100644
 +from collections import defaultdict
 +from dataclasses import dataclass, field
 +
++from ..vault.snapshots import SnapshotError, take_snapshot
 +from .bitwarden import read_bitwarden
 +from .csv_import import read_csv
++from .into_vault import Import
 +from .keepass import read_keepass
 +from .onepassword import read_1password
 +from .plaintext import read_plaintext
@@ -1700,14 +1765,12 @@ index d523180..521361e 100644
 +
 +def import_items(vault, items: list[dict], tier: int | None = None, conflict_mode: str = "skip") -> Report:
 +    """Put ``items`` into the vault. ``tier``: for those the file gives none."""
-+    from ..vault.snapshots import SnapshotError, take_snapshot
-+    from .into_vault import Import
-+
 +    report = Report()
 +    try:
 +        take_snapshot(vault.db, "import")
-+        Import(vault, conflict_mode, report).put_all(
-+            [{**item, "tier": tier if item["tier"] is None else item["tier"]} for item in items])
++        run = Import(vault, conflict_mode, report)
++        # By its class, so that tests/test_authority_map.py finds the way from the command to Vault.create_entry.
++        Import.put_all(run, [{**item, "tier": tier if item["tier"] is None else item["tier"]} for item in items])
 +    except SnapshotError as exc:
 +        raise ImportStopped(f"Nothing was imported: {exc}") from exc
 +    except Exception as exc:
@@ -2667,10 +2730,10 @@ index a5ddfad..8239e8c 100644
      broken.lock()
 diff --git a/tests/test_an_import_names_what_it_leaves_out.py b/tests/test_an_import_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..50c5ffb
+index 0000000..55de4e4
 --- /dev/null
 +++ b/tests/test_an_import_names_what_it_leaves_out.py
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,892 @@
 +"""A backup that cannot be taken back is a lost backup.
 +
 +The promise, for every format, for everybody and for each of the three ways to treat a conflict: after 'sezam import'
@@ -3122,6 +3185,7 @@ index 0000000..50c5ffb
 +    assert (code, named(said)) == (1, ([], ["Ops/card", "Ops/x"])) and "A tier-2 entry cannot be in a shared" in said
 +    assert held(t.admin) == before | {"Closed/card": [{"pin": "3"}], "Mine/card": [{"pin": "4"}]}
 +    assert t.admin.read_entry(entry_at(t.admin, "Mine/card"))["tier"] == 2
++    assert t.admin.takes_no_tier2(t.ops) and not t.admin.takes_no_tier2(t.mine)
 +
 +
 +def test_of_folders_with_one_name_the_private_one_takes_the_entry(team, tmp_path, monkeypatch):  # noqa: F811

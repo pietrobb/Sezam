@@ -126,3 +126,11 @@ Found by the review of p32m (note 1 and 2) and by the builder of L1-6 (l16.build
 Each needs a test on all three programs: both folders stand at the top with all their content and their names, what was typed goes out, the removal is complete, dragging one away ends the circle.
 4. (from p32m.review2.md, note 4) Both take the same shared folder home at the same time, then one gives it back. The other's waiting move wins. Six things in the folder are refused on the admin's other desktop and on every new one ("skipped: 6"); they are on the server and on his first desktop. A move has to carry what is in the folder. 4.2a.
 5. (p32m.review2.md, "to decide") Items from a member's export, imported into another vault, are all closed to an AI agent; the folder cannot be shared until each rule is changed. Share must name the way out. 4.2b.
+
+## Stories from the review of X C1/C2 (x1.review.md, 30 December), all older than X
+- 4.3 (page) + 4.8, note 1: window 2 never saw the lost week and stores its state as the common one; window 1 said "No" and is reloaded: not asked again, and what it had SENT in the lost week is gone and in no file. Script x1.review/older_losses.py.
+- 4.3 (page) + 4.8, note 2: after "No" another device changes the password on the put-back server; she signs in with the new one and says "Yes": the saved file names the new password's settings, so neither password opens it.
+- P1, note 3: "Use the server's version" after "No" with a shorter log still puts the log back. Note 5: give `body?.team_log?.length` a test or take it out.
+- 3.3c, note 4: a waiting removal can go out before the page notices the loss (`/api/team-log` does not name the last change seen).
+- C3, note 7: keep r13_handover_signs_the_record_a_forger_signed until E2 or let mutant FG1 go with it. Note 6: `GET /api/team-log` and `readmit_member` need a living test's name in the authority map. Note 9: six names in owed.json are in no file; say so at the tag.
+- 4.3 (page), note 8: a new password that meets the loss before any download shows the server's raw sentence.
