@@ -39165,7 +39165,7 @@ index 989d53c..f3ae6d8 100644
      assert call("may_open_superseded", team=TEAM_G3, key="g1") is True
      assert call("may_open_superseded", team=revoked, key="g1") is False
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
-index 9af3de9..90d443e 100644
+index 9af3de9..8428ffe 100644
 --- a/tests/test_sync_state_machine.py
 +++ b/tests/test_sync_state_machine.py
 @@ -45,10 +45,11 @@ import sys
@@ -40237,7 +40237,21 @@ index 9af3de9..90d443e 100644
              if "FullResyncRequiredException" in result["error"]:
                  # The app's dialog: export, full resync to the server's state.
                  coverage_event("the phone asks for a full resync")
-@@ -3400,8 +3299,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3393,15 +3292,20 @@ class SyncMachine(RuleBasedStateMachine):
+             self.phone_view["session"] = False
+ 
+     def _phone_folders(self) -> list[str]:
+-        return [n["id"] for n in self.phone_view.get("nodes", [])]
++        """Not one below a folder that was deleted: the phone shows it, but nothing can be saved in it there
++        (docs/ZNAME_OBMEDZENIA.md, "Čo niekto vložil do priečinka, ktorý iný medzitým zmazal")."""
++        above = {n["id"]: n["parent"] for n in self.phone_view.get("nodes", [])}
++        found = {"ROOT"}
++        while more := {node for node, parent in above.items() if parent in found} - found:
++            found |= more
++        return sorted(found - {"ROOT"})
+ 
+     def _phone_entries(self) -> list[str]:
+         return [e["id"] for e in self.phone_view.get("entries", [])]
  
      def _phone_write(self, obj: str | None, state: tuple, label: str, action: str, **step) -> None:
          """A write on the phone, made with what it knew; the Sync sends it."""
@@ -40247,7 +40261,7 @@ index 9af3de9..90d443e 100644
          before = self._phone_snap(self.phone_view)
          result = self._phone_do(action, label, **step)
          if result["error"] is not None:
-@@ -3427,8 +3325,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3427,8 +3331,7 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_create_entry(self, data):
@@ -40257,7 +40271,7 @@ index 9af3de9..90d443e 100644
          folder = self._pick(data, self._phone_folders(), "folder")
          if folder is None:
              return
-@@ -3439,8 +3336,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3439,8 +3342,7 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_create_folder(self, data):
@@ -40267,17 +40281,24 @@ index 9af3de9..90d443e 100644
          parent = self._pick(data, self._phone_folders() + ["ROOT"], "parent")
          name = self._token("F")
          self._phone_write(None, (True, name, parent), f"create folder {name} under {parent}", "create_folder",
-@@ -3449,8 +3345,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3449,21 +3351,20 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_edit_entry(self, data):
 -        if not self._phone_ready():
 -            return
+-        entry = self._pick(data, self._phone_entries(), "entry")
 +        self._phone_ready()
-         entry = self._pick(data, self._phone_entries(), "entry")
++        shown, folders = self._phone_snap(self.phone_view), {"ROOT", *self._phone_folders()}
++        entry = self._pick(data, [e for e in self._phone_entries() if shown[e][2] in folders], "entry")
          if entry is None:
              return
-@@ -3462,8 +3357,7 @@ class SyncMachine(RuleBasedStateMachine):
+         name = self._token("E")
+-        parent = self._phone_snap(self.phone_view)[entry][2]
++        parent = shown[entry][2]
+         self._phone_write(entry, (True, name, parent), f"edit entry {entry} -> {name}", "edit_entry",
+                           id=entry, name=name, value=name)
+ 
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_delete_entry(self, data):
@@ -40287,7 +40308,7 @@ index 9af3de9..90d443e 100644
          entry = self._pick(data, self._phone_entries(), "entry")
          if entry is None:
              return
-@@ -3483,8 +3377,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3483,8 +3384,7 @@ class SyncMachine(RuleBasedStateMachine):
          The phone may refuse or open offline; it must not throw, and after an
          honest sign-in the settle finds nothing forged or lost. What it showed
          meanwhile is not learnt."""
@@ -40297,7 +40318,7 @@ index 9af3de9..90d443e 100644
          lied: list[str] = []
          if self.phone_view.get("unlocked"):
              self._phone_do("lock", "lock")
-@@ -3508,8 +3401,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3508,8 +3408,7 @@ class SyncMachine(RuleBasedStateMachine):
          self._phone_sign_in()
  
      def _phone_quiet(self) -> bool:
@@ -40307,7 +40328,7 @@ index 9af3de9..90d443e 100644
  
      # ── a malicious server: one lying reply, then honest again ──
  
-@@ -4064,57 +3956,374 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4064,57 +3963,374 @@ class SyncMachine(RuleBasedStateMachine):
          self.backup = (copy.deepcopy(self.db._storage), copy.deepcopy(self.server_known))
          self.log.append("server: backup")
  
@@ -40730,7 +40751,7 @@ index 9af3de9..90d443e 100644
  
      @precondition(lambda self: len(self.devices) < MAX_DEVICES)
      @rule()
-@@ -4140,7 +4349,9 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4140,7 +4356,9 @@ class SyncMachine(RuleBasedStateMachine):
      def second_process_write(self, data, op):
          """A write from the second process: done under the keys the vault has
          now, or refused - never a key wrapped under a KEK the vault left."""
@@ -40741,7 +40762,7 @@ index 9af3de9..90d443e 100644
          process = self.second[device]
          name = self._token("E" if op != "add folder" else "F")
          if op == "add folder":
-@@ -4268,15 +4479,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4268,15 +4486,6 @@ class SyncMachine(RuleBasedStateMachine):
                  assert result.unanchored and "stale" in result.unanchored, (
                      f"{where}: off on a device with stale keys not reported: {result.unanchored}\n"
                      + self._trace())
@@ -40757,7 +40778,7 @@ index 9af3de9..90d443e 100644
              else:
                  assert result.unanchored is None, f"{where}: off not anchored: {result.unanchored}\n" + self._trace()
          coverage_event(f"ai off, lock {'held' if held else 'free'}, server {'down' if down else 'up'}"
-@@ -4407,20 +4609,19 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4407,20 +4616,19 @@ class SyncMachine(RuleBasedStateMachine):
          # and the access its abandon dropped (_push).
          self.rekey_refused_in_settle: set[str] | None = set()
          self.abandoned_access: list[dict] = []
@@ -40780,7 +40801,7 @@ index 9af3de9..90d443e 100644
              if self.web is not None:
                  self._web_settle()
              if self.phone is not None:
-@@ -4433,8 +4634,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4433,8 +4641,7 @@ class SyncMachine(RuleBasedStateMachine):
                  self._phone_sync("server")
              # Quiet only when the one pending-state module lists nothing: the
              # machine knows every password, so each state has its way out here.
@@ -40790,7 +40811,7 @@ index 9af3de9..90d443e 100644
                  not _dirty_ids(dev.vault)
                  and dev.client.dirty_object_count() == 0
                  and not [s for s in pending_states(dev.vault) if s.key not in self.ADVISORY]
-@@ -4456,8 +4656,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4456,8 +4663,6 @@ class SyncMachine(RuleBasedStateMachine):
                  }
                  for name, dev in self.devices.items()
              }
@@ -40799,7 +40820,7 @@ index 9af3de9..90d443e 100644
              if self.web is not None:
                  details[WEB] = {"session ended": self.web_ended, "dirty": self.web_view.get("dirty"),
                                  "conflicts": self.web_view.get("conflicts")}
-@@ -4472,12 +4670,24 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4472,12 +4677,24 @@ class SyncMachine(RuleBasedStateMachine):
          self._check_the_abandon_dropped_no_access()
          self._check_members()
          self._check_member_desktops()
@@ -40825,7 +40846,7 @@ index 9af3de9..90d443e 100644
      def _check_served_blobs_have_served_keys(self) -> None:
          """Plan WP4, critique C3: after every settle, every folder and item
          the server serves (live or in the trash) is sealed with a key the
-@@ -4504,91 +4714,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4504,91 +4721,6 @@ class SyncMachine(RuleBasedStateMachine):
              f"the server serves copies sealed with keys it does not serve (id, type, deleted, key): "
              f"{missing}\n" + self._trace())
  
@@ -40917,7 +40938,7 @@ index 9af3de9..90d443e 100644
      def _check_the_abandon_dropped_no_access(self) -> None:
          """Plan WP0 (b): a re-key batch the settle dropped ('sezam abandon-rekey',
          _push) may carry a grant (R13 deep d9-sa92: an access.set waiting with
-@@ -4606,16 +4731,10 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4606,16 +4738,10 @@ class SyncMachine(RuleBasedStateMachine):
                      f"the 'sezam abandon-rekey' the settle took dropped {change['user_id']}'s "
                      f"{change['level']} access to {change['folder']} (the log gives {held!r})\n" + self._trace())
  
@@ -40934,7 +40955,7 @@ index 9af3de9..90d443e 100644
          reference = self.devices[sorted(self.devices)[0]].vault
          objects = self.db._storage.get("vault_objects", [])
          live = [o for o in objects if not o.get("is_deleted")]
-@@ -4630,21 +4749,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4630,21 +4756,6 @@ class SyncMachine(RuleBasedStateMachine):
              envelopes = [o for o in live if o["object_type"] == "envelope"
                           and o.get("target_user_id") == user_id]
              status = self._member_status(user_id)
@@ -40956,7 +40977,7 @@ index 9af3de9..90d443e 100644
              if user_id in self.revoked and status == "revoked":
                  assert not envelopes, (
                      f"revoked member {member.name} still has live envelopes "
-@@ -4694,8 +4798,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4694,8 +4805,6 @@ class SyncMachine(RuleBasedStateMachine):
                      f"DEK {envelope.get('parent_ref')}\n" + self._trace()
                  )
                  member_keys[envelope["parent_ref"]] = dek
@@ -40965,7 +40986,7 @@ index 9af3de9..90d443e 100644
              shared = {o.get("parent_ref") for o in envelopes}
              for folder in sorted(self.granted[user_id]):
                  row = reference.db.fetchone(
-@@ -4799,6 +4901,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4799,6 +4908,8 @@ class SyncMachine(RuleBasedStateMachine):
              final = reference.get(event.obj)
              if event.id in self.traced:
                  continue  # discarded in a conflict the user resolved
@@ -40974,7 +40995,7 @@ index 9af3de9..90d443e 100644
              assert final is not None, (
                  f"{event.obj} ({event.state}) written on {event.device} is gone everywhere\n"
                  + self._trace()
-@@ -4823,6 +4927,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4823,6 +4934,8 @@ class SyncMachine(RuleBasedStateMachine):
                  # device through a parent folder): only the place in the trash
                  # differs, and a move this device deleted afterwards with it.
                  continue
@@ -40983,7 +41004,7 @@ index 9af3de9..90d443e 100644
              if (
                  event.kind == "auto"
                  and event.state[2] == "ROOT"
-@@ -4846,6 +4952,29 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4846,6 +4959,29 @@ class SyncMachine(RuleBasedStateMachine):
                  f"conflict: the settled state is {final}\n" + self._trace()
              )
  
@@ -41013,7 +41034,7 @@ index 9af3de9..90d443e 100644
      def _deleted_later(self, event: Event) -> bool:
          """A delete of the same object was made knowing this write."""
          return any(
-@@ -4880,6 +5009,21 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4880,6 +5016,21 @@ class SyncMachine(RuleBasedStateMachine):
              vault.lock()
  
  
@@ -41035,7 +41056,7 @@ index 9af3de9..90d443e 100644
  def _diff_views(views: dict[str, dict]) -> str:
      lines = []
      objects = sorted(set().union(*(v.keys() for v in views.values())))
-@@ -4911,13 +5055,6 @@ class TeamLogMachine(SyncMachine):
+@@ -4911,13 +5062,6 @@ class TeamLogMachine(SyncMachine):
      There is no organisation of several accounts without one."""
  
      def __init__(self):
@@ -41049,7 +41070,7 @@ index 9af3de9..90d443e 100644
          # R13 tl4: the hash of every log record a device's own code signed in
          # this run (the desktop's; the web and the phone sign no record a
          # forger here makes). A record is its bytes: what a forger signed with
-@@ -4932,90 +5069,12 @@ class TeamLogMachine(SyncMachine):
+@@ -4932,90 +5076,12 @@ class TeamLogMachine(SyncMachine):
          teamlog.sign_record = device_signs
          super().__init__()
  
@@ -41141,7 +41162,7 @@ index 9af3de9..90d443e 100644
          """
          from sezam.crypto.keys import compute_fingerprint
          from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META
-@@ -5024,44 +5083,20 @@ class TeamLogMachine(SyncMachine):
+@@ -5024,44 +5090,20 @@ class TeamLogMachine(SyncMachine):
          vault = self.members[user_id].vault
          client = self._new_client(vault)
          client._refresh_team_log()
@@ -41193,7 +41214,7 @@ index 9af3de9..90d443e 100644
          user_id = next(reversed(self.members))
          dev = self.devices[device]
          # 'sezam team-log add-member' with the fingerprint the member's device shows.
-@@ -5096,7 +5131,8 @@ class TeamLogMachine(SyncMachine):
+@@ -5096,7 +5138,8 @@ class TeamLogMachine(SyncMachine):
          super()._settle(choose)
          # R16-N16: invariants are not run after teardown's settle; a share the
          # log never took stayed unnoticed there.
@@ -41203,7 +41224,7 @@ index 9af3de9..90d443e 100644
  
      def _check_member_desktops(self) -> None:
          """r12 sa (probe of manual stateful-deep 48687804982): and a member's
-@@ -5121,7 +5157,7 @@ class TeamLogMachine(SyncMachine):
+@@ -5121,7 +5164,7 @@ class TeamLogMachine(SyncMachine):
              return
          state = teamlog.replay(records)
          target, member = state.members.get(user_id), self.members[user_id]
@@ -41212,7 +41233,7 @@ index 9af3de9..90d443e 100644
              return
          given = sorted({
              obj["parent_ref"] for obj in self.db._storage.get("vault_objects", [])
-@@ -5294,117 +5330,6 @@ class TeamLogMachine(SyncMachine):
+@@ -5294,117 +5337,6 @@ class TeamLogMachine(SyncMachine):
          self.log.append(f"{self.members[user_id].name}: forges {kind} -> {path} {outcome}")
          assert self._server_log() == before, f"a refused {path} changed the server's log\n" + self._trace()
  
@@ -41330,7 +41351,7 @@ index 9af3de9..90d443e 100644
      @rule(data=st.data(), lie=st.sampled_from(LOG_LIES), kind=st.sampled_from(FORGERIES))
      def server_lies_about_the_log(self, data, lie, kind):
          """The server serves one device a log the true one is not; the device
-@@ -5506,308 +5431,23 @@ class TeamLogMachine(SyncMachine):
+@@ -5506,308 +5438,23 @@ class TeamLogMachine(SyncMachine):
          lost = [c for c in work if c not in kept]
          assert not lost, f"{name}: a lying server's {lie} dropped queued team changes {lost}\n" + self._trace()
  
@@ -41655,7 +41676,7 @@ index 9af3de9..90d443e 100644
  
          start = teamlog.replay(self._server_log())
          user_id = self._pick(data, self._may_take_the_role(start), "member")
-@@ -5818,15 +5458,6 @@ class TeamLogMachine(SyncMachine):
+@@ -5818,15 +5465,6 @@ class TeamLogMachine(SyncMachine):
          admin_id = dev.vault.db.get_meta("user_id")
          if not teamlog.is_admin(start, admin_id):
              return
@@ -41671,7 +41692,7 @@ index 9af3de9..90d443e 100644
          name = self.members[user_id].name
          edit = []
          folder = self._pick(data, self._folders(device), "folder") if unsent else None
-@@ -5971,7 +5602,6 @@ class TeamLogMachine(SyncMachine):
+@@ -5971,7 +5609,6 @@ class TeamLogMachine(SyncMachine):
          return [
              u for u in self._member_desktops()
              if u in state.members and state.members[u].active and not teamlog.is_admin(state, u)
@@ -41679,7 +41700,7 @@ index 9af3de9..90d443e 100644
          ]
  
      def _member_hands_over(self, from_id: str, to_id: str) -> None:
-@@ -6034,140 +5664,34 @@ class TeamLogMachine(SyncMachine):
+@@ -6034,140 +5671,34 @@ class TeamLogMachine(SyncMachine):
  
      @invariant()
      def every_device_holds_one_log(self):
@@ -41829,7 +41850,7 @@ index 9af3de9..90d443e 100644
          # Capability review run 652 (@36): no exception for a deleted folder's
          # key; another device may restore the folder, so the share's withdrawal
          # re-keys it at once (pending_states.leaked_grant_keys).
-@@ -6184,37 +5708,11 @@ class TeamLogMachine(SyncMachine):
+@@ -6184,37 +5715,11 @@ class TeamLogMachine(SyncMachine):
              folder, gen = state.dek_index.get(obj.get("parent_ref"), (None, None))
              if folder is None or gen != len(state.folders[folder]) - 1:
                  continue  # not a log key, or an older generation (kept for history)
@@ -41867,15 +41888,16 @@ index 9af3de9..90d443e 100644
  
  class SecondAdminMachine(TeamLogMachine):
      """Starts with a second admin: random runs seldom get there (an invite, a
-@@ -6231,6 +5729,30 @@ class SecondAdminMachine(TeamLogMachine):
+@@ -6231,6 +5736,31 @@ class SecondAdminMachine(TeamLogMachine):
          self._appoint(admin)
  
  
 +def _run_at_random(machine: type, server, examples: int) -> None:
 +    """The ordinary run draws the same steps each time (derandomize); SEZAM_STATEFUL_EXAMPLES=N draws N new ones.
 +
-+    Then it counts: was the server put back, with something to lose, often enough for each program, and did its
-+    user say yes and no? Too rare is the same as not there. ``pytest -rP`` shows the counts."""
++    Then it counts: was the server put back, with something to lose, often enough for each program? Too rare is the
++    same as not there. (Each program that notices says no first and sends nothing. Its user says yes at once, or at
++    the next settle, or the server gets its data back.) ``pytest -rP`` shows the counts."""
 +    machine.server = server
 +    SyncMachine.losses = Counter()
 +    run_state_machine_as_test(machine, settings=settings(
@@ -41890,15 +41912,15 @@ index 9af3de9..90d443e 100644
 +    losses = SyncMachine.losses
 +    print(f"{machine.__name__}: " + ", ".join(f"{what} {n}" for what, n in sorted(losses.items())))
 +    programs = ["desktop", "member", *(["page"] if NODE else []), *(["phone"] if machine.PHONE_AT_THE_END else [])]
-+    rare = [f"{kind}: {what}" for kind in programs for what, least in (("noticed", examples // 2), ("yes", 1), ("no", 1))
-+            if losses[f"{kind}: {what}"] < least]
++    rare = [kind for kind in programs if losses[f"{kind}: noticed"] < examples // 2]
++    rare += [what for what in ("yes", "no", "the data came back") if not sum(losses[f"{kind}: {what}"] for kind in programs)]
 +    assert not rare and losses["backups put in"] >= examples, f"too rare: {rare} {losses}"
 +
 +
  class _Scripted:
      """A stand-in for st.data() that answers each draw from a script by label."""
  
-@@ -6241,6 +5763,30 @@ class _Scripted:
+@@ -6241,6 +5771,30 @@ class _Scripted:
          return self.answers[label]
  
  
@@ -41929,7 +41951,7 @@ index 9af3de9..90d443e 100644
  def test_sync_state_machine_stale_second_process_pull(loopback_server, monkeypatch):
      """Review 7c10379: random runs seldom line these steps up - a second
      process opened on A, a password change in A's CLI, a folder B makes under
-@@ -6572,70 +6118,6 @@ def test_sync_state_machine_delete_after_a_pull_the_leaked_key_rule_made(loopbac
+@@ -6572,70 +6126,6 @@ def test_sync_state_machine_delete_after_a_pull_the_leaked_key_rule_made(loopbac
          machine.teardown()
  
  
@@ -42000,7 +42022,7 @@ index 9af3de9..90d443e 100644
  def test_sync_state_machine_refused_fingerprint_pinned_by_the_grants_pull(loopback_server, monkeypatch):
      """R12-N7f (review 12, seed 7070707 at CI's 300 examples): a new device C
      shares a folder with m6, and the server swaps m6's keys. The grant's pull
-@@ -6710,9 +6192,6 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
+@@ -6710,9 +6200,6 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
          machine.push(_Scripted(device="A"), None)
          machine.open_web_tab()
          for n, key in enumerate(field_lies.CLIENT_GENERIC["web"]):
@@ -42010,7 +42032,7 @@ index 9af3de9..90d443e 100644
              if n % 8 == 0:
                  machine.web_create_entry(_Scripted(folder=folder), "before")  # queued in the page
                  machine.create_entry(_Scripted(device="A", folder=folder))
-@@ -6786,7 +6265,7 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
+@@ -6786,7 +6273,7 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
              machine.pull(_Scripted(device=device), None)
              machine.ai_stays_off()
          machine.full_resync(_Scripted(device="B"))
@@ -42019,7 +42041,7 @@ index 9af3de9..90d443e 100644
          for device in ("A", "B"):
              machine.pull(_Scripted(device=device), None)
              machine.ai_stays_off()
-@@ -6802,32 +6281,6 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
+@@ -6802,32 +6289,6 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
          machine.teardown()
  
  
@@ -42052,7 +42074,7 @@ index 9af3de9..90d443e 100644
  @pytest.mark.parametrize("failure", [None, "after"])
  def test_sync_state_machine_second_admin_revokes_a_member_of_the_first(loopback_server, monkeypatch, failure):
      """Review 7c10379 (state machine: the second admin gets stuck): the second
-@@ -6851,71 +6304,6 @@ def test_sync_state_machine_second_admin_revokes_a_member_of_the_first(loopback_
+@@ -6851,71 +6312,6 @@ def test_sync_state_machine_second_admin_revokes_a_member_of_the_first(loopback_
          machine.teardown()
  
  
@@ -42124,7 +42146,7 @@ index 9af3de9..90d443e 100644
  def test_sync_state_machine_made_up_member(loopback_server, monkeypatch):
      """Review 7c10379 H2: a folder shared with a member, an account 'Eve' the
      server made up with an envelope she signed herself on that folder's key,
-@@ -7569,7 +6957,7 @@ def test_sync_state_machine_pulled_version_the_restore_lost(loopback_server, mon
+@@ -7569,7 +6965,7 @@ def test_sync_state_machine_pulled_version_the_restore_lost(loopback_server, mon
          machine.move_entry(_Scripted(device="A", entry=entry, target=top))
          machine.push(_Scripted(device="A"), None)
          machine.connect_another_device()
@@ -42133,7 +42155,7 @@ index 9af3de9..90d443e 100644
          machine.edit_entry(_Scripted(device="B", entry=entry))
          machine.push(_Scripted(device="B"), None)
          machine._settle(lambda _obj: "server")
-@@ -7605,19 +6993,7 @@ def test_sync_state_machine_edit_after_a_pull_with_nothing_withheld(loopback_ser
+@@ -7605,19 +7001,7 @@ def test_sync_state_machine_edit_after_a_pull_with_nothing_withheld(loopback_ser
  
  
  def test_sync_state_machine_second_admin(loopback_server):
@@ -42154,7 +42176,7 @@ index 9af3de9..90d443e 100644
  
  
  @pytest.mark.skipif(not NODE, reason="the web tab needs Node >= 24.7")
-@@ -7796,7 +7172,7 @@ def test_sync_state_machine_web_retry_of_a_lost_tombstone_after_a_rekey(loopback
+@@ -7796,7 +7180,7 @@ def test_sync_state_machine_web_retry_of_a_lost_tombstone_after_a_rekey(loopback
          machine.delete_folder(_Scripted(device="A", folder=folder))
          machine.push(_Scripted(device="A"), None)
          machine.open_web_tab()
@@ -42163,7 +42185,7 @@ index 9af3de9..90d443e 100644
          machine.web_refresh(None)  # the restore accepted
          # RC1 #528 rule (b): the page takes the server's state, queues nothing again.
          assert not machine.web_view["dirty"], machine._trace()
-@@ -7862,21 +7238,24 @@ def test_sync_state_machine_team_write_before_the_pinned_log_is_pulled(loopback_
+@@ -7862,21 +7246,24 @@ def test_sync_state_machine_team_write_before_the_pinned_log_is_pulled(loopback_
          machine.teardown()
  
  
@@ -42196,7 +42218,7 @@ index 9af3de9..90d443e 100644
          machine._settle(lambda _obj: "server")
          def roots(device):
              return sorted(tuple(r) for r in machine.devices[device].vault.db.fetchall(
-@@ -7916,107 +7295,6 @@ def test_sync_state_machine_team_rekey_superseded_by_another_device(loopback_ser
+@@ -7916,107 +7303,6 @@ def test_sync_state_machine_team_rekey_superseded_by_another_device(loopback_ser
          machine.teardown()
  
  
@@ -42304,7 +42326,7 @@ index 9af3de9..90d443e 100644
  def test_sync_state_machine_team_founder_takes_over_an_org_recovery_without_the_anchor(
      loopback_server, monkeypatch,
  ):
-@@ -8054,10 +7332,9 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
+@@ -8054,10 +7340,9 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
  ):
      """R16-Z SM23d (gate 20, team_log): the founder's desktop A asked for new
      own keys and the network failed before they were sent; B's landed and
@@ -42318,7 +42340,7 @@ index 9af3de9..90d443e 100644
      from sezam.vault.team_log_local import local_team_state
  
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
-@@ -8066,7 +7343,6 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
+@@ -8066,7 +7351,6 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
      try:
          machine.rotate_identity(_Scripted(device="A"), "before")
          machine.rotate_identity(_Scripted(device="B"), "after")
@@ -42326,7 +42348,7 @@ index 9af3de9..90d443e 100644
          machine.full_resync(_Scripted(device="A"))
          assert not [line for line in machine.log if "TeamLogMismatch" in line], machine._trace()
          assert machine._server_log(), machine._trace()
-@@ -8266,7 +7542,6 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
+@@ -8266,7 +7550,6 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
          machine.the_server_log_follows_the_rules()
          machine.every_device_holds_one_log()
          machine.an_envelope_goes_with_its_access()
@@ -42334,7 +42356,7 @@ index 9af3de9..90d443e 100644
  
      try:
          member = machine._active_members()[0]
-@@ -8283,24 +7558,10 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
+@@ -8283,24 +7566,10 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
                  for target in range(len(machine._log_vaults())):
                      machine.server_lies_about_the_log(_Scripted(target=target), lie, kind)
                      check()
@@ -42359,7 +42381,7 @@ index 9af3de9..90d443e 100644
      finally:
          machine.teardown()
  
-@@ -8363,13 +7624,16 @@ def test_sync_state_machine_team_log_handover_sends_an_edit_and_its_delete(loopb
+@@ -8363,13 +7632,16 @@ def test_sync_state_machine_team_log_handover_sends_an_edit_and_its_delete(loopb
  
  
  @pytest.mark.parametrize("step", ["push", "full_resync"])
@@ -42381,7 +42403,7 @@ index 9af3de9..90d443e 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8378,15 +7642,14 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
+@@ -8378,15 +7650,14 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
          assert not b.db.fetchall("SELECT seq FROM team_log LIMIT 1"), machine._trace()
          machine.change_password(_Scripted(device="A"), None)
          machine.rotate_identity(_Scripted(device="A"), None)
@@ -42404,7 +42426,7 @@ index 9af3de9..90d443e 100644
          assert b.db.fetchall("SELECT seq FROM team_log LIMIT 1"), machine._trace()
      finally:
          machine.teardown()
-@@ -8394,12 +7657,12 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
+@@ -8394,12 +7665,12 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
  
  def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_server, monkeypatch):
      """R16-Z SM26a (gate 23 on 6858912, team_log): A revokes a member, which
@@ -42423,7 +42445,7 @@ index 9af3de9..90d443e 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8415,14 +7678,10 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
+@@ -8415,14 +7686,10 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
          assert len(machine._server_log()) > kept, machine._trace()
          machine.create_folder(_Scripted(device="A", parent=folder))
          machine._push("A")
@@ -42440,7 +42462,7 @@ index 9af3de9..90d443e 100644
          machine._settle(lambda _obj: "server")
      finally:
          machine.teardown()
-@@ -8431,11 +7690,11 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
+@@ -8431,11 +7698,11 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
  def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_server, monkeypatch):
      """R19 (SecondAdminMachine@43 on e98b5a2): as SM26a, but for the member's
      envelope. A removes one of two members a folder is shared with, which
@@ -42457,7 +42479,7 @@ index 9af3de9..90d443e 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8452,12 +7711,8 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
+@@ -8452,12 +7719,8 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
          kept = len(machine._server_log())
          machine.revoke(_Scripted(device="A", member=gone), None)
          assert len(machine._server_log()) > kept, machine._trace()
@@ -42472,7 +42494,7 @@ index 9af3de9..90d443e 100644
          machine._settle(lambda _obj: "server")
          current = teamlog.current_key(teamlog.replay(machine._server_log()), folder)
          assert machine.members[keep].vault.db.fetchone(
-@@ -8467,57 +7722,14 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
+@@ -8467,57 +7730,14 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
          machine.teardown()
  
  
@@ -42534,7 +42556,7 @@ index 9af3de9..90d443e 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8525,16 +7737,13 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
+@@ -8525,16 +7745,13 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
          member = machine._active_members()[0]
          machine._settle(lambda _obj: "server")
          machine.track_member_keys()
@@ -42551,7 +42573,7 @@ index 9af3de9..90d443e 100644
          machine._settle(lambda _obj: "server")
          assert folder in machine.granted[member], machine._trace()
          state = teamlog.replay(machine._server_log())
-@@ -8543,130 +7752,6 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
+@@ -8543,130 +7760,6 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
          machine.teardown()
  
  
@@ -42682,7 +42704,7 @@ index 9af3de9..90d443e 100644
  @pytest.mark.parametrize("remover", ["A", "B"])
  def test_sync_state_machine_team_log_raised_to_write_then_removed(loopback_server, monkeypatch, remover):
      """R17-N8 (review c02cc47, state machine seed 20261127): B raised m6 to
-@@ -8797,20 +7882,12 @@ def test_sync_state_machine_team_write_on_a_copy_moved_here_unsent(loopback_serv
+@@ -8797,20 +7890,12 @@ def test_sync_state_machine_team_write_on_a_copy_moved_here_unsent(loopback_serv
          machine.teardown()
  
  
@@ -42709,7 +42731,7 @@ index 9af3de9..90d443e 100644
  
  
  @pytest.mark.parametrize("program", property_seeds.load_programs("test_sync_state_machine.py"),
-@@ -8898,97 +7975,6 @@ def test_sync_state_machine_new_admin_does_not_fold_a_folder_key_it_cannot_open(
+@@ -8898,97 +7983,6 @@ def test_sync_state_machine_new_admin_does_not_fold_a_folder_key_it_cannot_open(
          machine.teardown()
  
  
@@ -43725,10 +43747,10 @@ index 0000000..c650ded
 +        machine.teardown()
 diff --git a/tests/test_zz_dev.py b/tests/test_zz_dev.py
 new file mode 100644
-index 0000000..7756b92
+index 0000000..7c2aac5
 --- /dev/null
 +++ b/tests/test_zz_dev.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +import os, time
 +import pytest
 +from collections import Counter
@@ -43742,6 +43764,7 @@ index 0000000..7756b92
 +def test_dev(loopback_server):
 +    CLS.server = loopback_server
 +    if os.environ.get("PH"): CLS.PHONE_AT_THE_END = True
++    if os.environ.get("DSN"): sm.DESKTOP_SENDS_NOTHING = True
 +    sm.SyncMachine.losses = Counter()
 +    n = int(os.environ.get("N", "0"))
 +    t = time.time()

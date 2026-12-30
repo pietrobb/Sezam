@@ -664,7 +664,7 @@ index f4e7e9f..6d30b39 100644
      .unwrap();
      assert!(out.get("error").is_some(), "{out}");
 diff --git a/docs/AUTHORITY_MAP.md b/docs/AUTHORITY_MAP.md
-index 941791b..7edb1dc 100644
+index 941791b..83b09ea 100644
 --- a/docs/AUTHORITY_MAP.md
 +++ b/docs/AUTHORITY_MAP.md
 @@ -114,8 +114,6 @@ Server: 53 routes, 32 of them change something.
@@ -700,7 +700,15 @@ index 941791b..7edb1dc 100644
  | `team_log_trusted` | — | — | — | test_team_log_desktop.py |
  | `team_state` | — | — | — | test_team_log_desktop.py |
  | `unlock_recovery` | clears a member's recovery lockout; a one-time code | an admin on the server (users.is_admin) | `POST /api/users/{user_id}/unlock-recovery` | run by `sezam.cli:unlock_recovery` |
-@@ -330,6 +327,7 @@ Keyed `module:function` under `sezam.vault`.
+@@ -322,7 +319,6 @@ Keyed `module:function` under `sezam.vault`.
+ | `crud:server_account_kdf` | — | — | — | test_review6_kdf_floor.py |
+ | `db:set_aside_unfinished` | moves a vault a crash left unfinished aside (kept, not deleted) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:_set_aside_unfinished` |
+ | `db:unfinished_vault` | — | — | — | test_r13_unfinished_vault.py |
+-| `log_put_back:full_resync_refusal` | puts back the team log records the server lost before a full resync is refused (R13 reseed-authority) | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log/restore` | test_r13_stale_reseeder_keeps_removals.py |
+ | `older_vault:import_older_vault` | an older vault's items as local changes | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_r13_older_vault_import.py |
+ | `older_vault:read_older_vault` | — | — | — | test_r13_older_vault_import.py |
+ | `onboarding:bootstrap_upload_pending` | — | — | — | test_pending_states_blocks.py |
+@@ -330,6 +326,7 @@ Keyed `module:function` under `sezam.vault`.
  | `onboarding:keypair_upload_body` | — | — | — | test_password_nfc_review_m8.py |
  | `onboarding:parse_invitation` | — | — | — | test_s6_members_need_team_log.py |
  | `onboarding:pin_invited_genesis` | pins the genesis the admin's invitation link names (#g=) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_s6_members_need_team_log.py |
@@ -708,7 +716,7 @@ index 941791b..7edb1dc 100644
  | `oplock:exclusive` | — (the vault's operation lock) | — | — | test_review6_vault_oplock.py |
  | `oplock:patience` | — (how long the operation lock waits after the AI brake (R11-P0-5)) | — | — | run by `sezam.mcp.control:pull_brake` |
  | `org_recovery_server:held_wrap` | — | — | — | test_org_recovery_setup_before_connect.py |
-@@ -348,8 +346,6 @@ Keyed `module:function` under `sezam.vault`.
+@@ -348,8 +345,6 @@ Keyed `module:function` under `sezam.vault`.
  | `pending_states:set_revocation_queue` | the queue of members to remove and re-key for | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_s3_outbox.py |
  | `rekey_abandon:abandon_pending_rekey` | drops a pending re-key (the folders keep their keys) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review8_abandon_foreign_grant.py |
  | `rekey_net:stay_lines` | — | — | — | test_r13_rekey_net.py |
@@ -717,7 +725,7 @@ index 941791b..7edb1dc 100644
  | `revocation:grant_member` | a member's access to a folder: envelope and access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py |
  | `revocation:push_report` | — | — | — | test_r17_r9c_gui_finish_rekeys.py |
  | `revocation:push_with_queued_revocations` | local changes; for the log admin also the queued removals' and a hand-over's re-keys | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review13_handover_rekey.py<br>test_r17_n4_admin_push_while_refused.py |
-@@ -371,15 +367,11 @@ Keyed `module:function` under `sezam.vault`.
+@@ -371,15 +366,11 @@ Keyed `module:function` under `sezam.vault`.
  | `sync_common:pull_warnings` | — | — | — | test_sync_conflicts_review_m1.py |
  | `sync_common:server_error` | — | — | — | test_review6_server_error_codes.py |
  | `sync_core:call` | — | — | — | run by `sezam.mcp.remote_policy:policy_message`<br>`sezam.mcp.remote_policy:anchor_message` |
@@ -733,7 +741,7 @@ index 941791b..7edb1dc 100644
  | `team_log_state:retry_set_aside` | queues set-aside team changes again | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_s3_outbox.py |
  | `team_log_state:set_aside_changes` | — | — | — | test_sync_state_machine.py |
  | `team_migration:add_member` | the log's member.add | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_team_log_migration.py |
-@@ -388,7 +380,7 @@ Keyed `module:function` under `sezam.vault`.
+@@ -388,7 +379,7 @@ Keyed `module:function` under `sezam.vault`.
  | `team_migration:founder_fingerprints` | — | — | — | run by `sezam.cli_team_log:team_log_status` |
  | `team_migration:hand_over_admin` | the log's member.role: the admin role to another member | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_single_admin.py |
  | `team_migration:plan_lines` | — | — | — | run by `sezam.cli_team_log:team_log_init` |
@@ -2434,7 +2442,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..23aedd7 100644
+index 11e9c0f..c386fe7 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -2598,7 +2606,7 @@ index 11e9c0f..23aedd7 100644
          ("tests/test_r12_own_folders_past_the_depth_limit.py",),
          "R12: the desktop keeps a folder with 64 folders above it, which the other devices refuse",
      ),
-@@ -1261,7 +1284,7 @@ MUTANTS = (
+@@ -1261,17 +1284,15 @@ MUTANTS = (
          "TL2", "open", "src/sezam/vault/sync_client.py",
          "                raise KeyEpochStale() from exc\n            if server_error(exc, 401):\n",
          "                raise\n            if server_error(exc, 401):\n",
@@ -2606,8 +2614,20 @@ index 11e9c0f..23aedd7 100644
 +        ("tests/test_identity_rotation.py::test_another_desktop_of_the_account_takes_the_new_identity_over",),
          "a device whose key a sibling's rotation retired is not told to take the keys over",
      ),
-     # R12 seed 120504 TL-f: the oracle excuses a refused rejoin only for a
-@@ -1532,14 +1555,14 @@ MUTANTS = (
+-    # R12 seed 120504 TL-f: the oracle excuses a refused rejoin only for a
+-    # member the signed log removed; it relies on the server refusing those.
+     Mutant(
+         "TL3", "open", "server/app/routers/auth.py",
+         "        member is not None and member.active\n",
+         "        member is not None\n",
+-        ("tests/test_r12_seed120504_rejoin_after_a_queued_removal.py",),
+-        "a member the signed log removed rejoins the reseeded server",
++        ("tests/test_r11_p1_2_cheap_refusals_first.py::test_a_member_the_log_removed_does_not_rejoin[True-401]",),
++        "a member the signed log removed rejoins a server that lost his account",
+     ),
+     # Review 12 of d70aba5, process: three holes of commit discipline and
+     # recommendation 2.
+@@ -1532,14 +1553,14 @@ MUTANTS = (
          "        return {}\n"
          "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
          "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
@@ -2624,7 +2644,7 @@ index 11e9c0f..23aedd7 100644
          "R13 sa3: a full resync keeps what waited for a key change though the server no longer serves it",
      ),
      Mutant(
-@@ -1593,7 +1616,7 @@ MUTANTS = (
+@@ -1593,7 +1614,7 @@ MUTANTS = (
      ),
      Mutant(
          "RA2", "branch", "src/sezam/vault/sync_reask.py",
@@ -2633,7 +2653,7 @@ index 11e9c0f..23aedd7 100644
          "    held = {}\n",
          ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
          "R13 x2: a copy held back for a retired key is never asked for again",
-@@ -1645,14 +1668,14 @@ MUTANTS = (
+@@ -1645,14 +1666,14 @@ MUTANTS = (
          "EH2", "revert", "src/sezam/vault/sync_writers.py",
          "            and (to_removed(obj) or (target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
          "            and ((target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
@@ -2650,7 +2670,16 @@ index 11e9c0f..23aedd7 100644
          "r12 sa: a removed member's kept envelope is dropped, not withdrawn, once another account re-keyed its folder",
      ),
      Mutant(
-@@ -1900,48 +1923,6 @@ MUTANTS = (
+@@ -1871,7 +1892,7 @@ MUTANTS = (
+         "Review 1 B1: no_device_loses_key_material leaves out every key opened in a transaction that committed",
+     ),
+     # R13 i21: a member's removal waits on the desktop that ordered it; what goes
+-    # with it, and when the state machine takes a refused rejoin for right.
++    # with it.
+     Mutant(
+         "QR1", "revert", "src/sezam/vault/team_log_local.py",
+         '                self._read_the_keys_of_who_is_removed()\n',
+@@ -1900,48 +1921,6 @@ MUTANTS = (
          (WRT + "::test_nothing_is_pulled_without_need",),
          'R13 i21: every queued team change pulls first',
      ),
@@ -2699,7 +2728,7 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "QR12", "open", "tests/test_sync_state_machine.py",
          '                assert member in str(exc) and "stays',
-@@ -1991,127 +1972,6 @@ MUTANTS = (
+@@ -1991,127 +1970,6 @@ MUTANTS = (
          (WRT + "::test_who_was_never_the_admin_is_out_at_once",),
          "R13 i21: a device behind a password change holds back the removal of a member who was never the admin",
      ),
@@ -2827,7 +2856,7 @@ index 11e9c0f..23aedd7 100644
      # R13 i23 (TeamLogMachine, seed 190002): the level of a grant that never
      # went out changes; the new grant takes its place, no batch withdraws it.
      Mutant(
-@@ -2171,8 +2031,8 @@ MUTANTS = (
+@@ -2171,8 +2029,8 @@ MUTANTS = (
          "    if verdict not in ROLLBACK_SHOWN:\n        return resp, None\n",
          "",
          ("tests/test_r13_saved_copy_restores_in_one_step.py",),
@@ -2838,7 +2867,7 @@ index 11e9c0f..23aedd7 100644
      ),
      Mutant(
          "SC3", "open", "web/static/js/app.js",
-@@ -2181,7 +2041,7 @@ MUTANTS = (
+@@ -2181,7 +2039,7 @@ MUTANTS = (
          "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== "
          "'entry'));\n"
          "    if (queued.length || conflicts.length)",
@@ -2847,7 +2876,7 @@ index 11e9c0f..23aedd7 100644
          "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
          "its entries out; the state machine counts them exported (_check_web_takeover_download)",
      ),
-@@ -2189,7 +2049,7 @@ MUTANTS = (
+@@ -2189,7 +2047,7 @@ MUTANTS = (
          "TE1", "revert", "server/app/dependencies.py",
          "    if issued_before_account(payload, current_user[6]):\n",
          "    if False:\n",
@@ -2856,7 +2885,7 @@ index 11e9c0f..23aedd7 100644
          "R13 reseed-authority (d13-tle1): a reseed or rejoin makes the account row again and a token revoked "
          "before the loss matches its epoch again",
      ),
-@@ -2200,42 +2060,12 @@ MUTANTS = (
+@@ -2200,42 +2058,12 @@ MUTANTS = (
          ("tests/test_r13_token_issue_time.py",),
          "R13 reseed-authority: the check by the second lets a token issued in the row's second before it",
      ),
@@ -2900,7 +2929,7 @@ index 11e9c0f..23aedd7 100644
          "R13 d12-sa1: another writer's item counts as replaced only by the re-key's archive (dek_archive), "
          "which a full resync prunes",
      ),
-@@ -2243,7 +2073,7 @@ MUTANTS = (
+@@ -2243,7 +2071,7 @@ MUTANTS = (
          "RL2", "revert", "src/sezam/vault/reseal_plan.py",
          "        named = self.logged(bytes_to_ulid(dek_id), tomb)\n",
          "        named = None\n",
@@ -2909,7 +2938,7 @@ index 11e9c0f..23aedd7 100644
          "R13 d12-sa1: the reseal's candidates come from the mirror again (deks rows bound to no folder)",
      ),
      Mutant(
-@@ -2271,7 +2101,7 @@ MUTANTS = (
+@@ -2271,7 +2099,7 @@ MUTANTS = (
          "RL9", "revert", "src/sezam/vault/reseal_plan.py",
          "        return current_held and mine and unsent\n",
          "        return False\n",
@@ -2918,7 +2947,7 @@ index 11e9c0f..23aedd7 100644
          "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
      ),
      Mutant(
-@@ -2300,15 +2130,14 @@ MUTANTS = (
+@@ -2300,15 +2128,14 @@ MUTANTS = (
          "RL8", "revert", "src/sezam/vault/sync_resync.py",
          "        held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {\n",
          "        held = {row[\"id\"] for row in self._db.fetchall(\"SELECT id FROM deks\")} if True else {\n",
@@ -2936,7 +2965,38 @@ index 11e9c0f..23aedd7 100644
          "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
      ),
      Mutant(
-@@ -2521,31 +2350,13 @@ MUTANTS = (
+@@ -2364,14 +2191,6 @@ MUTANTS = (
+         ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
+         "a refused key the log still names current is dropped by the only device that holds it",
+     ),
+-    Mutant(
+-        "LK6", "revert", "src/sezam/vault/lost_log_key.py",
+-        "        row = db.fetchone(\"SELECT dek_id FROM nodes WHERE id = ?\", (folder,))\n",
+-        "        row = db.fetchone(\"SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0\", (folder,))\n",
+-        ("tests/test_r13_d26_sa_reseed_behind_the_log.py",),
+-        "R13 d26-sa: the trash of a deleted folder whose current key the server lost is not on the reseeded server; "
+-        "every other device's full resync drops it",
+-    ),
+     # Plan WP6 (d11 saq1): a key held elsewhere is a named wait --------------
+     Mutant(
+         "MK1", "revert", "src/sezam/vault/sync_rekey.py",
+@@ -2480,15 +2299,6 @@ MUTANTS = (
+         "WP6 review 1 N4: a removed author is named as a member who should sync",
+     ),
+     # Plan WP4, critique C3: lost keys are sent again on every path ---------
+-    Mutant(
+-        "RD1", "revert", "src/sezam/vault/key_resend.py",
+-        "        if dek_id not in team.dek_index or _sent_as_key_object(db, dek_mgr, dek_id, foreign):\n",
+-        "        if dek_id not in team.dek_index or dek_id in foreign or _sent_as_key_object(db, dek_mgr, dek_id, "
+-        "foreign):\n",
+-        ("tests/test_reseed_sends_every_named_key.py",),
+-        "d11-saq2, sar2: the reseed skips another account's keys again; the trash sealed with one opens on no "
+-        "new device of the account",
+-    ),
+     Mutant(
+         "RD2", "revert", "src/sezam/vault/key_resend.py",
+         "    lost = own_keys_lost(db, served_objects)\n",
+@@ -2521,31 +2331,13 @@ MUTANTS = (
          ("tests/test_restore_resends_no_envelope_to_a_removed_member.py",),
          "C3 security: the restore re-queue sends again an envelope for a member the confirmed log removed",
      ),
@@ -2970,7 +3030,7 @@ index 11e9c0f..23aedd7 100644
          "R13 set-aside-check: the page's set-aside record drops the edit it set aside (the restore cannot "
          "give it back)",
      ),
-@@ -2553,126 +2364,26 @@ MUTANTS = (
+@@ -2553,126 +2345,26 @@ MUTANTS = (
          "SA4", "revert", "web/static/js/app.js",
          "    await withWebSyncLock(async () => {\n        const outbox = { ...restored, ...state.outbox };\n",
          "    await withWebSyncLock(async () => {\n        const outbox = { ...state.outbox };\n",
@@ -3102,7 +3162,7 @@ index 11e9c0f..23aedd7 100644
      # R13 i14: a DEK wrap that does not open, after the server went back.
      Mutant(
          "WO6", "open", "tests/test_sync_state_machine.py",
-@@ -2811,40 +2522,6 @@ MUTANTS = (
+@@ -2811,40 +2503,6 @@ MUTANTS = (
          (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
          "R13 i17: a phone that confirmed another log is told to wait for a log that is there",
      ),
@@ -3143,7 +3203,7 @@ index 11e9c0f..23aedd7 100644
      # R13 removed-holds-key (pin-reconcile review 1, B1): the key of an
      # envelope the server lost is noted by the full resync, and a member the
      # log removed is queued for the re-key.
-@@ -2853,8 +2530,8 @@ MUTANTS = (
+@@ -2853,8 +2511,8 @@ MUTANTS = (
          "            lost_grant_keys.note_dropped_envelopes(\n"
          "                self._db, self._user_id, set(ids_by_type[\"envelope\"]) | set(log_named_envelopes))\n",
          "",
@@ -3154,7 +3214,7 @@ index 11e9c0f..23aedd7 100644
          "R13 removed-holds-key: the full resync drops an envelope the server lost without a trace; the member "
          "removed then (or before) keeps the folder's current key, nothing re-keys it",
      ),
-@@ -2896,15 +2573,6 @@ MUTANTS = (
+@@ -2896,15 +2554,6 @@ MUTANTS = (
          "R13 removed-holds-key: a member the log does not name is taken for removed; another device or account "
          "may make their lost member.add again later and the re-key withholds the folder from them (x1)",
      ),
@@ -3170,7 +3230,7 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "LG8", "open", "src/sezam/vault/lost_grant_keys.py",
          "        \"SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ? AND user_id != ?\",\n",
-@@ -3047,11 +2715,9 @@ MUTANTS = (
+@@ -3047,11 +2696,9 @@ MUTANTS = (
      # epoch ends the session, named, as the pull's newer epoch does.
      Mutant(
          "KE1", "open", "web/static/js/app.js",
@@ -3184,7 +3244,7 @@ index 11e9c0f..23aedd7 100644
          ("tests/test_r13_web_stale_key_epoch.py",),
          "R13 d13-tle1: a save or Retry refused 409 stale_key_epoch shows the server's raw text and the "
          "session goes on; every Retry repeats the same 409",
-@@ -3975,10 +3641,38 @@ MUTANTS = (
+@@ -3975,10 +3622,38 @@ MUTANTS = (
      ),
      Mutant(
          "PU12", "revert", "web/static/js/app.js",
@@ -3227,7 +3287,7 @@ index 11e9c0f..23aedd7 100644
      ),
      Mutant(
          "PU13", "open", "web/static/js/app.js",
-@@ -4415,16 +4109,6 @@ MUTANTS = (
+@@ -4415,16 +4090,6 @@ MUTANTS = (
          "package 3.2: a question set aside at a password change comes back without the copy mine was made on: it "
          "never ends by itself",
      ),
@@ -3244,7 +3304,35 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "PS13", "open", "web/static/js/app.js",
          "    const floor = Math.max(Number(row.base_version ?? 0), ...taken.map(([version]) => "
-@@ -11587,20 +11271,6 @@ MUTANTS += (
+@@ -8237,13 +7902,6 @@ MUTANTS += (
+         (f"{RESTORE_REKEY}::test_the_page_and_the_phone_name_a_key_the_server_holds[phone]",),
+         "restore-fix H1: the phone never names again a key the server still holds",
+     ),
+-    Mutant(
+-        "RS11", "revert", "src/sezam/vault/sync_push.py",
+-        "                if leave_out_absent_accounts(self._db, pending_rekey, refused):\n",
+-        "                if False:\n",
+-        (f"{ABSENT}::test_a_removal_completes_while_a_member_has_not_rejoined",),
+-        "restore-fix H3: a re-key waits for every member's rejoin, for good when one never comes back",
+-    ),
+     Mutant(
+         "RS12", "open", "src/sezam/vault/rekey_absent_accounts.py",
+         'c.get("error") == "unknown target user" and c.get("id") in recipients',
+@@ -9184,13 +8842,6 @@ MUTANTS += (
+         ('tests/test_r13_restore_lost_key.py::test_one_admin_device_is_enough[old page]',),
+         'a re-key that removes nobody is tagged as a removal, or fails',
+     ),
+-    Mutant(
+-        "RT35", "revert", "web/static/js/app.js",
+-        '            const absent = webAccountsTheServerLacks(journal.objects, err);\n',
+-        '            const absent = new Set();\n',
+-        ('tests/test_r13_restore_page.py::test_a_removal_on_the_page_completes_while_a_member_has_not_rejoined',),
+-        'D5 principle 3: nobody can be removed on the page until every member is back after a reseed',
+-    ),
+     Mutant(
+         "RT36", "open", "web/static/js/app.js",
+         "    return new Set(refused.every(({ id, error }) => error === 'unknown target user' && target.has(id))\n",
+@@ -11587,20 +11238,6 @@ MUTANTS += (
          ('tests/test_r13_phone_refused_identity_keeps_no_session.py',),
          'a sign-in the phone refused leaves it signed in: a sync without an account throws',
      ),
@@ -3265,7 +3353,7 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "SE32", 'branch', 'mobile/lib/services/sync_service.dart',
          "    for (var round = 1; round <= 3; round++) {\n",
-@@ -11608,62 +11278,20 @@ MUTANTS += (
+@@ -11608,62 +11245,20 @@ MUTANTS += (
          (UE + "test_who_types_all_the_time_gets_three_rounds",),
          "a push goes on as long as something changes here, or as a server refuses every base: Sync never ends",
      ),
@@ -3331,7 +3419,7 @@ index 11e9c0f..23aedd7 100644
  )
  
  # R13 lost grant D: a grant made again brings its key; half a lost readmit.
-@@ -12059,13 +11687,6 @@ MUTANTS += (
+@@ -12059,13 +11654,6 @@ MUTANTS += (
           "test_which_copy_a_full_resync_leaves_to_the_other_account[dave-current-True]",),
          "lockout: any member's copy of a folder's current key takes the place of this account's own",
      ),
@@ -3345,7 +3433,7 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "FAw1", "revert", RU_JS,
          "[author, state.userId].includes(archive.signer || archive.owner_id)",
-@@ -12078,8 +11699,7 @@ MUTANTS += (
+@@ -12078,8 +11666,7 @@ MUTANTS += (
          "MD1", "revert", GK_PY,
          "shown |= set(range(at + 1, keys.index(new) + 1))",
          "shown |= {keys.index(new)}",
@@ -3355,7 +3443,7 @@ index 11e9c0f..23aedd7 100644
          "a key the server lost holds the next one back from every member who has none, for good",
      ),
      Mutant(
-@@ -12093,7 +11713,7 @@ MUTANTS += (
+@@ -12093,7 +11680,7 @@ MUTANTS += (
          "MD3", "revert", RU_JS,
          "!webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)",
          "true",
@@ -3364,8 +3452,28 @@ index 11e9c0f..23aedd7 100644
          "page: a key the server lost holds the next one back from every member who has none, for good",
      ),
      Mutant(
-@@ -12448,55 +12068,6 @@ MUTANTS += (
-         (I9 + "test_the_first_resync_after_a_rejoin_marks_the_saved_copy_and_no_later_one",),
+@@ -12431,72 +12018,23 @@ MUTANTS += (
+         "IN1", "revert", 'src/sezam/vault/sync_resync.py',
+         'SELECT e.id, COALESCE(e.dek_id, n.dek_id) "',
+         'SELECT e.id, e.dek_id "',
+-        (I9 + "test_the_desktops_resync_puts_back_the_folder_with_every_item[never]",),
++        (I9 + "test_the_desktops_resync_puts_back_the_folder_with_every_item",),
+         'loss: the resync keeps the lost folder and drops its items',
+     ),
+     Mutant(
+         "IN2", "revert", 'src/sezam/vault/sync_resync.py',
+         '{i: v for i, v in rows.items() if i not in served and held_on.get(i) in log_named})',
+         '{})',
+-        (I9 + "test_the_desktops_resync_puts_back_the_folder_with_every_item[never]",),
++        (I9 + "test_the_desktops_resync_puts_back_the_folder_with_every_item",),
+         'loss: the resync drops what others wrote in the folder it keeps',
+     ),
+     Mutant(
+         "IN3", "open", 'src/sezam/vault/sync_resync.py',
+         'for table, rows in accepted.items() if server_lost_data\n',
+         'for table, rows in accepted.items()\n',
+-        (I9 + "test_the_first_resync_after_a_rejoin_marks_the_saved_copy_and_no_later_one",),
++        (I9 + "test_what_another_device_deleted_is_not_named_as_lost",),
          'a server that lost nothing is said to have lost what another device deleted',
      ),
 -    Mutant(
@@ -3420,7 +3528,7 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "IN11", "revert", 'src/sezam/vault/sync_push.py',
          "lost_by_server(counted(confirmed_copies(self, known, served)), served)",
-@@ -12609,20 +12180,6 @@ MUTANTS += (
+@@ -12609,26 +12147,12 @@ MUTANTS += (
          (I9 + "test_the_admins_phone_alone_brings_back_the_folder_with_every_item",),
          "phone: the file brings an older copy of a colleague's item back as a conflict",
      ),
@@ -3441,7 +3549,15 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "IN29", "revert", 'src/sezam/vault/personal_root.py',
          '            continue  # the folder waits for a key that opens; the others go on\n',
-@@ -12678,62 +12235,6 @@ MUTANTS += (
+         '            raise\n',
+-        (I9 + "test_a_rejoin_shows_no_one_a_private_folder_and_does_not_fail_on_one",),
+-        "lockout: a member whose folder's key does not open can never rejoin",
++        ("tests/test_r17_r9c_desktop_e3.py::test_a_folder_whose_key_does_not_open_stays_as_it_is_until_it_does",),
++        "one folder whose key does not open keeps every other folder of the tree off the root's key",
+     ),
+ )
+ 
+@@ -12678,111 +12202,13 @@ MUTANTS += (
          (I10 + "test_how_long_an_upload_may_be",),
          "a member's upload of a whole log's length is replayed",
      ),
@@ -3504,8 +3620,9 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "FO19", "revert", HOME,
          '        return open_sealed(blob, key, folder',
-@@ -12741,48 +12242,6 @@ MUTANTS += (
-         (I10 + "test_a_folder_whose_name_opens_keeps_it",),
+         '        raise ValueError\n        return open_sealed(blob, key, folder',
+-        (I10 + "test_a_folder_whose_name_opens_keeps_it",),
++        ("tests/test_r13_i13_folder_in_a_removed_members_tree.py::test_a_name_that_opens_stays",),
          'a folder whose name opens loses it',
      ),
 -    Mutant(
@@ -3553,7 +3670,7 @@ index 11e9c0f..23aedd7 100644
  )
  
  I12 = "tests/test_r13_i12_rekey_a_dead_desktop_left.py::"
-@@ -13528,7 +12987,7 @@ MUTANTS += (
+@@ -13528,7 +12954,7 @@ MUTANTS += (
          "EK1", "revert", "src/sezam/vault/sync_own_keys.py",
          'if found is not None or team is None or env["dek_id"] not in team.dek_index:',
          'if True:',
@@ -3562,7 +3679,16 @@ index 11e9c0f..23aedd7 100644
          "the envelope of a lost and replaced folder key waits for good, and with it a grant",
      ),
      Mutant(
-@@ -14014,7 +13473,7 @@ MUTANTS += (
+@@ -13578,7 +13004,7 @@ MUTANTS += (
+         "EK7", "branch", "src/sezam/vault/sync_own_keys.py",
+         'or not self._db.fetchone(\n                "SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):',
+         ':',
+-        (EK + "test_a_new_key_the_server_lost_again_decides_nothing",),
++        (EK + "test_a_new_key_without_a_row_here_decides_nothing",),
+         "a grant goes onto a key that has no row here",
+     ),
+     Mutant(
+@@ -14014,7 +13440,7 @@ MUTANTS += (
          "KC22", "revert", KCS,
          '            for payload, envelope_id in waiting:\n',
          '            for payload, envelope_id in ():\n',
@@ -3571,7 +3697,7 @@ index 11e9c0f..23aedd7 100644
          "an envelope that waits for its member goes out under the keys before the change",
      ),
      Mutant(
-@@ -14876,7 +14335,7 @@ MUTANTS += (
+@@ -14876,7 +14302,7 @@ MUTANTS += (
          "US21", "branch", "mobile/lib/services/sync_service.dart",
          "        if (await _db.getObject(id) == null) '$id: $why',\n",
          "        if (id == why) '$id: $why',\n",
@@ -3580,7 +3706,7 @@ index 11e9c0f..23aedd7 100644
          "a refusal the server answers for an item that is not here is not shown",
      ),
      Mutant(
-@@ -15002,8 +14461,8 @@ MUTANTS += (
+@@ -15002,8 +14428,8 @@ MUTANTS += (
          "US39", "branch", "mobile/lib/services/vault_service.dart",
          "          row['is_deleted'] != 1 &&\n          version == base &&\n",
          "          version == base &&\n",
@@ -3591,7 +3717,7 @@ index 11e9c0f..23aedd7 100644
      ),
      Mutant(
          "US40", "branch", "mobile/lib/services/vault_service.dart",
-@@ -15663,18 +15122,11 @@ MUTANTS += (
+@@ -15663,18 +15089,11 @@ MUTANTS += (
           "tests/test_integration_client_server.py"),
          "a folder queued only to carry something stays marked unsent for good",
      ),
@@ -3613,7 +3739,7 @@ index 11e9c0f..23aedd7 100644
          "the push pulls from a server that just went back",
      ),
      Mutant(
-@@ -16221,7 +15673,7 @@ MUTANTS += (
+@@ -16221,7 +15640,7 @@ MUTANTS += (
          "SG26", "revert", "src/sezam/vault/own_text.py",
          "made_from is None or same_place or _hung_here(db, row, made_from)):",
          "made_from is None or same_place):",
@@ -3622,7 +3748,7 @@ index 11e9c0f..23aedd7 100644
          "a folder whose name does not open here keeps back everything in it after a loss of the server",
      ),
      Mutant(
-@@ -16457,8 +15909,7 @@ MUTANTS += (
+@@ -16457,8 +15876,7 @@ MUTANTS += (
          "DC14", "revert", "src/sezam/vault/sync_collect.py",
          'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
          "carried is None or (",
@@ -3632,7 +3758,7 @@ index 11e9c0f..23aedd7 100644
          "a delete sent again after the server lost it stays on a key nobody else has",
      ),
      Mutant(
-@@ -16771,15 +16222,6 @@ MUTANTS += (
+@@ -16771,15 +16189,6 @@ MUTANTS += (
          (DOKF + "test_a_member_is_removed_beside_a_team_folder_that_does_not_open",),
          "after a member is removed one dead team key stops every sync of the admin",
      ),
@@ -3648,7 +3774,7 @@ index 11e9c0f..23aedd7 100644
      Mutant(
          "DK26", "open", "src/sezam/mcp/broker.py",
          '            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}\n',
-@@ -17174,6 +16616,7 @@ MUTANTS += (
+@@ -17174,6 +16583,7 @@ MUTANTS += (
      ),
  )
  
@@ -3656,7 +3782,7 @@ index 11e9c0f..23aedd7 100644
  HELD = "tests/test_what_is_held_is_listed.py::"
  
  MUTANTS += (
-@@ -17208,8 +16651,8 @@ MUTANTS += (
+@@ -17208,8 +16618,8 @@ MUTANTS += (
      ),
      Mutant(
          "WL5", "revert", "src/sezam/vault/whose.py",
@@ -3667,7 +3793,7 @@ index 11e9c0f..23aedd7 100644
          (HELD + "test_what_a_colleague_puts_in_a_folder_he_took_home_has_no_line[Bob-for his own]",),
          "what a colleague puts, for himself, in a folder he took home has a line at everybody whose change to it waits",
      ),
-@@ -17391,22 +16834,22 @@ MUTANTS += (
+@@ -17391,22 +16801,22 @@ MUTANTS += (
      # Whose is what does not open: the key of its name says it (whose.py), and an export asks the broker.
      Mutant(
          "WL31", "open", "src/sezam/vault/whose.py",
@@ -3696,7 +3822,7 @@ index 11e9c0f..23aedd7 100644
          (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
          "an own item in the root is left out without a word when its key is not here",
      ),
-@@ -17467,17 +16910,17 @@ MUTANTS += (
+@@ -17467,17 +16877,17 @@ MUTANTS += (
          "a folder whose key is dead stands nowhere once the folder it lies in is deleted",
      ),
      Mutant(
@@ -3721,7 +3847,7 @@ index 11e9c0f..23aedd7 100644
          (HELD + "test_an_item_closed_to_an_ai_agent_does_not_come_back_open",),
          "an item the file calls closed to an AI agent goes into a shared folder the agent sees",
      ),
-@@ -17497,11 +16940,1198 @@ MUTANTS += (
+@@ -17497,11 +16907,1198 @@ MUTANTS += (
      ),
      Mutant(
          "WL46", "revert", "src/sezam/vault/whose.py",
@@ -5174,7 +5300,7 @@ index e762125..31eb12c 100644
      "team-log init": cli("the log's genesis", LOG_ADMIN, "team_migration:found_team_log"),
      "team-log queue": cli("", NOBODY, "team_log_state:queued_changes"),
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
-index bebdb88..cc95558 100644
+index bebdb88..6ac18a6 100644
 --- a/src/sezam/cli.py
 +++ b/src/sezam/cli.py
 @@ -24,6 +24,7 @@ from typing import Callable, Optional
@@ -5690,26 +5816,19 @@ index bebdb88..cc95558 100644
  )
  @click.option(
      "--export-dirty",
-@@ -3222,17 +2884,11 @@ def pull(
+@@ -3222,11 +2884,8 @@ def pull(
                  raise click.UsageError("--drop-held and --full-resync are separate ways out")
              click.echo(f"Dropped {client.drop_retired_key_holds()} held-back change(s).")
          if full_resync:
 -            from .vault.log_put_back import full_resync_refusal
 -
--            try:
+             try:
 -                blocker = full_resync_refusal(client)  # puts back the team log the server lost first
 -                dirty_count = client.dirty_object_count()
--            except KeyEpochStale:
--                # The full resync itself asks for the account's password, then looks again.
--                blocker, dirty_count = None, 0
-+            blocker = client.full_resync_blocker()
-             if blocker:
-                 raise RuntimeError(blocker)
-             click.echo(FULL_RESYNC_WARNING)
-+            dirty_count = client.dirty_object_count()
-             if dirty_count:
-                 click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
-             confirmed = yes or click.confirm("Continue with full resync?", default=False)
++                blocker, dirty_count = client.full_resync_blocker(), client.dirty_object_count()
+             except KeyEpochStale:
+                 # The full resync itself asks for the account's password, then looks again.
+                 blocker, dirty_count = None, 0
 diff --git a/src/sezam/cli_team_log.py b/src/sezam/cli_team_log.py
 index 7845f23..78c07bc 100644
 --- a/src/sezam/cli_team_log.py
@@ -35472,7 +35591,7 @@ index bf070c1..a114e72 100644
          target.lock()
 diff --git a/tests/test_connect_to_an_emptied_server.py b/tests/test_connect_to_an_emptied_server.py
 new file mode 100644
-index 0000000..d42546f
+index 0000000..d08e7b5
 --- /dev/null
 +++ b/tests/test_connect_to_an_emptied_server.py
 @@ -0,0 +1,104 @@
@@ -35497,10 +35616,8 @@ index 0000000..d42546f
 +import pytest
 +
 +from sezam import cli
-+from sezam.vault import pending_states
-+from sezam.vault.onboarding import refuse_an_emptied_server
++from sezam.vault import pending_states, sync_common
 +from sezam.vault.snapshots import list_snapshots
-+from sezam.vault.sync_common import SERVER_LOST_DATA
 +from tests.restored_team import _wipe
 +from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 +    PASSWORD, _client, _vault, server,
@@ -35548,7 +35665,7 @@ index 0000000..d42546f
 +    def connect():
 +        with pytest.raises(RuntimeError) as said:
 +            cli._server_connect_flow(url, vault, PASSWORD)
-+        assert SERVER_LOST_DATA in str(said.value)
++        assert sync_common.SERVER_LOST_DATA in str(said.value)
 +
 +    _refused(vault, vault_dir, connect)
 +    assert not db._storage.get("users"), "nobody became the first admin"
@@ -35570,11 +35687,13 @@ index 0000000..d42546f
 +        worker.run()
 +
 +    _refused(vault, vault_dir, connect)
-+    assert len(said) == 1 and SERVER_LOST_DATA in said[0]
++    assert len(said) == 1 and sync_common.SERVER_LOST_DATA in said[0]
 +    assert not db._storage.get("users")
 +
 +
 +def test_a_first_upload_that_was_cut_off_still_goes_on(anna):
++    from sezam.vault.onboarding import refuse_an_emptied_server
++
 +    url, db, vault, _ = anna
 +    pending_states.mark_bootstrap_upload_pending(vault.db, True)
 +    refuse_an_emptied_server(vault, url)  # says nothing
@@ -37533,7 +37652,7 @@ index c5e4151..13a7ba6 100644
  
  
 diff --git a/tests/test_own_unsent_text_opens.py b/tests/test_own_unsent_text_opens.py
-index bd0e43f..753c40f 100644
+index bd0e43f..34f39ff 100644
 --- a/tests/test_own_unsent_text_opens.py
 +++ b/tests/test_own_unsent_text_opens.py
 @@ -23,7 +23,7 @@ from sezam.crypto.aead import BlobKind, decrypt, encrypt, encrypt_dek_wrap
@@ -37545,6 +37664,15 @@ index bd0e43f..753c40f 100644
  from sezam.vault.misplaced import header_key
  from sezam.vault.team_log_state import TeamLogMismatch
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+@@ -53,7 +53,7 @@ class Typed:
+     queued, but only sealed again, and carrier as it was."""
+ 
+     def __init__(self, vault, url, ops):
+-        self.vault, self.ops = vault, ops
++        self.vault, self.url, self.ops = vault, url, ops
+         self.old_key = vault.dek_mgr.get_dek_for_node(ops)[0]
+         self.sub, self.box, self.quiet = (
+             vault.create_node(name, ops, create_dek=False) for name in ("Sub", "Box", "Quiet"))
 @@ -292,6 +292,25 @@ def test_an_agent_sees_nothing_below_a_folder_that_does_not_open(typed, state, m
          assert _refused(lambda: broker.vault_read(path, "password")["status"] == "not_found")
  
@@ -38694,10 +38822,10 @@ index 10fef18..8023f6e 100644
  
      url, _ = server
 diff --git a/tests/test_r11_p1_2_cheap_refusals_first.py b/tests/test_r11_p1_2_cheap_refusals_first.py
-index 6ae2732..9c4b5d1 100644
+index 6ae2732..2b11632 100644
 --- a/tests/test_r11_p1_2_cheap_refusals_first.py
 +++ b/tests/test_r11_p1_2_cheap_refusals_first.py
-@@ -18,8 +18,7 @@ import pytest
+@@ -18,10 +18,9 @@ import pytest
  from nacl.signing import SigningKey
  
  from server.app import identity_archives
@@ -38705,8 +38833,41 @@ index 6ae2732..9c4b5d1 100644
 -from sezam.vault.reseed import reseed_message
 +from server.app.auth import generate_bound_challenge, reseed_message
  from tests.test_server_spec import app_client, mock_db  # noqa: F401  (fixtures)
- from tests.test_team_log_server import BOB, Team, _founded
+-from tests.test_team_log_server import BOB, Team, _founded
++from tests.test_team_log_server import ADMIN, BOB, Team, _append, _founded
  
+ SECRET = "test-server-secret-key-12345"  # app_client's hmac_server_secret
+ 
+@@ -60,9 +59,12 @@ def _rejoin_body(sk: SigningKey, user_id: str, encryption_pk: bytes, archives: l
+     }
+ 
+ 
+-async def _bob_lost(app_client, mock_db) -> Team:  # noqa: F811
++async def _bob_lost(app_client, mock_db, removed=False) -> Team:  # noqa: F811
+     team = Team(mock_db)
+     await _founded(app_client, team)
++    if removed:
++        remove = team.record("member.remove", ADMIN, {"user_id": BOB})
++        assert (await _append(app_client, team, ADMIN, remove)).status_code == 200
+     mock_db._storage["users"] = [u for u in mock_db._storage["users"] if u["id"] != BOB]  # a restore lost bob
+     return team
+ 
+@@ -77,6 +79,15 @@ async def test_a_rejoin_with_keys_the_log_does_not_hold_checks_no_archive(app_cl
+     assert checks == []
+ 
+ 
++@pytest.mark.parametrize("removed, answer", [(False, 200), (True, 401)])
++@pytest.mark.asyncio
++async def test_a_member_the_log_removed_does_not_rejoin(app_client, mock_db, removed, answer):  # noqa: F811
++    team = await _bob_lost(app_client, mock_db, removed)
++    encryption_pk = bytes.fromhex(team.state.members[BOB].encryption_pk)
++    resp = await app_client.post("/api/auth/rejoin", json=_rejoin_body(team.sk[BOB], BOB, encryption_pk, []))
++    assert resp.status_code == answer, resp.text
++
++
+ @pytest.mark.asyncio
+ async def test_a_refused_rejoin_spends_its_challenge_before_the_archives(app_client, mock_db, checks):  # noqa: F811
+     team = await _bob_lost(app_client, mock_db)
 diff --git a/tests/test_r11_p2_6b_unknown_hash_keeps_held.py b/tests/test_r11_p2_6b_unknown_hash_keeps_held.py
 index 57ad46e..5b899ab 100644
 --- a/tests/test_r11_p2_6b_unknown_hash_keeps_held.py
@@ -42077,7 +42238,7 @@ index f30a195..e2adeb6 100644
      "not in status", "status names nobody", "status names no push", "the error names nobody", "the error says no wait"])
  def test_an_admin_who_is_not_told_that_it_waits_is_reported(machine, monkeypatch, told):
 diff --git a/tests/test_r13_i22_envelope_of_a_replaced_key.py b/tests/test_r13_i22_envelope_of_a_replaced_key.py
-index a34f207..f7f7a86 100644
+index a34f207..c296b65 100644
 --- a/tests/test_r13_i22_envelope_of_a_replaced_key.py
 +++ b/tests/test_r13_i22_envelope_of_a_replaced_key.py
 @@ -1,20 +1,12 @@
@@ -42244,7 +42405,7 @@ index a34f207..f7f7a86 100644
  def _grant_offline(team, monkeypatch, name, level="write") -> None:
      request = SyncClient._request
  
-@@ -168,41 +112,43 @@ def _grant_offline(team, monkeypatch, name, level="write") -> None:
+@@ -168,41 +112,45 @@ def _grant_offline(team, monkeypatch, name, level="write") -> None:
              _grant(team, team.second, name, team.folder, level)
  
  
@@ -42281,16 +42442,18 @@ index a34f207..f7f7a86 100644
 +    sealed with those of before opens for nobody."""
 +    team = ready
 +    _grant_offline(team, monkeypatch, "eve")
-+    (waiting,) = _queued_envelopes(team.second, team.k2)
++    assert len(_queued_envelopes(team.second, team.k2)) == 1
 +    changed = getattr(team, where)
 +    _rotate(changed, _client(changed, team.url), team.url)
 +    if where == "laptop":
-+        _client(team.second, team.url).adopt_rotated_key_material(team.second, PASSWORD)
-+    assert bytes(team.second.keypair.encryption_pk) == bytes(team.laptop.keypair.encryption_pk) or where == "second"
++        client = SyncClient(team.second.db, team.url, team.second.keypair, team.second.db.get_meta("user_id"))
++        client.set_dek_manager(team.second.dek_mgr)
++        client.adopt_rotated_key_material(team.second, PASSWORD)
++    assert bytes(team.second.keypair.encryption_pk) == bytes(changed.keypair.encryption_pk)
      _pushes_cleanly(team, team.second)
 -    assert not _queued_envelopes(team.second, team.k2)
 -    _well(team, "dave", "carol")
-+    (sent,) = [o for o in _served(team, "envelope") if o["id"] == waiting]
++    (sent,) = [o for o in _served(team, "envelope") if (o["target_user_id"], o["parent_ref"]) == (team.ids["eve"], team.k2)]
 +    Box(PrivateKey(bytes(team.vaults["eve"].keypair.encryption_sk)),
 +        PublicKey(bytes(team.second.keypair.encryption_pk))).decrypt(bytes(sent["payload"]))
  
@@ -42308,7 +42471,7 @@ index a34f207..f7f7a86 100644
      client = _client(team.second, team.url)
      client._refresh_team_log()
      assert teamlog.current_key(client.team_state(), team.folder) == team.k3
-@@ -213,10 +159,10 @@ def test_it_waits_until_the_new_key_is_here(lost):
+@@ -213,10 +161,10 @@ def test_it_waits_until_the_new_key_is_here(lost):
  
  
  @pytest.fixture
@@ -42322,24 +42485,17 @@ index a34f207..f7f7a86 100644
      _the_laptop_makes_the_next_key(team)
      _sync(team.second, team.url)
      _revoke(team, team.laptop, "carol")
-@@ -260,17 +206,6 @@ def test_a_new_key_that_does_not_open_decides_nothing(rule, monkeypatch):
+@@ -260,8 +208,8 @@ def test_a_new_key_that_does_not_open_decides_nothing(rule, monkeypatch):
      assert rule.ask(3, "dave") == (None, False)
  
  
 -def test_a_new_key_the_server_lost_again_decides_nothing(rule):
 -    """The key store still opens it (D3), but no row here takes its envelope."""
--    newest, db = rule.keys[4], rule.team.second.db
--    db.execute("DELETE FROM access_envelopes WHERE dek_id = ?", (newest,))
--    for table in ("nodes", "entries"):
--        db.execute(f"UPDATE {table} SET dek_id = ? WHERE dek_id = ?", (rule.keys[3], newest))
--    db.execute("DELETE FROM deks WHERE id = ?", (newest,))
--    assert rule.team.second.dek_mgr.unlock_dek(newest)
--    assert rule.ask(3, "dave") == (None, False)
--
--
- @pytest.mark.parametrize("granted_here", [False, True])
- def test_a_pulled_envelope_is_sealed_again_only_for_a_grant_made_here(rule, granted_here):
-     """Review d615826 H2 stands: it may be a replay, also when it is queued
++def test_a_new_key_without_a_row_here_decides_nothing(rule):
++    """The key store still opens it, but no row here takes its envelope."""
+     newest, db = rule.keys[4], rule.team.second.db
+     db.execute("DELETE FROM access_envelopes WHERE dek_id = ?", (newest,))
+     for table in ("nodes", "entries"):
 diff --git a/tests/test_r13_i23_grant_changed_before_it_went_out.py b/tests/test_r13_i23_grant_changed_before_it_went_out.py
 index 4425c4f..0280430 100644
 --- a/tests/test_r13_i23_grant_changed_before_it_went_out.py
@@ -42359,14 +42515,48 @@ index 4425c4f..0280430 100644
  from tests.test_sync_state_machine import Injected
  
 diff --git a/tests/test_r13_i9_reseed_leaves_a_folder_out.py b/tests/test_r13_i9_reseed_leaves_a_folder_out.py
-index 5c10754..898a050 100644
+index 5c10754..878e194 100644
 --- a/tests/test_r13_i9_reseed_leaves_a_folder_out.py
 +++ b/tests/test_r13_i9_reseed_leaves_a_folder_out.py
-@@ -33,13 +33,11 @@ from sezam import cli, teamlog
- from sezam.vault import outbox, personal_root, revocation
- from sezam.vault.dek import TeamKeyRefused
- from sezam.vault.pending_states import pending_states
+@@ -1,20 +1,16 @@
+-"""R13 i9: what a reseed leaves out and the other devices still hold.
++"""R13 i9: items of a shared folder that a restored server lost, and what the
++other devices still hold of them.
+ 
+-A server that lost its database is filled again by the admin's laptop, which
+-had never synced folder F, or whose pull stored the team log and stopped before
+-the objects. The reseed names nothing it lacks. Every other device is then told
+-to run a full resync, "the server's state wins", and on 3ab3b1e:
++The server is put back to a backup from before anything was typed into the
++shared folder: the folder is there and the team log is whole. Or, where a test
++says so, to one from before the folder: then the device puts the end of the log
++back first, as long as it still can. The admin's laptop never saw the items; the
++admin's desktop and Bob did. Every device is told to run a full resync, "the
++server's state wins". On 3ab3b1e:
+ 
+-* the admin's desktop, which has F's key, kept the folder and dropped its items
+-  (an item on its folder's key names none, and was read as on no kept key);
+ * 'sezam restore' of the copy saved before sent again only what that desktop
+   had sent itself. Bob's item stayed on the desktop alone, and nothing said so;
+-* Bob's own copy, restored, sent nothing: the rejoin had taken the server from
+-  0, so nothing marked the copy as from before the loss;
+-* a folder of Bob's own, made while he was the admin, went with every loss of
+-  the server: its key names a folder, which no server takes from a member;
+-* the page and the phone saved to their file only what their account had signed,
+-  and the phone put F back under a new key the team log does not know.
++* the page and the phone saved to their file only what their account had signed.
+ 
+ Nobody gets more than the log gives them: a copy goes up again only on a key
+ of the account's own or on the current key of a folder it still writes.
+@@ -30,16 +26,12 @@ from types import SimpleNamespace
+ import pytest
+ 
+ from sezam import cli, teamlog
+-from sezam.vault import outbox, personal_root, revocation
+-from sezam.vault.dek import TeamKeyRefused
+-from sezam.vault.pending_states import pending_states
 -from sezam.vault.reseed import rejoin_server, reseed_server
++from sezam.vault import outbox, revocation
  from sezam.vault.team_migration import hand_over_admin
  from tests.phone_device import PhoneDevice, flutter
 -from tests.test_ai_r3_reseed import _wipe
@@ -42377,10 +42567,39 @@ index 5c10754..898a050 100644
  from tests.test_r13_saved_copy_restores_in_one_step import _restore_with_cli
  from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
  
-@@ -103,13 +101,7 @@ class Story:
+@@ -52,10 +44,6 @@ def _yes(_fingerprint) -> bool:
+     return True
+ 
+ 
+-def _refused(_dek_id):
+-    raise TeamKeyRefused("The confirmed team log does not permit this key")
+-
+-
+ class Story:
+     """The admin's desktop and Bob hold everything; the laptop is behind."""
+ 
+@@ -69,10 +57,15 @@ class Story:
+         client.push()
+         cli._server_connect_flow(self.url, self.laptop, PASSWORD)
+         self.bob_id, self.admin_id = (v.db.get_meta("user_id") for v in (self.bob, self.desktop))
+-        self.backup = copy.deepcopy(self.db._storage)
+         self.items: dict[str, str] = {}
++        self.sync(self.bob)
++        self.before_the_folder = copy.deepcopy(self.db._storage)
+         self.folder = self.desktop.create_node("Shared")
+         revocation.grant_member(self.desktop, client, self.bob_id, self.folder, "write", confirm_fingerprint=_yes)
++        self.sync(self.desktop, self.bob)
++
++    def the_backup_is_made_and_then_the_items(self) -> None:
++        self.backup = copy.deepcopy(self.db._storage)
+         self.add(self.desktop, self.folder, "of the desktop")
+         self.sync(self.bob)
+         self.add(self.bob, self.folder, "of Bob")
+@@ -102,17 +95,14 @@ class Story:
+         hand_over_admin(self.bob, self.client(self.bob), self.admin_id, _yes)
          self.client(self.desktop).pull()
  
-     def server_is_lost_and_reseeded(self, missed="never") -> dict:
+-    def server_is_lost_and_reseeded(self, missed="never") -> dict:
 -        if missed == "cut":  # what a pull stores first; the rest did not get through
 -            self.client(self.laptop)._refresh_team_log()
 -        _wipe(self.db)
@@ -42388,10 +42607,280 @@ index 5c10754..898a050 100644
 -        result = reseed_server(self.laptop, self.url, PASSWORD)
 -        rejoin_server(self.bob, self.url, PASSWORD)
 -        return result
-+        self.server_is_restored_from_the_backup()
++    def the_backup_is_put_back(self) -> None:
++        self.put_back(self.backup)
++
++    def the_one_before_the_folder_is_put_back(self) -> None:
++        self.put_back(self.before_the_folder)
  
-     def server_is_restored_from_the_backup(self) -> None:
-         _restore(self.db, self.backup)
+-    def server_is_restored_from_the_backup(self) -> None:
+-        _restore(self.db, self.backup)
++    def put_back(self, backup) -> None:
++        _restore(self.db, backup)
+         _forget_server_cache()
+ 
+     def resync(self, vault) -> dict:
+@@ -135,16 +125,21 @@ SHARED = {"of the desktop", "of Bob"}
+ 
+ 
+ @pytest.fixture
+-def story(team, server, tmp_path, monkeypatch):  # noqa: F811
++def before_the_backup(team, server, tmp_path, monkeypatch):  # noqa: F811
+     story = Story(team, server, tmp_path, monkeypatch)
+     yield story
+     for vault in (story.laptop, story.desktop, story.bob):
+         vault.lock()
+ 
+ 
+-@pytest.mark.parametrize("missed", ["never", "cut"])
+-def test_the_desktops_resync_puts_back_the_folder_with_every_item(story, missed):
+-    story.server_is_lost_and_reseeded(missed)
++@pytest.fixture
++def story(before_the_backup):
++    before_the_backup.the_backup_is_made_and_then_the_items()
++    return before_the_backup
++
++
++def test_the_desktops_resync_puts_back_the_folder_with_every_item(story):
++    story.the_one_before_the_folder_is_put_back()
+     assert not story.on_server()
+ 
+     resynced = story.resync(story.desktop)
+@@ -161,25 +156,36 @@ def test_the_desktops_resync_puts_back_the_folder_with_every_item(story, missed)
+     new.lock()
+ 
+ 
+-@pytest.mark.parametrize("missed", ["never", "cut"])
+-def test_the_desktops_saved_copy_brings_back_a_folder_on_another_accounts_key(story, missed):
++def test_the_desktops_saved_copy_brings_back_a_folder_on_another_accounts_key(story):
+     own = story.desktop.create_node("Not shared")
+     story.add(story.desktop, own, "private")
+     story.bob_is_the_admin_for_a_while()
+-    story.server_is_lost_and_reseeded(missed)
++    story.the_one_before_the_folder_is_put_back()
+ 
+     resynced = story.resync(story.desktop)
+     story.desktop = story.restored(story.desktop, resynced)
+ 
+-    assert story.on_server() == {"private", "Bob's private", *SHARED}
++    assert story.on_server() == {"private", *SHARED}
+     assert set(resynced["lost_by_server"]["nodes"]) == {story.folder, own}
+     assert set(resynced["lost_by_server"]["entries"]) == {story.items[n] for n in ("private", *SHARED)}
+-    story.resync(story.bob)
++    story.bob = story.restored(story.bob, story.resync(story.bob))
+     story.sync(story.laptop, story.bob)
+     assert story.reads(story.laptop, "private", *SHARED)
+     assert story.reads(story.bob, "Bob's private", *SHARED)
+ 
+ 
++def test_the_desktops_saved_copy_brings_back_every_item(story):
++    story.the_backup_is_put_back()
++    resynced = story.resync(story.desktop)
++    assert resynced["lost_by_server"] == {"nodes": [], "entries": sorted(story.items.values())}
++    story.desktop = story.restored(story.desktop, resynced)
++
++    assert story.on_server() == SHARED
++    story.resync(story.bob)
++    story.sync(story.laptop)
++    assert story.reads(story.bob, *SHARED) and story.reads(story.laptop, *SHARED)
++
++
+ def test_the_restore_sends_what_another_device_wrote_in_a_folder_not_shared(story):
+     """No team log names that folder's key, so the resync drops it."""
+     second = _vault(story.tmp_path / "second", "admin")
+@@ -190,7 +196,7 @@ def test_the_restore_sends_what_another_device_wrote_in_a_folder_not_shared(stor
+     story.add(second, own, "of the second")
+     second.lock()
+     story.sync(story.desktop)
+-    story.server_is_lost_and_reseeded()
++    story.the_backup_is_put_back()
+ 
+     story.desktop = story.restored(story.desktop, story.resync(story.desktop))
+     assert "of the second" in story.on_server()
+@@ -198,10 +204,18 @@ def test_the_restore_sends_what_another_device_wrote_in_a_folder_not_shared(stor
+     assert story.reads(story.laptop, "of the second")
+ 
+ 
++def test_what_another_device_deleted_is_not_named_as_lost(story):
++    """The server is whole: the full resync takes its state and says of nothing that it was lost."""
++    story.sync(story.laptop)
++    story.laptop.delete_entry(story.items["of Bob"])
++    story.sync(story.laptop)
++    assert story.resync(story.desktop)["lost_by_server"] == {}
++
++
+ def test_a_restore_leaves_an_item_changed_since_alone(story):
+-    story.server_is_lost_and_reseeded()
++    story.the_backup_is_put_back()
+     resynced = story.resync(story.desktop)
+-    story.sync(story.desktop)
++    story.bob = story.restored(story.bob, story.resync(story.bob))  # he puts both items back
+     story.sync(story.laptop)
+     story.laptop.update_entry(story.items["of Bob"], fields=_pw("newer"))
+     story.sync(story.laptop)
+@@ -211,47 +225,9 @@ def test_a_restore_leaves_an_item_changed_since_alone(story):
+     assert not story.desktop.db.fetchone("SELECT 1 FROM sync_conflicts")
+ 
+ 
+-def test_the_member_who_alone_still_holds_the_folder_brings_it_back_as_the_admin(story):
+-    """The desktop is gone too. The new server takes no team key from a member."""
+-    story.server_is_lost_and_reseeded()
+-    story.bob = story.restored(story.bob, story.resync(story.bob))
+-    assert story.reads(story.bob, *SHARED)
+-    assert any("the server refused" in state.summary for state in pending_states(story.bob))  # named, not silent
+-
+-    hand_over_admin(story.laptop, story.client(story.laptop), story.bob_id, _yes)
+-    story.sync(story.bob)
+-    assert story.on_server() == SHARED
+-    hand_over_admin(story.bob, story.client(story.bob), story.admin_id, _yes)
+-    story.sync(story.laptop, story.bob, story.laptop)
+-    assert story.reads(story.laptop, *SHARED) and story.reads(story.bob, *SHARED)
+-
+-
+-def test_a_folder_a_member_made_as_the_admin_comes_back_when_it_rejoins(story, monkeypatch):
+-    story.bob_is_the_admin_for_a_while()
+-    story.client(story.laptop).pull()  # the laptop is not behind: every loss took it
+-    log, fold = story.client(story.bob).team_state(), personal_root.fold_personal_tree_keys
+-    own = next(n["id"] for n in story.bob.list_nodes() if n["name"] == "Bob's own")
+-    key = story.bob.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (own,))["dek_id"]
+-    foreign = story.bob.db.get_meta_json("foreign_dek_ids") or []
+-    story.bob.db.set_meta_json("foreign_dek_ids", [*foreign, key])
+-    assert fold(story.bob.db, story.bob.dek_mgr, log) == 0  # no key of another account
+-    story.bob.db.set_meta_json("foreign_dek_ids", foreign)
+-    with monkeypatch.context() as patch:  # and none the server holds, but in a rejoin
+-        patch.setattr(personal_root, "personal_root_ids", lambda db, _keys: [
+-            row["id"] for row in db.fetchall("SELECT id FROM nodes WHERE parent_id IS NULL")])
+-        assert fold(story.bob.db, story.bob.dek_mgr) == 0
+-    story.server_is_lost_and_reseeded()
+-    assert "Bob's private" in story.on_server()
+-    story.resync(story.bob)
+-    assert story.reads(story.bob, "Bob's private")
+-    # Team folders keep the keys the log names.
+-    assert story.bob.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (story.folder,))["dek_id"] in \
+-        story.client(story.bob).team_state().dek_index
+-
+-
+ def test_a_member_lowered_since_sends_no_ones_copy_again(story):
+     """Judged by the log as it is now, not by the one the saved copy holds."""
+-    story.server_is_lost_and_reseeded()
++    story.the_backup_is_put_back()
+     story.resync(story.desktop)
+     story.sync(story.desktop)
+     resynced = story.resync(story.bob)
+@@ -269,34 +245,6 @@ def test_a_member_lowered_since_sends_no_ones_copy_again(story):
+     assert not story.on_server()
+ 
+ 
+-def test_a_rejoin_shows_no_one_a_private_folder_and_does_not_fail_on_one(story, monkeypatch):
+-    """Bob's own folder ended up in the shared one: under the shared key every
+-    member would read it. And one under a key that does not open stays put."""
+-    story.bob_is_the_admin_for_a_while()
+-    log, db = story.client(story.bob).team_state(), story.bob.db
+-    own = next(n["id"] for n in story.bob.list_nodes() if n["name"] == "Bob's own")
+-    parent = db.fetchone("SELECT parent_id, dek_id FROM nodes WHERE id = ?", (own,))
+-
+-    def key_after_the_fold() -> str:
+-        personal_root.fold_personal_tree_keys(db, story.bob.dek_mgr, log)
+-        return db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (own,))["dek_id"]
+-    above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (story.folder,))["parent_id"]
+-    db.execute("UPDATE nodes SET parent_id = ? WHERE id = ?", (story.folder, own))
+-    for top in (above, parent["parent_id"]):  # the shared folder below the admin's root, or Bob's
+-        db.execute("UPDATE nodes SET parent_id = ? WHERE id = ?", (top, story.folder))
+-        assert key_after_the_fold() == parent["dek_id"]
+-    db.execute("UPDATE nodes SET parent_id = ? WHERE id = ?", (parent["parent_id"], own))
+-    root_key = db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (parent["parent_id"],))["dek_id"]
+-    foreign = db.get_meta_json("foreign_dek_ids") or []
+-    db.set_meta_json("foreign_dek_ids", [*foreign, root_key])
+-    assert key_after_the_fold() == parent["dek_id"]
+-    db.set_meta_json("foreign_dek_ids", foreign)
+-    with monkeypatch.context() as patch:
+-        patch.setattr(story.bob.dek_mgr, "unlock_dek", _refused)
+-        assert key_after_the_fold() == parent["dek_id"]
+-    assert key_after_the_fold() == root_key
+-
+-
+ def test_what_a_restored_copy_sends_of_what_others_wrote(story, monkeypatch):
+     from sezam.vault.resync_went_back import confirmed_copies
+ 
+@@ -321,31 +269,17 @@ def test_what_a_restored_copy_sends_of_what_others_wrote(story, monkeypatch):
+     assert copies() & theirs == {story.folder}
+ 
+ 
+-def test_the_first_resync_after_a_rejoin_marks_the_saved_copy_and_no_later_one(story):
+-    from sezam.vault.sync_common import REJOINED_META, SERVER_ROLLBACK_META
+-
+-    story.server_is_lost_and_reseeded()
+-    assert story.bob.db.get_meta(REJOINED_META) == "1"
+-    first = story.resync(story.bob)
+-    assert story.bob.db.get_meta(REJOINED_META) is None
+-    assert "entries" in first["lost_by_server"]
+-    assert story.resync(story.bob)["lost_by_server"] == {}
+-
+-    bob = story.bob = _restore_with_cli(story.bob, Path(first["saved_to"]), story.monkeypatch)
+-    assert bob.db.get_meta(REJOINED_META) is None and bob.db.get_meta(SERVER_ROLLBACK_META) is None
+-
+-
+ def test_the_command_names_what_the_server_never_had_and_the_way_back(story):
+     from click.testing import CliRunner
+ 
+     own = story.desktop.create_node("Not shared")
+     story.add(story.desktop, own, "private")
+-    story.server_is_lost_and_reseeded()
++    story.the_backup_is_put_back()
+     story.monkeypatch.setattr(cli, "_open_vault", lambda *_a, **_k: story.desktop)
+     story.monkeypatch.setattr(cli, "_get_password", lambda *_a, **_k: PASSWORD)
+     result = CliRunner().invoke(cli.main, ["pull", "--full-resync", "--yes"], catch_exceptions=False)
+ 
+-    assert "The server lost 1 folder(s) ('Not shared') and 1 item(s) this device held" in result.output, result.output
++    assert "The server lost 1 folder(s) ('Not shared') and 3 item(s) this device held" in result.output, result.output
+     copy = result.output.split("does: sezam restore ")[1].splitlines()[0]
+     assert Path(copy).exists()
+     assert "sezam team-log hand-over USER_ID" in result.output
+@@ -363,8 +297,6 @@ def _lost_with_the_desktop(story, device, lose) -> None:
+ 
+ 
+ def test_the_admins_page_alone_brings_back_the_folder_with_every_item(story):
+-    """A restore from a backup: a reseed ends the page's session, and with it
+-    the copies it holds in memory."""
+     page = Page(SimpleNamespace(url=story.url, tmp_path=story.tmp_path), "page")
+ 
+     def device(when):
+@@ -375,7 +307,7 @@ def test_the_admins_page_alone_brings_back_the_folder_with_every_item(story):
+             page.step("retry")
+             assert SHARED <= set(page.go())
+     try:
+-        _lost_with_the_desktop(story, device, story.server_is_restored_from_the_backup)
++        _lost_with_the_desktop(story, device, story.the_one_before_the_folder_is_put_back)
+     finally:
+         page.tab.close()
+ 
+@@ -391,7 +323,7 @@ def test_the_page_saves_no_colleagues_copy_the_server_holds_newer(story):
+     page = Page(SimpleNamespace(url=story.url, tmp_path=story.tmp_path), "page")
+     try:
+         assert SHARED <= set(page.go())
+-        story.server_is_restored_from_the_backup()
++        story.the_backup_is_put_back()
+         story.desktop = story.restored(story.desktop, story.resync(story.desktop))
+         item = _newer(story)
+         assert not [text for text in page.step("refresh", confirm=True)["downloads"] if item in text]
+@@ -410,7 +342,7 @@ def test_a_members_page_saves_a_colleagues_copy_only_where_it_writes(story, leve
+     try:
+         page.step("founder", open=True, fingerprint=story.desktop.keypair.fingerprint)
+         assert SHARED <= set(page.go())
+-        story.server_is_restored_from_the_backup()
++        story.the_one_before_the_folder_is_put_back()
+         saved = {o["id"] for text in page.step("refresh", confirm=True)["downloads"]
+                  for o in json.loads(text)["objects"]}
+         assert (story.items["of the desktop"] in saved) == (level == "write")
+@@ -432,7 +364,7 @@ def test_the_admins_phone_alone_brings_back_the_folder_with_every_item(story):
+         phone.do("import_unsent")  # names the keys it does not replay
+         assert phone.do("sync")["error"] is None
+     try:
+-        _lost_with_the_desktop(story, device, story.server_is_lost_and_reseeded)
++        _lost_with_the_desktop(story, device, story.the_one_before_the_folder_is_put_back)
+         # And no older copy of a colleague's item the server holds newer.
+         story.add(story.bob, story.folder, "later")
+         assert phone.do("sync")["error"] is None
 diff --git a/tests/test_r13_int9_rekey_leaves_a_real_move.py b/tests/test_r13_int9_rekey_leaves_a_real_move.py
 index b28408b..df207de 100644
 --- a/tests/test_r13_int9_rekey_leaves_a_real_move.py
@@ -45355,7 +45844,7 @@ index e1f5db2..0c5720d 100644
      carol_client = _client(carol, server[0])
      carol_client.pull()
 diff --git a/tests/test_r17_r9c_desktop_e3.py b/tests/test_r17_r9c_desktop_e3.py
-index 50f6e34..97f8867 100644
+index 50f6e34..52d1bdb 100644
 --- a/tests/test_r17_r9c_desktop_e3.py
 +++ b/tests/test_r17_r9c_desktop_e3.py
 @@ -1,9 +1,6 @@
@@ -45368,7 +45857,7 @@ index 50f6e34..97f8867 100644
  - ``confirmed_member_keys`` was read, the user asked and the server called,
    then the whole dict written back: a confirmation another process made in
    between was lost.
-@@ -14,67 +11,35 @@ without the sync lock or as a stale read-modify-write.
+@@ -14,67 +11,36 @@ without the sync lock or as a stale read-modify-write.
  
  from __future__ import annotations
  
@@ -45377,6 +45866,7 @@ index 50f6e34..97f8867 100644
 -from sezam.vault import oplock, personal_root, team_log_forget
 +from sezam.vault import oplock, personal_root
  from sezam.vault import crud as crud_module
++from sezam.vault.dek import TeamKeyRefused
  from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META
 -from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
 -from sezam.vault.team_migration import found_team_log
@@ -45444,6 +45934,41 @@ index 50f6e34..97f8867 100644
  
  
  def test_the_unlock_pins_and_folds_under_the_sync_lock(team, monkeypatch):  # noqa: F811
+@@ -98,6 +64,34 @@ def test_the_unlock_pins_and_folds_under_the_sync_lock(team, monkeypatch):  # no
+     assert personal_root.fold_personal_tree_keys is real_fold  # only crud's name was replaced
+ 
+ 
++def test_a_folder_whose_key_does_not_open_stays_as_it_is_until_it_does(team, monkeypatch):  # noqa: F811
++    """A private tree has one key. This folder in it still has one of its own."""
++    _db, _admin, _client, bob, _bob_client = team
++    private = bob.create_personal_folder("Mine")
++    with monkeypatch.context() as patch:
++        patch.setattr(crud_module, "in_personal_tree", lambda *_args: False)
++        folder = bob.create_node("with a key of its own", private)
++
++    def key_of(node: str) -> str:
++        return bob.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node,))["dek_id"]
++
++    def key_after_the_fold() -> str:
++        personal_root.fold_personal_tree_keys(bob.db, bob.dek_mgr)
++        return key_of(folder)
++
++    own, unlock = key_of(folder), bob.dek_mgr.unlock_dek
++
++    def all_but_its_own(key, *args, **kwargs):
++        if key == own:
++            raise TeamKeyRefused("refused")
++        return unlock(key, *args, **kwargs)
++
++    with monkeypatch.context() as patch:
++        patch.setattr(bob.dek_mgr, "unlock_dek", all_but_its_own)
++        assert key_after_the_fold() == own
++    assert key_after_the_fold() == key_of(private) != own
++
++
+ def test_an_unlock_while_another_program_syncs_still_opens(team, monkeypatch):  # noqa: F811
+     """INV-7: the unlock is never refused; what needs the lock waits."""
+     _db, admin, _client, _bob, _bob_client = team
 diff --git a/tests/test_r17_r9c_web_key_wipe.py b/tests/test_r17_r9c_web_key_wipe.py
 index 9b776b5..a3a33dc 100644
 --- a/tests/test_r17_r9c_web_key_wipe.py
@@ -47064,7 +47589,7 @@ index 6df6231..9080ce2 100644
  from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401
  
 diff --git a/tests/test_review11_rejoin_name_taken.py b/tests/test_review11_rejoin_name_taken.py
-index 1e9b1e6..5177298 100644
+index 1e9b1e6..afa575d 100644
 --- a/tests/test_review11_rejoin_name_taken.py
 +++ b/tests/test_review11_rejoin_name_taken.py
 @@ -3,19 +3,17 @@
@@ -47083,8 +47608,9 @@ index 1e9b1e6..5177298 100644
  
  from sezam import cli
  from sezam.crypto.envelope_crypto import compute_fingerprint
- from sezam.vault import pending_states, revocation
+-from sezam.vault import pending_states, revocation
 -from sezam.vault.reseed import ReseedError, rejoin_server
++from sezam.vault import revocation
  from tests.test_cross_client_password_change import _phone
  from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault
  from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -47133,6 +47659,14 @@ index 1e9b1e6..5177298 100644
  PHONE_TEST = "test/review11_phone_rejoin_name_taken_test.dart"
  
  
+@@ -108,7 +68,6 @@ def test_a_phone_member_whose_name_was_taken_rejoins_under_another(server, tmp_p
+         client.full_resync(confirmed=True)
+         # RC1 #528 rule (b): the grant the server lost is not sent again.
+         assert client.push()["conflicts"] == []
+-        assert not pending_states.envelopes_waiting_for_rejoin(admin.db)
+         taken_by["id"] = _someone_registers_as_bob(url, client, tmp_path, monkeypatch)
+ 
+     def admin_sync():
 diff --git a/tests/test_review13_forget_pin.py b/tests/test_review13_forget_pin.py
 index 4f1984e..1e94105 100644
 --- a/tests/test_review13_forget_pin.py
