@@ -3097,7 +3097,7 @@ index a5ddfad..8239e8c 100644
      broken.lock()
 diff --git a/tests/test_an_import_names_what_it_leaves_out.py b/tests/test_an_import_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..63b2de4
+index 0000000..59587a9
 --- /dev/null
 +++ b/tests/test_an_import_names_what_it_leaves_out.py
 @@ -0,0 +1,1247 @@
@@ -3442,7 +3442,7 @@ index 0000000..63b2de4
 +    """The admin has two folders Shop. Bob reads the second, and the first is ``first``. One file has both. Since then
 +    each entry of each folder was kept, changed or deleted, in every pair. He takes the file back, twice.
 +
-+    Red before with overwrite, for "his own": "Imported 15 entries.", and Bob read the admin's private passwords."""
++    Red before with overwrite, for "his own": "Imported 12 entries.", code 0, and Bob read the admin's private passwords."""
 +    t = team
 +    for form, write in (("csv", csv_file), ("bitwarden", bitwarden_file)):
 +        shop = f"Shop {form}"
