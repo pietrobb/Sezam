@@ -1960,7 +1960,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..c1b1abc 100644
+index 11e9c0f..26788d9 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -2932,7 +2932,7 @@ index 11e9c0f..c1b1abc 100644
          (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
          "an own item in the root is left out without a word when its key is not here",
      ),
-@@ -17497,11 +17184,465 @@ MUTANTS += (
+@@ -17497,11 +17184,466 @@ MUTANTS += (
      ),
      Mutant(
          "WL46", "revert", "src/sezam/vault/whose.py",
@@ -3311,12 +3311,13 @@ index 11e9c0f..c1b1abc 100644
 +        "        self._db.execute(\"DELETE FROM entries WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')\")\n"
 +        "        self._db.backup(exported)\n        logger.warning(\"Full resync: this device's copy saved to %s\", exported)\n",
 +        (LW + "test_desktop",),
-+        "desktop: the queue is emptied before the copy is made, so the copy lacks what was typed and not sent",
++        "desktop: the copy is made after the unsent items were cleared away, so it lacks what was typed and not sent",
 +    ),
 +    Mutant(
 +        "LW5", "open", "mobile/lib/services/sync_service.dart",
-+        "    final written = await _exportDirtyObjects(\n      rows: dirty,\n",
-+        "    final written = await _exportDirtyObjects(\n      rows: const [],\n",
++        "      rows: dirty,\n      keys: keys,\n      held: held,\n",
++        "      rows: const [],\n      keys: keys,\n"
++        "      held: [for (final row in held) if (dirty.every((d) => d['id'] != row['id'])) row],\n",
 +        (LW + "test_phone",),
 +        "phone: the file it saves lacks what was typed and not sent",
 +    ),

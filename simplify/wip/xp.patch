@@ -678,6 +678,119 @@ index f209f16..23fd0c0 100644
      },
      {
        "where": "desktop team_log_rotated_seals",
+diff --git a/docs/CORE_UNIFICATION.md b/docs/CORE_UNIFICATION.md
+index 5680e3d..04c8471 100644
+--- a/docs/CORE_UNIFICATION.md
++++ b/docs/CORE_UNIFICATION.md
+@@ -317,15 +317,15 @@ Stratená zmena urobená znova (U7a, `core/src/teamlog/resolve.rs`, otázka
+ log, aký je teraz, alebo null, keď ju log už má; odmietnutia
+ `founded_elsewhere`, `removed_meanwhile` (`_seen`), `folder_key_moved` a
+ `not_remade`. Kľúče `_…` sú fronty a neodchádzajú. Desktop
+-(`team_log_state.resolve_change` → `teamlog.resolve_change`), web
+-(`TL.resolveChange`) a mobil (`TeamLog.resolveChange`) sú tenké obaly.
++(`team_log_state.resolve_change` → `teamlog.resolve_change`) a mobil
++(`TeamLog.resolveChange`) sú tenké obaly; web stratené zmeny znova nerobí.
+ Zjednotené: web a mobil nepoznali genesis ani member.keys (vyhodili
+ `not_remade`; volajú ich len pre `REMADE_KINDS`, takže sa nič nezmenilo),
+ desktop vrátil dáta druhu, ktorý log nemá; teraz `not_remade` všade.
+ Vektory `tests/vectors/resolve_change.json` (82 prípadov na dvoch stavoch, z
+ desktopu pred zmenou) v `core/tests/resolve_change_vectors.rs` a
+-`tests/test_resolve_change_vectors.py`; web a mobil cez
+-`tests/test_r16_fork_following.py` a `mobile/test/r16_fork_following_test.dart`.
++`tests/test_resolve_change_vectors.py`; mobil cez
++`mobile/test/r16_fork_following_test.dart`.
+ 
+ Verdikt nad logom servera (U7b, `core/src/teamlog/follow.rs`): tri kroky
+ `team_log_follow_plan` (z toho, čo zariadenie drží: kópia, piny, pripnutá a
+@@ -338,8 +338,8 @@ späť, TL7 → `accept` / `refused`). Odmietnutie nesie `cause`, `detail` a
+ `forget`; zoznam príčin je `team_log_mismatch_causes` (desktop
+ `MISMATCH_CAUSES`, web `teamLogMismatch`, mobil `teamLogMismatchForget` ho
+ berú z jadra, ich tabuľky sú zmazané). Klienti len sťahujú, overujú podpisy
+-(libsodium), ukladajú a pri `went_back`/`differs`/`does_not_replay` skúšajú
+-nasledovať fork (U7d). Desktop `_sync_team_log`/`_catch_up_team_log`/
++(libsodium), ukladajú a (okrem webu) pri `went_back`/`differs`/`does_not_replay`
++skúšajú nasledovať fork (U7d). Desktop `_sync_team_log`/`_catch_up_team_log`/
+ `_refuse_as_served`, web `syncWebTeamLog`/`catchUpWebTeamLog` a mobil
+ `syncTeamLog`/`_catchUpTeamLog` sú tenké obaly. Piny: webový a mobilný pin
+ checkpointu aj desktopová hlava poškodenej kópie sú `pins: [{seq, hashes}]`.
+@@ -358,8 +358,7 @@ Nasledovanie forku (U7d, `core/src/teamlog/fork_follow.rs`): `team_log_fork_foll
+ servera u klienta `team_log_fork_take` (hlava a hash, TL7, `REMADE_KINDS`,
+ najviac jedno prepojenie rotácie a jeho podmienky z desktopového
+ `rotation_linked_again`, `fork_abandoned` → `stand` / `follow {remake, link,
+-abandoned}`). Desktop `team_log_fork.follow_fork`, web `followWebTeamLogFork`
+-a mobil `_followFork` len sťahujú, overujú podpisy, robia zmeny znova a
++abandoned}`). Desktop `team_log_fork.follow_fork` a mobil `_followFork` len sťahujú, overujú podpisy, robia zmeny znova a
+ ukladajú; ich `REQUEUED_KINDS`/`REMADE_KINDS`/`remadeKinds`, porovnania
+ hashov, kontroly pinu a hlavy a zoznamy príčin sú zmazané. Starý kľúč
+ rotácie desktop číta len pri `relink`; desktop piny neposiela (pin má len
+diff --git a/docs/DESIGN_TEAM_LOG.md b/docs/DESIGN_TEAM_LOG.md
+index cd3472c..cb6da64 100644
+--- a/docs/DESIGN_TEAM_LOG.md
++++ b/docs/DESIGN_TEAM_LOG.md
+@@ -203,7 +203,7 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
+ - Endpointy bez prihlásenia denník nečítajú ani nezamykajú.
+ - **Obnova servera (review `1141a20`, R9-E):** server obnovený zo zálohy alebo presunutý stratí
+   koniec denníka a každé zariadenie predtým hlásilo `TEAM LOG MISMATCH` natrvalo. Zariadenie, ktoré
+-  záznamy prijalo (desktop, web v relácii, mobil), ich teraz nahrá späť cez
++  záznamy prijalo (desktop, mobil; stránka nie), ich teraz nahrá späť cez
+   `POST /api/team-log/restore` po stránkach do 1000 — ale **len na prefix** vlastnej kópie: server
+   bez denníka, alebo s rovnakou genesis a rovnakým hashom na svojej hlave. Fork, iná genesis alebo
+   odmietnuté nahratie ostáva mismatch; nič sa nestavia na cudzí denník a pin sa nikdy sám nezahodí.
+@@ -226,8 +226,8 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
+   obnovujúcich zariadení alebo lož v pulle) nechá tento pull ako mismatch; ďalší porovná znova.
+ - **Stiahnuté záznamy sú zoznam zariadenia (známa hranica, review `f474fc4` R18-L6):** záznamy
+   účtu, ktoré zariadenie poslalo a stiahlo (server ich odmietol, fork, ktorý nasledovalo, šiel bez
+-  nich, zahodená zmena), si pamätá len ono (desktop `team_log_withdrawn`, web a mobil rovnako) a
+-  jadro odmietne denník, ktorý taký záznam drží (R16-H1, R18-H1). Iné zariadenie toho istého účtu
++  nich, zahodená zmena), si pamätá len ono (desktop `team_log_withdrawn`, mobil rovnako; stránka taký
++  zoznam nemá) a jadro odmietne denník, ktorý taký záznam drží (R16-H1, R18-H1). Iné zariadenie toho istého účtu
+   zoznam nepozná: ten istý denník zo servera môže nasledovať, kým ho toto odmieta, takže zariadenia
+   účtu chvíľu vidia rôzny stav. Zdieľať zoznam by vyžadovalo nosič pre celý účet, ktorý čítajú
+   všetci klienti (balík účtu SZACCT01 sa zapisuje len s heslom); čaká na rozhodnutie. Test, ktorý
+@@ -258,24 +258,12 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
+   `fork_refusal`); vlastné stratené zmeny urobí znova ako pri každom forku a každé iné odmietnutie
+   ostáva (`tests/test_r13_fork_given_up_follow_server.py`,
+   `tests/test_r13_one_way_handover_after_restore.py`).
+-  Stránka (review 2 d14-tl): odmietnutý ťah zahodil kópiu denníka relácie, takže každý ďalší ťah
+-  (aj po znovunačítaní) odmietal „differs“ natrvalo a nebolo čo nasledovať ani vzdať. Review 3:
+-  overenú kópiu denníka drží v šifrovanom tímovom zázname (`kept_copies`, vedľa `withdrawn`) po
+-  každom uloženom ťahu, ktorým sa hlava posunula, a relácia bez vlastnej kópie (znovunačítanie,
+-  odmietnutý ťah) ju použije, len ak drží pin checkpointu a prehrá sa; kópia, ktorá pin drží, ostáva
+-  vedľa novšej (nasledovaný fork), kým sa checkpoint neposunie. Stránka zatvorená počas obnovy
+-  servera tak po otvorení nasleduje fork alebo ponúkne cestu von ako otvorená
+-  (`tests/test_team_log_web_pull.py`, `test_a_page_closed_before_the_restore_*`). Review 4: z
+-  uchovanej kópie dá stratené záznamy aj späť (R9-E) ako otvorená stránka; predtým stránka zatvorená
+-  počas obnovy, ktorá denník len skrátila, odmietala „went back“, kým sa neozvalo zariadenie, ktoré
+-  denník drží, a bez neho čakala natrvalo
+-  (`test_a_page_closed_through_a_restore_that_only_shortened_the_log_puts_it_back`). Späť nedá
+-  (otvorená ani znovu načítaná, `webTeamLogPutBack`) rotáciu identity tohto účtu na kľúče, ktoré
+-  prehliadač nedrží, ani nič za ňou: vrátená by vyradila kľúč, ktorým obnovený server účet
+-  prihlasuje, a keď zariadenie s novým kľúčom prevezme kľúče servera, kľúč z denníka nedrží nikto
+-  (program `r13-tl-b-restore-rotation-rekey-lock`). Tú vráti zariadenie, ktoré nový kľúč drží. Cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
+-  servera (z prehratia podpísaných záznamov), odtlačok napísaný používateľom, vzdané hashe v
+-  `given_up` (`tests/test_r13_web_follow_server_after_restore.py`). Telefón (kópiu drží v
++  Stránka fork nenasleduje a späť nič nedáva (balík X, P1): denník, ktorý nepokračuje ten, čo
++  videla, odmietne, tímové priečinky nechá stáť a osobné idú ďalej. Čo server stratil, vráti až nový
++  začiatok, ktorý urobí admin. Overenú kópiu denníka drží v šifrovanom zázname prehliadača
++  (`kept_copies`) po každom uloženom ťahu, ktorým sa hlava posunula; znovunačítaná stránka ju
++  použije, len ak drží pin checkpointu a prehrá sa (`tests/test_team_log_web_pull.py`).
++  Telefón (kópiu drží v
+   nastaveniach aj po odmietnutí): Nastavenia → „Nasledovať denník servera“, vzdané hashe v
+   nastavení `team_log_given_up` (`tests/test_r13_phone_follow_server_after_restore.py`).
+ - **Server R9-F (review `1141a20`):**
+diff --git a/docs/METRICS_RATCHET.json b/docs/METRICS_RATCHET.json
+index ecbdbf1..f013c13 100644
+--- a/docs/METRICS_RATCHET.json
++++ b/docs/METRICS_RATCHET.json
+@@ -6,7 +6,7 @@
+   },
+   "swallowing_catch_js": {
+     "what": "JS catches that swallow the error (empty, comment only, or return a constant)",
+-    "baseline": 29,
++    "baseline": 28,
+     "exceptions": [
+       {
+         "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
 diff --git a/docs/ROOT_CAUSE_PLAN.md b/docs/ROOT_CAUSE_PLAN.md
 index 1d63529..2191dfb 100644
 --- a/docs/ROOT_CAUSE_PLAN.md
@@ -861,7 +974,7 @@ index b0a930e..a13ab3e 100644
  ## Appendix C: Chybové scenáre
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 62bb042..d59650e 100644
+index 62bb042..54ac9a4 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -220,29 +220,10 @@ to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
@@ -898,6 +1011,63 @@ index 62bb042..d59650e 100644
  
  ### Nový telefón, kým server nemá tímový denník (R13 i17)
  
+@@ -282,7 +263,7 @@ zariadenie s dlhším denníkom člena vrátilo do tímu, keď svoje stratené z
+ robilo znova.
+ 
+ Pravidlo teraz (`src/sezam/vault/unnamed_removal.py`, stránka
+-`webTeamRekeyPlan` a `SezamTeamLog.forkRemovals`, telefón `teamLogForkRemovals`):
++`webTeamRekeyPlan`, telefón `teamLogForkRemovals`):
+ 
+ - Odobratie sa podpíše ako dvojica `member.add` + `member.remove` v jednom
+   zápise. Podpíše ju len príkaz admina, nikdy stav účtu zo servera ani značka
+@@ -341,7 +322,8 @@ nový účet.
+   denníkom ho môže pustiť späť.
+ - Záznamy, ktoré v stratenej časti podpísal sám odobratý člen ako admin, nikto
+   znova neurobí: zariadenie, ktoré ich videlo, čaká; cesta von je „Nasledovať
+-  denník servera“ (`sezam team-log follow-server`).
++  denník servera“ na telefóne alebo `sezam team-log follow-server`. Stránka čaká na
++  nový začiatok tímu.
+ - Ako na `298a1b4`: ak denník servera člena **menuje**, druhé zariadenie ho
+   odoberie a prvé ho v stratenej časti samo odobralo a neskôr, iným zápisom,
+   pustilo späť, prvé ho pustí späť znova. Nevie, že ide o iné odobratie než to
+@@ -353,7 +335,7 @@ nový účet.
+   jeho členovia dostanú nový kľúč s ďalším syncom (D, nižšie).
+ 
+ Testy: `tests/test_r13_removal_unnamed.py` (skutočný server; desktop, stránka,
+-telefón), mutanty RU4–RU52, RUw1–RUw19, RUp1–RUp10;
++telefón), mutanty RU4–RU52, RUw8–RUw19, RUp1–RUp10;
+ server: `tests/test_r13_removal_unnamed_server.py`.
+ 
+ ### Obnovený grant prinesie aj kľúč (R13 lost grant, D)
+@@ -399,15 +381,14 @@ Polovica strateného znovuprijatia: `sezam team-log readmit` podpíše
+ zariadenie člena odobralo, každé zariadenie, ktoré ju videlo, denník servera
+ natrvalo odmietlo („it holds one half of the readmit“), aj pri
+ `follow-server` a full resyncu. Teraz takú dvojicu a všetko, čo sa o členovi
+-stratilo pred ňou, vynechá (`unnamed_removal.without_half_readmits`, stránka
+-`SezamTeamLog.withoutHalfReadmits`, telefón `teamLogWithoutHalfReadmits`) a
+-platí to, čo je na serveri. Pravidlo jadra sa nemenilo.
++stratilo pred ňou, vynechá (`unnamed_removal.without_half_readmits`, telefón
++`teamLogWithoutHalfReadmits`) a platí to, čo je na serveri. Pravidlo jadra sa
++nemenilo.
+ 
+ Ak stratená dvojica začína presne tam, kde končí obnovený denník, je nové
+ odobratie bajt po bajte jej prvou polovicou. Jadro nič neodmietne a zariadenie
+ by druhú polovicu urobilo znova. Preto sa také odobratie berie ako urobené na
+-serveri (`unnamed_removal.first_half`, stránka `forkRemovals`, telefón
+-`teamLogForkRemovals`): člen ostane vonku a nič, čo dostal po ňom, sa nevráti.
++serveri (`unnamed_removal.first_half`, telefón `teamLogForkRemovals`): člen ostane vonku a nič, čo dostal po ňom, sa nevráti.
+ Rovnako to dopadne, keď admin člena bez priečinka odobral, hneď ďalším zápisom
+ pustil späť a stratil sa práve ten druhý zápis: z denníka sa to nedá odlíšiť,
+ admin ho pustí späť znova. Ak boli v stratenej časti hneď od jej začiatku **dve**
+@@ -418,7 +399,7 @@ nezruší (`sezam abandon-rekey`). Rovnako je to na `ce3b0de`. Ak server príde
+ nič nezapísal, zariadenie stratené záznamy vráti ako predtým.
+ 
+ Testy: `tests/test_r13_grant_key.py`, `tests/test_r13_grant_key_readmit.py`,
+-`tests/test_r13_grant_key_rules.py`; mutanty GK1–GK29, GKw1–GKw31, GKp1–GKp6.
++`tests/test_r13_grant_key_rules.py`; mutanty GK1–GK29, GKw1–GKw17, GKw23–GKw26, GKw31, GKp1–GKp6.
+ 
+ ## Súbežná rotácia identity na dvoch zariadeniach jedného účtu
+ 
 @@ -468,8 +449,8 @@ nedalo. V tom behu sa nič nestratilo (zmena B bola nová pečať toho istého
  obsahu), ale každá ďalšia úprava tej položky na B by ostala neodoslaná navždy
  a úprava z A by sa na B neukázala.
@@ -924,7 +1094,40 @@ index 62bb042..d59650e 100644
  
  Opravené v R13: `sa` (ručný beh 48687804982, „m6 has an envelope of a folder's
  current key the log gives them no access to“). Program je v
-@@ -840,9 +815,10 @@ Kľúč ani obsah tým nikto nezíska, ak nie je uvedené inak.
+@@ -805,11 +780,10 @@ Kto sa môže vrátiť a čo prečíta:
+   admina ich nepomenuje a stránka ani telefón nepovedia, na čo sa čaká.
+ - Nový desktop neotvorí starý kôš a históriu pod strateným kľúčom.
+ - Zariadenie, ktoré čaká na zmenu tímu, ktorú už nikto nezopakuje, pokračuje po
+-  `sezam team-log follow-server ODTLAČOK` (stránka a telefón: „Nasledovať denník
+-  servera“); odtlačok najprv overte s adminom.
+-- Prehliadač člena, ktorý medzitým prevzal obnovený server, neukáže nič, kým sa
+-  nevráti zariadenie autora stratenej zmeny alebo kým člen nezvolí „Nasledovať denník
+-  servera“.
++  `sezam team-log follow-server ODTLAČOK` (telefón: „Nasledovať denník servera“);
++  odtlačok najprv overte s adminom.
++- Stránka stratené zmeny tímu späť nedáva a kratší ani iný denník nenasleduje. Povie to,
++  ukáže osobný priečinok, tímu nič nepošle a čaká na nový začiatok, ktorý urobí admin.
+ - Odobratie, ktoré `sezam team-log queue` ukazuje ako odložené, treba urobiť znova.
+ - Vzácne: server stratí denník, desktop zopakuje svoje pridelenie a server sa potom
+   obnoví zo zálohy. Desktop jeho denník odmieta („one this device withdrew“) a cestu von
+@@ -829,20 +803,25 @@ Kto sa môže vrátiť a čo prečíta:
+   ho odobrať a prijať ešte raz.
+ - Stránka člena, ktorého záloha nepozná, hlási len „nesprávne heslo“; člena, ktorý sa
+   po schválení ani raz nesynchronizoval, treba odobrať a pozvať s novým trezorom.
+-- Server naplní znova len desktop. Tímový denník s viac než 1000 záznamami vráti tiež
+-  len desktop.
++- Server naplní znova len desktop. Tímový denník vráti desktop alebo telefón, s viac než
++  1000 záznamami len desktop; stránka nie.
+ 
+ ### Keď server klame
+ 
+ Kľúč ani obsah tým nikto nezíska, ak nie je uvedené inak.
+ 
++- Záznam denníka, ktorý admin podpísal a server mu odmietol (napríklad odovzdanie role),
++  si server môže nechať a ukázať neskôr. Stránka si odmietnuté záznamy nepamätá, takže
++  ho prijme, ak naň denník ešte sedí. Kto ho podpísal, ho naozaj chcel; ak si to
++  medzitým rozmyslel, urobí opačnú zmenu, kým je adminom.
+ - Jedna zlá odpoveď servera môže desktop prinútiť k úplnej resynchronizácii, alebo
    spôsobí, že „Ponechať moje zmeny“ pri jednej položke nič neurobí; vtedy pomôže
    verzia zo servera, vaša zmena sa predtým uloží do súboru.
  - Server môže spomaliť synchronizáciu veľkého trezora.
@@ -2016,7 +2219,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..9c361fa 100644
+index 11e9c0f..4adf525 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -3285,7 +3488,7 @@ index 11e9c0f..9c361fa 100644
          (HELD + "test_an_item_closed_to_an_ai_agent_does_not_come_back_open",),
          "an item the file calls closed to an AI agent goes into a shared folder the agent sees",
      ),
-@@ -17497,11 +16985,1198 @@ MUTANTS += (
+@@ -17497,11 +16985,1219 @@ MUTANTS += (
      ),
      Mutant(
          "WL46", "revert", "src/sezam/vault/whose.py",
@@ -3634,6 +3837,27 @@ index 11e9c0f..9c361fa 100644
 +        "throw new Error(problems.join('\\n'));",
 +        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
 +        "a removal and a text wait for the same log, and the page says the same sentence twice",
++    ),
++    Mutant(
++        "PN19", "revert", "web/static/js/app.js",
++        "        signer: syncObjects[id]?.signer ?? (state.outbox?.[id] ? state.userId : null), dek_id: node.dekId || null,\n",
++        "        signer: syncObjects[id]?.signer ?? null, dek_id: node.dekId || null,\n",
++        (PNT + "test_a_private_folder_made_offline_goes_out_while_the_log_is_refused",),
++        "a private top folder made offline vanishes from the screen, with all that is in it, while the log is refused",
++    ),
++    Mutant(
++        "PN20", "revert", "web/static/js/app.js",
++        "        if (![403, 404].includes(err.status)) throw err;",
++        "        if (![404].includes(err.status)) throw err;",
++        (PNT + "test_a_removal_that_is_in_the_log_already_keeps_no_text_back",),
++        "a removal that is in the log already stops the queue of somebody who is no admin any more, for good",
++    ),
++    Mutant(
++        "PN21", "revert", "web/static/js/app.js",
++        "        return pullAndBuildTreeLocked(session);\n    }\n    const syncPosition",
++        "        if (!isFullPull) return pullAndBuildTreeLocked(session);\n    }\n    const syncPosition",
++        (PNT + "test_after_yes_no_text_goes_out_by_itself_and_a_removal_does",),
++        "'Yes' at a sign-in: the page says that the texts are not sent, and the next Retry sends them",
 +    ),
 +    Mutant(
 +        "IMP1", "revert", "src/sezam/importers/into_vault.py",
@@ -11549,10 +11773,22 @@ index 3e6dd46..0479cae 100644
  
  
 diff --git a/tests/test_mutants_harness.py b/tests/test_mutants_harness.py
-index 0f67097..eade009 100644
+index 0f67097..800e2ba 100644
 --- a/tests/test_mutants_harness.py
 +++ b/tests/test_mutants_harness.py
-@@ -99,6 +99,16 @@ def test_a_mutant_test_needing_qt_has_qt_in_the_job_that_runs_it():
+@@ -68,8 +68,9 @@ def test_every_core_mutant_dies_on_the_python_and_web_vectors_too():
+     core = [m for m in MUTANTS if m.path.startswith("core/")]
+     assert len(core) >= 17
+     for mutant in core:
+-        # The server's restore rules (core/src/server.rs) run on the server alone.
+-        assert mutant.py and (mutant.web or mutant.path == "core/src/server.rs"), mutant.name
++        # The server's restore rules (core/src/server.rs) run on the server alone,
++        # and the page follows no fork of the log (core/src/teamlog/fork.rs).
++        assert mutant.py and (mutant.web or mutant.path in ("core/src/server.rs", "core/src/teamlog/fork.rs")), mutant.name
+     assert not [m.name for m in MUTANTS if not m.path.startswith("core/") and (m.py or m.web)]
+ 
+ 
+@@ -99,6 +100,16 @@ def test_a_mutant_test_needing_qt_has_qt_in_the_job_that_runs_it():
              assert "--extra gui" in job and "QT_QPA_PLATFORM: offscreen" in job and "libegl1" in job, (mutant.name, name)
  
  
@@ -11571,10 +11807,10 @@ index 0f67097..eade009 100644
      identity from the verify reply, the core's tombstone and the personal
 diff --git a/tests/test_page_sends_nothing_after_no.py b/tests/test_page_sends_nothing_after_no.py
 new file mode 100644
-index 0000000..30c5fc7
+index 0000000..e0707e6
 --- /dev/null
 +++ b/tests/test_page_sends_nothing_after_no.py
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,564 @@
 +"""The server was put back to an older backup and the person answers "No" to the
 +page's question "take the server's older data?".
 +
@@ -11753,12 +11989,12 @@ index 0000000..30c5fc7
 +        a_week_is_lost(team, hers, log_too)
 +        says_that_the_server_went_back("page", hers.sync())
 +        save(hers, "after", "3", parent=team.servers)
-+        items = everything_on(team.db)["objects"]
++        on_the_server = everything_on(team.db)
 +        hers.new_tab()
 +        said = hers.do("login", username="anna", password=PASSWORD)
 +        says_that_the_server_went_back("page", said)
 +        assert not hers.last["view"]["unlocked"]
-+        assert everything_on(team.db)["objects"] == items
++        assert everything_on(team.db) == on_the_server
 +        hers.new_tab()
 +        hers.sign_in(confirm=True)
 +        assert hers.shown() | hers.saved_copies() >= TYPED
@@ -11778,6 +12014,61 @@ index 0000000..30c5fc7
 +        hers.sign_in()
 +        assert hers.sync() is None and hers.last["view"]["dirty"] == []
 +        assert hers.shown() == BACKUP | {("sent", "1"), ("after", "3")}
++
++
++@pytest.mark.parametrize("log_too", [False, True], ids=["the same log", "a shorter log"])
++@pytest.mark.parametrize("reloaded", [False, True], ids=["an open tab", "at a sign-in"])
++def test_after_yes_no_text_goes_out_by_itself_and_a_removal_does(team, reloaded, log_too):  # noqa: F811
++    """The question says: what was not sent yet is not sent, it is in the file.
++    And: a removal of a member that waits stays. So it is, in an open tab and at
++    a sign-in. Red before at the sign-in: the texts were in the file and in the
++    queue too, and Retry sent them."""
++    bob = member(team, "bob")
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        if log_too:
++            team.joins("carol")
++            assert hers.sync() is None
++        hers.write("sent", "1", team.servers, send=True)
++        removed_offline(hers, bob)
++        hers.write("unsent", "2", team.servers)
++        unsent = hers.find("unsent")
++        put_back(team.db, backup)
++        on_the_server = everything_on(team.db)
++        if reloaded:
++            hers.new_tab()
++            hers.sign_in(confirm=True)
++        else:
++            assert hers.take_the_servers_state() is None, hers.last
++        assert hers.last["view"]["dirty"] == [] and everything_on(team.db) == on_the_server, hers.last
++
++        said = hers.do("retry")
++        if log_too:  # the team stands still until its log fits again
++            assert said.startswith("TEAM LOG MISMATCH") and everything_on(team.db) == on_the_server
++        else:
++            assert said is None and is_out(team, bob), hers.last
++            assert unsent not in everything_on(team.db)["objects"], "she was told that it is not sent"
++        assert hers.saved_copies() >= {("sent", "1"), ("unsent", "2")}
++
++
++def test_yes_at_a_sign_in_saves_what_stood_in_a_conflict_too(team):  # noqa: F811
++    """Two texts for one item, and she has not decided yet. Hers is in the file."""
++    with closing(team.device("page")) as hers, \
++            closing(Desktop(team.url, team.tmp_path / "anna", "anna", team.anna)) as laptop:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        hers.edit("db01", "typed here")
++        laptop.edit("db01", "typed there")
++        assert laptop.sync() is None
++        hers.do("refresh")
++        hers.do("retry")
++        assert hers.last["view"]["conflicts"], hers.last
++        put_back(team.db, backup)
++        hers.new_tab()
++        hers.sign_in(confirm=True)
++        assert hers.last["view"]["dirty"] == [] and not hers.last["view"]["conflicts"], hers.last
++        assert ("db01", "typed here") in hers.saved_copies()
 +
 +
 +@pytest.fixture
@@ -12084,24 +12375,6 @@ index 0000000..30c5fc7
 +        assert hers.do("refresh") is None and hers.do("retry") is None and is_out(team, dan) is removal, hers.last
 +        assert hers.shown() == BACKUP | {("in it", "8")}
 +
-+
-+@pytest.mark.parametrize("log_too", [False, True], ids=["the same log", "a shorter log"])
-+@pytest.mark.parametrize("reloaded", [False, True], ids=["an open tab", "at a sign-in"])
-+def test_yes_and_a_removal_that_waits(team, leaver, reloaded, log_too):  # noqa: F811
-+    with closing(team.device("page")) as hers:
-+        hers.sign_in()
-+        a_week_is_lost(team, hers, log_too)
-+        assert hers.sync() is not None
-+        removed_offline(hers, leaver) if False else None
-+        print("revoke", hers.do("revoke", user_id=leaver))
-+        print("dirty before", hers.last["view"]["dirty"])
-+        if reloaded:
-+            hers.new_tab(); hers.sign_in(confirm=True)
-+        else:
-+            hers.take_the_servers_state()
-+        print("yes", hers.last["confirms"], hers.last["error"], hers.last["banner"], hers.last["view"]["dirty"], hers.shown(), hers.saved_copies(), "out", is_out(team, leaver))
-+        print("retry", hers.do("retry"), hers.last["banner"], hers.last["view"]["dirty"], hers.shown(), "out", is_out(team, leaver), sent(hers))
-+        assert 0
 diff --git a/tests/test_page_told_it_has_nothing.py b/tests/test_page_told_it_has_nothing.py
 index 2f3e7db..689ac14 100644
 --- a/tests/test_page_told_it_has_nothing.py
@@ -17829,10 +18102,10 @@ index 0000000..dd5405d
 +                new.edit("vpn", "v3")
 +                assert new.sync() is None and boris.sync() is None and ("vpn", "v3") in boris.shown()
 diff --git a/tests/test_the_old_recovery_is_gone.py b/tests/test_the_old_recovery_is_gone.py
-index e0a6d42..b590a24 100644
+index e0a6d42..d40f8d4 100644
 --- a/tests/test_the_old_recovery_is_gone.py
 +++ b/tests/test_the_old_recovery_is_gone.py
-@@ -4,10 +4,10 @@ The old recovery after a loss goes in many small commits. Each of them adds
+@@ -4,10 +4,12 @@ The old recovery after a loss goes in many small commits. Each of them adds
  here the test, or the line of SEARCHES, that was red before it.
  
  L1-3: the server clears no delete mark (since 50f5213), so no test may make a
@@ -17843,10 +18116,12 @@ index e0a6d42..b590a24 100644
  L1-5: the server neither says nor remembers what an older one had cleared.
 +L1-6: and no program asks: not the shared core, the desktop, the page or the
 +phone. The core refuses a field it does not know, so they went all at once.
++P1: the page neither puts back what the server's team log lost, nor joins two
++logs into one, nor follows the server's in place of its own.
  """
  
  from __future__ import annotations
-@@ -24,25 +24,16 @@ from tests.test_integration_client_server import PASSWORD, _client, _vault, serv
+@@ -24,25 +26,21 @@ from tests.test_integration_client_server import PASSWORD, _client, _vault, serv
  from tests.test_sync_state_machine import SecondAdminMachine, _Scripted, loopback_server  # noqa: F401  (fixture)
  
  ROOT = Path(__file__).resolve().parents[1]
@@ -17875,6 +18150,11 @@ index e0a6d42..b590a24 100644
 +     r"(?i)gc_?floor|collected_?object|live_?state_?hash|liveSyncObjects|gc_explains|rebased_?on_?collected|tombstone.gc",
 +     ("core/*/src/*.rs", "core/src/**/*.rs", "core/*.py", "src/sezam/**/*.py", "web/static/js/**/*.js",
 +      "mobile/lib/**/*.dart", "docs/CORE_CALLS.json", "tests/vectors/*.json"), set()),
++    ("P1: a page that repairs the team's log",
++     r"(?i)team-log/restore|follow_?web_?(server_?)?team_?log|follow[-_]server|web_?team_?log_?put_?back|remake_?web_?lost|"
++     r"web_?lost_?rekeys|webSettledThere|fork(Refusal|Split|Take|Removals|Follows|Abandoned)|withoutHalfReadmits|"
++     r"passedRotations|givenUp|team_changes_set_aside",
++     ("web/static/js/*.js", "web/templates/*.html", "tests/web_*.py"), set()),
  ]
  
  
@@ -18565,7 +18845,7 @@ index caf686e..ed9bcd9 100644
  
  [[package]]
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index b9066df..feb6cdd 100644
+index b9066df..25e692b 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -38,6 +38,7 @@ let state = {
@@ -19938,7 +20218,7 @@ index b9066df..feb6cdd 100644
          state: { seq: team.headSeq, hash: team.headSeq < 0 ? null : team.headHash,
                   genesis_hash: team.headSeq < 0 ? null : team.genesisHash },
 -        withdrawn: [...withdrawn], admin_refusal: team.headSeq < 0 ? null : (TL.adminPolicyRefusal(team) || null),
-+        withdrawn: [], admin_refusal: team.headSeq < 0 ? null : (TL.adminPolicyRefusal(team) || null),
++        admin_refusal: team.headSeq < 0 ? null : (TL.adminPolicyRefusal(team) || null),
          who: 'this browser',
      }));
      return { records, team };
@@ -19983,7 +20263,7 @@ index b9066df..feb6cdd 100644
          }) };
      }, async () => {
 diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
-index 632976c..119023d 100644
+index 632976c..eb905e1 100644
 --- a/web/static/js/i18n.js
 +++ b/web/static/js/i18n.js
 @@ -29,12 +29,6 @@
@@ -20028,8 +20308,9 @@ index 632976c..119023d 100644
              'sync.import_unsent_not_export': 'Toto nie je súbor neodoslaných zmien zo Sezamu.',
              'sync.import_unsent_too_large': 'Súbor je väčší ako 64 MiB.',
 -            'sync.rollback_confirm': 'Server má staršie údaje, než aké tento prehliadač naposledy videl ({detail}). Stáva sa to po obnove servera zo staršej zálohy, pri zastaranej replike, alebo pri útoku: kto ovláda server, môže ukázať starší stav a tým vrátiť zmenu urobenú odvtedy (odobratého člena, nový kľúč). Pokračujte, len ak správca server obnovil (admin obnoví tímový log cez „sezam server reseed“, ostatní sa znova pripoja cez „sezam server rejoin“): prehliadač potom prevezme údaje servera tak, ako sú teraz. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne.',
-+            'sync.rollback_confirm': 'Server má staršie údaje, než aké tento prehliadač naposledy videl ({detail}). Stáva sa to po obnove servera zo staršej zálohy, pri zastaranej replike, alebo pri útoku: kto ovláda server, môže ukázať starší stav a tým vrátiť zmenu urobenú odvtedy (odobratého člena, nový kľúč). Pokračujte, len ak správca server obnovil: prehliadač potom prevezme údaje servera tak, ako sú teraz. Ak sa vrátil aj tímový denník, tento prehliadač potom ukáže len váš osobný priečinok, kým tím nezačne nanovo. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne. Nemažte dáta stránky.',
-             'sync.older_checkpoint_confirm': 'Kontrolný bod synchronizácie v tomto prehliadači je zo staršej verzie Sezamu ({detail}); táto verzia ním stav servera neoverí. Nemažte dáta stránky: stratili by sa neodoslané zmeny. Po potvrdení heslom prehliadač prevezme údaje servera tak, ako sú teraz. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne.',
+-            'sync.older_checkpoint_confirm': 'Kontrolný bod synchronizácie v tomto prehliadači je zo staršej verzie Sezamu ({detail}); táto verzia ním stav servera neoverí. Nemažte dáta stránky: stratili by sa neodoslané zmeny. Po potvrdení heslom prehliadač prevezme údaje servera tak, ako sú teraz. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne.',
++            'sync.rollback_confirm': 'Server má staršie údaje, než aké tento prehliadač naposledy videl ({detail}). Stáva sa to po obnove servera zo staršej zálohy, pri zastaranej replike, alebo pri útoku: kto ovláda server, môže ukázať starší stav a tým vrátiť zmenu urobenú odvtedy (odobratého člena, nový kľúč). Pokračujte, len ak správca server obnovil: prehliadač potom prevezme údaje servera tak, ako sú teraz. Ak sa vrátil aj tímový denník, tento prehliadač potom ukáže len váš osobný priečinok, kým tím nezačne nanovo. Neodoslané priečinky a záznamy z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne. Čakajúce odobratie člena zostáva a odošle sa neskôr. Nemažte dáta stránky.',
++            'sync.older_checkpoint_confirm': 'Kontrolný bod synchronizácie v tomto prehliadači je zo staršej verzie Sezamu ({detail}); táto verzia ním stav servera neoverí. Nemažte dáta stránky: stratili by sa neodoslané zmeny. Po potvrdení heslom prehliadač prevezme údaje servera tak, ako sú teraz. Neodoslané priečinky a záznamy z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne. Čakajúce odobratie člena zostáva a odošle sa neskôr.',
              'sync.rollback_password': 'Prevzatie stavu servera potvrďte heslom účtu.',
              'sync.rollback_title': 'Server išiel späť',
              'sync.rollback_take': 'Prevziať stav servera',
@@ -20082,8 +20363,9 @@ index 632976c..119023d 100644
              'sync.import_unsent_not_export': 'This is not a Sezam unsent-changes file.',
              'sync.import_unsent_too_large': 'The file is larger than 64 MiB.',
 -            'sync.rollback_confirm': 'The server holds older data than this browser last saw ({detail}). That happens when the server was restored from an older backup, with a stale replica, or in an attack: whoever controls the server can show an older state to undo a change made since (a removed member, a new key). Continue only if your administrator restored the server (the admin restores the team log with \'sezam server reseed\', the others join again with \'sezam server rejoin\'): this browser then takes the server\'s data as it is now. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand.',
-+            'sync.rollback_confirm': 'The server holds older data than this browser last saw ({detail}). That happens when the server was restored from an older backup, with a stale replica, or in an attack: whoever controls the server can show an older state to undo a change made since (a removed member, a new key). Continue only if your administrator restored the server: this browser then takes the server\'s data as it is now. If the team log went back too, this browser then shows only your personal folder until the team starts anew. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand. Do not clear the site data.',
-             'sync.older_checkpoint_confirm': 'This browser\'s sync checkpoint is from an older Sezam ({detail}); this version cannot check the server\'s state against it. Do not clear the site data: changes not yet sent would be lost. Confirmed with the password, this browser takes the server\'s data as it is now. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand.',
+-            'sync.older_checkpoint_confirm': 'This browser\'s sync checkpoint is from an older Sezam ({detail}); this version cannot check the server\'s state against it. Do not clear the site data: changes not yet sent would be lost. Confirmed with the password, this browser takes the server\'s data as it is now. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand.',
++            'sync.rollback_confirm': 'The server holds older data than this browser last saw ({detail}). That happens when the server was restored from an older backup, with a stale replica, or in an attack: whoever controls the server can show an older state to undo a change made since (a removed member, a new key). Continue only if your administrator restored the server: this browser then takes the server\'s data as it is now. If the team log went back too, this browser then shows only your personal folder until the team starts anew. Folders and items not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand. A removal of a member that still waits is kept and goes out later. Do not clear the site data.',
++            'sync.older_checkpoint_confirm': 'This browser\'s sync checkpoint is from an older Sezam ({detail}); this version cannot check the server\'s state against it. Do not clear the site data: changes not yet sent would be lost. Confirmed with the password, this browser takes the server\'s data as it is now. Folders and items not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand. A removal of a member that still waits is kept and goes out later.',
              'sync.rollback_password': 'Confirm taking the server\'s state with the account password.',
              'sync.rollback_title': 'The server went back',
              'sync.rollback_take': 'Take the server\'s state',
