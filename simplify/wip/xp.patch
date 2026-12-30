@@ -13875,9 +13875,18 @@ index bf3f7dc..ea842ae 100644
  from tests.test_r13_i9_reseed_leaves_a_folder_out import SHARED, _yes, story  # noqa: F401  (fixture)
  from tests.test_r13_phone_sign_in_waits_for_the_log import _publish
 diff --git a/tests/test_r13_grant_key.py b/tests/test_r13_grant_key.py
-index b2ad6b8..af866bd 100644
+index b2ad6b8..f333529 100644
 --- a/tests/test_r13_grant_key.py
 +++ b/tests/test_r13_grant_key.py
+@@ -1,7 +1,7 @@
+ """R13 lost grant D: a grant made again after the server lost it brings its key.
+ 
+ The server is restored whole from a copy from before a grant. The device that
+-made it (desktop, page or phone) makes the lost access.set again, or puts the
++made it (desktop or phone) makes the lost access.set again, or puts the
+ log back, but the envelope that went with it was gone with the database, and
+ nothing sent another: the log says Dave reads the folder, and no key of it
+ ever reaches him ("No authorized team envelope opens this key" on every new
 @@ -32,13 +32,13 @@ from sezam.vault import revocation, team_migration
  from sezam.vault.reseed import rejoin_server
  from sezam.vault.sync_own_keys import OWN_ENVELOPES_CHECKED_META
@@ -13893,6 +13902,159 @@ index b2ad6b8..af866bd 100644
 +from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _lose_the_log, _rotate
  from tests.web_tab import WebTab
  from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
+ 
+@@ -85,7 +85,7 @@ def _take_the_restored_server(device) -> None:
+     if type(device) is Desktop:
+         _resync(device.run, device.vault)
+         return
+-    got = device.tab.do("refresh", confirm=True) if type(device) is Page else device.phone.do("full_resync")
++    got = device.phone.do("full_resync")
+     assert got["error"] is None, got
+ 
+ 
+@@ -191,24 +191,20 @@ def test_a_folder_shared_first_after_the_backup(server, tmp_path, monkeypatch, f
+     _nothing_waits(run, run.laptop, run.short)
+ 
+ 
+-@pytest.mark.parametrize("who, fork", [
+-    pytest.param(Page, True, id="page", marks=NODE), pytest.param(Page, False, id="page puts back", marks=NODE),
+-    pytest.param(Phone, True, id="phone", marks=PHONE)])
+-def test_whichever_device_makes_the_grant_again(server, tmp_path, monkeypatch, who, fork):  # noqa: F811
++@PHONE
++def test_whichever_device_makes_the_grant_again(server, tmp_path, monkeypatch):  # noqa: F811
+     run = _team(server, tmp_path, monkeypatch, "read")
+     backup = copy.deepcopy(run.db._storage)
+     lg._give(run, "dave", run.folder, "write")
+-    device = who(run)
++    device = Phone(run)
+     device.open()
+     _whole_restore(run, backup)
+-    if fork:
+-        _another_device_was_first(run)
++    _another_device_was_first(run)
+     try:  # the user takes the restored server's state
+         _take_the_restored_server(device)
+         device.pull()
+         assert _state(run.db).access[run.folder][run.ids["dave"]] == "write"
+-        # The page holds the folder's key and seals it; the phone seals none.
+-        assert ("write" in _envelopes(run)) is (who is Page)
++        assert "write" not in _envelopes(run)  # the phone seals none
+         sealed = len(_envelopes(run))
+         device.pull()
+         assert len(_envelopes(run)) == sealed
+@@ -255,8 +251,7 @@ def _erik_joins(run, tmp_path, monkeypatch) -> None:
+     lg._give(run, "erik", run.folder, "write")
+ 
+ 
+-@pytest.mark.parametrize("who", [Desktop, pytest.param(Page, marks=NODE)], ids=["laptop", "page"])
+-def test_an_account_the_restored_server_lacks_holds_nobodys_key_back(server, tmp_path, monkeypatch, who):  # noqa: F811
++def test_an_account_the_restored_server_lacks_holds_nobodys_key_back(server, tmp_path, monkeypatch):  # noqa: F811
+     """The backup is older than Erik's joining: the server refuses his
+     envelope ('unknown target user') until he rejoins, and takes the others'."""
+     run = _team(server, tmp_path, monkeypatch)
+@@ -266,21 +261,16 @@ def test_an_account_the_restored_server_lacks_holds_nobodys_key_back(server, tmp
+     _sync(erik, run.url)
+     lg._give(run, "bob", run.folder, "write")
+     lg._give(run, "dave", run.folder, "read")
+-    device = who(run)
+-    device.open()
+-    try:
+-        _whole_restore(run, backup)
+-        _take_the_restored_server(device)
+-        for _ in range(2):
+-            device.pull()
+-        assert (_envelopes(run, "bob"), _envelopes(run), _envelopes(run, "erik")) == (["read", "write"], ["read"], [])
+-        for name in ("bob", "dave"):
+-            assert lg.reads(lg.fresh_device(run, f"{name}-meanwhile", name), run) == {"x": "v1"}
+-        rejoin_server(erik, run.url, PASSWORD)
+-        device.pull()
+-        assert _envelopes(run, "erik") == ["write"]
+-    finally:
+-        device.close()
++    _whole_restore(run, backup)
++    _resync(run, run.laptop)
++    for _ in range(2):
++        _sync(run.laptop, run.url)
++    assert (_envelopes(run, "bob"), _envelopes(run), _envelopes(run, "erik")) == (["read", "write"], ["read"], [])
++    for name in ("bob", "dave"):
++        assert lg.reads(lg.fresh_device(run, f"{name}-meanwhile", name), run) == {"x": "v1"}
++    rejoin_server(erik, run.url, PASSWORD)
++    _sync(run.laptop, run.url)
++    assert _envelopes(run, "erik") == ["write"]
+     for vault in (run.laptop, *run.vaults.values()):
+         _resync(run, vault)
+     assert lg.reads(lg.fresh_device(run, "erik-new", "erik"), run) == {"x": "v1"}
+@@ -536,8 +526,7 @@ def test_a_removal_the_log_does_not_name_brings_no_key(server, tmp_path, monkeyp
+     _gets_nothing(run, caplog)
+ 
+ 
+-@pytest.mark.parametrize("by", ["desktop", pytest.param("page", marks=NODE)])
+-def test_a_removal_behind_lost_lowerings_brings_no_key_either(server, tmp_path, monkeypatch, by):  # noqa: F811
++def test_a_removal_behind_lost_lowerings_brings_no_key_either(server, tmp_path, monkeypatch):  # noqa: F811
+     """The server lost its log. Two re-keys lowered Dave and Bob (K1 -> K2 -> K3),
+     a third removed Carol (K3 -> K4); the admin's second device puts its copy
+     back, which knows none. Only K4's archive carries her tag. Sealed K1 here,
+@@ -547,44 +536,31 @@ def test_a_removal_behind_lost_lowerings_brings_no_key_either(server, tmp_path,
+     lg._give(run, "bob", run.folder, "write")
+     _all_sync(run)
+     first = teamlog.current_key(_state(run.db), run.folder)
+-    page = Page(run)
+-    if by == "page":
+-        page.open()  # its log ends here
+-
+-    def pull():
+-        for _ in range(2):
+-            page.pull() if by == "page" else _sync(run.short, run.url)
+ 
+     def remove(name) -> str:
+-        if by == "page":
+-            got = page.tab.do("revoke", user_id=run.ids[name])
+-            said = str(got["error"] or "")  # the notice: removed, and older keys the log does not know stay
+-            return "" if said.startswith("admin.rekey_legacy_kept") else said
+         try:
+             revocation.revoke_member(run.short, _client(run.short, run.url), run.ids[name])
+         except revocation.RekeyPending as exc:
+             return str(exc)
+         return ""
+ 
+-    try:
+-        for name in ("dave", "bob"):
+-            lg._give(run, name, run.folder, "read")
+-            _sync(run.laptop, run.url)
+-        revocation.revoke_member(run.laptop, _client(run.laptop, run.url), run.ids["carol"])
+-        _lose_the_log(run.db)
+-        pull()
+-        assert teamlog.current_key(_state(run.db), run.folder) == first
+-        assert _envelopes(run) == _envelopes(run, "bob") == ["write"] and _envelopes(run, "carol") == []
+-        said = remove("bob")
+-        assert run.ids["carol"] in said and ("again first" in said or "rekey_removed_is_back" in said), said
+-        assert teamlog.current_key(_state(run.db), run.folder) == first
+-        assert remove("carol") == ""
+-        if by == "page":  # it refused before it sent anything: the admin repeats it
+-            assert remove("bob") == ""
+-        pull()
+-    finally:
+-        if by == "page":
+-            page.close()
++    def pull():
++        for _ in range(2):
++            _sync(run.short, run.url)
++
++    for name in ("dave", "bob"):
++        lg._give(run, name, run.folder, "read")
++        _sync(run.laptop, run.url)
++    revocation.revoke_member(run.laptop, _client(run.laptop, run.url), run.ids["carol"])
++    _lose_the_log(run.db)
++    pull()
++    assert teamlog.current_key(_state(run.db), run.folder) == first
++    assert _envelopes(run) == _envelopes(run, "bob") == ["write"] and _envelopes(run, "carol") == []
++    said = remove("bob")
++    assert run.ids["carol"] in said and "again first" in said, said
++    assert teamlog.current_key(_state(run.db), run.folder) == first
++    assert remove("carol") == ""
++    pull()
+     assert teamlog.current_key(_state(run.db), run.folder) != first
+     assert _envelopes(run, "carol") == _envelopes(run, "bob") == [] and _envelopes(run) == ["write"]
  
 diff --git a/tests/test_r13_grant_key_readmit.py b/tests/test_r13_grant_key_readmit.py
 index fa7ae91..afbff55 100644

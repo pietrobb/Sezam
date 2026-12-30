@@ -2442,7 +2442,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..8f09393 100644
+index 11e9c0f..64754d3 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -3751,7 +3751,17 @@ index 11e9c0f..8f09393 100644
          "an envelope that waits for its member goes out under the keys before the change",
      ),
      Mutant(
-@@ -14876,7 +14302,7 @@ MUTANTS += (
+@@ -14161,8 +13587,7 @@ MUTANTS += (
+         "KC43", "open", "src/sezam/vault/sync_resync.py",
+         '            and server_versions[obj["id"]] >= own_wraps.get(obj["id"], (b"", 0))[1]\n',
+         '',
+-        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
+-         "[SecondAdminMachine-r13-d26-sa-reseed-behind-the-log]",),
++        ("tests/test_r13_archives_of_a_former_admin.py::test_which_copy_a_full_resync_leaves_to_the_other_account",),
+         "a server that sends an old copy of a key after a password change takes the wrap that opens",
+     ),
+     Mutant(
+@@ -14876,7 +14301,7 @@ MUTANTS += (
          "US21", "branch", "mobile/lib/services/sync_service.dart",
          "        if (await _db.getObject(id) == null) '$id: $why',\n",
          "        if (id == why) '$id: $why',\n",
@@ -3760,7 +3770,7 @@ index 11e9c0f..8f09393 100644
          "a refusal the server answers for an item that is not here is not shown",
      ),
      Mutant(
-@@ -15002,8 +14428,8 @@ MUTANTS += (
+@@ -15002,8 +14427,8 @@ MUTANTS += (
          "US39", "branch", "mobile/lib/services/vault_service.dart",
          "          row['is_deleted'] != 1 &&\n          version == base &&\n",
          "          version == base &&\n",
@@ -3771,7 +3781,7 @@ index 11e9c0f..8f09393 100644
      ),
      Mutant(
          "US40", "branch", "mobile/lib/services/vault_service.dart",
-@@ -15663,18 +15089,11 @@ MUTANTS += (
+@@ -15663,18 +15088,11 @@ MUTANTS += (
           "tests/test_integration_client_server.py"),
          "a folder queued only to carry something stays marked unsent for good",
      ),
@@ -3793,7 +3803,7 @@ index 11e9c0f..8f09393 100644
          "the push pulls from a server that just went back",
      ),
      Mutant(
-@@ -16221,7 +15640,7 @@ MUTANTS += (
+@@ -16221,7 +15639,7 @@ MUTANTS += (
          "SG26", "revert", "src/sezam/vault/own_text.py",
          "made_from is None or same_place or _hung_here(db, row, made_from)):",
          "made_from is None or same_place):",
@@ -3802,7 +3812,7 @@ index 11e9c0f..8f09393 100644
          "a folder whose name does not open here keeps back everything in it after a loss of the server",
      ),
      Mutant(
-@@ -16457,8 +15876,7 @@ MUTANTS += (
+@@ -16457,8 +15875,7 @@ MUTANTS += (
          "DC14", "revert", "src/sezam/vault/sync_collect.py",
          'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
          "carried is None or (",
@@ -3812,7 +3822,7 @@ index 11e9c0f..8f09393 100644
          "a delete sent again after the server lost it stays on a key nobody else has",
      ),
      Mutant(
-@@ -16771,15 +16189,6 @@ MUTANTS += (
+@@ -16771,15 +16188,6 @@ MUTANTS += (
          (DOKF + "test_a_member_is_removed_beside_a_team_folder_that_does_not_open",),
          "after a member is removed one dead team key stops every sync of the admin",
      ),
@@ -3828,7 +3838,7 @@ index 11e9c0f..8f09393 100644
      Mutant(
          "DK26", "open", "src/sezam/mcp/broker.py",
          '            return {"id": node_id, "parent_id": None, "tier": 2, "ai_read_secret": False}\n',
-@@ -17174,6 +16583,7 @@ MUTANTS += (
+@@ -17174,6 +16582,7 @@ MUTANTS += (
      ),
  )
  
@@ -3836,7 +3846,7 @@ index 11e9c0f..8f09393 100644
  HELD = "tests/test_what_is_held_is_listed.py::"
  
  MUTANTS += (
-@@ -17208,8 +16618,8 @@ MUTANTS += (
+@@ -17208,8 +16617,8 @@ MUTANTS += (
      ),
      Mutant(
          "WL5", "revert", "src/sezam/vault/whose.py",
@@ -3847,7 +3857,7 @@ index 11e9c0f..8f09393 100644
          (HELD + "test_what_a_colleague_puts_in_a_folder_he_took_home_has_no_line[Bob-for his own]",),
          "what a colleague puts, for himself, in a folder he took home has a line at everybody whose change to it waits",
      ),
-@@ -17391,22 +16801,22 @@ MUTANTS += (
+@@ -17391,22 +16800,22 @@ MUTANTS += (
      # Whose is what does not open: the key of its name says it (whose.py), and an export asks the broker.
      Mutant(
          "WL31", "open", "src/sezam/vault/whose.py",
@@ -3876,7 +3886,7 @@ index 11e9c0f..8f09393 100644
          (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
          "an own item in the root is left out without a word when its key is not here",
      ),
-@@ -17467,17 +16877,17 @@ MUTANTS += (
+@@ -17467,17 +16876,17 @@ MUTANTS += (
          "a folder whose key is dead stands nowhere once the folder it lies in is deleted",
      ),
      Mutant(
@@ -3901,7 +3911,7 @@ index 11e9c0f..8f09393 100644
          (HELD + "test_an_item_closed_to_an_ai_agent_does_not_come_back_open",),
          "an item the file calls closed to an AI agent goes into a shared folder the agent sees",
      ),
-@@ -17497,11 +16907,1198 @@ MUTANTS += (
+@@ -17497,11 +16906,1198 @@ MUTANTS += (
      ),
      Mutant(
          "WL46", "revert", "src/sezam/vault/whose.py",
@@ -39873,7 +39883,7 @@ index 19bda91..0000000
 -    _client(bob, url).pull()  # and the member syncs on
 -    assert bob.get_field_value(item, "password") == "admin-v2"  # the server's copy, as rule (b)
 diff --git a/tests/test_r13_archives_of_a_former_admin.py b/tests/test_r13_archives_of_a_former_admin.py
-index 35bbc4f..8059023 100644
+index 35bbc4f..5b2a618 100644
 --- a/tests/test_r13_archives_of_a_former_admin.py
 +++ b/tests/test_r13_archives_of_a_former_admin.py
 @@ -20,19 +20,16 @@ import pytest
@@ -40049,6 +40059,35 @@ index 35bbc4f..8059023 100644
      _sync(dave, team.url)
      change_keys(dave, PASSWORD, "dave-new-password-1", rotate_identity=identity)
      assert _client(dave, team.url).push()["conflicts"] == []
+@@ -263,12 +174,14 @@ def test_a_former_admin_changes_the_password_after_the_admin_sent_his_key(interi
+     assert _reads(dave, team.x) == "v1" and all(dave.opens_key(key) for key in mine)
+ 
+ 
+-@pytest.mark.parametrize("signer, which, stays_ours", [
+-    ("dave", "replaced", False), ("own", "replaced", True), ("dave", "current", True),
++@pytest.mark.parametrize("signer, which, behind, stays_ours", [
++    ("dave", "replaced", 0, False), ("own", "replaced", 0, True), ("dave", "current", 0, True),
++    ("dave", "replaced", 1, True),
+ ])
+-def test_which_copy_a_full_resync_leaves_to_the_other_account(interim, signer, which, stays_ours):
+-    """Only a replaced key another account signed. Any other copy this
+-    account's KEK does not open gives way to its own wrap, as before."""
++def test_which_copy_a_full_resync_leaves_to_the_other_account(interim, signer, which, behind, stays_ours):
++    """Only a replaced key another account signed, and only a copy that is not
++    older than the one here: an old one is a server that went back or lies.
++    Any other copy this account's KEK does not open gives way to its own wrap."""
+     team, vault = interim.team, interim.team.laptop
+     _revoke(team, vault, "eve")
+     chain = _state(team.db).folders[team.folder]
+@@ -277,7 +190,7 @@ def test_which_copy_a_full_resync_leaves_to_the_other_account(interim, signer, w
+     assert author == own
+     wrap, version = _wraps(vault)[key]
+     vault.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (wrap[:-1] + bytes([wrap[-1] ^ 1]), key))
+-    served = {"id": key, "object_type": "dek", "version": version,
++    served = {"id": key, "object_type": "dek", "version": version - behind,
+               "signature_user_id": own if signer == "own" else team.ids[signer]}
+     _client(vault, team.url)._restore_own_dek_wraps({key: (wrap, version)}, [served])
+     left, at = _wraps(vault)[key]
 diff --git a/tests/test_r13_archives_sent_again.py b/tests/test_r13_archives_sent_again.py
 index 1c698e5..266df5b 100644
 --- a/tests/test_r13_archives_sent_again.py
