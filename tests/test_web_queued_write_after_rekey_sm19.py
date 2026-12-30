@@ -21,7 +21,6 @@ import pytest
 
 from sezam import cli
 from sezam.vault import revocation
-from sezam.vault.team_migration import found_team_log
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_review_web import pytestmark  # noqa: F401
 from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member

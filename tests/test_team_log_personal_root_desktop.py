@@ -16,15 +16,16 @@ from sezam.vault import trash
 from sezam.vault.personal_root import is_personal_root
 from sezam.vault.team_log_state import local_team_state, log_admins
 from sezam.vault.team_migration import found_team_log
+from tests.a_team import alone, org  # noqa: F401  (fixtures)
 from tests.test_integration_client_server import PASSWORD, _client, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
+from tests.test_team_log_migration import org as older_org  # noqa: F401  (fixture)
 
 
 def test_a_members_personal_folder_is_a_personal_root(org, server, tmp_path):  # noqa: F811
     db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     carol_client = _client(carol, server[0])
     carol_client.pull()
@@ -81,22 +82,12 @@ def _refused(client) -> list:
 def test_a_tier2_entry_goes_into_a_folder_of_its_own_key(org, server, tmp_path):  # noqa: F811
     """TL7: a tier-2 entry's own key is not in the log, so not in a team folder."""
     db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
-    old = admin.create_entry(ops, "trezor", [{"key": "pin", "value": "1"}], tier=2)
-    assert _refused(admin_client) == []  # before the log, as in an older organisation
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
-
     with pytest.raises(ValueError, match="tier-2"):
         admin.create_entry(ops, "nove", [{"key": "pin", "value": "2"}], tier=2)
-    with pytest.raises(ValueError, match="tier-2"):
-        admin.update_entry(old, fields=[{"key": "pin", "value": "3"}])
     plain = admin.create_entry(ops, "bezne", [{"key": "pin", "value": "4"}])
     with pytest.raises(ValueError, match="tier-2"):
         admin.update_entry(plain, tier=2)
-
-    # Its way out: a personal folder.
     mine = admin.create_personal_folder("Moje")
-    admin.move_entry(old, mine)
-    assert admin.read_entry(old)["fields"][0]["value"] == "1"
     admin.create_entry(mine, "nove", [{"key": "pin", "value": "2"}], tier=2)
     assert _refused(admin_client) == []
 
@@ -117,10 +108,26 @@ def test_a_tier2_entry_goes_into_a_folder_of_its_own_key(org, server, tmp_path):
     second.lock()
 
 
+@pytest.mark.usefixtures("before_s6")
+def test_a_tier2_entry_from_before_the_log_can_move_to_a_personal_folder(older_org):  # noqa: F811
+    """Only an organisation of an older server has one in a team folder. This
+    test goes with the move of such an organisation into the log."""
+    _db, admin, admin_client, _bob, _bob_client, _carol, _ids, ops, _dan = older_org
+    old = admin.create_entry(ops, "trezor", [{"key": "pin", "value": "1"}], tier=2)
+    assert _refused(admin_client) == []  # before the log, as in an older organisation
+    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+
+    with pytest.raises(ValueError, match="tier-2"):
+        admin.update_entry(old, fields=[{"key": "pin", "value": "3"}])
+    mine = admin.create_personal_folder("Moje")
+    admin.move_entry(old, mine)
+    assert admin.read_entry(old)["fields"][0]["value"] == "1"
+    assert _refused(admin_client) == []
+
+
 def test_a_folder_below_a_personal_root_reaches_the_other_devices(org, server, tmp_path):  # noqa: F811
     """A folder below a personal root goes up readable, not only its name."""
     _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     carol_client = _client(carol, server[0])
     carol_client.pull()
@@ -151,7 +158,6 @@ def test_a_members_folder_in_the_company_tree_is_sealed_with_its_parents_key(org
     company tree a key of its own; the server refused the key and holds back
     what is sealed with it, so the folder never reached the other devices."""
     _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     carol_client = _client(carol, server[0])
     carol_client.pull()
@@ -167,7 +173,6 @@ def test_a_folder_key_the_server_never_took_is_folded_into_the_tree(
 ):
     """An older desktop gave a folder below a personal root a key of its own."""
     _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     carol_client = _client(carol, server[0])
     carol_client.pull()

@@ -17,7 +17,6 @@ from nacl.signing import SigningKey
 from sezam import cli
 from sezam.vault import pending_states
 from sezam.vault.revocation import grant_member
-from sezam.vault.team_migration import found_team_log
 from sezam.vault.sync_client import SyncClient
 from tests.test_archived_key_bound_v4 import _bob_desktop, _held_back, _rotated_team
 from tests.test_grant_folder_access import _yes, team  # noqa: F401

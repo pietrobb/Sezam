@@ -26,7 +26,8 @@ from sezam import cli
 from sezam.models import new_ulid
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_writers import IGNORED_WRITES_META, WRITES_AUDITED_META
-from sezam.vault.team_migration import found_team_log
+from sezam.vault.team_migration import add_member
+from tests.a_team import starts_the_log_alone
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -102,13 +103,13 @@ def forged(server, tmp_path, monkeypatch):  # noqa: F811
     folder, folder_payload, entry, entry_payload = _forged_payloads(phone, root)
     phone.lock()
 
+    # A second account only with a team log: without one the desktop applies
+    # nothing another account signed.
+    client = starts_the_log_alone(laptop, url)
     alice = new_ulid()
     sk, _ = _create_regular_user(db._storage, alice, "alice")
     token = _login(url, sk, "alice")
-    # ROOT_CAUSE_PLAN S6: a second account only with a team log ('sezam
-    # team-log init' founds it over an older server's accounts); without one
-    # the desktop applies nothing another account signed.
-    found_team_log(laptop, _client(laptop, url), lambda _uid, _fp: True)
+    add_member(laptop, client, alice, lambda _fp: True)
     # The server before b8c3cb8 (or a lying one) takes the member's folder.
     monkeypatch.setattr(server_sync, "_has_write_authority", _always)
     _push(url, token, sk, folder, "node", root, folder_payload)

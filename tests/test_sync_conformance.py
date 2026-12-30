@@ -44,7 +44,7 @@ from sezam.models import bytes_to_ulid, new_ulid
 from sezam.vault import revocation
 from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META, KeyEpochStale, TofuKeyChangeError
 from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, TeamLogMismatch
-from sezam.vault.team_migration import add_member, found_team_log
+from sezam.vault.team_migration import add_member
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
 from server.app import team_log
@@ -562,15 +562,12 @@ class Refs:
 
     def _invite(self, admin: Desktop, name: str) -> None:
         """'sezam invite', the member registers and is approved; the admin puts
-        them in the team log ('sezam team-log init' the first time, else
-        'team-log add-member', fingerprints confirmed) and the member pins the
-        genesis the invitation link carries (#g=)."""
+        them in the team log, which the first invitation started ('team-log
+        add-member', fingerprint confirmed), and the member pins the genesis
+        the invitation link carries (#g=)."""
         member = Member(self.tmp / name, self.url, admin, self.server)
         client = admin._client()
-        if client.team_state() is None:
-            found_team_log(admin.vault, client, lambda _uid, _fp: True, confirm_plan=lambda _plan: True)
-        else:
-            add_member(admin.vault, client, member.user_id, lambda _fp: True)
+        add_member(admin.vault, client, member.user_id, lambda _fp: True)
         member.vault.db.set_meta(CONFIRMED_GENESIS_META, admin._client().team_state().genesis_hash)
         # 'sezam team-log confirm-founder': the fingerprint compared with the admin's.
         member.vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {

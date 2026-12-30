@@ -14,16 +14,10 @@ from click.testing import CliRunner
 from sezam import cli
 from sezam.vault.pending_states import pending_states
 from sezam.vault.personal_root import PERSONAL_ROOTS_WAITING_META
-from sezam.vault.team_migration import found_team_log
+from tests.a_team import alone, org  # noqa: F401  (fixtures)
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
-import pytest
-from tests.legacy_org import before_s6  # noqa: F401  (fixture)
-
-# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
-pytestmark = pytest.mark.usefixtures("before_s6")
+from tests.test_team_log_desktop import _confirm_founder
 
 
 async def _pre_tl7(*_args, **_kwargs) -> bool:
@@ -32,7 +26,6 @@ async def _pre_tl7(*_args, **_kwargs) -> bool:
 
 def test_personal_root_waits_for_an_old_server(org, server, monkeypatch):  # noqa: F811
     db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     carol_client = _client(carol, server[0])
     carol_client.pull()

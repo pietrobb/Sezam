@@ -14,11 +14,10 @@ from __future__ import annotations
 from sezam.crypto.aead import BlobKind, encrypt
 from sezam.models import NodeMeta, new_ulid, ulid_to_bytes
 from sezam.vault.personal_root import is_personal_root, personal_root_ids
-from sezam.vault.team_migration import found_team_log
+from tests.a_team import alone, org  # noqa: F401  (fixtures)
 from tests.test_integration_client_server import _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
+from tests.test_team_log_desktop import _confirm_founder
 
 
 def _pulled_top_level(vault, dek_id: str, name: str) -> str:
@@ -42,7 +41,6 @@ def _pulled_top_level(vault, dek_id: str, name: str) -> str:
 
 def test_a_team_key_folder_marked_personal_is_no_personal_root(org, server):  # noqa: F811
     _db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
     _confirm_founder(admin, carol)
     _client(carol, server[0]).pull()
     ops_key = carol.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (ops,))["dek_id"]
