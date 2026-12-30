@@ -12,7 +12,7 @@ index b0a930e..60f6287 100644
  **Web: uloženie v živom priečinku pod zmazaným (stavový test SM72).** Web vytvoril priečinok v priečinku, ktorý desktop medzitým (bez pullu) zmazal; zmazanie prešlo, takže server drží živý priečinok pod zmazaným a stránka ho ukazuje navrchu. Uloženie priečinka či záznamu v ňom hľadalo osobný priečinok nad ním, narazilo na zmazaného rodiča a hodilo „Parent folder is unavailable.“. `resolveInheritedPersonalDekId` teraz pokračuje cez tombstone zmazaného priečinka (`trashedNode`: zapečatené meno povie, či bol osobný); nečitateľný tombstone naďalej zlyhá zatvorene. R16-N29: blob tombstonu môže byť zapečatený aj o viac verzií nižšie (zmazanie ponechané cez konflikt „keep mine“ ide o verziu nad serverovou), takže `trashedNode` ho skúša na každej verzii pod ním ako desktop `sealed.py`.
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 362c86c..55eda2c 100644
+index 362c86c..8aca9aa 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -1261,7 +1261,7 @@ MUTANTS = (
@@ -152,7 +152,21 @@ index 362c86c..55eda2c 100644
          "R13 removed-holds-key: the full resync drops an envelope the server lost without a trace; the member "
          "removed then (or before) keeps the folder's current key, nothing re-keys it",
      ),
-@@ -12078,8 +12079,7 @@ MUTANTS += (
+@@ -3047,11 +3048,9 @@ MUTANTS = (
+     # epoch ends the session, named, as the pull's newer epoch does.
+     Mutant(
+         "KE1", "open", "web/static/js/app.js",
+-        "    } catch (err) {\n"
+         "        endSessionIfKeyEpochStale(err);\n"
+-        "        const conflicts = err?.status",
+-        "    } catch (err) {\n"
+-        "        const conflicts = err?.status",
++        "        if (err?.code === 'history_changed')",
++        "        if (err?.code === 'history_changed')",
+         ("tests/test_r13_web_stale_key_epoch.py",),
+         "R13 d13-tle1: a save or Retry refused 409 stale_key_epoch shows the server's raw text and the "
+         "session goes on; every Retry repeats the same 409",
+@@ -12078,8 +12077,7 @@ MUTANTS += (
          "MD1", "revert", GK_PY,
          "shown |= set(range(at + 1, keys.index(new) + 1))",
          "shown |= {keys.index(new)}",
@@ -162,7 +176,7 @@ index 362c86c..55eda2c 100644
          "a key the server lost holds the next one back from every member who has none, for good",
      ),
      Mutant(
-@@ -12093,7 +12093,7 @@ MUTANTS += (
+@@ -12093,7 +12091,7 @@ MUTANTS += (
          "MD3", "revert", RU_JS,
          "!webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)",
          "true",
@@ -171,7 +185,7 @@ index 362c86c..55eda2c 100644
          "page: a key the server lost holds the next one back from every member who has none, for good",
      ),
      Mutant(
-@@ -16458,8 +16458,7 @@ MUTANTS += (
+@@ -16458,8 +16456,7 @@ MUTANTS += (
          "DC14", "revert", "src/sezam/vault/sync_collect.py",
          'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
          "carried is None or (",
@@ -181,7 +195,7 @@ index 362c86c..55eda2c 100644
          "a delete sent again after the server lost it stays on a key nobody else has",
      ),
      Mutant(
-@@ -17175,6 +17174,260 @@ MUTANTS += (
+@@ -17175,6 +17172,260 @@ MUTANTS += (
      ),
  )
  
