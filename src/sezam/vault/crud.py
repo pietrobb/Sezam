@@ -1525,6 +1525,8 @@ class Vault:
         entry_data = held_data if fields is None else replace(
             held_data, fields=self._changed_fields(fields, held_data.fields))
         require_syncable_entry(entry_meta.to_json(), entry_data.to_json())
+        if entry_meta.tier == 2:
+            self._refuse_tier2_in_team_folder(node_id)  # before the snapshot: a refusal leaves nothing behind
 
         # Create history snapshot before update
         self._create_history_snapshot(entry_id)

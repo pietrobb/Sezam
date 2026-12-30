@@ -1052,7 +1052,7 @@ sezam-gui</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></
     <tr><th>Format</th><th>Module</th><th>Notes</th></tr>
     <tr><td>CSV (Sezam format)</td><td><code>sezam.importers.csv_import</code></td><td>Folder/name/field structure. The first line has to name the columns <code>name</code>, <code>field_key</code> and <code>field_value</code></td></tr>
     <tr><td>KeePass <code>.kdbx</code></td><td><code>sezam.importers.keepass</code></td><td>Requires <code>pykeepass>=4.0.0</code> (install with <code>python -m pip install -e ".[import]"</code> in the clone)</td></tr>
-    <tr><td>Bitwarden JSON</td><td><code>sezam.importers.bitwarden</code></td><td>The format <code>.json</code>, not <code>.json (Encrypted)</code>. Logins, notes, cards, identities and SSH keys</td></tr>
+    <tr><td>Bitwarden JSON</td><td><code>sezam.importers.bitwarden</code></td><td>The format <code>.json</code>, not <code>.json (Encrypted)</code>. Logins, notes, cards, identities and SSH keys. The collections of an organization become folders</td></tr>
     <tr><td>1Password <code>.1pux</code></td><td><code>sezam.importers.onepassword</code></td><td>Each vault becomes a folder. Archived entries come in, deleted ones do not</td></tr>
     <tr><td>Plain text</td><td><code>sezam.importers.plaintext</code></td><td><code>name:username:password</code> on one line, or a name with <code>field: value</code> lines below it up to an empty line</td></tr>
 </table>
@@ -1061,13 +1061,16 @@ sezam-gui</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></
 <p>After an import each entry of the file is in the vault with the text the file has, or it is named with the reason and what you can do. This holds for every format, in the command and in the window.</p>
 <ul>
     <li><strong>It is there already with the same text:</strong> nothing happens, so a file can be imported again at any time.</li>
-    <li><strong>It is there with another text:</strong> you choose. <code>skip</code> (the default) keeps what the vault has and names the entry, <code>overwrite</code> takes what the file has (the vault's text stays in the entry's history), <code>duplicate</code> keeps both.</li>
+    <li><strong>It is there with another text:</strong> you choose. <code>skip</code> (the default) keeps what the vault has and names the entry, <code>overwrite</code> takes what the file has (the vault's text stays in the entry's history), <code>duplicate</code> keeps both. An entry closed to AI agents stays closed when the file says nothing about it.</li>
+    <li><strong>Who reads it:</strong> a file has the names of folders and not whose they are. When you have a folder of your own and a shared one by the same name, everything goes into your own. When there are two shared ones, it goes into <code>Personal</code>, and you move it to where it belongs. When a shared folder is the only one of the name, it goes there, and the import names each entry that others can read now.</li>
     <li><strong>The place it had does not take it from you</strong> (a shared folder you only read, an entry a colleague made, a member's entry closed to AI agents outside his own folders): it goes into a folder of your own, <code>Personal</code>, under the same path, and is named. What is still in the shared folder unchanged is not copied.</li>
-    <li><strong>The vault refuses it</strong> (an entry closed to AI agents for a shared folder they see, more than 1 MB, more than 62 folders deep, a folder that does not open on this device): it is named as <code>NOT IMPORTED</code>, the rest goes in and the command ends with code 1.</li>
+    <li><strong>The vault refuses it</strong> (an entry closed to AI agents for a shared folder they see, more than 1 MB with what it said before, more than 62 folders deep, a folder that does not open on this device): it is named as <code>NOT IMPORTED</code>, the rest goes in and the command ends with code 1.</li>
     <li><strong>The file is damaged</strong> (a line with too few cells, an unknown tier, half a file): nothing is imported, and the message says which line to repair.</li>
     <li><strong>Something unexpected happens</strong> (the disk is full): the import stops and says what went in. Import the file again to go on. The vault as it was before is a snapshot (<code>sezam snapshot list</code>).</li>
 </ul>
-<p>Files attached to an entry and passkeys have no place in Sezam. The entry comes in, and what is missing is named.</p>
+<p>From another password manager every text comes in, also what an entry said before (KeePass keeps whole earlier versions, Bitwarden and 1Password earlier passwords): it is in hidden fields whose names start with <code>old</code>. What is written on a folder is in an entry <code>Notes of this folder</code>.</p>
+<p>Files attached to an entry and passkeys have no place in Sezam. The entry comes in, and what is missing is named. A Bitwarden file does not say which entries have attached files, so look for them in Bitwarden before you delete it.</p>
+<p>These do not come in and are not named: the name of your account in the other program, dates (of changes, of expiry), icons, colours, favourites, fields without a value, and the other program's settings for an entry (auto-type, asking for the master password again).</p>
 
 <h3>CSV format</h3>
 <div class="code-block"><pre>folder,name,field_key,field_value,sensitive,tier

@@ -35,6 +35,7 @@ class ImportStopped(ValueError):
 class Report:
     imported: int = 0  # items written into the vault
     there: int = 0  # items the vault has already, with the same text
+    shared: list[str] = field(default_factory=list)  # of the imported: what others read now
     own: list[str] = field(default_factory=list)  # of the imported: the new places of what may not go where it was
     left_out: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # the reason -> the items
 
@@ -43,9 +44,12 @@ class Report:
         lines = [f"Imported {self.imported} entries."]
         if self.there:
             lines.append(f"In the vault already, with the same text: {self.there}.")
+        if self.shared:
+            lines += ["Others can read these now, because the folder is a shared one:",
+                      *(f"  {name}" for name in self.shared)]
         if self.own:
-            lines += ["Now in a folder of your own, for you alone, because the place it had does not take it from you:",
-                      *(f"  {name}" for name in self.own)]
+            lines += ["Now in a folder of your own, for you alone, because the place it had does not take it from you, or "
+                      "the file does not say which of two shared folders it was in:", *(f"  {name}" for name in self.own)]
         if self.left_out:
             lines.append(f"NOT IMPORTED: {sum(map(len, self.left_out.values()))}. Keep the file, it may be the only "
                          "place that still has:")
@@ -69,13 +73,14 @@ def read_items(form: str, source, *password: str) -> list[dict]:
 
 
 def import_items(vault, items: list[dict], tier: int | None = None, conflict_mode: str = "skip") -> Report:
-    """Put ``items`` into the vault. ``tier``: for those the file gives none."""
+    """Put ``items`` into the vault. ``tier``: for those the file gives none. It never opens to an AI agent what the
+    vault has closed."""
     report = Report()
     try:
         take_snapshot(vault.db, "import")
-        run = Import(vault, conflict_mode, report)
+        run = Import(vault, conflict_mode, report, tier)
         # By its class, so that tests/test_authority_map.py finds the way from the command to Vault.create_entry.
-        Import.put_all(run, [{**item, "tier": tier if item["tier"] is None else item["tier"]} for item in items])
+        Import.put_all(run, items)
     except SnapshotError as exc:
         raise ImportStopped(f"Nothing was imported: {exc}") from exc
     except Exception as exc:

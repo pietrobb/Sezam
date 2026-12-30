@@ -99,6 +99,16 @@ def test_a_mutant_test_needing_qt_has_qt_in_the_job_that_runs_it():
             assert "--extra gui" in job and "QT_QPA_PLATFORM: offscreen" in job and "libegl1" in job, (mutant.name, name)
 
 
+def test_a_mutant_test_needing_keepass_has_it_in_the_job_that_runs_it():
+    """As above, for the library that reads a KeePass file (IMP113)."""
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    needs = {m.name for m in MUTANTS for t in m.tests if t.startswith("tests/")
+             and 'importorskip("pykeepass")' in (ROOT / t.split("::")[0]).read_text(encoding="utf-8")}
+    for name, played in (("mutants", needs), ("mutants-pr", needs & set(getattr(mutants_module, "PR", ())))):
+        job = workflow.split(f"\n  {name}:\n", 1)[-1].split("\n\n  ", 1)[0]
+        assert not played or "--extra import" in job, (name, played)
+
+
 def test_the_pull_request_subset_has_what_review_10_asked_for():
     """Review 10 section 7 point 5: O2, the vouchers' binding, the web's
     identity from the verify reply, the core's tombstone and the personal

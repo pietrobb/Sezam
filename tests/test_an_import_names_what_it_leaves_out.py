@@ -2,14 +2,17 @@
 
 The promise, for every format, for everybody and for each of the three ways to treat a conflict: after 'sezam import'
 each entry of the file is in the vault with the text the file has, or the command names it, says why and ends with
-code 1. What its old place does not take from him goes into a folder of his own, "Personal", and is named too.
+code 1. What its old place does not take from him goes into a folder of his own, "Personal", and is named too. So is
+each text that others can read now, because it went into a shared folder.
 
-The first test is a table of that promise. It looks at what the person has: every entry with its path and its text,
-before and after. The others look at one thing each: what a file may do wrong, what each program writes, the window.
+Three tests are tables of that promise. The first looks at what the person has: every entry with its path and its text,
+before and after. The second at who reads it, when two folders have one name. The third at every text a file of another
+program has. The others look at one thing each: what a file may do wrong, what each program writes, the window.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import sys
 import time
@@ -18,11 +21,14 @@ import zipfile
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
 from click.testing import CliRunner
 
 from sezam import cli
+from sezam.importers import import_items, read_items
+from sezam.importers.items import item
 from sezam.vault import oplock
 from sezam.vault.crud import Vault
 from sezam.vault.team_log_state import CONFIRMED_GENESIS_META
@@ -70,13 +76,26 @@ def sezam(vault_dir, monkeypatch, *args):
     return result.exit_code, result.output
 
 
+def below(said: str, title: str) -> list[str]:
+    """The names the command says below the line that starts with ``title``."""
+    names = []
+    for line in said.partition("\n" + title)[2].splitlines()[1:]:
+        if not line.startswith("  "):
+            break
+        if not line.startswith("    "):  # that is a reason
+            names.append(line[2:])
+    return sorted(names)
+
+
 def named(said: str) -> tuple[list[str], list[str]]:
     """What the command says it put into a folder of his own, and what it says it did not import."""
-    own, _, left_out = said.partition("NOT IMPORTED: ")
-    names = [[line[2:] for line in part.splitlines() if line.startswith("  ") and not line.startswith("    ")]
-             for part in (own, left_out)]
-    assert not left_out or left_out.startswith(f"{len(names[1])}. "), said  # the number is right
-    return sorted(names[0]), sorted(names[1])
+    left_out = below(said, "NOT IMPORTED: ")
+    assert f"\nNOT IMPORTED: {len(left_out)}. " in said or not left_out and "NOT IMPORTED" not in said, said
+    return below(said, "Now in a folder of your own"), left_out
+
+
+def others_read(said: str) -> list[str]:
+    return below(said, "Others can read these now")
 
 
 # ---- a file of each program with the same entries ----
@@ -108,13 +127,20 @@ def onepassword_file(path, entries, vault=None):
             {"attrs": {"name": name}, "items": items} for name, items in vaults.items()]}]}))
 
 
-def group(name, above=None):
-    return SimpleNamespace(name=name, parentgroup=above, uuid=name)
+def group(name, above=None, notes=None):
+    return SimpleNamespace(name=name, parentgroup=above, uuid=name, notes=notes)
+
+
+def played(entries, groups=()):
+    """A KeePass database with the names pykeepass gives what is in it."""
+    return SimpleNamespace(recyclebin_group=None, entries=entries, groups=groups, tree=ElementTree.Element("Root"),
+                           find_attachments=lambda element, **_asked: element.attachments)
 
 
 def kp_entry(folder, name, password=None, **more):
     return SimpleNamespace(**{"title": name, "group": folder, "username": None, "password": password, "url": None,
-                              "notes": None, "custom_properties": {}, "otp": None, **more})
+                              "notes": None, "custom_properties": {}, "otp": None, "history": [], "attachments": [],
+                              **more})
 
 
 def keepass_file(path, entries, vault=None):
@@ -126,7 +152,7 @@ def keepass_file(path, entries, vault=None):
         for part in folder.split("/") if folder else ():
             at = group(part, at)
         found.append(kp_entry(at, name, text["password"]))
-    PLAYED[str(path)] = SimpleNamespace(recyclebin_group=None, entries=found)
+    PLAYED[str(path)] = played(found)
     Path(path).write_bytes(b"kdbx")
 
 
@@ -196,8 +222,8 @@ class Person:
 
 
 def after_an_import(person, file, vault, conflict):
-    """The rule, as a person would do it by hand: (what he has then, what is named, how many went in)."""
-    has, left_out, came = deepcopy(vault), [], 0
+    """The rule, as a person would do it by hand: (what he has then, what is named, where went what came in)."""
+    has, left_out, came = deepcopy(vault), [], []
     for path, texts in file.items():
         place = path if person.may_write(path) else OWN + path
         for text in texts:
@@ -206,7 +232,7 @@ def after_an_import(person, file, vault, conflict):
             if conflict == "skip" and (path in vault or place in vault):
                 left_out.append(path)
                 continue
-            came += 1
+            came.append(place)
             if conflict == "overwrite" and place in vault:
                 has[place] = [text]
             else:
@@ -254,7 +280,9 @@ def test_what_somebody_saved_comes_back_or_is_named(person, tmp_path, conflict):
         assert in_order(held(person.vault)) == in_order(want), (form, said)
         moved = [at for at, texts in want.items() if at.startswith(OWN) and texts != now.get(at)]
         assert named(said) == (sorted(moved), sorted(left_out)) and code == bool(left_out), (form, said)
-        assert said.startswith(f"Imported {came} entries.\n"), (form, said)
+        assert said.startswith(f"Imported {len(came)} entries.\n"), (form, said)
+        in_ops = sorted(at for at in came if at.startswith(person.ops + "/") and person.place in ("admin", "writes"))
+        assert others_read(said) == in_ops and (in_ops or conflict == "skip" or person.place not in ("admin", "writes"))
         person.sync()
         code, said = person.imports(form, path, "--on-conflict", conflict)
         assert in_order(held(person.vault)) == in_order(want) and named(said) == ([], sorted(left_out)), (form, said)
@@ -295,6 +323,83 @@ def test_a_list_of_passwords_goes_to_the_top_of_the_vault(person, tmp_path, conf
     person.sync()
 
 
+# ---- the table of readers: a file has the name of a folder and not whose it is ----
+
+
+def texts_below(vault, folder) -> set[str]:
+    """Every password in the folder and in the folders below it."""
+    found = {vault.get_field_value(entry["id"], "password") for entry in vault.list_entries(folder)}
+    return found.union(*(texts_below(vault, child["id"]) for child in vault.list_nodes(folder)))
+
+
+@pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
+@pytest.mark.parametrize("first", [
+    "his own", "his private one, and Keys in it is gone", "his own, written small", "another shared one",
+    "another shared one, and Keys in it is gone", "none any more"])
+def test_a_text_reaches_nobody_new_by_the_name_of_its_folder(team, tmp_path, monkeypatch, first, conflict):  # noqa: F811
+    """The admin has two folders Shop. Bob reads the second, and the first is ``first``. One file has both. Since then
+    each entry of each folder was kept, changed or deleted, in every pair. He takes the file back, twice.
+
+    Red before with overwrite, for "his own": "Imported 12 entries.", code 0, and Bob read the admin's private passwords."""
+    t = team
+    for form, write in (("csv", csv_file), ("bitwarden", bitwarden_file)):
+        shop = f"Shop {form}"
+        second = t.admin.create_node(shop)
+        top = (t.admin.create_personal_folder if "private" in first else t.admin.create_node)(
+            shop.lower() if "small" in first else shop)
+        assert t.client.push()["conflicts"] == []
+        shared = {"second": second}
+        _share_with_logged_member(t.url, t.admin, t.bob_id, second, "read")
+        if "shared" in first:
+            shared["first"] = top
+            _share_with_logged_member(t.url, t.admin, t.carol_id, top, "read")
+        folders = {"first": top, "second": second}
+        if "Keys" in first:
+            folders = {which: t.admin.create_node("Keys", folder) for which, folder in folders.items()}
+        entries = {}
+        for a, b in itertools.product(("kept", "changed", "gone"), repeat=2):
+            for which in ("second", "first") if a == b else ("first", "second"):  # each is the older one sometimes
+                entries[which, f"{a} {b}"] = t.admin.create_entry(
+                    folders[which], f"{a} {b}", _typed(f"{SECRET} {which} {a} {b}"))
+        write(tmp_path / form, None, t.admin)
+        for (which, name), entry in entries.items():
+            what = name.split()[which == "second"]
+            if what == "changed":
+                t.admin.update_entry(entry, fields=_typed(f"{SECRET} {which} {name} new"))
+            elif what == "gone":
+                t.admin.delete_entry(entry)
+        if "gone" in first or first == "none any more":
+            t.admin.delete_node(folders["first"])
+        before = {which: texts_below(t.admin, folder) for which, folder in shared.items()}
+
+        code, said = sezam(tmp_path / "admin", monkeypatch, "import", tmp_path / form, "--format", form,
+                           "--on-conflict", conflict)
+
+        own, left_out = named(said)
+        assert code == bool(left_out) and (conflict == "skip" or not left_out), said
+        for which, folder in shared.items():
+            now = texts_below(t.admin, folder)
+            new = {text for text in now - before[which] if which not in text}
+            if conflict == "skip":  # before he takes the advice to import it again in another way
+                assert ("Others read that folder." in said) == (first in ("his own, written small", "none any more")), said
+            if first == "none any more":  # there is one folder of the name, so all of it goes there, and he is told
+                assert new and {f"{shop}/{text.partition('first ')[2]}" for text in new} <= set(others_read(said)), said
+            else:
+                assert not new and ("small" in first or now == before[which] and others_read(said) == []), (which, said)
+        here = texts_below(t.admin, t.admin.db.get_meta("root_node_id"))
+        for which, name in entries:
+            path = [shop.lower() if "small" in first and which == "first" else shop, *(["Keys"] if "Keys" in first else [])]
+            assert f"{SECRET} {which} {name}" in here or "/".join([*path, name]) in left_out, (which, name, said)
+        assert not own or "shared" in first  # his own folder takes what is his
+        now = held(t.admin)
+        code, said = sezam(tmp_path / "admin", monkeypatch, "import", tmp_path / form, "--format", form,
+                           "--on-conflict", conflict)
+        assert said.startswith("Imported 0 entries.\n") and named(said) == ([], left_out) and held(t.admin) == now, said
+        assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
+        t.bobs.pull()
+        assert texts_below(t.bob, second) == texts_below(t.admin, second)
+
+
 # ---- the faults that made this file ----
 
 
@@ -329,7 +434,7 @@ def alone(tmp_path, monkeypatch):
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("export.data", json.dumps(content))
         elif form == "keepass":
-            PLAYED[str(path)] = SimpleNamespace(recyclebin_group=None, entries=content)
+            PLAYED[str(path)] = content if isinstance(content, SimpleNamespace) else played(content)
             path.write_bytes(b"kdbx")
         else:
             path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
@@ -478,6 +583,72 @@ def test_an_entry_closed_to_an_ai_agent_never_goes_open_into_a_shared_folder(tea
     assert held(t.admin) == before | {"Closed/card": [{"pin": "3"}], "Mine/card": [{"pin": "4"}]}
     assert t.admin.read_entry(entry_at(t.admin, "Mine/card"))["tier"] == 2
     assert t.admin.takes_no_tier2(t.ops) and not t.admin.takes_no_tier2(t.mine)
+    assert t.admin.db.fetchall("SELECT 1 FROM entry_history WHERE entry_id = ?", (t.x,)) == []  # refused, no trace
+
+
+def test_a_new_tier_for_a_shared_entry_makes_no_copy_and_tells_nobody_anything_new(team, tmp_path):  # noqa: F811
+    """The admin has a shared folder Ops with x, and one of his own called Ops. The file has x with the same text."""
+    own = team.admin.create_node("Ops")
+    (tmp_path / "x.csv").write_text(HEAD + "Ops,x,password,v1,1,1\n")
+    report = import_items(team.admin, read_items("csv", tmp_path / "x.csv"), conflict_mode="overwrite")
+    assert (report.imported, report.shared, team.admin.list_entries(own)) == (1, [], [])
+    assert team.admin.read_entry(team.x)["tier"] == 1
+
+
+@pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
+def test_a_members_folder_closed_to_an_ai_agent_takes_its_entries_back(team, tmp_path, conflict):  # noqa: F811
+    """He closed an ordinary folder as a whole, so his file marks what is in it as closed (tier 2). Red before: with
+    overwrite the entry got a mark of its own although nothing had changed, and the server refused it from then on; a
+    deleted entry went to "Personal", as if its folder did not take it."""
+    t = team
+    bank = t.bob.create_node("Bank", tier=2)
+    pin = t.bob.create_entry(bank, "pin", _typed("1"))
+    assert t.bobs.push()["conflicts"] == []
+    before = held(t.bob)
+    csv_file(tmp_path / "x.csv", None, t.bob)
+    for lost in (False, True):
+        if lost:
+            t.bob.delete_entry(pin)
+        report = import_items(t.bob, read_items("csv", tmp_path / "x.csv"), conflict_mode=conflict)
+        assert (report.imported, report.own, dict(report.left_out)) == (int(lost), [], {})
+        assert held(t.bob) == before and t.bob.read_entry(entry_at(t.bob, "Bank/pin"))["tier"] is None
+        assert t.bobs.push()["conflicts"] == [] and _unsent(t.bob) == set()
+
+
+def test_an_entry_the_file_closes_to_an_ai_agent_is_not_held_back(team, tmp_path):  # noqa: F811
+    """A member has two entries in an ordinary folder, open to an agent, and the file closes them (tier 2). Red before
+    with overwrite: they were closed where they lay, and the server refused both on every push."""
+    t = team
+    office = t.bob.create_node("Office")
+    for name in ("same", "other"):
+        t.bob.create_entry(office, name, _typed("1"))
+    (tmp_path / "x.csv").write_text(HEAD + "Office,same,password,1,1,2\nOffice,other,password,2,1,2\n")
+    before = held(t.bob)
+    for own in ["Personal/Office/same", "Personal/Office/other"], []:
+        report = import_items(t.bob, read_items("csv", tmp_path / "x.csv"), conflict_mode="overwrite")
+        assert (report.own, dict(report.left_out)) == (own, {})
+    assert held(t.bob) == before | {"Personal/Office/same": [{"password": "1"}], "Personal/Office/other": [{"password": "2"}]}
+    assert t.bob.read_entry(entry_at(t.bob, "Personal/Office/same"))["tier"] == 2
+    assert t.bobs.push()["conflicts"] == [] and _unsent(t.bob) == set()
+
+
+def test_what_is_closed_to_an_ai_agent_stays_closed_when_the_file_says_nothing(alone):
+    """The window has a tier for what the file gives none, and it offers tier 1: an agent may ask for it. Red before with
+    overwrite: an entry with tier 2 got tier 1, also when its text was the same."""
+    root = alone.vault.db.get_meta("root_node_id")
+    for tier in (None, 0, 1, 2):
+        alone.vault.create_entry(root, f"was {tier}", _typed("old"), tier=tier)
+
+    def take(password, chosen):
+        report = import_items(alone.vault, [item((), f"was {tier}", [("password", password, True)])
+                                            for tier in (None, 0, 1, 2)], chosen, "overwrite")
+        tiers = [alone.vault.read_entry(entry_at(alone.vault, f"was {tier}"))["tier"] for tier in (None, 0, 1, 2)]
+        return report.imported, report.there, tiers
+
+    assert take("old", 1) == (0, 4, [None, 0, 1, 2])
+    assert take("new", 0) == (4, 0, [None, 0, 1, 2])
+    assert take("newer", 1) == (4, 0, [1, 1, 1, 2])
+    assert take("newest", 2) == (4, 0, [2, 2, 2, 2])
 
 
 def test_of_folders_with_one_name_the_private_one_takes_the_entry(team, tmp_path, monkeypatch):  # noqa: F811
@@ -494,6 +665,22 @@ def test_of_folders_with_one_name_the_private_one_takes_the_entry(team, tmp_path
     assert held(t.admin) == before | {"Ops/new": [{"password": "2"}], "ops/small": [{"password": "3"}]}
     own = next(n["id"] for n in t.admin.list_nodes() if n["name"] == "Ops" and n["id"] != t.ops)
     assert {e["name"] for e in t.admin.list_entries(own)} == {"seen", "new"}
+
+
+def test_of_two_folders_of_his_own_with_one_name_each_keeps_what_is_in_it(alone):
+    """Both have a folder Sub inside. The file says Twice/Sub for both."""
+    subs = [alone.vault.create_node("Sub", alone.vault.create_node("Twice")) for _ in range(2)]
+    ids = [alone.vault.create_entry(sub, name, _typed(f"{SECRET} {name}")) for sub, name in zip(subs, "ab")]
+    file = HEAD + "".join(f"Twice/Sub,{name},password,{SECRET} {name},1,\n" for name in "ab")
+    for conflict in ("skip", "overwrite", "duplicate"):
+        assert alone.put("csv", file, "--on-conflict", conflict)[1] == (
+            "Imported 0 entries.\nIn the vault already, with the same text: 2.\n")
+    for name, entry in zip("ab", ids):
+        alone.vault.update_entry(entry, fields=_typed("typed later"))
+    assert named(alone.put("csv", file)[1]) == ([], ["Twice/Sub/a", "Twice/Sub/b"])
+    assert alone.put("csv", file, "--on-conflict", "overwrite") == (0, "Imported 2 entries.\n")
+    assert [[entry["id"] for entry in alone.vault.list_entries(sub)] for sub in subs] == [[ids[0]], [ids[1]]]
+    assert held(alone.vault) == {f"Twice/Sub/{name}": [{"password": f"{SECRET} {name}"}] for name in "ab"}
 
 
 @pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
@@ -583,6 +770,136 @@ def fields_of(vault, path):
             for f in vault.read_entry(entry_at(vault, path), audit=False)["fields"]]
 
 
+# What an import leaves out without a word: ids, dates and settings. docs/index.html says so ("What an import promises"),
+# and whoever adds a word here adds it there.
+LEFT_OUT_SILENTLY = {
+    "bitwarden": "id folderId organizationId collectionIds externalId type linkedId match reprompt favorite encrypted "
+                 "creationDate revisionDate deletedDate lastUsedDate",
+    "1password": "uuid id documentId decryptedSize categoryUuid favIndex state createdAt updatedAt time subtitle pbe "
+                 "designation fieldType guarded multiline keyboard loginFields.name sections.name",
+    "keepass": "uuid icon expires expiry_time autotype_sequence",
+}
+
+
+def everything(form):
+    """A file with a different text in each place the program has for one. A text with SECRET in it has to be hidden."""
+    if form == "bitwarden":
+        note, day = {"type": 2, "secureNote": {"type": 0}}, "2024-12-01T12:00:00.000Z"
+        return {"encrypted": False, "folders": [{"id": "f1", "name": "folder one/folder two"}], "collections": [
+            {"id": "c1", "organizationId": "o", "name": "collection one", "externalId": None},
+            {"id": "c2", "organizationId": "o", "name": "collection two", "externalId": None},
+            {"id": "c3", "organizationId": "o", "name": "collection three", "externalId": None}], "items": [
+            {"id": "i1", "organizationId": None, "folderId": "f1", "collectionIds": None, "type": 1, "reprompt": 1,
+             "name": "the login", "notes": "note of the login", "favorite": True, "creationDate": day,
+             "revisionDate": day, "deletedDate": None, "login": {
+                "username": "user", "password": f"{SECRET} login", "totp": f"{SECRET} seed", "uris": [
+                    {"uri": "https://one", "match": 1}, {"uri": "https://two", "match": None}]},
+             "fields": [{"name": "field one", "value": "open value", "type": 0, "linkedId": None},
+                        {"name": "field two", "value": f"{SECRET} field", "type": 1, "linkedId": None},
+                        {"name": "field three", "value": "ticked", "type": 2, "linkedId": None},
+                        {"name": "field four", "value": None, "type": 3, "linkedId": 100}],
+             "passwordHistory": [{"lastUsedDate": day, "password": f"{SECRET} before"},
+                                 {"lastUsedDate": day, "password": f"{SECRET} long before"}]},
+            {**note, "name": "in one collection", "collectionIds": ["c1"], "notes": "note one"},
+            {**note, "name": "in two collections", "collectionIds": ["c2", "c3"], "notes": "note two"},
+            {"type": 3, "name": "the card", "card": {"cardholderName": f"{SECRET} holder", "number": f"{SECRET} number",
+                                                     "code": f"{SECRET} code"}},
+            {"type": 4, "name": "the person", "identity": {"ssn": f"{SECRET} ssn", "city": f"{SECRET} city"}},
+            {"type": 5, "name": "the key", "sshKey": {"privateKey": f"{SECRET} private", "publicKey": f"{SECRET} public"}},
+            {"type": 9, "name": "of a kind to come", "account": {"iban": f"{SECRET} iban"}, "passwordHistory": [
+                {"lastUsedDate": day, "password": f"{SECRET} old iban"}]}]}
+    if form == "1password":
+        def field(title, **value):
+            return {"title": title, "id": "x", "value": value, "guarded": False, "multiline": False,
+                    "inputTraits": {"keyboard": "default"}}
+
+        def file(name):
+            return {"fileName": name, "documentId": "d", "decryptedSize": 5}
+
+        about = {"uuid": "u", "favIndex": 1, "createdAt": 1, "updatedAt": 2, "categoryUuid": "001"}
+        return {"accounts": [{"vaults": [{"attrs": {"uuid": "v", "name": "vault one", "desc": "about the vault"}, "items": [
+            {**about, "state": "active", "overview": {
+                "title": "the login", "subtitle": "user", "pbe": 0.0, "url": "https://main", "tags": ["tag one", "tag two"],
+                "urls": [{"label": "", "url": "https://one"}, {"label": "for the boss", "url": "https://two"}]},
+             "details": {
+                "loginFields": [
+                    {"designation": "username", "name": "u", "value": "user", "fieldType": "T"},
+                    {"designation": "password", "name": "p", "value": f"{SECRET} login", "fieldType": "P"},
+                    {"designation": "", "name": "the third", "value": "third value", "fieldType": "T"}],
+                "notesPlain": "note of the login", "sections": [
+                    {"title": "Production", "name": "s1", "fields": [
+                        field("password", concealed=f"{SECRET} production"), field("host", string="host one"),
+                        field("code", totp=f"{SECRET} seed"), field("post", address={"street": "Long 1", "zip": "0815"})]},
+                    {"title": "Staging", "name": "s2", "fields": [
+                        field("password", concealed=f"{SECRET} staging"), field("mail", email={"email_address": "m@e"}),
+                        field("card", creditCardNumber=f"{SECRET} card"), field("the contract", file=file("signed.pdf"))]},
+                    {"title": "", "name": "s3", "fields": [field("plain", string="plain value"),
+                                                          field("map.png", file=file("map.png"))]}],
+                "passwordHistory": [{"value": f"{SECRET} before", "time": 1}, {"value": f"{SECRET} login", "time": 2}]}},
+            {**about, "state": "archived", "overview": {"title": "the document"},
+             "details": {"documentAttributes": file("scan.pdf")}},
+            {**about, "state": "active", "overview": {"title": "one password"}, "details": {
+                "password": f"{SECRET} alone", "passwordHistory": [{"value": f"{SECRET} old alone", "time": 1}]}},
+        ]}]}]}
+    root = group("all of mine")
+    work = group("folder one", root, "about the folder")
+    unnamed = group(None, work)
+
+    def version(password, name="the login", **more):
+        return kp_entry(group("folder two", unnamed), name, password, **{"icon": "1", "expires": True, **more})
+
+    # KeePass keeps the oldest version first.
+    return played(groups=[root, work, unnamed], entries=[version(
+        f"{SECRET} login", username="user", url="https://one", notes="note of the login", tags=["tag one"],
+        otp=f"{SECRET} seed", custom_properties={"field one": f"{SECRET} field", "empty": None},
+        attachments=[SimpleNamespace(filename="now.pdf")], history=[
+            version(f"{SECRET} long before", "older name", notes=f"{SECRET} old note", otp=f"{SECRET} old seed"),
+            version(f"{SECRET} before", username=f"{SECRET} old user", url=f"{SECRET} old url", custom_properties={
+                "field one": f"{SECRET} old field"}, attachments=[SimpleNamespace(filename="old.pdf")]),
+            version(f"{SECRET} login", username="user")])])
+
+
+def texts_of(content, silently, at=""):
+    """Every text and number in a file, whatever is around it, but what is left out silently."""
+    if isinstance(content, SimpleNamespace):
+        content = vars(content)
+    if isinstance(content, dict):
+        for key, inner in content.items():
+            if key not in silently and f"{at}.{key}" not in silently:
+                yield from texts_of(inner, silently, key)
+    elif isinstance(content, list):
+        for inner in content:
+            yield from texts_of(inner, silently, at)
+    elif isinstance(content, (str, int, float)) and content not in ("", False, True):
+        yield str(content)
+
+
+@pytest.mark.parametrize("form", LEFT_OUT_SILENTLY)
+def test_every_text_in_a_file_of_another_program_is_in_the_vault_or_named(alone, form):
+    """The person deletes the other program and its file after the import. Red before: old passwords, a file attached to
+    an entry of 1Password and the titles of its sections, the notes of a folder and the names of collections were gone,
+    and the import was called complete."""
+    content = everything(form)
+    code, said = alone.put(form, content)
+    found, open_text = [], []
+    for path in held(alone.vault):
+        entry = alone.vault.read_entry(entry_at(alone.vault, path))
+        found += [path, *entry["tags"]]
+        texts = [(field["key"].removeprefix("old "), field["value"]) for field in entry["fields"]]
+        assert len(set(texts)) == len(texts)  # what it says today is not called old
+        for field in entry["fields"]:
+            found += [field["key"], field["value"]]
+            open_text += [] if field["sensitive"] else [field["value"]]
+    lost = {text for text in texts_of(content, LEFT_OUT_SILENTLY[form].split()) if not any(text in have for have in found)}
+    files = {"bitwarden": set(), "1password": {"signed.pdf", "the contract", "map.png", "scan.pdf"},
+             "keepass": {"now.pdf", "old.pdf"}}[form]
+    assert lost == files and all(name in said.partition("NOT IMPORTED")[2] for name in files) and code == bool(files), said
+    assert not [text for text in open_text if SECRET in text]
+    assert alone.vault.read_entry(entry_at(alone.vault, {
+        "bitwarden": "folder one/folder two/the login", "1password": "vault one/the login",
+        "keepass": "all of mine/folder one/folder two/the login"}[form]))["fields"][0]["value"] == "user"
+
+
 def test_everything_in_a_bitwarden_file_comes_in(alone):
     """Only logins came in, each with its first address: a note, a card, an identity, a key and the second address
     were left out without a word."""
@@ -631,7 +948,7 @@ def test_everything_in_a_1password_file_comes_in(alone):
                 {"title": "home", "value": {"address": {"street": "Long 1", "city": "Here", "zip": ""}}},
                 {"title": "mail", "value": {"email": {"email_address": "m@e", "provider": None}}},
                 {"title": "none", "value": {"string": ""}}, {"title": "nothing", "value": None}]}]},
-              overview={"urls": [{"url": "https://a"}, {"url": "https://b"}], "tags": ["t"]}, state="active"),
+              overview={"urls": [{"url": "https://a", "label": "website"}, {"url": "https://b"}], "tags": ["t"]}, state="active"),
         entry("single", {"password": SECRET}, state="archived"),
         entry("scan", {"documentAttributes": {"fileName": "scan.pdf"}}),
         entry("photo", {}, file={"attrs": {"fileName": "me.jpg"}}),
@@ -650,6 +967,10 @@ def test_everything_in_a_1password_file_comes_in(alone):
         ("notes", "n", False, None)]
     assert [(f["value"], f["sensitive"]) for name in ("single", "older") for f in found[name]["fields"]] == [
         (SECRET, True)] * 2
+    nameless = {"accounts": [{"vaults": [{"attrs": {"name": None}, "items": [entry("on top", {
+        "sections": [{"fields": [{"title": "", "value": {"file": {}}}]}]})]}]}]}
+    code, said = alone.put("1password", nameless)
+    assert (code, named(said)) == (1, ([], ["on top"])) and "Its file without a name (field) stays" in said
     empty = {"accounts": [{"vaults": [{"attrs": None, "items": None}]}, {"vaults": None}]}
     assert alone.put("1password", empty) == (0, "Imported 0 entries.\n")
 
@@ -681,22 +1002,52 @@ def test_a_real_keepass_file(alone, tmp_path, monkeypatch):
         monkeypatch.delitem(sys.modules, name)
     pykeepass = pytest.importorskip("pykeepass")
     book = pykeepass.create_database(str(tmp_path / "x.kdbx"), password=PASSWORD)
-    inner = book.add_group(book.add_group(book.root_group, "Work"), "Mail")
-    book.add_entry(inner, "web", "me", f"{SECRET} 1", url="https://a", notes="n", tags=["t"])
-    book.add_entry(book.root_group, "scan", "", "").add_attachment(book.add_binary(b"x"), "a.pdf")
+    inner = book.add_group(book.add_group(book.root_group, "Work", notes="about it"), "Mail")
+    web = book.add_entry(inner, "web", "me", f"{SECRET} 0", url="https://a", notes="n", tags=["t"])
+    web.save_history()
+    web.password = f"{SECRET} 1"
+    web.save_history()  # KeePass keeps this one too, and nothing in it is old
+    scan = book.add_entry(book.root_group, "scan", "", "")
+    scan.save_history()
+    scan.history[0].add_attachment(book.add_binary(b"y"), "old.pdf")
+    scan.add_attachment(book.add_binary(b"x"), "a.pdf")
+    thrown = book.add_group(book.root_group, "thrown away", notes="gone")
+    book.trash_group(thrown)
     book.save()
     code, said = sezam(alone.dir, monkeypatch, "import", tmp_path / "x.kdbx", "--format", "keepass")
-    assert (code, named(said)) == (1, ([], ["scan"])), said
-    assert held(alone.vault) == {"scan": [{}], "Work/Mail/web": [
-        {"username": "me", "password": f"{SECRET} 1", "url": "https://a", "notes": "n"}]}
+    assert (code, named(said)) == (1, ([], ["scan"])) and "Its files (a.pdf, old.pdf) stay" in said, said
+    assert held(alone.vault) == {"scan": [{}], "Work/Notes of this folder": [{"notes": "about it"}], "Work/Mail/web": [
+        {"username": "me", "password": f"{SECRET} 1", "url": "https://a", "notes": "n", "old password": f"{SECRET} 0"}]}
+
+
+@pytest.mark.parametrize("version", ["today", "before"])
+def test_a_keepass_field_with_a_double_quote_in_its_name_comes_in(alone, tmp_path, monkeypatch, version):
+    """The whole file was refused ("Invalid predicate"). KeePass keeps an entry as it was before each change, so to
+    rename the field did not help."""
+    for name in ("pykeepass", "pykeepass.exceptions"):
+        monkeypatch.delitem(sys.modules, name)
+    pykeepass = pytest.importorskip("pykeepass")
+    book = pykeepass.create_database(str(tmp_path / "x.kdbx"), password=PASSWORD)
+    mail = book.add_entry(book.root_group, "mail", "me", SECRET)
+    mail.set_custom_property("door", "left")
+    mail.save_history()
+    for field in (mail if version == "today" else mail.history[0])._element.findall("String"):
+        if field.findtext("Key") == "door":
+            field.find("Key").text = 'the "old" door'
+    book.save()
+    code, said = sezam(alone.dir, monkeypatch, "import", tmp_path / "x.kdbx", "--format", "keepass")
+    quoted = "the ”old” door"
+    now, before = (quoted, "door") if version == "today" else ("door", quoted)
+    assert (code, held(alone.vault)) == (0, {"mail": [{
+        "username": "me", "password": SECRET, now: "left", f"old {before}": "left"}]}), said
 
 
 def test_everything_in_a_csv_file_comes_in(alone):
     """A note longer than the csv module's own limit stopped the import, a line without a name or a key was left out
     without a word, and the blanks around a name of a file Sezam wrote itself were cut off."""
     assert alone.put("csv", HEAD + ",,,,,\nWork,,,,,\n") == (0, "Imported 0 entries.\n")
-    long = "x" * 200_000
-    assert alone.put("csv", HEAD + f" Work , mail , password ,{SECRET},yes,\n,,,,,\nWork,mail,note,{long},no,\n"
+    long = "x\r\n" * 70_000  # a line break as Windows writes it stays one
+    assert alone.put("csv", HEAD + f' Work , mail , password ,{SECRET},yes,\n,,,,,\nWork,mail,note,"{long}",no,\n'
                      f",,pin,{SECRET},1,\nWork,name only,,,,\nWork,mail,,no key,,\nWork,mail,note,again,,\n") == (
         0, "Imported 5 entries.\n")
     assert held(alone.vault) == {
@@ -713,25 +1064,27 @@ def test_everything_in_a_plain_text_file_comes_in(alone):
     code, said = alone.put("plaintext", f"""\ufeff# my list: 2026
 mail:me:{SECRET}:with:colons
   shop : you
+door::{SECRET}
 # old: no entry
 wifi
 
 # at home
 SSH server:
 host: 10.0.0.1
-password: {SECRET}
+Password: {SECRET}
 behind the door
   \t
   Door: back
 pin: {SECRET}
 """)
-    assert (code, said) == (0, "Imported 5 entries.\n")
+    assert (code, said) == (0, "Imported 6 entries.\n")
     assert held(alone.vault) == {
         "mail": [{"username": "me", "password": f"{SECRET}:with:colons"}], "shop": [{"username": "you"}], "wifi": [{}],
-        "SSH server": [{"host": "10.0.0.1", "password": SECRET, "notes": "behind the door"}],
+        "door": [{"password": SECRET}],
+        "SSH server": [{"host": "10.0.0.1", "Password": SECRET, "notes": "behind the door"}],
         "Door: back": [{"pin": SECRET}]}
     assert fields_of(alone.vault, "mail")[1][2] and fields_of(alone.vault, "SSH server") == [
-        ("notes", "# at home", False, None), ("host", "10.0.0.1", False, None), ("password", SECRET, True, None),
+        ("notes", "# at home", False, None), ("host", "10.0.0.1", False, None), ("Password", SECRET, True, None),
         ("notes", "behind the door", False, None)]
 
 
@@ -908,8 +1261,6 @@ def test_a_folder_called_personal_that_is_not_his_alone_takes_nothing_for_him(te
 
 
 def test_before_somebody_confirmed_who_founded_the_team_his_own_folders_take_what_they_can(team, tmp_path):  # noqa: F811
-    from sezam.importers import import_items, read_items
-
     bob = team.bob
     bob.create_node("Office"), bob.create_personal_folder("His")
     bob.db.execute("DELETE FROM vault_meta WHERE key = ?", (CONFIRMED_GENESIS_META,))

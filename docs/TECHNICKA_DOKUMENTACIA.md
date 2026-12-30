@@ -2909,14 +2909,18 @@ Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktor�
 |---|---|
 | Položka je na svojom mieste s rovnakým textom | nezapíše sa nič; počet „In the vault already, with the same text“ |
 | Je tam s iným textom | rozhodne `--on-conflict`: `skip` (predvolené) nechá text trezora a položku vymenuje, `overwrite` vezme text súboru (starý ostáva v histórii), `duplicate` nechá obe |
-| Na jej miesto človek nesmie písať (zdieľaný priečinok má len na čítanie, položku vyrobil kolega, vrchná úroveň člena) | položka ide do jeho vlastného priečinka `Personal` pod rovnakou cestou a je vymenovaná; čo v zdieľanom priečinku ostalo bez zmeny, sa nekopíruje |
+| Na jej miesto človek nesmie písať (zdieľaný priečinok má len na čítanie, položku vyrobil kolega, položka člena uzavretá pred AI agentom mimo jeho vlastných priečinkov) | položka ide do jeho vlastného priečinka `Personal` pod rovnakou cestou a je vymenovaná; čo v zdieľanom priečinku ostalo bez zmeny, sa nekopíruje |
 | Trezor ju odmietne (`Refused`: tier 2 v zdieľanom priečinku, ktorý agent vidí; priveľa úrovní; viac ako 1 MB; priečinok sa tu neotvorí; tímový log tu ešte nie je) | `NOT IMPORTED: N` s menami a dôvodom, ostatné položky vojdú, kód 1 |
 | Súboru ako celku sa nedá veriť (riadok s iným počtom buniek, neznámy tier, chýbajúci stĺpec, polovica súboru, zlé heslo) | `Nothing was imported`, pred prvým zápisom aj pred snapshotom, s číslom riadku a bez jeho obsahu |
 | Neočakávaná chyba (plný disk, trezor medzitým zamknutý) | import sa zastaví, povie, čo vošlo, a pripomenie snapshot; opakovaný import pokračuje a nič nezdvojí |
 
 Rovnaký text znamená rovnaké kľúče a hodnoty polí; veľkosť písmen v mene, prázdne polia a poradie sa nerátajú. Prílohy (KeePass, 1Password) a passkey (Bitwarden) nemajú v Sezame miesto: položka vojde a chýbajúca príloha je vymenovaná.
 
-**Konflikty mien pri importe:** položka sa páruje len so záznamom rovnakého mena, ktorý ešte nevzala iná položka toho istého importu, a najprv s tým, ktorý má jej text. Dve položky „Gmail" v jednom priečinku tak nikdy nesplynú do jednej; opakovaný import ich spáruje každú s jej záznamom. Záznam, ktorý sa tu neotvorí, sa nepáruje. Z priečinkov s rovnakým menom má prednosť ten, čo je napísaný rovnako, potom súkromný pred zdieľaným.
+**Súbor iného programu** príde celý: aj to, čo položka hovorila predtým (celé staršie verzie z KeePass, staršie heslá z Bitwardenu a 1Password; skryté polia `old …`), poznámka priečinka (záznam `Notes of this folder`), názvy sekcií 1Password (`Sekcia: pole`) a kolekcie organizácie Bitwarden (ako priečinky). Bez slova sa vynechajú len meno účtu v tom programe, dátumy, ikony, farby, obľúbené, polia bez hodnoty a nastavenia programu. `test_every_text_in_a_file_of_another_program_is_in_the_vault_or_named` to drží: čo má súbor a nie je v trezore ani vymenované, musí byť v zozname `LEFT_OUT_SILENTLY`.
+
+**Kto položku uvidí:** súbor má meno priečinka, nie to, čí je. Pri zápise platí na každej úrovni cesty: priečinok napísaný rovnako, potom vlastný pred zdieľaným. Čo mohlo byť zo zdieľaného, tak ostane súkromné a človek to presunie sám. Ak je toho mena viac zdieľaných s rôznymi čitateľmi, položka ide do `Personal`. Ak je len jeden a je zdieľaný, položka ide doň a import ju vymenuje pod „Others can read these now“. Predvolený tier okna nikdy neotvorí záznam, ktorý je v trezore uzavretejší.
+
+**Konflikty mien pri importe:** položka sa páruje len so záznamom rovnakého mena, ktorý ešte nevzala iná položka toho istého importu, a najprv s tým, ktorý má jej text. Dve položky „Gmail" v jednom priečinku tak nikdy nesplynú do jednej; opakovaný import ich spáruje každú s jej záznamom. Záznam, ktorý sa tu neotvorí, sa nepáruje.
 
 ## Appendix C: Chybové scenáre
 

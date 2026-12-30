@@ -94,7 +94,7 @@ def _group(name, parent=None):
 def _kp_entry(title, group, otp=None, custom=None):
     return SimpleNamespace(
         title=title, group=group, username="u", password="p", url=None, notes=None,
-        custom_properties=custom or {}, otp=otp,
+        custom_properties=custom or {}, otp=otp, history=[],
     )
 
 
@@ -107,7 +107,7 @@ def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
     bin_group = _group("Recycle Bin", root)
     deleted_sub = _group("Old", bin_group)
     kp = SimpleNamespace(
-        recyclebin_group=bin_group,
+        recyclebin_group=bin_group, groups=[], find_attachments=lambda **_asked: [],
         entries=[
             _kp_entry("XC", work, otp="otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=30"),
             _kp_entry("Native", work, custom={
