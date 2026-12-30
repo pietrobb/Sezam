@@ -1,3 +1,323 @@
+diff --git a/scripts/mutants.py b/scripts/mutants.py
+index 362c86c..8d7d110 100644
+--- a/scripts/mutants.py
++++ b/scripts/mutants.py
+@@ -1645,14 +1645,14 @@ MUTANTS = (
+         "EH2", "revert", "src/sezam/vault/sync_writers.py",
+         "            and (to_removed(obj) or (target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
+         "            and ((target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
+-        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
++        ("tests/test_guard_removals.py::test_a_share_a_stand_in_never_saw_is_taken_back",),
+         "r12 sa: a kept envelope of this account's is not judged again once the log removed its member",
+     ),
+     Mutant(
+         "EH3", "branch", "src/sezam/vault/sync_writers.py",
+         "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\") or to_removed(obj)\n",
+         "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\")\n",
+-        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
++        ("tests/test_guard_removals.py::test_a_share_a_stand_in_never_saw_is_taken_back",),
+         "r12 sa: a removed member's kept envelope is dropped, not withdrawn, once another account re-keyed its folder",
+     ),
+     Mutant(
+@@ -2181,7 +2181,7 @@ MUTANTS = (
+         "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== "
+         "'entry'));\n"
+         "    if (queued.length || conflicts.length)",
+-        ("tests/test_r11_web_restore_export.py", "tests/test_r13_d13_sae1_saved_copy_holds_it.py"),
++        ("tests/test_r11_web_restore_export.py",),
+         "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
+         "its entries out; the state machine counts them exported (_check_web_takeover_download)",
+     ),
+@@ -2189,7 +2189,7 @@ MUTANTS = (
+         "TE1", "revert", "server/app/dependencies.py",
+         "    if issued_before_account(payload, current_user[6]):\n",
+         "    if False:\n",
+-        ("tests/test_r13_token_from_before_the_account.py",),
++        ("tests/test_guard_on_the_server.py::test_a_sign_in_older_than_its_account_is_refused",),
+         "R13 reseed-authority (d13-tle1): a reseed or rejoin makes the account row again and a token revoked "
+         "before the loss matches its epoch again",
+     ),
+@@ -2235,7 +2235,7 @@ MUTANTS = (
+         "RL1", "revert", "src/sezam/vault/sync_rekey.py",
+         "            if row[\"mine\"] or cand.logged(found[0]):\n",
+         "            if row[\"mine\"]:\n",
+-        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
++        ("tests/test_reseal_ownership_rules.py",),
+         "R13 d12-sa1: another writer's item counts as replaced only by the re-key's archive (dek_archive), "
+         "which a full resync prunes",
+     ),
+@@ -2243,7 +2243,7 @@ MUTANTS = (
+         "RL2", "revert", "src/sezam/vault/reseal_plan.py",
+         "        named = self.logged(bytes_to_ulid(dek_id), tomb)\n",
+         "        named = None\n",
+-        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
++        ("tests/test_reseal_ownership_rules.py",),
+         "R13 d12-sa1: the reseal's candidates come from the mirror again (deks rows bound to no folder)",
+     ),
+     Mutant(
+@@ -2271,7 +2271,7 @@ MUTANTS = (
+         "RL9", "revert", "src/sezam/vault/reseal_plan.py",
+         "        return current_held and mine and unsent\n",
+         "        return False\n",
+-        ("tests/test_reseal_ownership_rules.py", "tests/test_reseed_sends_every_named_key.py"),
++        ("tests/test_reseal_ownership_rules.py",),
+         "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
+     ),
+     Mutant(
+@@ -2307,8 +2307,7 @@ MUTANTS = (
+         "GW1", "revert", "src/sezam/vault/sync_pull.py",
+         "            answer_what_says_the_same(self)\n",
+         "",
+-        ("tests/test_reseal_after_archive_pruned.py",
+-         "tests/test_reseal_ownership_rules.py"),
++        ("tests/test_reseal_ownership_rules.py",),
+         "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
+     ),
+     Mutant(
+@@ -2545,7 +2544,8 @@ MUTANTS = (
+         "sent, objects: { ...Object.fromEntries(items), ...objects } };\n",
+         "sent, objects: Object.fromEntries(Object.entries(objects).filter(([, o]) => o.object_type "
+         "!== 'entry')) };\n",
+-        (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
++        (
++            "tests/test_guard_after_a_backup.py::test_what_waited_on_the_page_under_the_old_password_is_sent_after_the_loss",),
+         "R13 set-aside-check: the page's set-aside record drops the edit it set aside (the restore cannot "
+         "give it back)",
+     ),
+@@ -2553,7 +2553,8 @@ MUTANTS = (
+         "SA4", "revert", "web/static/js/app.js",
+         "    await withWebSyncLock(async () => {\n        const outbox = { ...restored, ...state.outbox };\n",
+         "    await withWebSyncLock(async () => {\n        const outbox = { ...state.outbox };\n",
+-        (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
++        (
++            "tests/test_guard_after_a_backup.py::test_what_waited_on_the_page_under_the_old_password_is_sent_after_the_loss",),
+         "R13 set-aside-check: restoring the set-aside changes discards the record without queueing them",
+     ),
+     Mutant(
+@@ -2853,8 +2854,8 @@ MUTANTS = (
+         "            lost_grant_keys.note_dropped_envelopes(\n"
+         "                self._db, self._user_id, set(ids_by_type[\"envelope\"]) | set(log_named_envelopes))\n",
+         "",
+-        ("tests/test_r13_lost_grant_key_rekeyed.py::test_the_full_resync_notes_the_key_of_an_envelope_the_restore_took",
+-         "tests/test_r13_d13_sae1_saved_copy_holds_it.py::test_no_member_the_log_removed_holds_the_key_of_a_live_object"),
++        ("tests/test_r13_lost_grant_key_rekeyed.py::"
++         "test_the_full_resync_notes_the_key_of_an_envelope_the_restore_took",),
+         "R13 removed-holds-key: the full resync drops an envelope the server lost without a trace; the member "
+         "removed then (or before) keeps the folder's current key, nothing re-keys it",
+     ),
+@@ -12078,8 +12079,7 @@ MUTANTS += (
+         "MD1", "revert", GK_PY,
+         "shown |= set(range(at + 1, keys.index(new) + 1))",
+         "shown |= {keys.index(new)}",
+-        (GKU + "test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop",
+-         MDG + "[laptop]"),
++        (GKU + "test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop",),
+         "a key the server lost holds the next one back from every member who has none, for good",
+     ),
+     Mutant(
+@@ -12093,7 +12093,7 @@ MUTANTS += (
+         "MD3", "revert", RU_JS,
+         "!webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)",
+         "true",
+-        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back", MDG + "[page]"),
++        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back",),
+         "page: a key the server lost holds the next one back from every member who has none, for good",
+     ),
+     Mutant(
+@@ -16458,8 +16458,7 @@ MUTANTS += (
+         "DC14", "revert", "src/sezam/vault/sync_collect.py",
+         'carried is None or not typed(self._dek_mgr, row["id"])[0] or (',
+         "carried is None or (",
+-        ("tests/test_r13_i22_envelope_of_a_replaced_key.py",
+-         "tests/test_reseed_sends_every_named_key.py"),
++        ("tests/test_r13_i22_envelope_of_a_replaced_key.py",),
+         "a delete sent again after the server lost it stays on a key nobody else has",
+     ),
+     Mutant(
+@@ -17175,6 +17174,117 @@ MUTANTS += (
+     ),
+ )
+ 
++# Guards for package X (docs/SIMPLIFICATION.md, step 4): stories a person lives
++# through, green before and after the old recovery after a loss is taken out.
++# Each of these breaks the one line its guard is about.
++GX_H = "tests/test_guard_held_back.py::"
++GX_R = "tests/test_guard_removals.py::"
++GX_B = "tests/test_guard_after_a_backup.py::"
++GX_S = "tests/test_guard_on_the_server.py::"
++
++MUTANTS += (
++    Mutant(
++        "GX1", "revert", "src/sezam/vault/sync_apply.py",
++        'if not dek_id or not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):',
++        "if not dek_id:",
++        (GX_H + "test_a_share_whose_key_is_kept_back_stops_no_pull",),
++        "a share that comes without its key stops the whole pull",
++    ),
++    Mutant(
++        "GX2", "revert", "src/sezam/vault/sync_rekey.py",
++        ' or row["id"] in not_served):',
++        "):",
++        (GX_H + "test_a_folder_left_out_of_the_whole_list_starts_nothing",),
++        "the desktop seals a folder again that the server only left out of its list",
++    ),
++    Mutant(
++        "GX3", "revert", "src/sezam/vault/sync_writers.py",
++        "if obj_id not in in_batch and _sealing_dek_id(obj) in team.dek_index",
++        "if False",
++        (GX_H + "test_a_folder_that_comes_before_the_log_names_its_key_shows_by_itself[desktop]",),
++        "desktop: what came before the log named its key stays hidden until everything is downloaded again",
++    ),
++    Mutant(
++        "GX4", "revert", "mobile/lib/services/team_log_client.dart",
++        " ||\n        _keyNowKnown(Map<String, dynamic>.from(obj), team))",
++        ")",
++        (GX_H + "test_a_folder_that_comes_before_the_log_names_its_key_shows_by_itself[phone]",),
++        "phone: what came before the log named its key stays hidden until everything is downloaded again",
++    ),
++    Mutant(
++        "GX5", "revert", "web/static/js/app.js",
++        "        plan = webTeamRekeyPlan(team, revokedUserId, _sodium, true);\n",
++        "",
++        (GX_R + "test_an_account_the_log_never_named_stays_out[page]",),
++        "page: somebody removed before the log named him is let in by another computer later",
++    ),
++    Mutant(
++        "GX6", "revert", "src/sezam/vault/sync_resync.py",
++        """            for table, kept in resync_went_back.keep_of_a_writer_out(
++                    self, accepted, unauthorized, server_copies).items():
++""",
++        "            for table, kept in ():\n",
++        (GX_R + "test_what_a_removed_writer_sent_last_stays_with_whoever_took_it[desktop]",),
++        "desktop: what a colleague typed just before the removal is gone for everybody",
++    ),
++    Mutant(
++        "GX7", "revert", "web/static/js/app.js",
++        "    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut(_sodium))) {\n",
++        "    if (await sendItemsAfterTheirKeys(_sodium, [])) {\n",
++        (GX_R + "test_what_a_removed_writer_sent_last_stays_with_whoever_took_it[page]",),
++        "page: what a colleague typed just before the removal is gone for everybody",
++    ),
++    Mutant(
++        "GX8", "revert", "server/app/team_log.py",
++        '        if not step["readded"]:\n',
++        "        if True:\n",
++        (GX_S + "test_somebody_let_in_again_keeps_his_public_links",),
++        "somebody let in again in one step loses the links he sent to customers",
++    ),
++    Mutant(
++        "GX9", "open", "server/app/team_log.py",
++        '        if not step["readded"]:\n',
++        "        if False:\n",
++        (GX_S + "test_somebody_let_in_again_keeps_his_public_links",),
++        "the public links of somebody removed for good still open",
++    ),
++    Mutant(
++        "GX10", "open", "src/sezam/vault/pending_states.py",
++        "    outbox.replace_items(db, outbox.REVOKE, [(user_id, None) for user_id in queue])\n",
++        "    outbox.replace_items(db, outbox.REVOKE, [])\n",
++        (GX_B + "test_a_removal_that_was_not_finished_is_finished_after_the_loss[drops the re-key]",),
++        "a removal cut before the folder's new key is forgotten: the removed person keeps the folder's key",
++    ),
++    Mutant(
++        "GX11", "revert", "src/sezam/vault/key_store.py",
++        """    if dek_mgr is None or not has_store(db):
++        return 0
++    added = 0
++""",
++        """    if True:
++        return 0
++    added = 0
++""",
++        (GX_B + "test_connect_after_a_lost_change_of_keys_shuts_nobody_out",),
++        "'connect' after a lost change of keys: the folders of a member do not open any more",
++    ),
++    Mutant(
++        "GX12", "revert", "src/sezam/vault/snapshots.py",
++        '        staged.set_meta(RESEND_LOST_META, "1")\n',
++        "",
++        (GX_B + "test_a_copy_saved_after_the_loss_can_be_restored",),
++        "a saved copy taken back after a loss never goes out, and the next download drops what is in it",
++    ),
++    Mutant(
++        "GX13", "revert", "mobile/lib/services/sync_service.dart",
++        "        ? const <Uint8List>[]\n        : await _accountSigningKeys();\n    final held = [",
++        "        ? const <Uint8List>[]\n        : [_vault.signingPublicKey!];\n    final held = [",
++        (GX_B + "test_the_phones_saved_copy_has_what_an_earlier_key_signed",),
++        "the file the phone saves before it takes the server's state lacks what an earlier key signed",
++    ),
++)
++
++
+ def _apply(work: Path, mutant: Mutant) -> bytes:
+     """The file's bytes before the mutant (b'' when it no longer fits). Its
+     line endings are kept: a checkout with CRLF matches the mutant on LF and
+diff --git a/tests/a_team.py b/tests/a_team.py
+new file mode 100644
+index 0000000..487ab45
+--- /dev/null
++++ b/tests/a_team.py
+@@ -0,0 +1,60 @@
++"""A small team, made the way a team is made today.
++
++Somebody is alone on the server with a folder; the first invitation starts the
++team's log, and the others come in one after the other. For tests that need a
++team and are not about its beginning. (``tests/legacy_org.py`` makes one the
++way an old server did, without a log; it goes with the move of such teams.)
++"""
++
++from __future__ import annotations
++
++import pytest
++
++from sezam import cli
++from sezam.models import new_ulid
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import (
++    PASSWORD, _client, _logged_member, _share_with_logged_member, _vault,
++)
++
++
++def starts_the_log_alone(vault, url: str) -> SyncClient:
++    """What the first invitation does first, for somebody who invites nobody."""
++    client = _client(vault, url)
++    client.found_team_log(new_ulid())
++    return client
++
++
++@pytest.fixture
++def alone(server, tmp_path):
++    """The admin before the team: her folder Ops with the item "vpn". A test
++    that needs something from that time asks for ``alone`` before ``org``."""
++    admin = _vault(tmp_path / "admin", "admin")
++    ops = admin.create_node("Ops")
++    admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw"}])
++    cli._server_connect_flow(server[0], admin, PASSWORD)
++    yield admin, ops
++    admin.lock()
++
++
++@pytest.fixture
++def org(alone, server, tmp_path, monkeypatch):
++    """Bob writes in Ops and Carol reads it. Dan has an account and is in
++    nobody's team yet."""
++    url, db = server
++    admin, ops = alone
++    vaults, ids = {}, {}
++    for name, level in (("bob", "write"), ("carol", "read")):
++        ids[name], vaults[name] = _logged_member(url, tmp_path, admin, name, keep=True)
++        _share_with_logged_member(url, admin, ids[name], ops, level)
++    admin_client = _client(admin, url)
++    monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
++    dan, invitation = _vault(tmp_path / "dan", "dan"), admin_client.create_invitation()
++    cli._server_register_and_upload(
++        url, dan, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
++        genesis_hash=invitation.get("genesis_hash"))
++    ids["dan"] = dan.db.get_meta("user_id")
++    admin_client.approve_user(ids["dan"])
++    yield db, admin, admin_client, vaults["bob"], _client(vaults["bob"], url), vaults["carol"], ids, ops, dan
++    for vault in (*vaults.values(), dan):
++        vault.lock()
 diff --git a/tests/honest_team_log.py b/tests/honest_team_log.py
 new file mode 100644
 index 0000000..9cc0321
@@ -1018,6 +1338,265 @@ index bd1447f..c8e2718 100644
  from tests.test_rollback_commit_token_sm7 import _restore
  from tests.test_team_log_desktop import _forget_server_cache, team  # noqa: F401
  
+diff --git a/tests/test_deployment.py b/tests/test_deployment.py
+index 687b7b4..e8d021d 100644
+--- a/tests/test_deployment.py
++++ b/tests/test_deployment.py
+@@ -22,9 +22,9 @@ def test_web_login_assets_and_guidance_are_complete():
+     assert "Nové heslo si na tejto obrazovke nevytvárate" not in index
+     assert "Pri bežnom prihlásení túto možnosť nepotrebujete" in index
+     assert '/static/css/app.css?v=20261228-1' in index
+-    assert '/static/js/i18n.js?v=20261229-1' in index
++    assert '/static/js/i18n.js?v=20261230-1' in index
+     assert index.index('/static/js/teamlog.js?v=20261113-1') < index.index('/static/js/app.js')
+-    assert '/static/js/app.js?v=20261229-1' in index
++    assert '/static/js/app.js?v=20261230-1' in index
+     assert '<details class="backup-import">' in index
+     assert index.count('action="about:blank" method="post" autocomplete="on"') == 4
+     assert 'id="username" name="username"' in index
+diff --git a/tests/test_files_that_go_are_needed_by_none.py b/tests/test_files_that_go_are_needed_by_none.py
+new file mode 100644
+index 0000000..f664c9d
+--- /dev/null
++++ b/tests/test_files_that_go_are_needed_by_none.py
+@@ -0,0 +1,102 @@
++"""No test file that stays takes anything from a test file that goes.
++
++Package X takes the old recovery after a loss out of the programs step by step
++(docs/SIMPLIFICATION.md, step 4). These test files have no other subject and are
++deleted whole, each in the commit that deletes what it tests, and not before.
++Whoever deletes one must not break a living test with it: what several files
++need lives in support files (``restored_team``, ``keys_changed_elsewhere``,
++``honest_team_log``, ``story_of_a_handover``, ``page_left_a_log``,
++``old_copies_served``, ``a_team``).
++
++A name stays in the list after its file is gone, so that nobody brings it back
++as something others need. The commit that ends package X deletes this test.
++"""
++
++from __future__ import annotations
++
++import ast
++import re
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++
++# tests/test_<name>.py. 3 of the 73 files the design counts were gone before this
++# list was made: gc_revival_not_equivocation_sm8,
++# r13_i19_held_delete_the_server_collected, r13_i25_member_holds_a_collected_delete.
++GOES = set("""
++    inv1_restore_admin_from_log inv2_restore_within_append inv8_forget_acts_only_on_lost
++    lost_log_put_back_over_two_rotations_sm21 r11_p1_2_cheap_refusals_first r12_cursor_never_past_the_head
++    r12_full_resync_keeps_keys_the_log_names r12_inv2_revoked_author_restore
++    r12_seed120504_off_waits_for_the_sibling_rotation r12_seed120504_rejoin_after_a_queued_removal
++    r12_tl2_rejoin_equivocation r13_d13_sae1_saved_copy_holds_it r13_d15_sa_lost_rekey_record
++    r13_d26_sa_reseed_behind_the_log r13_f1114_rejoin_resumes r13_fork_given_up_follow_server
++    r13_fork_over_passed_rotations r13_fork_role_handed_after_restore r13_i10_reseed_without_the_founder
++    r13_i18_member_the_backup_does_not_know r13_int9_web_lost_rekey_refused_apart
++    r13_one_way_handover_after_restore r13_passed_rotations_rule r13_phone_follow_server_after_restore
++    r13_phone_sign_in_waits_for_a_rotation r13_refused_grant_of_a_removed_member
++    r13_rekey_without_absent_members r13_remade_grant_waits_in_the_queue r13_restore_item_under_lost_key
++    r13_restore_meets_grant_key r13_restore_phone_next_key r13_restore_requeued_rekey r13_rotated_and_back
++    r13_sa3_rejoin_drops_lost_servers_holds r13_stale_reseeder_keeps_removals r13_token_from_before_the_account
++    r13_web_follow_server_after_restore r13_web_follow_server_only_for_lost_changes
++    r13_web_set_aside_held_not_lost r13_x1_rejoin_replaced_copy_saved r15_restore_within_append
++    r15_web_forget_with_queue r17_l_phone_settings_judge r17_l_restore_parts r17_l_web_forget_keeps_personal
++    r17_n8_fork_removal r18_deep_reseed_after_rotation r18_deep_reseed_pending_rotation r18_h1_sibling_fork
++    r18_l6_withdrawn_per_device r18_l9_invite_after_lost_log r18_m7_reseed_unknown_target
++    r18_m9_resync_retired_key_envelope r18_reseed_identity_archives r19_audit_signer_not_rejoined
++    reseal_after_archive_pruned reseed_sends_every_named_key restore_keeps_rekey_dek_sm50
++    restore_resends_lost_keys restore_resends_no_envelope_to_a_removed_member review10_readmit
++    review10_rejoin_phone review10_restore_before_member review11_rejoin_name_taken review13_forget_pin_web
++    review13_phone_forget_pin review6_dek_lost_by_restore_resent_sm87 review8_reseed_after_rollback
++    rotation_reply_lost_then_log_lost_sm19 team_log_fork_follow_vectors
++""".split())
++# mobile/test/<name>_test.dart
++GOES_PHONE = set("""
++    phone_rejoin_after_restore review11_phone_rejoin_name_taken r13_phone_follow_server
++    r13_phone_fork_way_out_named r16_fork_following review13_phone_forget_pin team_log_forget_acts_vectors
++    r17_l_restore_parts r17_n9_remake_kept team_log_fork_follow_vectors team_log_passed_rotations_vectors
++    r17_l_settings_judge_no_write r11_team_log_required
++""".split())
++
++
++def _takes_from(source: str) -> set[str]:
++    """The modules of ``tests`` this file imports, or changes for a while by
++    their name in a text (``monkeypatch.setattr("tests.test_x.y", ...)``)."""
++    names = set()
++    for node in ast.walk(ast.parse(source)):
++        if isinstance(node, ast.ImportFrom) and node.module:
++            names |= {f"{node.module}.{alias.name}" for alias in node.names}
++        elif isinstance(node, ast.Import):
++            names |= {alias.name for alias in node.names}
++        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
++            names.add(node.value)
++    return {found.group(1) for name in names if (found := re.match(r"tests\.test_(\w+)", name))}
++
++
++def test_no_living_file_takes_from_one_that_goes():
++    needed = {}
++    for folder in ("tests", "scripts"):
++        for path in sorted((ROOT / folder).rglob("*.py")):
++            if path.stem.removeprefix("test_") in GOES:
++                continue
++            if taken := _takes_from(path.read_text(encoding="utf-8-sig")) & GOES:
++                needed[path.relative_to(ROOT).as_posix()] = sorted(taken)
++    assert not needed, "move what they need into a support file first"
++
++
++def test_no_living_file_of_the_phone_takes_from_one_that_goes():
++    needed = {}
++    for path in sorted((ROOT / "mobile" / "test").rglob("*.dart")):
++        if path.stem.removesuffix("_test") in GOES_PHONE:
++            continue
++        imports = re.findall(r"^(?:import|part|export) '([^']+)'", path.read_text(encoding="utf-8"), re.M)
++        if taken := {Path(name).stem.removesuffix("_test") for name in imports} & GOES_PHONE:
++            needed[path.name] = sorted(taken)
++    assert not needed
++
++
++def test_the_test_sees_each_way_to_take_something():
++    """A check that finds nothing must be able to find something."""
++    for line in ("from tests.test_x import a", "import tests.test_x as m", "from tests import test_x",
++                 'def f():\n    from tests.test_x import a', 'patch("tests.test_x.a", None)'):
++        assert _takes_from(line) == {"x"}, line
++    assert _takes_from("from tests.x import a  # tests.test_y") == set()
+diff --git a/tests/test_full_resync_ends_a_hold.py b/tests/test_full_resync_ends_a_hold.py
+new file mode 100644
+index 0000000..d20ede6
+--- /dev/null
++++ b/tests/test_full_resync_ends_a_hold.py
+@@ -0,0 +1,84 @@
++"""An item is held back while its writer's new keys wait for the user's yes.
++
++A pull does not send such an item twice, so the device keeps it aside and
++judges it again. If the server is put back to a backup that lacks the item, and
++the user takes the server's state, it must not come back out of that corner:
++this device alone would show an item no other device and no server has. The
++same for a saved copy of the vault that is brought back afterwards.
++
++The team's log is the same here before and after: no old recovery is needed.
++"""
++
++from __future__ import annotations
++
++import pytest
++
++from sezam import cli
++from sezam.vault import pending_states, revocation
++from sezam.vault.crud import Vault
++from sezam.vault.snapshots import install_staged, stage_file
++from tests.keys_changed_elsewhere import _confirming, _pull_confirming
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
++from tests.test_review9_team_identity import _rotate
++from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
++from tests.three_programs import backup_of, put_back, read
++
++
++@pytest.fixture
++def held(team, server):  # noqa: F811
++    """Bob has new keys and wrote "lost" with them, and Anna was not asked about
++    them yet. The server is back at the backup made in between."""
++    url, db = server
++    _, anna, client, bob, bob_client = team
++    _found_with_bob(client, bob)
++    _confirm_founder(anna, bob)
++    bob_client.pull()
++    ops = next(node["id"] for node in anna.list_nodes() if node["name"] == "Ops")
++    revocation.grant_member(anna, client, bob.db.get_meta("user_id"), ops, "write", confirm_fingerprint=lambda _fp: True)
++    bob_client.pull()
++    bob.create_entry(ops, "kept", [{"key": "password", "value": "1"}])
++    bob_client.push()
++    client.pull()
++    bob_client = _rotate(bob, bob_client, url)
++    bob_client.push()
++    backup = backup_of(db)
++    bob_client.pull()
++    lost = bob.create_entry(ops, "lost", [{"key": "password", "value": "2"}])
++    assert lost in {row["id"] for row in bob_client.push()["accepted"]}
++    assert _client(anna, url).pull().get("key_changes")
++    assert lost in anna.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META)
++    put_back(db, backup)
++    assert _client(anna, url).pull().get("rollback_warning")
++    return url, anna, lost
++
++
++def _the_server_decides(vault, client, lost: str) -> None:
++    assert not _pull_confirming(client).get("held_for_retired_key")
++    assert not vault.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META)
++    assert read(vault) >= {("kept", "1")} and ("lost", "2") not in read(vault)
++    assert vault.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (lost,)) is None
++
++
++def test_after_the_servers_state_nothing_comes_out_of_the_corner(held):
++    url, anna, lost = held
++    client = _client(anna, url)
++    _confirming(lambda: client.full_resync(confirmed=True), client)
++    _the_server_decides(anna, client, lost)
++
++
++def test_a_saved_copy_brought_back_asks_the_server_too(held, tmp_path):
++    url, anna, lost = held
++    client, saved = _client(anna, url), tmp_path / "saved" / "sezam.db"
++    saved.parent.mkdir()
++    _confirming(lambda: client.full_resync(confirmed=True, dirty_export_path=saved), client)
++    place = anna.db.path.parent
++    anna.lock()
++    install_staged(place, stage_file(place, saved, "copy"))
++    again = Vault(place)
++    again.unlock(PASSWORD)
++    try:
++        assert again.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META), "the copy was made before the resync"
++        cli._server_connect_flow(url, again, PASSWORD)
++        _the_server_decides(again, _client(again, url), lost)
++    finally:
++        again.lock()
+diff --git a/tests/test_guard_server_put_back.py b/tests/test_guard_server_put_back.py
+index c5e3fec..8c20548 100644
+--- a/tests/test_guard_server_put_back.py
++++ b/tests/test_guard_server_put_back.py
+@@ -4,15 +4,15 @@ after the old recovery is taken out (docs/SIMPLIFICATION.md, step 4; package X).
+ Until the new start exists a device does four things after a loss, and nothing
+ else is promised: it says in words a person understands what happened, it opens
+ without the server, it keeps and shows what was typed before and after, and the
+-full resync leaves a saved copy that opens. The desktop and the phone also send
+-nothing. What today's devices do beyond that (they put back records of the team
+-log, keys and items by themselves) is asked for nowhere here, so these tests
+-are green with it and without it.
+-
+-The page is a case of its own: it opens only with the server, and after "No" to
+-its question it still sends what is typed next. So of the page is asked what
+-must not be lost: each typed text is on the server, in the page, or in the file
+-it downloaded.
++full resync leaves a saved copy that opens. And it sends nothing that was typed
++(more of the page in tests/test_page_sends_nothing_after_no.py). What today's
++devices do beyond that (they put back records of the team log, keys and items by
++themselves) is asked for nowhere here, so these tests are green with it and
++without it.
++
++The page is a case of its own: it opens only with the server. So of the page is
++asked what must not be lost: each typed text is on the server, in the page, or
++in the file it downloaded.
+ """
+ 
+ from __future__ import annotations
+@@ -105,6 +105,7 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
+     says_that_the_server_went_back(kind, hers.sync())
+     hers.write("after", "3", team.servers)
+     says_that_the_server_went_back(kind, hers.sync())
++    assert items_on(team.db) == on_the_server, "something typed went out"
+     if kind == "page":
+         hers.new_tab()
+         hers.sign_in(password or hers.password, confirm=True)
+@@ -112,7 +113,6 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
+         return
+     assert hers.opened_without_the_server() >= typed
+     assert hers.sync() is not None
+-    assert items_on(team.db) == on_the_server, "something typed went out"
+     refused = hers.take_the_servers_state(password)
+     assert items_on(team.db) == on_the_server, "something typed went out"
+     if refused is None:
 diff --git a/tests/test_inv1_restore_admin_from_log.py b/tests/test_inv1_restore_admin_from_log.py
 index 2f8ed5d..766e2b8 100644
 --- a/tests/test_inv1_restore_admin_from_log.py
@@ -1477,6 +2056,303 @@ index 3e6dd46..0479cae 100644
  from tests.test_team_log_desktop import _forget_server_cache, _found_with_bob, team  # noqa: F401
  
  
+diff --git a/tests/test_page_sends_nothing_after_no.py b/tests/test_page_sends_nothing_after_no.py
+new file mode 100644
+index 0000000..f1e42ba
+--- /dev/null
++++ b/tests/test_page_sends_nothing_after_no.py
+@@ -0,0 +1,291 @@
++"""The server was put back to an older backup and the person answers "No" to the
++page's question "take the server's older data?".
++
++From then on this browser sends the server nothing: no item, no key, no change
++of the team. Before, only the pull stopped. The next save went out all the
++same, on top of data the person had just refused, and so did a removal that
++was waiting. What is typed stays in the browser, is shown and can be changed.
++
++Nobody may be stuck with it: every save and every Retry asks the server again.
++If it has its data back, what waited goes out with the Retry of the bar, as
++after a day offline; after a "Yes" it is in the file the page downloaded
++(Settings, import unsent changes).
++"""
++
++from __future__ import annotations
++
++from contextlib import closing
++
++import pytest
++
++from sezam import cli
++from tests.test_guard_server_put_back import (  # noqa: F401  (fixtures)
++    BACKUP,
++    NEW_PASSWORD,
++    PASSWORD,
++    TYPED,
++    pytestmark,
++    says_that_the_server_went_back,
++    server,
++    team,
++)
++from tests.test_integration_client_server import _logged_member, _vault
++from tests.three_programs import OFFLINE, Desktop, backup_of, put_back, secret
++
++SENDS = ("/api/sync", "/api/sync/stage", "/api/team-log")
++
++
++def everything_on(db) -> dict:
++    """What a device can change on the server: items, keys, grants, the team's
++    log, who there is and with which password."""
++    return {
++        "objects": {row["id"]: (row["object_type"], row["version"], row["payload_hash"], row["is_deleted"], row["parent_ref"])
++                    for row in db._storage["vault_objects"]},
++        "log": [row["body"] for row in db._storage["team_log"]],
++        "accounts": {row["id"]: bytes(row["encrypted_keypair"]) for row in db._storage["users"]},
++    }
++
++
++def sent(page) -> list[tuple[str, int]]:
++    """The requests of the last step that would change something."""
++    return [(call["path"], call["status"]) for call in page.last["calls"] if call["method"] == "POST" and call["path"] in SENDS]
++
++
++def save(page, name: str, value: str, **step) -> str | None:
++    """Saved in the form, the network works; what the page says if it did not go out."""
++    return page.do("save_object", mode="entry", name=name, fields=[{"key": "password", "value": value}], **step)
++
++
++def a_week_is_lost(team, hers, log_too: bool = False) -> None:  # noqa: F811
++    """Sent, seen again, and gone from the server; one more text waits. With
++    ``log_too`` a member joined that week: the team's log is shorter now."""
++    backup = backup_of(team.db)
++    if log_too:
++        team.joins("carol")
++        assert hers.sync() is None
++    hers.write("sent", "1", team.servers, send=True)
++    hers.edit("db01", "new", send=True)
++    assert hers.sync() is None
++    hers.write("unsent", "2", team.servers)
++    put_back(team.db, backup)
++
++
++@pytest.mark.parametrize("log_too", [False, True], ids=["the same log", "a shorter log"])
++def test_after_no_nothing_on_the_server_changes(team, log_too):  # noqa: F811
++    """Red before: the save after the "No" was taken by the server (200)."""
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        a_week_is_lost(team, hers, log_too)
++        on_the_server = everything_on(team.db)
++        says_that_the_server_went_back("page", hers.sync())
++
++        for said in (save(hers, "after", "3", parent=team.servers),
++                     save(hers, "unsent", "2, longer", id=hers.find("unsent")),
++                     save(hers, "of mine", "4", parent="ROOT"),
++                     hers.do("retry")):
++            says_that_the_server_went_back("page", said)
++            assert hers.last["error"].count("sync.rollback_cancelled") == 1, "said once, whatever waits"
++            assert not sent(hers), hers.last["calls"]
++        assert everything_on(team.db) == on_the_server
++        # All of it is here, and it opens: also what was changed after the "No".
++        assert hers.shown() == {("sent", "1"), ("db01", "new"), ("unsent", "2, longer"), ("after", "3"), ("of mine", "4")}
++        assert len(hers.last["view"]["dirty"]) == 3
++        assert hers.last["retry_offered"] and "sync.rollback_cancelled" in hers.last["banner"], "the bar says why, and has the way out"
++
++
++def test_the_first_save_after_the_loss_does_not_go_out_either(team):  # noqa: F811
++    """No pull has noticed anything yet: the server itself refuses the save, for
++    the page says which commit it saw last. Red before: taken (200)."""
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        a_week_is_lost(team, hers)
++        on_the_server = everything_on(team.db)
++        says_that_the_server_went_back("page", save(hers, "after", "3", parent=team.servers))
++        assert sent(hers) == [("/api/sync", 409)], "one question to the server, not one for each text"
++        assert everything_on(team.db) == on_the_server
++        assert hers.shown() == TYPED
++
++
++def test_a_server_that_has_its_data_again_gets_all_that_waited(team):  # noqa: F811
++    """An operator put the wrong backup in, or the server lied once. Nobody has
++    to answer anything: the next save finds the server right and goes out, and
++    Retry sends the rest."""
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        hers.write("sent", "1", team.servers, send=True)
++        newest = backup_of(team.db)
++        put_back(team.db, backup)
++        says_that_the_server_went_back("page", hers.sync())
++        assert save(hers, "after", "3", parent=team.servers) is not None
++
++        put_back(team.db, newest)
++        assert save(hers, "db01", "new", id=hers.find("db01")) is None, hers.last
++        assert not hers.last["confirms"], "nothing to ask"
++        assert "sync.queued_unsent" in hers.last["banner"] and "sync.rollback_cancelled" not in hers.last["banner"]
++        assert hers.do("retry") is None and hers.last["view"]["dirty"] == [], hers.last
++        with closing(Desktop(team.url, team.tmp_path / "anna", "anna", team.anna)) as laptop:
++            assert laptop.sync() is None
++            assert laptop.shown() == {("sent", "1"), ("after", "3"), ("db01", "new")}
++
++
++@pytest.mark.parametrize("log_too", [False, True], ids=["the same log", "a shorter log"])
++def test_yes_later_puts_all_that_waited_into_the_file(team, log_too):  # noqa: F811
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        a_week_is_lost(team, hers, log_too)
++        says_that_the_server_went_back("page", hers.sync())
++        save(hers, "after", "3", parent=team.servers)
++        assert hers.take_the_servers_state() is None, hers.last
++        assert hers.last["view"]["dirty"] == []
++        assert hers.saved_copies() >= TYPED
++        # And the door is open again.
++        assert save(hers, "monday", "5", parent="ROOT") is None, hers.last
++        assert hers.last["view"]["dirty"] == []
++
++
++@pytest.mark.parametrize("log_too", [False, True], ids=["the same log", "a shorter log"])
++def test_a_reload_asks_again_and_keeps_what_waited(team, log_too):  # noqa: F811
++    """The "No" is not stored: the next sign-in asks. With "No" the vault stays
++    shut there, as before; the text waits in the browser."""
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        a_week_is_lost(team, hers, log_too)
++        says_that_the_server_went_back("page", hers.sync())
++        save(hers, "after", "3", parent=team.servers)
++        items = everything_on(team.db)["objects"]
++        hers.new_tab()
++        said = hers.do("login", username="anna", password=PASSWORD)
++        says_that_the_server_went_back("page", said)
++        assert not hers.last["view"]["unlocked"]
++        assert everything_on(team.db)["objects"] == items
++        hers.new_tab()
++        hers.sign_in(confirm=True)
++        assert hers.shown() | hers.saved_copies() >= TYPED
++
++
++def test_a_reload_on_a_server_that_is_right_again_sends_what_waited(team):  # noqa: F811
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        hers.write("sent", "1", team.servers, send=True)
++        newest = backup_of(team.db)
++        put_back(team.db, backup)
++        says_that_the_server_went_back("page", hers.sync())
++        save(hers, "after", "3", parent=team.servers)
++        put_back(team.db, newest)
++        hers.new_tab()
++        hers.sign_in()
++        assert hers.sync() is None and hers.last["view"]["dirty"] == []
++        assert hers.shown() == BACKUP | {("sent", "1"), ("after", "3")}
++
++
++def test_the_other_window_of_this_browser_sends_nothing_either(team):  # noqa: F811
++    """Two windows share the texts that wait, not the answer: each finds the
++    loss by itself, before it sends anything."""
++    with closing(team.device("page")) as first, closing(team.device("page", name="other window")) as second:
++        first.sign_in()
++        backup = backup_of(team.db)
++        first.write("sent", "1", team.servers, send=True)
++        assert first.sync() is None
++        first.tab.share_storage(second.tab)
++        second.sign_in()
++        newest = backup_of(team.db)
++        put_back(team.db, backup)
++        on_the_server = everything_on(team.db)
++
++        says_that_the_server_went_back("page", first.sync())
++        save(first, "after", "3", parent=team.servers)
++        first.tab.share_storage(second.tab)
++        says_that_the_server_went_back("page", save(second, "unsent", "2", parent=team.servers))
++        assert everything_on(team.db) == on_the_server
++        assert second.shown() >= {("after", "3"), ("unsent", "2")}
++        second.tab.share_storage(first.tab)
++
++        put_back(team.db, newest)
++        assert second.do("retry") is None and second.last["view"]["dirty"] == [], second.last
++        second.tab.share_storage(first.tab)
++        assert first.do("retry") is None and first.last["view"]["dirty"] == [], first.last
++        assert first.shown() == second.shown() == BACKUP | {("sent", "1"), ("after", "3"), ("unsent", "2")}
++
++
++def test_after_no_the_password_stays_the_old_one_too(team):  # noqa: F811
++    """A new password would seal the keys the server still has, and not those it lost."""
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        hers.write("sent", "1", team.servers, send=True)
++        newest = backup_of(team.db)
++        put_back(team.db, backup)
++        says_that_the_server_went_back("page", hers.sync())
++        save(hers, "after", "3", parent=team.servers)
++        on_the_server = everything_on(team.db)
++        assert hers.do("change_password", password=PASSWORD, new_password=NEW_PASSWORD) is not None, hers.last
++        assert everything_on(team.db) == on_the_server
++        assert ("after", "3") in hers.shown()
++
++        put_back(team.db, newest)
++        assert hers.do("change_password", password=PASSWORD, new_password=NEW_PASSWORD) is None, hers.last
++        assert hers.sync() is None and hers.last["view"]["dirty"] == [], hers.last
++        hers.new_tab()
++        hers.sign_in(NEW_PASSWORD)
++        assert hers.shown() == BACKUP | {("sent", "1"), ("after", "3")}
++
++
++# ── A removal that waits ──
++
++
++@pytest.fixture
++def dan(team):  # noqa: F811
++    """A member of the team who shares nothing: his removal is one record of the log and no key."""
++    return _logged_member(team.url, team.tmp_path, team.anna, "dan")
++
++
++def is_out(team, user_id: str) -> bool:  # noqa: F811
++    return user_id not in {row["id"] for row in team.db._storage["users"]}
++
++
++def test_a_removal_that_waited_does_not_go_out_after_no(team, dan):  # noqa: F811
++    """Red before: the record went into the log the person had just refused to
++    take. The same button asks again, so the removal is not stuck."""
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        backup = backup_of(team.db)
++        hers.write("sent", "1", team.servers, send=True)
++        newest = backup_of(team.db)
++        assert hers.do("revoke", user_id=dan, fail={**OFFLINE, "path": "/api/team-log"}) is not None
++        assert hers.last["failure"]["fired"], hers.last
++        put_back(team.db, backup)
++        on_the_server = everything_on(team.db)
++        says_that_the_server_went_back("page", hers.sync())
++        for button in ("revoke", "retry"):
++            says_that_the_server_went_back("page", hers.do(button, user_id=dan))
++            assert everything_on(team.db) == on_the_server and not is_out(team, dan)
++
++        put_back(team.db, newest)
++        assert hers.do("revoke", user_id=dan) is None, hers.last
++        assert is_out(team, dan)
++
++
++def test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go(team, dan, monkeypatch):  # noqa: F811
++    """No loss here: only the team's log does not fit. The team waits, her
++    private text does not (it would never have gone out)."""
++    from server.app.routers import sync
++
++    with closing(team.device("page")) as hers:
++        hers.sign_in()
++        assert hers.do("save", mode="personal", name="mine") is None, hers.last
++        mine = next(node["id"] for node in hers.last["view"]["nodes"] if node["name"] == "mine")
++        assert hers.do("revoke", user_id=dan, fail={**OFFLINE, "path": "/api/team-log"}) is not None
++        right, log = sync.team_log.head, len(team.db._storage["team_log"])
++        monkeypatch.setattr(sync.team_log, "head", lambda state: {**right(state), "hash": "ab" * 32})
++        hers.do("refresh")
++        assert hers.last["view"]["teamLogRefused"], hers.last
++        said = save(hers, "of mine", "4", parent=mine)
++        assert said is None and ("/api/sync", 200) in sent(hers), hers.last
++        assert hers.do("retry") is not None and hers.do("revoke", user_id=dan) is not None
++        assert len(team.db._storage["team_log"]) == log and not is_out(team, dan), "the refused log grew"
++
++        monkeypatch.setattr(sync.team_log, "head", right)
++        assert hers.do("revoke", user_id=dan) is None, hers.last
++        assert is_out(team, dan)
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 index 3397c03..8152ded 100644
 --- a/tests/test_phone_unsent_edit.py
@@ -2739,6 +3615,130 @@ index 98e57e7..7de8f74 100644
  from sezam import teamlog
  
  IDS = T.IDS
+diff --git a/tests/test_r16_desktop_personal_mark.py b/tests/test_r16_desktop_personal_mark.py
+index b326006..353b50c 100644
+--- a/tests/test_r16_desktop_personal_mark.py
++++ b/tests/test_r16_desktop_personal_mark.py
+@@ -14,11 +14,10 @@ from __future__ import annotations
+ from sezam.crypto.aead import BlobKind, encrypt
+ from sezam.models import NodeMeta, new_ulid, ulid_to_bytes
+ from sezam.vault.personal_root import is_personal_root, personal_root_ids
+-from sezam.vault.team_migration import found_team_log
++from tests.a_team import alone, org  # noqa: F401  (fixtures)
+ from tests.test_integration_client_server import _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
+-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
++from tests.test_team_log_desktop import _confirm_founder
+ 
+ 
+ def _pulled_top_level(vault, dek_id: str, name: str) -> str:
+@@ -42,7 +41,6 @@ def _pulled_top_level(vault, dek_id: str, name: str) -> str:
+ 
+ def test_a_team_key_folder_marked_personal_is_no_personal_root(org, server):  # noqa: F811
+     _db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     _client(carol, server[0]).pull()
+     ops_key = carol.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (ops,))["dek_id"]
+diff --git a/tests/test_r17_n1_voucher_binds_signed_fields.py b/tests/test_r17_n1_voucher_binds_signed_fields.py
+index 701b988..0c7dfde 100644
+--- a/tests/test_r17_n1_voucher_binds_signed_fields.py
++++ b/tests/test_r17_n1_voucher_binds_signed_fields.py
+@@ -17,7 +17,6 @@ from nacl.signing import SigningKey
+ from sezam import cli
+ from sezam.vault import pending_states
+ from sezam.vault.revocation import grant_member
+-from sezam.vault.team_migration import found_team_log
+ from sezam.vault.sync_client import SyncClient
+ from tests.test_archived_key_bound_v4 import _bob_desktop, _held_back, _rotated_team
+ from tests.test_grant_folder_access import _yes, team  # noqa: F401
+diff --git a/tests/test_r17_proc_phone_server_lies.py b/tests/test_r17_proc_phone_server_lies.py
+index e1f5db2..0c5720d 100644
+--- a/tests/test_r17_proc_phone_server_lies.py
++++ b/tests/test_r17_proc_phone_server_lies.py
+@@ -15,13 +15,12 @@ from __future__ import annotations
+ import pytest
+ 
+ import server.app.main as server_main
+-from sezam.vault.team_migration import found_team_log
+ from tests import server_field_lies as field_lies
++from tests.a_team import alone, org  # noqa: F401  (fixtures)
+ from tests.test_cross_client_password_change import _phone
+ from tests.test_integration_client_server import PASSWORD, _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
+-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
++from tests.test_team_log_desktop import _confirm_founder
+ 
+ PHONE_TEST = "test/phone_server_lies_test.dart"
+ KEYS = field_lies.CLIENT_GENERIC["mobile"]
+@@ -38,7 +37,6 @@ def liar(monkeypatch):
+ 
+ def test_a_lie_in_a_hint_does_not_break_the_phone(liar, org, server, tmp_path):  # noqa: F811
+     db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
+diff --git a/tests/test_r17_r9c_desktop_e3.py b/tests/test_r17_r9c_desktop_e3.py
+index 50f6e34..914068b 100644
+--- a/tests/test_r17_r9c_desktop_e3.py
++++ b/tests/test_r17_r9c_desktop_e3.py
+@@ -14,19 +14,16 @@ without the sync lock or as a stale read-modify-write.
+ 
+ from __future__ import annotations
+ 
+-import pytest
+-
+ from sezam.vault import oplock, personal_root, team_log_forget
+ from sezam.vault import crud as crud_module
+ from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META
+ from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
+-from sezam.vault.team_migration import found_team_log
++from sezam.vault.team_migration import add_member
+ from sezam.vault.db import VaultDB
++from tests.a_team import alone, org  # noqa: F401
+ from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
+ from tests.test_review13_forget_pin import _reseed_server
+ from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
+-from tests.legacy_org import before_s6  # noqa: F401
+-from tests.test_team_log_migration import org  # noqa: F401
+ 
+ 
+ def test_forget_pin_checks_and_drops_under_the_sync_lock(team, monkeypatch):  # noqa: F811
+@@ -55,26 +52,25 @@ def test_forget_pin_checks_and_drops_under_the_sync_lock(team, monkeypatch):  #
+     assert held == {"checked": True, "asked": True}
+ 
+ 
+-@pytest.mark.usefixtures("before_s6")  # the org fixture is a pre-S6 organisation
+ def test_a_member_confirmed_meanwhile_elsewhere_is_kept(org):  # noqa: F811
+     """sync_common.confirm_member_keys reads and writes the list in one transaction."""
+-    _db, admin, admin_client, _bob, _bob_client, _carol, _ids, _ops, _dan = org
++    _db, admin, admin_client, _bob, _bob_client, _carol, ids, _ops, _dan = org
+     other = VaultDB(admin.db.path)
+     other.open()
+ 
+-    def meanwhile(_uid, _fp):
++    def meanwhile(_fp):
+         # Another Sezam program of this account confirms someone else's key.
+         confirmed = dict(other.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+         confirmed["01ELSEWHERECONFIRMED00000A"] = "fp-elsewhere"
+         other.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+-        return False
++        return True
+ 
+     try:
+-        found_team_log(admin, admin_client, meanwhile)
++        add_member(admin, admin_client, ids["dan"], meanwhile)
+     finally:
+         other.close()
+     confirmed = admin.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META)
+-    assert confirmed.get("01ELSEWHERECONFIRMED00000A") == "fp-elsewhere", confirmed
++    assert confirmed.get("01ELSEWHERECONFIRMED00000A") == "fp-elsewhere" and ids["dan"] in confirmed, confirmed
+ 
+ 
+ def test_the_unlock_pins_and_folds_under_the_sync_lock(team, monkeypatch):  # noqa: F811
 diff --git a/tests/test_r18_deep_reseed_after_rotation.py b/tests/test_r18_deep_reseed_after_rotation.py
 index e6bbd0b..73f0a2e 100644
 --- a/tests/test_r18_deep_reseed_after_rotation.py
@@ -2955,6 +3955,37 @@ index d767692..b76e437 100644
  
  
  def test_a_member_who_lost_the_rotated_device_is_readmitted(team, server, tmp_path):  # noqa: F811
+diff --git a/tests/test_review11_personal_root_old_server.py b/tests/test_review11_personal_root_old_server.py
+index 7c796c4..801dfbe 100644
+--- a/tests/test_review11_personal_root_old_server.py
++++ b/tests/test_review11_personal_root_old_server.py
+@@ -14,16 +14,10 @@ from click.testing import CliRunner
+ from sezam import cli
+ from sezam.vault.pending_states import pending_states
+ from sezam.vault.personal_root import PERSONAL_ROOTS_WAITING_META
+-from sezam.vault.team_migration import found_team_log
++from tests.a_team import alone, org  # noqa: F401  (fixtures)
+ from tests.test_integration_client_server import PASSWORD, _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
+-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
+-import pytest
+-from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+-
+-# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+-pytestmark = pytest.mark.usefixtures("before_s6")
++from tests.test_team_log_desktop import _confirm_founder
+ 
+ 
+ async def _pre_tl7(*_args, **_kwargs) -> bool:
+@@ -32,7 +26,6 @@ async def _pre_tl7(*_args, **_kwargs) -> bool:
+ 
+ def test_personal_root_waits_for_an_old_server(org, server, monkeypatch):  # noqa: F811
+     db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
 diff --git a/tests/test_review11_readmit_hand_over.py b/tests/test_review11_readmit_hand_over.py
 index 6df6231..9080ce2 100644
 --- a/tests/test_review11_readmit_hand_over.py
@@ -3049,6 +4080,61 @@ index 756c1db..870d898 100644
  from tests.test_review_web import _function, pytestmark  # noqa: F401
  
  ROOT = Path(__file__).resolve().parents[1]
+diff --git a/tests/test_review6_phone_identity_rotation_offline.py b/tests/test_review6_phone_identity_rotation_offline.py
+index f05b063..190add7 100644
+--- a/tests/test_review6_phone_identity_rotation_offline.py
++++ b/tests/test_review6_phone_identity_rotation_offline.py
+@@ -12,7 +12,7 @@ from __future__ import annotations
+ import pytest
+ 
+ from sezam import cli
+-from sezam.vault.team_migration import found_team_log
++from tests.a_team import starts_the_log_alone
+ from tests.key_changes import change_keys
+ from tests.test_cross_client_password_change import _phone
+ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+@@ -42,8 +42,7 @@ def test_offline_edit_syncs_after_the_phone_takes_over_an_identity_rotation(serv
+     laptop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
+     cli._server_connect_flow(url, laptop, PASSWORD)
+     if with_team_log:
+-        client = _client(laptop, url)
+-        found_team_log(laptop, client)
++        client = starts_the_log_alone(laptop, url)
+         client.append_team_log([("folder.key", {
+             "folder": folder, "dek_id": laptop.dek_mgr.get_dek_for_node(folder)[0], "prev_dek_id": None,
+         })])
+diff --git a/tests/test_review7_forged_root_folder_desktop_h4.py b/tests/test_review7_forged_root_folder_desktop_h4.py
+index d7cc0f2..039239d 100644
+--- a/tests/test_review7_forged_root_folder_desktop_h4.py
++++ b/tests/test_review7_forged_root_folder_desktop_h4.py
+@@ -26,7 +26,8 @@ from sezam import cli
+ from sezam.models import new_ulid
+ from sezam.vault.sync_client import SyncClient
+ from sezam.vault.sync_writers import IGNORED_WRITES_META, WRITES_AUDITED_META
+-from sezam.vault.team_migration import found_team_log
++from sezam.vault.team_migration import add_member
++from tests.a_team import starts_the_log_alone
+ from tests.test_integration_client_server import (
+     PASSWORD,
+     _client,
+@@ -102,13 +103,13 @@ def forged(server, tmp_path, monkeypatch):  # noqa: F811
+     folder, folder_payload, entry, entry_payload = _forged_payloads(phone, root)
+     phone.lock()
+ 
++    # A second account only with a team log: without one the desktop applies
++    # nothing another account signed.
++    client = starts_the_log_alone(laptop, url)
+     alice = new_ulid()
+     sk, _ = _create_regular_user(db._storage, alice, "alice")
+     token = _login(url, sk, "alice")
+-    # ROOT_CAUSE_PLAN S6: a second account only with a team log ('sezam
+-    # team-log init' founds it over an older server's accounts); without one
+-    # the desktop applies nothing another account signed.
+-    found_team_log(laptop, _client(laptop, url), lambda _uid, _fp: True)
++    add_member(laptop, client, alice, lambda _fp: True)
+     # The server before b8c3cb8 (or a lying one) takes the member's folder.
+     monkeypatch.setattr(server_sync, "_has_write_authority", _always)
+     _push(url, token, sk, folder, "node", root, folder_payload)
 diff --git a/tests/test_review8_reseed_after_rollback.py b/tests/test_review8_reseed_after_rollback.py
 index 7195b20..d62be6c 100644
 --- a/tests/test_review8_reseed_after_rollback.py
@@ -3147,6 +4233,155 @@ index cc6407e..6f17c5a 100644
  from tests.test_review2_server_mariadb import _DSN, _parse_dsn, _signed, mariadb  # noqa: E402,F401
  from tests.test_rollback_commit_token_sm7 import sees_rollback  # noqa: E402
  from tests.test_s1_upgrade_mariadb import _team, _worker, name  # noqa: E402,F401
+diff --git a/tests/test_sync_conformance.py b/tests/test_sync_conformance.py
+index a4e5da8..159b187 100644
+--- a/tests/test_sync_conformance.py
++++ b/tests/test_sync_conformance.py
+@@ -44,7 +44,7 @@ from sezam.models import bytes_to_ulid, new_ulid
+ from sezam.vault import revocation
+ from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META, KeyEpochStale, TofuKeyChangeError
+ from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, TeamLogMismatch
+-from sezam.vault.team_migration import add_member, found_team_log
++from sezam.vault.team_migration import add_member
+ from sezam.vault.crud import Vault
+ from sezam.vault.sync_client import SyncClient
+ from server.app import team_log
+@@ -568,15 +568,12 @@ class Refs:
+ 
+     def _invite(self, admin: Desktop, name: str) -> None:
+         """'sezam invite', the member registers and is approved; the admin puts
+-        them in the team log ('sezam team-log init' the first time, else
+-        'team-log add-member', fingerprints confirmed) and the member pins the
+-        genesis the invitation link carries (#g=)."""
++        them in the team log, which the first invitation started ('team-log
++        add-member', fingerprint confirmed), and the member pins the genesis
++        the invitation link carries (#g=)."""
+         member = Member(self.tmp / name, self.url, admin, self.server)
+         client = admin._client()
+-        if client.team_state() is None:
+-            found_team_log(admin.vault, client, lambda _uid, _fp: True, confirm_plan=lambda _plan: True)
+-        else:
+-            add_member(admin.vault, client, member.user_id, lambda _fp: True)
++        add_member(admin.vault, client, member.user_id, lambda _fp: True)
+         member.vault.db.set_meta(CONFIRMED_GENESIS_META, admin._client().team_state().genesis_hash)
+         # 'sezam team-log confirm-founder': the fingerprint compared with the admin's.
+         member.vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {
+diff --git a/tests/test_team_log_personal_root_desktop.py b/tests/test_team_log_personal_root_desktop.py
+index 1b8978f..e3c4cfc 100644
+--- a/tests/test_team_log_personal_root_desktop.py
++++ b/tests/test_team_log_personal_root_desktop.py
+@@ -16,15 +16,16 @@ from sezam.vault import trash
+ from sezam.vault.personal_root import is_personal_root
+ from sezam.vault.team_log_state import local_team_state, log_admins
+ from sezam.vault.team_migration import found_team_log
++from tests.a_team import alone, org  # noqa: F401  (fixtures)
+ from tests.test_integration_client_server import PASSWORD, _client, _vault
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
++from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+ from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
+-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
++from tests.test_team_log_migration import org as older_org  # noqa: F401  (fixture)
+ 
+ 
+ def test_a_members_personal_folder_is_a_personal_root(org, server, tmp_path):  # noqa: F811
+     db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
+@@ -81,22 +82,12 @@ def _refused(client) -> list:
+ def test_a_tier2_entry_goes_into_a_folder_of_its_own_key(org, server, tmp_path):  # noqa: F811
+     """TL7: a tier-2 entry's own key is not in the log, so not in a team folder."""
+     db, admin, admin_client, _bob, _bob_client, carol, _ids, ops, _dan = org
+-    old = admin.create_entry(ops, "trezor", [{"key": "pin", "value": "1"}], tier=2)
+-    assert _refused(admin_client) == []  # before the log, as in an older organisation
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+-
+     with pytest.raises(ValueError, match="tier-2"):
+         admin.create_entry(ops, "nove", [{"key": "pin", "value": "2"}], tier=2)
+-    with pytest.raises(ValueError, match="tier-2"):
+-        admin.update_entry(old, fields=[{"key": "pin", "value": "3"}])
+     plain = admin.create_entry(ops, "bezne", [{"key": "pin", "value": "4"}])
+     with pytest.raises(ValueError, match="tier-2"):
+         admin.update_entry(plain, tier=2)
+-
+-    # Its way out: a personal folder.
+     mine = admin.create_personal_folder("Moje")
+-    admin.move_entry(old, mine)
+-    assert admin.read_entry(old)["fields"][0]["value"] == "1"
+     admin.create_entry(mine, "nove", [{"key": "pin", "value": "2"}], tier=2)
+     assert _refused(admin_client) == []
+ 
+@@ -117,10 +108,26 @@ def test_a_tier2_entry_goes_into_a_folder_of_its_own_key(org, server, tmp_path):
+     second.lock()
+ 
+ 
++@pytest.mark.usefixtures("before_s6")
++def test_a_tier2_entry_from_before_the_log_can_move_to_a_personal_folder(older_org):  # noqa: F811
++    """Only an organisation of an older server has one in a team folder. This
++    test goes with the move of such an organisation into the log."""
++    _db, admin, admin_client, _bob, _bob_client, _carol, _ids, ops, _dan = older_org
++    old = admin.create_entry(ops, "trezor", [{"key": "pin", "value": "1"}], tier=2)
++    assert _refused(admin_client) == []  # before the log, as in an older organisation
++    found_team_log(admin, admin_client, lambda _uid, _fp: True)
++
++    with pytest.raises(ValueError, match="tier-2"):
++        admin.update_entry(old, fields=[{"key": "pin", "value": "3"}])
++    mine = admin.create_personal_folder("Moje")
++    admin.move_entry(old, mine)
++    assert admin.read_entry(old)["fields"][0]["value"] == "1"
++    assert _refused(admin_client) == []
++
++
+ def test_a_folder_below_a_personal_root_reaches_the_other_devices(org, server, tmp_path):  # noqa: F811
+     """A folder below a personal root goes up readable, not only its name."""
+     _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
+@@ -151,7 +158,6 @@ def test_a_members_folder_in_the_company_tree_is_sealed_with_its_parents_key(org
+     company tree a key of its own; the server refused the key and holds back
+     what is sealed with it, so the folder never reached the other devices."""
+     _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
+@@ -167,7 +173,6 @@ def test_a_folder_key_the_server_never_took_is_folded_into_the_tree(
+ ):
+     """An older desktop gave a folder below a personal root a key of its own."""
+     _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
+diff --git a/tests/test_team_log_personal_root_phone.py b/tests/test_team_log_personal_root_phone.py
+index efcafa2..2824c0e 100644
+--- a/tests/test_team_log_personal_root_phone.py
++++ b/tests/test_team_log_personal_root_phone.py
+@@ -8,19 +8,17 @@ reads what the phone wrote there.
+ 
+ from __future__ import annotations
+ 
+-from sezam.vault.team_migration import found_team_log
++from tests.a_team import alone, org  # noqa: F401  (fixtures)
+ from tests.test_cross_client_password_change import _phone
+ from tests.test_integration_client_server import PASSWORD, _client
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+-from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
+-from tests.test_team_log_migration import org  # noqa: F401  (fixture)
++from tests.test_team_log_desktop import _confirm_founder
+ 
+ PHONE_TEST = "test/phone_personal_root_test.dart"
+ 
+ 
+ def test_the_phones_personal_folder_is_a_personal_root(org, server, tmp_path):  # noqa: F811
+     db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
+-    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+     _confirm_founder(admin, carol)
+     carol_client = _client(carol, server[0])
+     carol_client.pull()
 diff --git a/tests/test_team_log_phone.py b/tests/test_team_log_phone.py
 index 74af22d..d23d83f 100644
 --- a/tests/test_team_log_phone.py
@@ -3160,3 +4395,258 @@ index 74af22d..d23d83f 100644
          from tests.test_team_log_desktop import _confirm_founder
          _confirm_founder(admin, bob)
          bob_client = _client(bob, url)
+diff --git a/tests/test_web_queued_write_after_rekey_sm19.py b/tests/test_web_queued_write_after_rekey_sm19.py
+index 66bb4af..6d12fe1 100644
+--- a/tests/test_web_queued_write_after_rekey_sm19.py
++++ b/tests/test_web_queued_write_after_rekey_sm19.py
+@@ -21,7 +21,6 @@ import pytest
+ 
+ from sezam import cli
+ from sezam.vault import revocation
+-from sezam.vault.team_migration import found_team_log
+ from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
+ from tests.test_review_web import pytestmark  # noqa: F401
+ from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member
+diff --git a/tests/web_tab.py b/tests/web_tab.py
+index ec0f8f2..ec837fb 100644
+--- a/tests/web_tab.py
++++ b/tests/web_tab.py
+@@ -503,6 +503,8 @@ async function runCommand(step) {
+     downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
+     // The banner's Retry button was shown during the step.
+     retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
++    // ... and what the banner says beside it.
++    banner: created[created.map(el => el.textContent).lastIndexOf('sync.retry') - 1]?.textContent ?? null,
+     // ... and its Keep my changes button (N4).
+     keep_offered: created.slice(createdAt).some(el => el.textContent === 'sync.keep_mine'),
+     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
+diff --git a/web/static/js/app.js b/web/static/js/app.js
+index b9066df..f6c9bdf 100644
+--- a/web/static/js/app.js
++++ b/web/static/js/app.js
+@@ -38,6 +38,7 @@ let state = {
+     teamKeysSent: new Set(), // "key encryption_pk level": folder keys sealToRotatedMembers sent in this session
+     serverTakeover: null,   // {held}: copies kept aside while a taken server state is pulled (R11-P0-1)
+     pinBeforeTakeover: null,  // the team log this browser held then (a pull the log refuses keeps it)
++    serverWentBack: null,   // the sentence: the server lost data, so nothing is sent until a pull fits
+     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
+     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
+     equivocationWarning: null,  // the EQUIVOCATION last told (webEquivocationWarning)
+@@ -2538,6 +2539,7 @@ function resetSession() {
+     state.fullPullHeld = null;
+     state.serverTakeover = null;
+     state.pinBeforeTakeover = null;
++    state.serverWentBack = null;
+     state.teamLog = null;
+     state.teamLogRefusal = null;
+     state.equivocationWarning = null;
+@@ -3124,6 +3126,7 @@ async function handleImportUnsentFile(event) {
+  * (a removed member, a new key); the account password confirms it.
+  */
+ async function confirmWebServerTakeover(detail, messageKey = 'sync.rollback_confirm') {
++    state.serverWentBack = `${detail}. ${t('sync.rollback_cancelled')}`;  // until a pull fits (apiFetch)
+     if (!window.confirm(t(messageKey, { detail }))) return false;
+     const password = await askWebPassword(t('sync.rollback_password'));
+     if (password === null) return false;
+@@ -3441,7 +3444,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+         // parent") before the rollback below was ever asked about.
+         const detail = restoredDetail;
+         if (!(await confirmWebServerTakeover(detail))) {
+-            throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
++            throw new Error(state.serverWentBack);
+         }
+         setAsideWebCopiesForServerState();
+         state.syncCheckpoint = null;
+@@ -3804,7 +3807,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+         // at once; as at the gate, only a second reply showing it asks.
+         if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);
+         if (!(await confirmWebServerTakeover(err.message, older ? 'sync.older_checkpoint_confirm' : 'sync.rollback_confirm'))) {
+-            throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
++            throw new Error(state.serverWentBack);
+         }
+         setAsideWebCopiesForServerState();
+         state.syncCheckpoint = null;
+@@ -4324,6 +4327,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+     state.allEntries = candidateAllEntries;
+     state.allNodes = candidateAllNodes;
+     state.syncObjects = candidateSyncObjects;
++    state.serverWentBack = null;  // this pull fits what the browser knew, or she took the server's state
+     state.refusedCopies = refusedNow;
+     state.fullPullHeld = null;
+     state.teamLog = teamLogRefusal?.teamLogCause === 'local_damaged' ? teamLog : teamUsable;
+@@ -5592,7 +5596,8 @@ async function finishWebRevocation(revokedUserId, _sodium) {
+             try {
+                 if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
+             } catch (err) {
+-                if (!err.rekeyBatchRefused && err.status !== 409 && !err.syncUnitTooLarge) throw err;
++                // webStays: not sent (apiFetch). The pull of the rebuild asks again, or says what is still wrong.
++                if (!err.rekeyBatchRefused && err.status !== 409 && !err.syncUnitTooLarge && !err.webStays) throw err;
+                 await rebuild();
+                 try {
+                     if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
+@@ -7110,6 +7115,7 @@ function renderWebSyncConflicts() {
+         max: MAX_OBJECT_PAYLOAD_BYTES / 1024,
+     }))).concat(unopened.length ? [t('sync.unopened_deleted_folder', { count: unopened.length })] : [])
+         .concat(queued && !conflicts.length ? [t('sync.queued_unsent', { count: queued })] : [])
++        .concat(state.serverWentBack ? [t('sync.rollback_cancelled')] : [])
+         .join('; ');
+     const retry = document.createElement('button');
+     retry.type = 'button';
+@@ -8800,6 +8806,21 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
+ }
+ 
+ async function apiFetch(path, options = {}) {
++    // The one door out: what may not go now stays in the queue (webStays). A
++    // server that went back is sent nothing until a pull fits. A log this
++    // browser refuses gets no team change; the private texts go all the same.
++    let { body } = options;
++    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage', '/api/team-log'].includes(path);
++    if (sends && !options.repairsTheLog) {  // that is the pull itself, on its way to a log it takes
++        if (state.serverWentBack) throw Object.assign(webStays(state.serverWentBack), { wentBack: true });
++        const teamChange = path === '/api/team-log' || body?.team_log?.length;
++        if (teamChange && state.teamLogRefusal) throw webStays(state.teamLogRefusal.message);
++    }
++    // The last commit seen here: a server that lost it takes nothing (409 history_changed).
++    const { last_sync_seq: seen, commit_token: token } = state.syncCheckpoint || {};
++    if (sends && path === '/api/sync' && seen > 0 && token && !body.check_token) {
++        body = { ...body, check_seq: seen, check_token: token };
++    }
+     const url = API_BASE + path;
+     const headers = {
+         'Content-Type': 'application/json',
+@@ -8812,7 +8833,7 @@ async function apiFetch(path, options = {}) {
+     const resp = await fetchWithTimeout(url, {
+         method: options.method || 'GET',
+         headers,
+-        body: options.body ? JSON.stringify(options.body) : undefined,
++        body: body ? JSON.stringify(body) : undefined,
+     });
+ 
+     // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops).
+@@ -8833,7 +8854,7 @@ async function apiFetch(path, options = {}) {
+             const retryResp = await fetchWithTimeout(url, {
+                 method: options.method || 'GET',
+                 headers: retryHeaders,
+-                body: options.body ? JSON.stringify(options.body) : undefined,
++                body: body ? JSON.stringify(body) : undefined,
+             });
+             if (!retryResp.ok) {
+                 // R13 d11-saq3 (plan WP8): the answer after a refreshed token is
+@@ -9420,6 +9441,10 @@ async function postWebObjects(objects) {
+             });
+     } catch (err) {
+         endSessionIfKeyEpochStale(err);
++        if (err?.code === 'history_changed') {  // the pull that ends this round asks
++            state.serverWentBack = `${err.message} ${t('sync.rollback_cancelled')}`;
++            throw Object.assign(webStays(state.serverWentBack), { wentBack: true });
++        }
+         const conflicts = err?.status === 409 && err.code === 'atomic_batch_conflict' ? err.detail?.conflicts : null;
+         if (!Array.isArray(conflicts) || !conflicts.length) throw err;
+         return { accepted: [], conflicts };
+@@ -9562,8 +9587,9 @@ async function sendWebUnsent(ids = null, problems = []) {
+     const why = new Set();
+     for (const id of stay) {
+         const err = webAsks(id) ? new Error(webQuestionText(id)) : run.problems.get(id);
+-        // A log that is lost or refused holds back every team change alike: said once.
+-        const ofAll = err === state.teamLogRefusal || err?.pendingState === 'waits_for_team_log';
++        if (err?.wentBack && unread) continue;  // the pull says it below
++        // A log that is lost or refused, a server that went back: they hold every change back alike, said once.
++        const ofAll = err === state.teamLogRefusal || err?.pendingState === 'waits_for_team_log' || err?.wentBack;
+         if (err) why.add(ofAll || err.message.includes(id) ? err.message : `${id}: ${err.message}`);
+     }
+     problems.push(...why);
+@@ -11614,8 +11640,9 @@ async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
+     }
+     if (reason === null && records.length) {
+         try {
+-            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', { method: 'POST', body: { records } }),
+-                                     _sodium);
++            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', {
++                method: 'POST', body: { records }, repairsTheLog: true,
++            }), _sodium);
+             return { records: [...served, ...records], team: after };
+         } catch (err) {
+             if (err.status === 409) return null;  // the head moved: the next pull compares again
+diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
+index 632976c..0165bf4 100644
+--- a/web/static/js/i18n.js
++++ b/web/static/js/i18n.js
+@@ -257,7 +257,7 @@
+             'sync.pending.no_place': 'Zmena {id} teraz nemá miesto: písali ste ju pre čitateľov iného priečinka, než v ktorom leží. Neodošle sa a ostáva tu, čitateľná. Presuňte ju do iného priečinka, alebo použite serverovú verziu.',
+             'sync.pending.waits_for_key': 'Zmena {id} čaká na aktuálny kľúč priečinka {folder}, ktorý tento prehliadač ešte nemá; môžu ho mať: {who}. Odošle sa, keď kľúč príde. Dovtedy ostáva tu, čitateľná.',
+             'sync.pending.waits_for_own_key': 'Zmena {id} čaká na aktuálny kľúč, ktorý môže mať iné vaše zariadenie. Odošle sa, keď kľúč príde. Dovtedy ostáva tu, čitateľná.',
+-            'sync.pending.waits_for_team_log': 'Zmeny v tímových priečinkoch čakajú vo fronte: server stratil tímový denník a kým ho niektoré zariadenie nevráti, žiadnu z nich neprijme. Potom stačí Skúsiť znova.',
++            'sync.pending.waits_for_team_log': 'Zmeny v tímových priečinkoch čakajú vo fronte: server stratil tímový denník a kým tím nezačne nanovo, žiadnu z nich neprijme. Zmeny ostávajú tu.',
+             'sync.pending.sealed_with_old_generation': 'Zmena {id} čaká vo fronte: server ju odmietol, lebo je zapečatená starou generáciou kľúča priečinka. Po synchronizácii sa zapečatí aktuálnym kľúčom; ak ho tento prehliadač ešte nemá, čaká naň.',
+             'sync.pending.waits_for_rekey': 'Zmena {id} čaká vo fronte: priečinok čaká na nový kľúč (re-key) po odobratí člena. Skúste znova, keď ho admin dokončí.',
+             'sync.pending.refused_by_team_log': 'Zmena {id} čaká vo fronte: tímový denník ju nepovoľuje ({reason}). Zostáva v tomto prehliadači; „Znova odoslať“ ju pošle znova.',
+@@ -280,19 +280,19 @@
+             'sync.keep_mine_confirm': 'Vaše lokálne zmeny {count} konfliktných položiek sa uložia nad verziu zo servera a nahradia zmenu, ktorú server drží. Pokračovať?',
+             'sync.use_server_confirm': 'Vaše lokálne zmeny {count} konfliktných položiek sa zahodia a zobrazí sa verzia zo servera. Pred pokračovaním sa stiahne ich šifrovaná záloha. Pokračovať?',
+             'sync.import_unsent_title': 'Importovať neodoslané zmeny',
+-            'sync.import_unsent_help': 'Súbor sezam_dirty_*.json, ktorý tento prehliadač uložil pri zabudnutí denníka, úplnom resyncu alebo obnove odložených zmien. Vrátia sa priečinky a záznamy podpísané týmto účtom aj s kľúčmi, ktoré ich otvoria; mazania a zdieľanie nie.',
++            'sync.import_unsent_help': 'Súbor sezam_dirty_*.json, ktorý tento prehliadač uložil, keď prevzal stav servera alebo vrátil odložené zmeny. Vrátia sa priečinky a záznamy podpísané týmto účtom aj s kľúčmi, ktoré ich otvoria; mazania a zdieľanie nie.',
+             'sync.import_unsent_done': 'Zaradené: {queued} (odídu pri ďalšej synchronizácii), ako konflikt: {conflicted}, vynechané: {skipped} (už zaradené, na serveri, alebo nie sú podpísané týmto účtom).',
+             'sync.import_unsent_former_password': 'Súbor bol uložený pred zmenou hesla. Zadajte heslo, ktoré ste mali vtedy: kľúče jeho priečinkov sa zapečatia pod súčasné heslo.',
+             'sync.import_unsent_keys_left': 'Kľúče priečinkov, ktoré súčasné heslo neotvorí: {count}. Tieto priečinky a ich záznamy sa nezaradili (zadajte vtedajšie heslo a importujte znova).',
+             'sync.import_unsent_not_export': 'Toto nie je súbor neodoslaných zmien zo Sezamu.',
+             'sync.import_unsent_too_large': 'Súbor je väčší ako 64 MiB.',
+-            'sync.rollback_confirm': 'Server má staršie údaje, než aké tento prehliadač naposledy videl ({detail}). Stáva sa to po obnove servera zo staršej zálohy, pri zastaranej replike, alebo pri útoku: kto ovláda server, môže ukázať starší stav a tým vrátiť zmenu urobenú odvtedy (odobratého člena, nový kľúč). Pokračujte, len ak správca server obnovil (admin obnoví tímový log cez „sezam server reseed“, ostatní sa znova pripoja cez „sezam server rejoin“): prehliadač potom prevezme údaje servera tak, ako sú teraz. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne.',
++            'sync.rollback_confirm': 'Server má staršie údaje, než aké tento prehliadač naposledy videl ({detail}). Stáva sa to po obnove servera zo staršej zálohy, pri zastaranej replike, alebo pri útoku: kto ovláda server, môže ukázať starší stav a tým vrátiť zmenu urobenú odvtedy (odobratého člena, nový kľúč). Pokračujte, len ak správca server obnovil: prehliadač potom prevezme údaje servera tak, ako sú teraz. Ak sa vrátil aj tímový denník, tento prehliadač potom ukáže len váš osobný priečinok, kým tím nezačne nanovo. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne. Nemažte dáta stránky.',
+             'sync.older_checkpoint_confirm': 'Kontrolný bod synchronizácie v tomto prehliadači je zo staršej verzie Sezamu ({detail}); táto verzia ním stav servera neoverí. Nemažte dáta stránky: stratili by sa neodoslané zmeny. Po potvrdení heslom prehliadač prevezme údaje servera tak, ako sú teraz. Neodoslané zmeny z tohto prehliadača sa neodošlú; najprv sa stiahnu do JSON zálohy, ktorú viete v Nastaveniach importovať ručne.',
+             'sync.rollback_password': 'Prevzatie stavu servera potvrďte heslom účtu.',
+             'sync.rollback_title': 'Server išiel späť',
+             'sync.rollback_take': 'Prevziať stav servera',
+             'sync.rollback_wrong_password': 'Nesprávne heslo; nič sa nezmenilo.',
+-            'sync.rollback_cancelled': 'Nič sa nezmenilo; prehliadač staršie údaje servera naďalej odmieta.',
++            'sync.rollback_cancelled': 'Nič sa nezmenilo a nič z toho, čo ste napísali, sa nestratilo. Kým neprevezmete stav servera, tento prehliadač mu nič neposiela a vaše zmeny si necháva; nemažte dáta stránky. Opýtajte sa správcu, či server obnovil, a potom to skúste znova.',
+             'mitm.title': 'Varovanie: kľúč sa zmenil!',
+             'mitm.message': 'Kľúč používateľa <strong>{username}</strong> sa od posledného prihlásenia zmenil.<br><br>Môže to znamenať, že používateľ vytvoril nový kľúč, alebo prebieha útok typu man-in-the-middle (MITM).<br><br>Overte identitu používateľa osobne alebo cez dôveryhodný kanál.',
+             'mitm.accept': 'Prijať nový kľúč',
+@@ -679,7 +679,7 @@
+             'sync.pending.no_place': 'Change {id} has no place now: you wrote it for the readers of another folder than the one it is in. It is not sent and stays here, readable. Move it into another folder, or use the server version.',
+             'sync.pending.waits_for_key': 'Change {id} waits for the current key of folder {folder}, which this browser does not hold yet; {who} may hold it. It is sent once the key arrives. Until then it stays here, readable.',
+             'sync.pending.waits_for_own_key': 'Change {id} waits for the current key, which another device of yours may hold. It is sent once the key arrives. Until then it stays here, readable.',
+-            'sync.pending.waits_for_team_log': 'Changes in team folders stay queued: the server lost the team log and takes no change in a team folder until a device puts it back. Retry then.',
++            'sync.pending.waits_for_team_log': 'Changes in team folders stay queued: the server lost the team log and takes no change in a team folder until the team starts anew. The changes stay here.',
+             'sync.pending.sealed_with_old_generation': 'Change {id} stays queued: the server refused it because it is sealed with an old generation of the folder key. A sync seals it again with the current key; if this browser does not hold that key yet, it waits for it.',
+             'sync.pending.waits_for_rekey': 'Change {id} stays queued: the folder waits for its new key after a member was removed. Retry once the admin has finished the re-key.',
+             'sync.pending.refused_by_team_log': 'Change {id} stays queued: the team log does not allow it ({reason}). It stays in this browser; Retry sends it again.',
+@@ -702,19 +702,19 @@
+             'sync.keep_mine_confirm': 'Your local changes to {count} conflicting items will be saved on top of the server version and replace the change the server holds. Continue?',
+             'sync.use_server_confirm': 'Your local changes to {count} conflicting items will be discarded and the server version shown. An encrypted backup is downloaded first. Continue?',
+             'sync.import_unsent_title': 'Import unsent changes',
+-            'sync.import_unsent_help': 'A sezam_dirty_*.json file this browser saved when it left a team log, ran a full resync or brought back changes set aside. Folders and items signed by this account come back, with the keys that open them; deletes and shares do not.',
++            'sync.import_unsent_help': 'A sezam_dirty_*.json file this browser saved when it took the server\'s state or brought back changes set aside. Folders and items signed by this account come back, with the keys that open them; deletes and shares do not.',
+             'sync.import_unsent_done': 'Queued: {queued} (sent with the next sync), as a conflict: {conflicted}, skipped: {skipped} (already queued, on the server, or not signed by this account).',
+             'sync.import_unsent_former_password': 'The file was saved before a password change. Enter the password you had then: its folder keys are sealed under the current one.',
+             'sync.import_unsent_keys_left': 'Folder keys the current password does not open: {count}. Those folders and their items were not queued (enter the password of then and import again).',
+             'sync.import_unsent_not_export': 'This is not a Sezam unsent-changes file.',
+             'sync.import_unsent_too_large': 'The file is larger than 64 MiB.',
+-            'sync.rollback_confirm': 'The server holds older data than this browser last saw ({detail}). That happens when the server was restored from an older backup, with a stale replica, or in an attack: whoever controls the server can show an older state to undo a change made since (a removed member, a new key). Continue only if your administrator restored the server (the admin restores the team log with \'sezam server reseed\', the others join again with \'sezam server rejoin\'): this browser then takes the server\'s data as it is now. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand.',
++            'sync.rollback_confirm': 'The server holds older data than this browser last saw ({detail}). That happens when the server was restored from an older backup, with a stale replica, or in an attack: whoever controls the server can show an older state to undo a change made since (a removed member, a new key). Continue only if your administrator restored the server: this browser then takes the server\'s data as it is now. If the team log went back too, this browser then shows only your personal folder until the team starts anew. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand. Do not clear the site data.',
+             'sync.older_checkpoint_confirm': 'This browser\'s sync checkpoint is from an older Sezam ({detail}); this version cannot check the server\'s state against it. Do not clear the site data: changes not yet sent would be lost. Confirmed with the password, this browser takes the server\'s data as it is now. Changes not yet sent from this browser are not sent; they are downloaded to a JSON backup first, which Settings can import by hand.',
+             'sync.rollback_password': 'Confirm taking the server\'s state with the account password.',
+             'sync.rollback_title': 'The server went back',
+             'sync.rollback_take': 'Take the server\'s state',
+             'sync.rollback_wrong_password': 'Wrong password; nothing was changed.',
+-            'sync.rollback_cancelled': 'Nothing was changed; this browser keeps refusing the server\'s older data.',
++            'sync.rollback_cancelled': 'Nothing was changed, and nothing you typed is lost. Until you take the server\'s state, this browser sends the server nothing and keeps your changes; do not clear the site data. Ask your administrator whether the server was restored, then try again.',
+             'mitm.title': 'Warning: key changed!',
+             'mitm.message': 'The key for <strong>{username}</strong> changed since the previous login.<br><br>The user may have generated a new key, or a man-in-the-middle (MITM) attack may be in progress.<br><br>Verify the user’s identity in person or through a trusted channel.',
+             'mitm.accept': 'Accept new key',
+diff --git a/web/templates/index.html b/web/templates/index.html
+index a885cfe..997a6b2 100644
+--- a/web/templates/index.html
++++ b/web/templates/index.html
+@@ -472,8 +472,8 @@
+     <!-- The shared sync core (core/, built by core/build_web.py). -->
+     <script src="/static/js/vendor/sezam-sync-core.js"
+             integrity="sha384-ngxCZStgEydzWdsvIVAAw1SaqpCVefCtCZkQntFDa80dVg+mY+PHdLXn0wvKe/gA"></script>
+-    <script src="/static/js/i18n.js?v=20261229-1"></script>
++    <script src="/static/js/i18n.js?v=20261230-1"></script>
+     <script src="/static/js/teamlog.js?v=20261113-1"></script>
+-    <script src="/static/js/app.js?v=20261229-1"></script>
++    <script src="/static/js/app.js?v=20261230-1"></script>
+ </body>
+ </html>

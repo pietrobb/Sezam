@@ -1830,10 +1830,18 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 6ce1628..b01bab1 100644
+index 6ce1628..234bc6b 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -874,14 +874,6 @@ MUTANTS = (
+@@ -187,6 +187,7 @@ BELOW_RULES = "tests/test_r13_phone_conflict_below_refused_folder.py::test_the_p
+ UE = "tests/test_phone_unsent_edit.py::"
+ PHONE_RULES = UE + "test_the_phones_rules[phone_unsent_edit]"
+ FORM_RULES = UE + "test_the_phones_rules[stale_form_keeps_text]"
++TOLD_NOTHING = "tests/test_page_told_it_has_nothing.py"
+ PHONE_PUSH_RULES = UE + "test_the_phones_rules[push_edit_during_push]"
+ PHONE_REVIEW13 = UE + "test_the_phones_rules[review13_phone_sync]"
+ 
+@@ -874,14 +875,6 @@ MUTANTS = (
          ("tests/test_r11_rollback_one_reply.py",),
          "R11-P0-4: 'sezam pull --full-resync --yes' takes the server's state without the password",
      ),
@@ -1848,7 +1856,7 @@ index 6ce1628..b01bab1 100644
      Mutant(
          "RG5", "revert", "web/static/js/app.js",
          "    if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);\n",
-@@ -903,26 +895,12 @@ MUTANTS = (
+@@ -903,26 +896,12 @@ MUTANTS = (
          ("tests/test_r11_rollback_one_reply.py",),
          "R11-P0-4: a restored copy from before the full resync asks for the same full resync again",
      ),
@@ -1876,7 +1884,7 @@ index 6ce1628..b01bab1 100644
           "tests/test_sync_state_machine.py::test_sync_state_machine_from_zero_list_leaves_out_held_objects"),
          "R12-N1: an unsigned list from 0 that leaves out held objects deletes them on the desktop",
      ),
-@@ -930,7 +908,7 @@ MUTANTS = (
+@@ -930,7 +909,7 @@ MUTANTS = (
          "N1b", "revert", "mobile/lib/services/sync_service.dart",
          "        ? notServedRows(await _db.getAllObjects(), servedIds)\n",
          "        ? const <String>{}\n",
@@ -1885,7 +1893,7 @@ index 6ce1628..b01bab1 100644
          "R12-N1: the phone does not name what a list from 0 left out",
      ),
      # SM64, SM59: a key whose folder this device does not have.
-@@ -970,6 +948,22 @@ MUTANTS = (
+@@ -970,6 +949,22 @@ MUTANTS = (
          ("tests/test_tombstone_gc_orphans_r5k1.py",),
          "SM51: an item shown below the root stays there on this device after its folder came",
      ),
@@ -1908,7 +1916,7 @@ index 6ce1628..b01bab1 100644
      Mutant(
          "N1c", "revert", "core/src/pull.rs",
          "        .filter(|h| h.confirmed && !h.queued && !h.is_deleted && !served.contains(h.id.as_str()))\n",
-@@ -1593,7 +1587,7 @@ MUTANTS = (
+@@ -1593,7 +1588,7 @@ MUTANTS = (
      ),
      Mutant(
          "RA2", "branch", "src/sezam/vault/sync_reask.py",
@@ -1917,7 +1925,7 @@ index 6ce1628..b01bab1 100644
          "    held = {}\n",
          ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
          "R13 x2: a copy held back for a retired key is never asked for again",
-@@ -2171,8 +2165,8 @@ MUTANTS = (
+@@ -2171,8 +2166,8 @@ MUTANTS = (
          "    if verdict not in ROLLBACK_SHOWN:\n        return resp, None\n",
          "",
          ("tests/test_r13_saved_copy_restores_in_one_step.py",),
@@ -1928,7 +1936,50 @@ index 6ce1628..b01bab1 100644
      ),
      Mutant(
          "SC3", "open", "web/static/js/app.js",
-@@ -11586,20 +11580,6 @@ MUTANTS += (
+@@ -3975,10 +3970,38 @@ MUTANTS = (
+     ),
+     Mutant(
+         "PU12", "revert", "web/static/js/app.js",
+-        "    if (state.allNodes.length === 0 && !withheld && !teamLogRefusal) {\n",
+-        "    if (state.allNodes.length === 0 && !withheld) {\n",
+-        ("tests/test_web_unsent_until_pulled.py::test_my_text_stays_readable_while_the_team_log_does_not_open_its_key",),
+-        "package 3.2: each pull with a refused log makes a member with shared folders only a new root folder",
++        "    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {\n",
++        "    if (state.allNodes.length === 0 && replyHead === 0) {\n",
++        (TOLD_NOTHING + "::test_a_set_up_broken_off_before_its_folder_went_out_gets_it_at_the_next_sign_in",),
++        "L1-6: while the team log is refused nobody signs in on the page to an account that has no folder yet",
++    ),
++    Mutant(
++        "TN1", "revert", "web/static/js/app.js",
++        "    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {\n",
++        "    if (state.allNodes.length === 0 && !teamLogRefusal) {\n",
++        (TOLD_NOTHING + "::test_a_list_without_its_folders_makes_none",),
++        "L1-6: a page that sees no folder takes the account for a new one and sends a second top folder",
++    ),
++    Mutant(
++        "TN2", "revert", "web/static/js/app.js",
++        "        if (askedBefore) throw new Error(t('sync.server_sent_nothing'));\n",
++        "        if (askedBefore) return reply;\n",
++        (TOLD_NOTHING + "::test_a_server_that_keeps_saying_nothing_gets_no_folder",),
++        "L1-6: a server that holds data and sends none shows an empty vault and says nothing",
++    ),
++    Mutant(
++        "TN3", "revert", "src/sezam/vault/sync_pull.py",
++        "                if not since_seq and not objects and page.get(\"head_commit_seq\") != 0:\n",
++        "                if False:\n",
++        (TOLD_NOTHING + "::test_a_desktop_told_nothing_sends_no_root_of_its_own",),
++        "L1-6: a desktop told nothing while it joins sends its own empty root, a second top folder",
++    ),
++    Mutant(
++        "TN4", "revert", "mobile/lib/services/sync_service.dart",
++        "      if (askedBefore) throw const SyncIntegrityException(serverSentNothing);\n",
++        "      if (askedBefore) return reply;\n",
++        (TOLD_NOTHING + "::test_a_phone_told_nothing_keeps_what_it_has_and_sends_no_root",),
++        "L1-6: a full resync told nothing empties the phone, and the phone makes a second top folder",
+     ),
+     Mutant(
+         "PU13", "open", "web/static/js/app.js",
+@@ -11586,20 +11609,6 @@ MUTANTS += (
          ('tests/test_r13_phone_refused_identity_keeps_no_session.py',),
          'a sign-in the phone refused leaves it signed in: a sync without an account throws',
      ),
@@ -1949,7 +2000,7 @@ index 6ce1628..b01bab1 100644
      Mutant(
          "SE32", 'branch', 'mobile/lib/services/sync_service.dart',
          "    for (var round = 1; round <= 3; round++) {\n",
-@@ -11607,62 +11587,20 @@ MUTANTS += (
+@@ -11607,62 +11616,20 @@ MUTANTS += (
          (UE + "test_who_types_all_the_time_gets_three_rounds",),
          "a push goes on as long as something changes here, or as a server refuses every base: Sync never ends",
      ),
@@ -2015,7 +2066,7 @@ index 6ce1628..b01bab1 100644
  )
  
  # R13 lost grant D: a grant made again brings its key; half a lost readmit.
-@@ -14875,7 +14813,7 @@ MUTANTS += (
+@@ -14875,7 +14842,7 @@ MUTANTS += (
          "US21", "branch", "mobile/lib/services/sync_service.dart",
          "        if (await _db.getObject(id) == null) '$id: $why',\n",
          "        if (id == why) '$id: $why',\n",
@@ -2024,7 +2075,7 @@ index 6ce1628..b01bab1 100644
          "a refusal the server answers for an item that is not here is not shown",
      ),
      Mutant(
-@@ -15001,8 +14939,8 @@ MUTANTS += (
+@@ -15001,8 +14968,8 @@ MUTANTS += (
          "US39", "branch", "mobile/lib/services/vault_service.dart",
          "          row['is_deleted'] != 1 &&\n          version == base &&\n",
          "          version == base &&\n",
@@ -3595,10 +3646,10 @@ index a97c3f8..bdad489 100644
      assert entry not in _live_entries(laptop), "a replayed old version brought a deleted entry back"
      laptop.lock()
 diff --git a/tests/test_page_told_it_has_nothing.py b/tests/test_page_told_it_has_nothing.py
-index 2f3e7db..f6f340e 100644
+index 2f3e7db..689ac14 100644
 --- a/tests/test_page_told_it_has_nothing.py
 +++ b/tests/test_page_told_it_has_nothing.py
-@@ -1,38 +1,74 @@
+@@ -1,38 +1,75 @@
 -"""Open, not repaired: one answer of the server without any items, and the
 -page makes a new top folder "Vault", signs it and sends it.
 -
@@ -3619,16 +3670,16 @@ index 2f3e7db..f6f340e 100644
 +"""A server that says "there is nothing" to a program that asks for everything.
 +
 +A page that saw no folder took the account for a new one: it made a top folder
-+"Vault", signed it, sent it and pulled again. One answer without any items left
-+an empty second "Vault" on every device; a server that kept answering "nothing"
-+got one more each time, and the sign-in did not end. A desktop and a phone sent
-+the empty root they had made for themselves in the same way.
++"Vault", signed it and sent it. One answer without any items left an empty
++second "Vault" on every device; a server that kept answering "nothing" got one
++more with every new browser. A desktop sent the empty root it had made for
++itself in the same way, and a phone made one after a full resync.
 +
 +A server that ever took something always has something to send to a program that
 +asks from the start: it keeps the mark of every delete. ``head_commit_seq`` is 0
 +only on a server nobody has put anything on. So an answer without items and with
 +another number is asked for once more, and then refused in plain words. The page
-+makes a top folder only when that number is 0, once per sign-in.
++makes a top folder only when that number is 0.
 +
 +The accounts that are new get their folder as before.
  """
@@ -3643,6 +3694,7 @@ index 2f3e7db..f6f340e 100644
 -from tests.test_r11_web_rollback_one_reply import _lie, _names, _setup
 +import server.app.main as server_main
 +from sezam import cli
++from sezam.vault.team_migration import hand_over_admin
 +from tests import server_field_lies as field_lies
 +from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 +from tests.test_r11_web_rollback_one_reply import _lie, _names, _save, _setup
@@ -3693,7 +3745,7 @@ index 2f3e7db..f6f340e 100644
  def test_one_answer_without_items_makes_no_second_top_folder(server, tmp_path):  # noqa: F811
      url, db = server
      _laptop, _folder, tab = _setup(url, tmp_path)
-@@ -42,10 +78,174 @@ def test_one_answer_without_items_makes_no_second_top_folder(server, tmp_path):
+@@ -42,10 +79,197 @@ def test_one_answer_without_items_makes_no_second_top_folder(server, tmp_path):
          pytest.fail(f"the set-up is wrong, not the page: {before}")
      tab = WebTab(url, tmp_path / "again.log")
      try:
@@ -3704,8 +3756,8 @@ index 2f3e7db..f6f340e 100644
          assert _top_folders(db) == before
 -        assert "db01" in _names(login["view"])
 +        assert login["error"] is None and "db01" in _names(login["view"])
-     finally:
-         tab.kill()
++    finally:
++        tab.kill()
 +
 +
 +def test_a_server_that_keeps_saying_nothing_gets_no_folder(server, tmp_path):  # noqa: F811
@@ -3724,6 +3776,25 @@ index 2f3e7db..f6f340e 100644
 +        assert _top_folders(db) == before
 +    finally:
 +        tab.kill()
++
++
++def test_a_list_without_its_folders_makes_none(server, tmp_path):  # noqa: F811
++    """The keys come and the folders do not: the vault is not new."""
++    url, db = server
++    laptop, _folder, tab = _setup(url, tmp_path)
++    tab.kill()
++    before = _top_folders(db)
++    client = _client(laptop, url)
++    client.authenticate()
++    rest = [o for o in client._fetch_pull_pages(0)["objects"] if o["object_type"] not in ("node", "entry")]
++    assert rest
++    tab = WebTab(url, tmp_path / "again.log")
++    try:
++        login = tab.do("login", username="admin", password=PASSWORD, fail=_lie(objects=rest))
++        assert login["failure"]["fired"] and login["error"] is None, login
++        assert _top_folders(db) == before
+     finally:
+         tab.kill()
 +
 +
 +def test_one_that_says_it_is_new_gets_one_folder_and_no_more(server, tmp_path):  # noqa: F811
@@ -3791,7 +3862,7 @@ index 2f3e7db..f6f340e 100644
 +    alice, password, _ = _register("page", url, db, tmp_path, t["laptop"], monkeypatch)
 +    _grant(t, url, alice, t["fin"], "write")
 +    if role == "admin":
-+        _client(t["laptop"], url).set_member_role(alice, "admin")
++        hand_over_admin(t["laptop"], _client(t["laptop"], url), alice, lambda _fingerprint: True)
 +    tab = WebTab(url, tmp_path / "again.log")
 +    try:
 +        login = tab.do("login", username="alice", password=password)
@@ -3819,7 +3890,7 @@ index 2f3e7db..f6f340e 100644
 +            tab = WebTab(url, tmp_path / "again.log", idb=idb)
 +            taken = tab.do("login", username="admin", password=MEMBER_PASSWORD, confirm=True)
 +        else:
-+            taken = tab.do("refresh", confirm=True)
++            taken = tab.do("refresh", confirm=True, takeover_password=MEMBER_PASSWORD)
 +        assert taken["error"] is None and taken["confirms"], taken
 +        assert len(_top_folders(db)) == 1 and _top_folders(db) != first
 +        assert _save(tab, _top_folders(db)[0], "w1")["error"] is None
@@ -3848,25 +3919,29 @@ index 2f3e7db..f6f340e 100644
 +    client.pull()
 +    assert _top_folders(db) == before
 +    assert second.find_entry_by_path("Servers/db01")
++    _says_nothing(liar)
++    with pytest.raises(RuntimeError, match="holds data but sent none of it"):
++        client.full_resync(confirmed=True)
++    assert second.find_entry_by_path("Servers/db01")
 +
 +
 +def test_a_phone_told_nothing_keeps_what_it_has_and_sends_no_root(liar, server, tmp_path, monkeypatch):  # noqa: F811
 +    url, db = server
 +    t = _team(url, tmp_path)
-+    alice, password, phone = _register("phone", url, db, tmp_path, t["laptop"], monkeypatch)
++    alice, _password, phone = _register("phone", url, db, tmp_path, t["laptop"], monkeypatch)
 +    try:
 +        _sync(phone)
 +        _grant(t, url, alice, t["fin"], "write")
-+        assert "x" in _names(_sync(phone)["view"])
++        assert "x" in _names(_sync(phone))
 +        before = _top_folders(db)
 +        lied = _says_nothing(liar)
 +        told = phone.do("full_resync")
++        assert "x" in _names(told["view"]), told
 +        assert "holds data but sent none of it" in str(told["error"]), told
-+        assert "x" in _names(told["view"])
 +        phone.do("sync")
 +        assert lied and _top_folders(db) == before
 +        liar.lie = None
-+        assert "x" in _names(_sync(phone)["view"])
++        assert "x" in _names(_sync(phone))
 +        assert _top_folders(db) == before
 +    finally:
 +        phone.close()
@@ -5725,18 +5800,9 @@ index caf686e..ed9bcd9 100644
  
  [[package]]
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index b9066df..94c44b5 100644
+index b9066df..b39983b 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
-@@ -26,7 +26,7 @@ let state = {
-     editing: null,          // the item as the open form shows it
-     selectedFolderId: null, // currently selected folder in tree
-     rootNodeId: null,       // id of the root "Vault" folder
--    ownRootMade: false,     // bringWebFoldersOfRemovedHome made this account's own root
-+    ownRootMade: false,     // this sign-in made the account's own top folder (createRootFolderLocked)
-     keyEpoch: 0,            // highest server-confirmed KEK/password epoch
-     keyMaterialHash: null,  // server's key_material_hash at that epoch (SM80)
-     syncCheckpoint: null,   // authenticated rollback checkpoint loaded from IndexedDB
 @@ -2622,10 +2622,9 @@ function heldCopyKey(obj) {
  // version than this browser held (or another copy of the version it held), so
  // a server could serve an old, validly signed password again. The held copy
@@ -5806,15 +5872,7 @@ index b9066df..94c44b5 100644
          if (against === 'equivocation') twoVersions.push(server.id);
          const stands = ['keep_held', 'equivocation'].includes(against);
          const decision = stands ? 'conflict' : decisions[i];
-@@ -3173,6 +3164,7 @@ function setAsideWebCopiesForServerState() {
-     // pin, a pull whose repair of the log did not reach the server left none,
-     // and the next one followed the server's log as new: a removal undone.
-     state.pinBeforeTakeover = state.syncCheckpoint?.team_log || state.pinBeforeTakeover;
-+    state.ownRootMade = false;  // a top folder made in this sign-in may be gone with the rest
- }
- 
- /**
-@@ -3358,12 +3350,11 @@ function pullAndBuildTree() {
+@@ -3358,12 +3349,11 @@ function pullAndBuildTree() {
  // May a pull reply be applied: the shared sync core decides (core/src/gate.rs).
  // A rollback is asked about at once, never left pending in this browser.
  // tests/test_core_differential.py runs this on tests/vectors/rollback_gate.json.
@@ -5828,7 +5886,7 @@ index b9066df..94c44b5 100644
              head_commit_seq: Number.isSafeInteger(head) ? head : null,
              check_token: reply.check_token ?? null,
          },
-@@ -3382,7 +3373,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3382,7 +3372,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      // The shared sync core (vendor/sezam-sync-core.js) makes the decisions below.
      await globalThis.SezamSyncCore.ready;
      const sinceSeq = state.syncObjects === null ? 0 : (state.syncCheckpoint?.last_sync_seq || 0);
@@ -5837,7 +5895,7 @@ index b9066df..94c44b5 100644
  
      // SM71 (as the desktop's SM7): the token of the last commit this browser
      // saw tells whether a restored server handed that commit_seq out again.
-@@ -3394,43 +3385,28 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3394,43 +3384,28 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          ? state.syncCheckpoint.commit_token || null : null;
      const checkQuery = checkToken ? `&check_seq=${checkSeq}&check_token=${checkToken}` : '';
  
@@ -5900,7 +5958,7 @@ index b9066df..94c44b5 100644
      const restoredDetail = gate === 'reissued'
          ? `ROLLBACK DETECTED: the server no longer holds commit ${checkSeq} as this browser saw it`
          : gate === 'head_behind' ? `ROLLBACK DETECTED: server seq ${replyHead} < stored ${checkSeq}` : null;
-@@ -3451,7 +3427,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3451,7 +3426,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      }
  
      const pagedObjects = [...data.objects];
@@ -5909,7 +5967,7 @@ index b9066df..94c44b5 100644
      while (data.has_more === true) {
          const nextCursor = Number(data.next_cursor);
          const pageMax = Number(data.max_commit_seq);
-@@ -3459,10 +3435,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3459,10 +3434,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
              throw new Error('Invalid continuation cursor in sync response');
          }
          previousCursor = nextCursor;
@@ -5921,7 +5979,7 @@ index b9066df..94c44b5 100644
          if (!data || !Array.isArray(data.objects)) {
              throw new Error('Invalid continuation page in sync response');
          }
-@@ -3697,7 +3670,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3697,7 +3669,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      }
      state.teamLogRefusal = teamLogRefusal;
      const teamUsable = teamLogRefusal ? null : teamLog;
@@ -5930,7 +5988,7 @@ index b9066df..94c44b5 100644
      // team log served again) took an older copy than the one held here: it
      // started from nothing. It meets what this page held as a delta pull
      // does; only a restore the user accepted takes the server's state.
-@@ -3705,13 +3678,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3705,13 +3677,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      const keptHeld = {};
      const equivocated = [];
      if (heldCopies) {
@@ -5945,7 +6003,7 @@ index b9066df..94c44b5 100644
              if (decision === 'equivocation') equivocated.push(obj.id);
              if (decision === 'keep_held' || decision === 'equivocation') {
                  console.warn(`Kept ${obj.id} v${held.version}: the server sent v${obj.version}`);
-@@ -3777,13 +3748,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3777,13 +3747,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      Object.assign(candidateSyncObjects, keptHeld);  // the record as held (its verified signer)
      await verifyAuditGraph(candidateSyncObjects, _sodium, voucherTeam ? teamLog : null);
      const stateHash = await computeWebStateHash(candidateSyncObjects, _sodium);
@@ -5959,7 +6017,7 @@ index b9066df..94c44b5 100644
          // Capability run 465: objects held back for a signer whose keys did
          // not come make this state differ from the server's without the
          // server changing anything; a lower seq is still a rollback.
-@@ -3816,7 +3783,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -3816,7 +3782,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          takeoverHeld = state.serverTakeover.held;
          await saveWebServerTakeover(data.objects);
      }
@@ -5968,7 +6026,7 @@ index b9066df..94c44b5 100644
  
      // web-p7 (review 9 N1, P7): a folder or item copy the authority rule
      // refuses is kept apart (refusedNow, then state.refusedCopies), as the
-@@ -4269,7 +4236,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4269,7 +4235,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
          last_sync_seq: syncPosition,
          state_hash: stateHash,
          state_v: 3,  // computeWebStateHash formula (sync_common.STATE_HASH_VERSION)
@@ -5976,7 +6034,7 @@ index b9066df..94c44b5 100644
          commit_token: syncPosition === responseSeq && typeof data.max_token === 'string'
              ? data.max_token : null,
          // A refused log keeps the pin it is held to: no log a refused pull
-@@ -4300,7 +4266,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4300,7 +4265,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      // withheld the hashes are of no server state: only the seq and the
      // commit token are kept (core check_state compares a missing hash as equal).
      await saveSyncCheckpoint(withheld
@@ -5985,7 +6043,7 @@ index b9066df..94c44b5 100644
      if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
      // R17-R9c (review 9): every key buffer this pull lets go of is wiped, not
      // only the team keys a refused log withdrew; a full pull opens all of
-@@ -4345,12 +4311,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
+@@ -4345,12 +4310,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
      state.heldForRetiredKey = heldForRetiredKey;
      renderWebRetiredKeyHeld(heldForRetiredKey);
  
@@ -5995,15 +6053,15 @@ index b9066df..94c44b5 100644
 -    // each pull would be a write nobody made, again on the next pull. Nor
 -    // while the team log is refused: then no team folder is shown.
 -    if (state.allNodes.length === 0 && !withheld && !teamLogRefusal) {
-+    // Auto-create the top folder, once, for an account that is really new: the
-+    // server says that nobody ever put anything on it. Everywhere else there
-+    // is one, shown or not, and a page that sees none made another on every
-+    // pull. Not while the team log is refused either: nothing could go out.
-+    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal && !state.ownRootMade) {
++    // Auto-create the top folder for an account that is really new: the server
++    // says that nobody ever put anything on it. Everywhere else there is one,
++    // shown or not, and a page that saw none made another. Nor while the team
++    // log is refused: nothing could go out.
++    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {
          if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
          await createRootFolderLocked();
          return; // createRootFolderLocked pulls again
-@@ -6676,8 +6641,6 @@ async function loadSyncCheckpoint(_sodium) {
+@@ -6676,8 +6640,6 @@ async function loadSyncCheckpoint(_sodium) {
          if (!Number.isSafeInteger(checkpoint.last_sync_seq) || checkpoint.last_sync_seq < 0 ||
                  // null: a pull with a signer's objects withheld (seq floor only).
                  (checkpoint.state_hash !== null && !/^[0-9a-f]{64}$/.test(checkpoint.state_hash || '')) ||
@@ -6012,7 +6070,7 @@ index b9066df..94c44b5 100644
                  (checkpoint.commit_token != null && !/^[0-9a-f]{1,64}$/.test(checkpoint.commit_token)) ||
                  (checkpoint.team_log != null && (
                      !Number.isSafeInteger(checkpoint.team_log.seq) || checkpoint.team_log.seq < 0 ||
-@@ -8859,8 +8822,6 @@ async function apiFetch(path, options = {}) {
+@@ -8859,8 +8821,6 @@ async function apiFetch(path, options = {}) {
          throw new Error(t('error.session_ended'));
      }
  
@@ -6021,7 +6079,7 @@ index b9066df..94c44b5 100644
      if (!resp.ok) {
          const err = await resp.json().catch(() => ({ detail: resp.statusText }));
          const code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
-@@ -9496,10 +9457,7 @@ function webRefusal(conflict) {
+@@ -9496,10 +9456,7 @@ function webRefusal(conflict) {
                "(moved there on another device). Use the server's version to keep the folder where it is."
              : `Sync conflict: "${id}" was modified on the server (server version ${conflict.server_version ?? '?'}). ` +
                'Your encrypted local change remains queued for export or retry.';
@@ -6033,7 +6091,7 @@ index b9066df..94c44b5 100644
  }
  
  /**
-@@ -9585,8 +9543,7 @@ async function sendWebUnsent(ids = null, problems = []) {
+@@ -9585,8 +9542,7 @@ async function sendWebUnsent(ids = null, problems = []) {
   * refuses after the last round gets the user's two ways out, Keep my changes
   * and "Use the server's version", beside the copy held here (none: the server
   * never had it). Not what a re-key or the team log's return ends, nor a key
@@ -6043,7 +6101,7 @@ index b9066df..94c44b5 100644
   */
  async function webOfferWaysOut(refusals) {
      let offered = 0;
-@@ -9595,7 +9552,7 @@ async function webOfferWaysOut(refusals) {
+@@ -9595,7 +9551,7 @@ async function webOfferWaysOut(refusals) {
          const offer = err.offer || (err.writeRule &&
              !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal));
          if (!offer || !['node', 'entry'].includes(row?.object_type) || webAsks(id)) continue;
@@ -6052,7 +6110,7 @@ index b9066df..94c44b5 100644
              (row.base_version == null ? { id, version: null, payload_hash: null } : null);
          if (!copy) continue;  // there is one, and this page does not hold it
          state.syncConflicts[id] = {
-@@ -9621,7 +9578,7 @@ function webRefusalState(conflict) {
+@@ -9621,7 +9577,7 @@ function webRefusalState(conflict) {
              (error && (error.startsWith('sealed with') || error.startsWith('team log')))) {
          return 'refused_by_team_log';
      }
@@ -6061,14 +6119,6 @@ index b9066df..94c44b5 100644
      return 'refused_by_server';
  }
  
-@@ -10033,7 +9990,6 @@ async function bringWebFoldersOfRemovedHome(_sodium, left) {
-         // SPEC G4: a root of its own whose key does not open here is its root.
-         if (state.allNodes.some(node => !node.parent_ref && node._undecryptable && node.signer === state.userId)) return 0;
-         if (state.ownRootMade) return 0;  // once, whatever the server shows after it
--        state.ownRootMade = true;
-         await createRootFolderLocked();
-         return null;
-     }
 @@ -10297,7 +10253,7 @@ function webWriteRuleTakes(next) {
   */
  function webIsAppliedCopy(held, server) {
@@ -6155,14 +6205,6 @@ index b9066df..94c44b5 100644
          // Unsigned: sent back with a new seal, any other value is a 422 for the whole request.
          write_policy: ['owner_only', 'shared'].includes(obj.write_policy) ? obj.write_policy : null,
          access_level: obj.access_level || null,
-@@ -12639,6 +12567,7 @@ async function getUserSigningPks(userId) {
- // ── Auto-create root folder ──
- 
- async function createRootFolderLocked() {
-+    state.ownRootMade = true;
-     const _sodium = await ensureSodium();
- 
-     // 1. Generate Root DEK (32 random bytes)
 diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
 index 632976c..7c69006 100644
 --- a/web/static/js/i18n.js
