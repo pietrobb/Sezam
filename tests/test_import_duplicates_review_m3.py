@@ -15,8 +15,7 @@ import json
 import pytest
 
 from sezam import cli
-from sezam.importers.bitwarden import import_bitwarden
-from sezam.importers.csv_import import import_csv
+from sezam.importers import Report, import_items, read_items
 from tests.test_integration_client_server import _vault
 
 
@@ -53,19 +52,20 @@ def _bitwarden(tmp_path, *passwords: str):
 @pytest.mark.parametrize("mode", ["skip", "overwrite"])
 def test_two_same_name_items_of_one_import_both_survive(vault, tmp_path, mode):
     source = _bitwarden(tmp_path, "work-pw", "home-pw")
-    assert import_bitwarden(vault, source, conflict_mode=mode) == 2
+    assert import_items(vault, read_items("bitwarden", source), conflict_mode=mode) == Report(imported=2)
     assert _passwords(vault, "Mail", "Gmail") == ["home-pw", "work-pw"]
 
 
 def test_reimport_matches_each_existing_entry_once(vault, tmp_path):
-    import_bitwarden(vault, _bitwarden(tmp_path, "work-pw", "home-pw"))
+    import_items(vault, read_items("bitwarden", _bitwarden(tmp_path, "work-pw", "home-pw")))
 
-    assert import_bitwarden(vault, _bitwarden(tmp_path, "a", "b"), conflict_mode="skip") == 0
+    report = import_items(vault, read_items("bitwarden", _bitwarden(tmp_path, "a", "b")), conflict_mode="skip")
+    assert (report.imported, *report.left_out.values()) == (0, ["Mail/Gmail", "Mail/Gmail"])
     assert _passwords(vault, "Mail", "Gmail") == ["home-pw", "work-pw"]
 
-    assert import_bitwarden(
-        vault, _bitwarden(tmp_path, "new-1", "new-2"), conflict_mode="overwrite"
-    ) == 2
+    assert import_items(
+        vault, read_items("bitwarden", _bitwarden(tmp_path, "new-1", "new-2")), conflict_mode="overwrite"
+    ) == Report(imported=2)
     assert _passwords(vault, "Mail", "Gmail") == ["new-1", "new-2"]
 
 
@@ -78,7 +78,7 @@ def test_csv_export_round_trip_keeps_same_name_entries_apart(vault, tmp_path):
 
     target = _vault(tmp_path / "target", "admin")
     try:
-        assert import_csv(target, dest, conflict_mode="skip") == 2
+        assert import_items(target, read_items("csv", dest), conflict_mode="skip") == Report(imported=2)
         assert _passwords(target, "Mail", "Gmail") == ["home-pw", "work-pw"]
     finally:
         target.lock()
@@ -94,5 +94,5 @@ def test_csv_without_entry_column_splits_on_a_repeated_field_key(vault, tmp_path
         "Mail,Gmail,password,home-pw,true,\n",
         encoding="utf-8",
     )
-    assert import_csv(vault, source) == 2
+    assert import_items(vault, read_items("csv", source)) == Report(imported=2)
     assert _passwords(vault, "Mail", "Gmail") == ["home-pw", "work-pw"]

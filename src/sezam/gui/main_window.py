@@ -758,9 +758,9 @@ class MainWindow(QMainWindow):
             return
         from .import_wizard import ImportWizardDialog
         dialog = ImportWizardDialog(vault=self._vault, parent=self)
-        if self._run_dialog(dialog):
-            count = self._rebuild_tree()
-            self._statusbar_label.setText(f"  Import complete  |  {count} entries")
+        self._run_dialog(dialog)
+        if self._vault is not None:  # also after an import that stopped: what went in is there
+            self._statusbar_label.setText(f"  {self._rebuild_tree()} entries")
 
     def _show_export_dialog(self):
         if not self._vault or not self._vault.is_unlocked:

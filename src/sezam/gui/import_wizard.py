@@ -7,13 +7,12 @@ Supported formats:
   - CSV (Sezam format)
   - KeePass (.kdbx)
   - Bitwarden (JSON)
-  - 1Password (1PIF / CSV)
-  - Plaintext (one entry per line: name:username:password)
+  - 1Password (.1pux)
+  - Plaintext (an entry in one line, or a name with its fields below)
 """
 
 from __future__ import annotations
 
-import json
 from typing import Optional
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QStackedWidget,
@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from .background import track as track_worker
-from ..importers import import_entry
+from ..importers import ImportStopped, import_items, read_items
 from .styles import COLORS
 
 
@@ -58,7 +58,7 @@ FORMATS = {
         "extensions": "JSON Files (*.json)",
         "description": "Bitwarden JSON export file",
     },
-    "onepassword": {
+    "1password": {
         "label": "1Password (.1pux)",
         "extensions": "1Password Export Files (*.1pux)",
         "description": "1Password .1pux export archive",
@@ -66,90 +66,9 @@ FORMATS = {
     "plaintext": {
         "label": "Plaintext",
         "extensions": "Text Files (*.txt);;All Files (*)",
-        "description": "Simple format: one entry per line as name:username:password",
+        "description": "One entry per line as name:username:password, or a name with \"field: value\" lines below it",
     },
 }
-
-
-# ── Preview parsers ──
-
-def _parse_csv_preview(file_path: str) -> list[dict]:
-    """Parse Sezam CSV and return list of preview entries (grouped like the import)."""
-    from ..importers.csv_import import read_csv_entries
-
-    return [
-        {
-            "folder": item["folder"],
-            "name": item["name"],
-            "fields_count": len(item["fields"]),
-            "field_keys": ", ".join(f["key"] for f in item["fields"]),
-            "tier": item["tier"],
-        }
-        for item in read_csv_entries(file_path)
-    ]
-
-
-def _parse_bitwarden_preview(file_path: str) -> list[dict]:
-    """Parse Bitwarden JSON and return preview entries."""
-    with open(file_path, encoding="utf-8") as f:
-        data = json.load(f)
-
-    folders: dict[Optional[str], str] = {}
-    for folder in data.get("folders", []):
-        folders[folder.get("id")] = folder.get("name", "")
-
-    results = []
-    for item in data.get("items", []):
-        if item.get("type", 1) != 1:
-            continue
-        login = item.get("login", {})
-        field_keys = []
-        if login.get("username"):
-            field_keys.append("username")
-        if login.get("password"):
-            field_keys.append("password")
-        if login.get("uris"):
-            field_keys.append("url")
-        if login.get("totp"):
-            field_keys.append("totp")
-        if item.get("notes"):
-            field_keys.append("notes")
-        for cf in item.get("fields", []):
-            field_keys.append(cf.get("name", "field"))
-
-        results.append({
-            "folder": folders.get(item.get("folderId"), ""),
-            "name": item.get("name", "Untitled"),
-            "fields_count": len(field_keys),
-            "field_keys": ", ".join(field_keys),
-            "tier": None,
-        })
-    return results
-
-
-def _parse_plaintext_preview(file_path: str) -> list[dict]:
-    """Parse plaintext file (name:username:password per line)."""
-    results = []
-    with open(file_path, encoding="utf-8") as f:
-        for line_num, line in enumerate(f, 1):
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split(":", 2)
-            name = parts[0].strip() if parts else f"Entry {line_num}"
-            field_keys = []
-            if len(parts) > 1 and parts[1].strip():
-                field_keys.append("username")
-            if len(parts) > 2 and parts[2].strip():
-                field_keys.append("password")
-            results.append({
-                "folder": "",
-                "name": name,
-                "fields_count": len(field_keys),
-                "field_keys": ", ".join(field_keys) or "name only",
-                "tier": None,
-            })
-    return results
 
 
 # ── Import worker ──
@@ -157,149 +76,17 @@ def _parse_plaintext_preview(file_path: str) -> list[dict]:
 class _ImportWorker(QThread):
     """Background import thread."""
 
-    progress = Signal(int, int)  # current, total
-    finished = Signal(int, str)  # count, error_message
+    finished = Signal(object, str)  # the report (None: the import stopped), why it stopped
 
-    def __init__(
-        self,
-        vault,
-        file_path: str,
-        format_id: str,
-        tier: Optional[int],
-        conflict_mode: str,
-        keepass_password: Optional[str] = None,
-    ):
+    def __init__(self, vault, items: list[dict], tier: Optional[int], conflict_mode: str):
         super().__init__()
-        self._vault = vault
-        self._file_path = file_path
-        self._format_id = format_id
-        self._tier = tier
-        self._conflict_mode = conflict_mode
-        self._keepass_password = keepass_password
+        self._import = vault, items, tier, conflict_mode
 
     def run(self):
         try:
-            from ..vault.snapshots import take_snapshot
-
-            take_snapshot(self._vault.db, "import")
-            count = 0
-            if self._format_id == "csv":
-                from ..importers.csv_import import import_csv
-                count = import_csv(
-                    self._vault, self._file_path, self._tier, self._conflict_mode
-                )
-            elif self._format_id == "keepass":
-                from ..importers.keepass import import_keepass
-                count = import_keepass(
-                    self._vault,
-                    self._file_path,
-                    password=self._keepass_password,
-                    tier=self._tier,
-                    conflict_mode=self._conflict_mode,
-                )
-            elif self._format_id == "bitwarden":
-                from ..importers.bitwarden import import_bitwarden
-                count = import_bitwarden(
-                    self._vault, self._file_path, self._tier, self._conflict_mode
-                )
-            elif self._format_id == "onepassword":
-                count = self._import_onepassword()
-            elif self._format_id == "plaintext":
-                count = self._import_plaintext()
-
-            self.finished.emit(count, "")
-        except Exception as e:
-            self.finished.emit(0, str(e))
-
-    def _import_onepassword(self) -> int:
-        """Import the canonical 1Password .1pux export."""
-        from ..cli import _import_1password
-
-        return _import_1password(
-            self._vault,
-            self._file_path,
-            tier=self._tier,
-            conflict_mode=self._conflict_mode,
-        )
-
-    def _import_plaintext(self) -> int:
-        """Import plaintext format: name:username:password per line."""
-        count = 0
-        claimed: set[str] = set()
-        root_id = self._vault.db.get_meta("root_node_id")
-
-        with open(self._file_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-
-                parts = line.split(":", 2)
-                name = parts[0].strip()
-                if not name:
-                    continue
-
-                fields = []
-                sort_order = 0
-                if len(parts) > 1 and parts[1].strip():
-                    fields.append({
-                        "key": "username",
-                        "value": parts[1].strip(),
-                        "sensitive": False,
-                        "sort_order": sort_order,
-                    })
-                    sort_order += 1
-                if len(parts) > 2 and parts[2].strip():
-                    fields.append({
-                        "key": "password",
-                        "value": parts[2].strip(),
-                        "sensitive": True,
-                        "sort_order": sort_order,
-                    })
-                    sort_order += 1
-
-                if not fields:
-                    # At minimum create with the name
-                    fields.append({
-                        "key": "name",
-                        "value": name,
-                        "sensitive": False,
-                        "sort_order": 0,
-                    })
-
-                if import_entry(
-                    self._vault,
-                    root_id,
-                    name,
-                    fields,
-                    self._tier,
-                    self._conflict_mode,
-                    claimed=claimed,
-                ):
-                    count += 1
-
-        return count
-
-    def _ensure_folder(self, folder_path: str) -> str:
-        """Create folder hierarchy if needed, return leaf node ID."""
-        if not folder_path:
-            return self._vault.db.get_meta("root_node_id")
-
-        parts = [p for p in folder_path.split("/") if p]
-        current_node = self._vault.db.get_meta("root_node_id")
-
-        for part in parts:
-            children = self._vault.list_nodes(current_node)
-            found = None
-            for child in children:
-                if child["name"].lower() == part.lower():
-                    found = child["id"]
-                    break
-            if found is None:
-                found = self._vault.create_node(part, current_node)
-            current_node = found
-
-        return current_node
+            self.finished.emit(import_items(*self._import), "")
+        except ImportStopped as e:
+            self.finished.emit(None, str(e))
 
 
 # ── Main wizard dialog ──
@@ -313,9 +100,8 @@ class ImportWizardDialog(QDialog):
         super().__init__(parent)
         self._vault = vault
         self._file_path: Optional[str] = None
-        self._preview_entries: list[dict] = []
+        self._items: list[dict] = []
         self._worker: Optional[_ImportWorker] = None
-        self._imported_count = 0
 
         self.setWindowTitle("Import Entries")
         self.setMinimumSize(720, 520)
@@ -522,7 +308,6 @@ class ImportWizardDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(16)
-        layout.setAlignment(Qt.AlignCenter)
 
         self._progress_title = QLabel("Importing entries...")
         self._progress_title.setStyleSheet(
@@ -536,12 +321,10 @@ class ImportWizardDialog(QDialog):
         self._progress_bar.setFixedWidth(400)
         layout.addWidget(self._progress_bar, alignment=Qt.AlignCenter)
 
-        self._progress_status = QLabel("")
-        self._progress_status.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 13px;"
-        )
-        self._progress_status.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self._progress_status)
+        # As long as it has to be, and the names in it are text, never markup.
+        self._progress_status = QPlainTextEdit()
+        self._progress_status.setReadOnly(True)
+        layout.addWidget(self._progress_status, 1)
 
         self._stack.addWidget(page)
 
@@ -562,9 +345,7 @@ class ImportWizardDialog(QDialog):
                 return
 
             # Parse preview
-            self._load_preview()
-            if not self._preview_entries:
-                QMessageBox.warning(self, "No Entries", "No entries found in the selected file.")
+            if not self._load_preview():
                 return
 
             self._stack.setCurrentIndex(1)
@@ -619,102 +400,55 @@ class ImportWizardDialog(QDialog):
 
     # ---- Preview ----
 
-    def _load_preview(self):
-        """Parse the selected file and populate the preview table."""
+    def _load_preview(self) -> bool:
+        """Read the selected file and list its entries. False: there is nothing to import, and the person knows."""
         fmt_id = self._format_combo.currentData()
-
+        password = [self._keepass_pw_input.text()] if fmt_id == "keepass" else []
         try:
-            if fmt_id == "csv":
-                self._preview_entries = _parse_csv_preview(self._file_path)
-            elif fmt_id == "bitwarden":
-                self._preview_entries = _parse_bitwarden_preview(self._file_path)
-            elif fmt_id == "onepassword":
-                self._preview_entries = [{
-                    "folder": "(1Password)",
-                    "name": "Preview not available for .1pux archives",
-                    "fields_count": 0,
-                    "field_keys": "Will be determined during import",
-                    "tier": None,
-                }]
-            elif fmt_id == "plaintext":
-                self._preview_entries = _parse_plaintext_preview(self._file_path)
-            elif fmt_id == "keepass":
-                # For KeePass, we cannot preview without opening the DB
-                # Show a placeholder
-                self._preview_entries = [{
-                    "folder": "(KeePass)",
-                    "name": "Preview not available for encrypted databases",
-                    "fields_count": 0,
-                    "field_keys": "Will be determined during import",
-                    "tier": None,
-                }]
-            else:
-                self._preview_entries = []
-        except Exception as e:
-            QMessageBox.warning(self, "Parse Error", f"Failed to parse file: {e}")
-            self._preview_entries = []
-            return
+            self._items = read_items(fmt_id, self._file_path, *password)
+        except ImportStopped as e:
+            QMessageBox.warning(self, "Parse Error", str(e))
+            return False
+        if not self._items:
+            QMessageBox.warning(self, "No Entries", "No entries found in the selected file.")
+            return False
 
-        # Populate table
         default_tier = self._tier_combo.currentData()
-        self._preview_table.setRowCount(len(self._preview_entries))
-        for i, entry in enumerate(self._preview_entries):
-            self._preview_table.setItem(i, 0, QTableWidgetItem(entry.get("folder", "")))
-            self._preview_table.setItem(i, 1, QTableWidgetItem(entry.get("name", "")))
-            self._preview_table.setItem(
-                i, 2, QTableWidgetItem(entry.get("field_keys", ""))
-            )
-            tier = entry.get("tier")
-            tier_str = str(tier) if tier is not None else str(default_tier)
-            self._preview_table.setItem(i, 3, QTableWidgetItem(f"Tier {tier_str}"))
-
-        self._preview_label.setText(f"Preview: {len(self._preview_entries)} entries to import")
+        self._preview_table.setRowCount(len(self._items))
+        for row, item in enumerate(self._items):
+            tier = default_tier if item["tier"] is None else item["tier"]
+            keys = ", ".join(field["key"] for field in item["fields"]) or "name only"
+            for column, text in enumerate(("/".join(item["folder"]), item["name"], keys, f"Tier {tier}")):
+                self._preview_table.setItem(row, column, QTableWidgetItem(text))
+        self._preview_label.setText(f"Preview: {len(self._items)} entries to import")
+        return True
 
     # ---- Import execution ----
 
     def _start_import(self):
         """Kick off the background import."""
-        fmt_id = self._format_combo.currentData()
-        tier = self._tier_combo.currentData()
-        conflict = self._conflict_combo.currentData()
-        keepass_pw = self._keepass_pw_input.text() if fmt_id == "keepass" else None
-
-        self._progress_bar.setRange(0, 0)  # Indeterminate
-        self._progress_status.setText("Starting import...")
-
         self._worker = _ImportWorker(
-            vault=self._vault,
-            file_path=self._file_path,
-            format_id=fmt_id,
-            tier=tier,
-            conflict_mode=conflict,
-            keepass_password=keepass_pw,
-        )
+            self._vault, self._items, self._tier_combo.currentData(), self._conflict_combo.currentData())
         self._worker.finished.connect(self._on_import_finished)
         self._worker.start()
         track_worker(self._worker)
 
-    @Slot(int, str)
-    def _on_import_finished(self, count: int, error: str):
-        """Handle import completion."""
+    @Slot(object, str)
+    def _on_import_finished(self, report, stopped: str):
+        """Say what went in and what did not. Only an import that left nothing out is called complete."""
+        self._worker = None
+        complete = report is not None and not report.left_out
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(100)
-        self._imported_count = count
+        for title in (self._title_label, self._progress_title):
+            title.setText("Import Complete" if complete else "Not Everything Was Imported")
+        self._progress_status.setPlainText(stopped or str(report))
+        self._progress_status.setStyleSheet(
+            f"color: {COLORS['success' if complete else 'error']}; font-size: 13px;")
+        self._cancel_btn.setVisible(True)
+        self._cancel_btn.setText("Done" if complete else "Close")
 
-        if error:
-            self._progress_title.setText("Import Failed")
-            self._progress_status.setText(f"Error: {error}")
-            self._progress_status.setStyleSheet(f"color: {COLORS['error']}; font-size: 13px;")
-            self._cancel_btn.setVisible(True)
-            self._cancel_btn.setText("Close")
-        else:
-            self._progress_title.setText("Import Complete")
-            self._progress_status.setText(f"Successfully imported {count} entries.")
-            self._progress_status.setStyleSheet(
-                f"color: {COLORS['success']}; font-size: 13px;"
-            )
-            # Show done button
-            self._cancel_btn.setVisible(True)
-            self._cancel_btn.setText("Done")
-            self._cancel_btn.clicked.disconnect()
-            self._cancel_btn.clicked.connect(self.accept)
+    def reject(self):
+        """Not while the import runs: it would go on, and nobody would see what it leaves out."""
+        if self._worker is None:
+            super().reject()

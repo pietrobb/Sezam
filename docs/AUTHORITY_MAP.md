@@ -213,6 +213,7 @@ Local changes; the push sends them and the server decides there.
 | `set_password_after_shares` | the KEK wrap of a vault without a server, after its shares opened it | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `org_recovery_server:reset_with_shares` |
 | `settle_handover_envelopes` | drops or marks sent the envelopes of a handover that failed or landed | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.team_migration:hand_over_admin` |
 | `setup_org_recovery` | printed shares of a vault without a server | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_org_recovery_resetup_review_n4.py |
+| `takes_no_tier2` | — | — | — | test_an_import_names_what_it_leaves_out.py |
 | `unlock` | opens the vault with the master password | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
 | `unlock_with_kek` | opens the vault with a KEK (broker session) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_ai_s1b_control.py |
 | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |

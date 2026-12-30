@@ -348,22 +348,23 @@ def test_gui_server_connect_snapshots_first_and_fails_closed(server, tmp_path, q
 
 def test_gui_import_snapshots_first_and_fails_closed(tmp_path, qapp):
     from sezam.gui.import_wizard import _ImportWorker
+    from sezam.importers import Report, read_items
 
     def run(vault):
         done = []
-        worker = _ImportWorker(vault, str(_csv(tmp_path)), "csv", None, "duplicate")
-        worker.finished.connect(lambda count, err: done.append((count, err)))
+        worker = _ImportWorker(vault, read_items("csv", _csv(tmp_path)), None, "duplicate")
+        worker.finished.connect(lambda report, err: done.append((report, err)))
         worker.run()
         return done[0]
 
     vault = _make_vault(tmp_path / "v")
-    assert run(vault) == (1, "")
+    assert run(vault) == (Report(imported=1), "")
     assert _reasons(tmp_path / "v") == ["import"]
     vault.lock()
 
     broken = _make_vault(tmp_path / "b")
     _break_snapshots(tmp_path / "b")
-    count, err = run(broken)
-    assert count == 0 and "snapshot failed" in err
+    report, err = run(broken)
+    assert report is None and "snapshot failed" in err
     assert broken.db.fetchone("SELECT COUNT(*) FROM entries")[0] == 1
     broken.lock()

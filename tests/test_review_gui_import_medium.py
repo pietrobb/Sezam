@@ -99,7 +99,8 @@ def _kp_entry(title, group, otp=None, custom=None):
 
 
 def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
-    from sezam.importers.keepass import _import_database
+    from sezam.importers import Report, import_items
+    from sezam.importers.keepass import keepass_items
 
     root = _group("Root")
     work = _group("Work", root)
@@ -121,7 +122,7 @@ def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
         ],
     )
 
-    assert _import_database(vault, kp, None, "duplicate") == 2
+    assert import_items(vault, list(keepass_items(kp)), conflict_mode="duplicate") == Report(imported=2)
     entries = _entries(vault)
     assert set(entries) == {"XC", "Native"}
 
@@ -143,7 +144,7 @@ def test_g2_keepass_keeps_otp_and_skips_recycle_bin(vault):
 
 
 def test_g3_bitwarden_import_tolerates_json_nulls(vault, tmp_path):
-    from sezam.importers.bitwarden import import_bitwarden
+    from sezam.importers import Report, import_items, read_items
 
     export = {
         "folders": None,
@@ -159,7 +160,7 @@ def test_g3_bitwarden_import_tolerates_json_nulls(vault, tmp_path):
     source = tmp_path / "bw.json"
     source.write_text(json.dumps(export), encoding="utf-8")
 
-    assert import_bitwarden(vault, source) >= 1
+    assert import_items(vault, read_items("bitwarden", source)) == Report(imported=2)
     assert "Nully" in _entries(vault)
 
 

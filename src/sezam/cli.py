@@ -24,6 +24,7 @@ from typing import Callable, Optional
 import click
 
 from .crypto.kdf import benchmark_argon2
+from .importers import CONFLICTS, READERS, ImportStopped, import_items, read_items
 from .password import estimate_strength, generate_passphrase, generate_password
 from .securefile import csv_escape, private_output
 from .usernames import normalize_username
@@ -2415,23 +2416,27 @@ def _export_bitwarden(vault: Vault, dest: str, allow_incomplete: bool = False) -
     return skipped
 
 
-# ── Import command (extended with 1password and plaintext) ──
+# ── Import command ──
 
 
 @main.command("import")
 @click.argument("source", type=click.Path(exists=True))
+@click.option("--format", "fmt", type=click.Choice([*READERS, "older-sezam"]), required=True)
 @click.option(
-    "--format", "fmt",
-    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext", "older-sezam"]),
-    required=True,
+    "--on-conflict", type=click.Choice(CONFLICTS), default="skip", show_default=True,
+    help="An entry of the same name is there with another text: skip keeps the vault's and names the entry, "
+    "overwrite takes the file's, duplicate keeps both.",
 )
 @click.option(
     "--everything", is_flag=True,
     help="older-sezam: import every folder and entry, not only the changes it never sent.",
 )
-def import_data(source: str, fmt: str, everything: bool):
+def import_data(source: str, fmt: str, on_conflict: str, everything: bool):
     """Import entries from CSV, KeePass, Bitwarden, 1Password, plaintext, or
-    a vault / backup file an older Sezam made (older-sezam)."""
+    a vault / backup file an older Sezam made (older-sezam).
+
+    What is in the vault already with the same text is left alone. An entry
+    that does not go in is named, and the command ends with code 1."""
     older = None
     if fmt == "older-sezam":
         from .vault.older_vault import OlderVaultError, read_older_vault
@@ -2446,42 +2451,30 @@ def import_data(source: str, fmt: str, everything: bool):
         _clear_failed_attempts()
     vault = _open_vault()
     _unlock_vault(vault)
-
-    from .vault.snapshots import SnapshotError, take_snapshot
-
-    try:
-        take_snapshot(vault.db, "import")
-    except SnapshotError as exc:
-        vault.lock()
-        raise click.ClickException(str(exc)) from exc
-
-    if fmt == "csv":
-        from .importers.csv_import import import_csv
-        count = import_csv(vault, source)
-    elif fmt == "keepass":
-        from .importers.keepass import import_keepass
-        count = import_keepass(vault, source)
-    elif fmt == "bitwarden":
-        from .importers.bitwarden import import_bitwarden
-        count = import_bitwarden(vault, source)
-    elif fmt == "1password":
-        count = _import_1password(vault, source)
-    elif fmt == "plaintext":
-        count = _import_plaintext(vault, source)
-    elif fmt == "older-sezam":
+    if older is not None:
         from .vault.older_vault import import_older_vault
+        from .vault.snapshots import SnapshotError, take_snapshot
 
+        try:
+            take_snapshot(vault.db, "import")
+        except SnapshotError as exc:
+            vault.lock()
+            raise click.ClickException(str(exc)) from exc
         report = import_older_vault(vault, older, everything=everything)
         vault.lock()
         _report_older_import(source, older.schema_version, report)
         return
-    else:
-        click.echo(f"Unknown format: {fmt}", err=True)
-        vault.lock()
-        sys.exit(1)
 
-    vault.lock()
-    click.echo(f"Imported {count} entries.")
+    try:
+        password = [_get_password("KeePass master password: ")] if fmt == "keepass" else []
+        report = import_items(vault, read_items(fmt, source, *password), conflict_mode=on_conflict)
+    except ImportStopped as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        vault.lock()
+    click.echo(str(report), err=bool(report.left_out))
+    if report.left_out:
+        sys.exit(1)
 
 
 def _report_older_import(source: str, schema_version: int, report: dict) -> None:
@@ -2503,245 +2496,6 @@ def _report_older_import(source: str, schema_version: int, report: dict) -> None
             f"its password alone does not open: {', '.join(report['unreadable'])}.", err=True,
         )
     click.echo("The changes are sent on the next 'sezam push'.")
-
-
-def _import_1password(
-    vault: Vault,
-    source: str,
-    tier: Optional[int] = None,
-    conflict_mode: str = "duplicate",
-) -> int:
-    """Import entries from a 1Password .1pux file.
-
-    .1pux files are ZIP archives containing export.data (JSON).
-    """
-    import zipfile
-
-    try:
-        with zipfile.ZipFile(source, "r") as zf:
-            # 1pux files contain export.data as the main JSON payload
-            if "export.data" not in zf.namelist():
-                click.echo("Invalid .1pux file: missing export.data", err=True)
-                return 0
-            raw = zf.read("export.data")
-            data = json.loads(raw)
-    except zipfile.BadZipFile:
-        click.echo("Not a valid ZIP/.1pux file.", err=True)
-        return 0
-
-    count = 0
-    claimed: set[str] = set()
-    for account in data.get("accounts", []):
-        for op_vault in account.get("vaults", []):
-            vault_name = op_vault.get("attrs", {}).get("name", "")
-            for item in op_vault.get("items", []):
-                item_data = item.get("item", {})
-                if not item_data:
-                    continue
-
-                # Skip trashed items
-                if item.get("trashed", False):
-                    continue
-
-                overview = item_data.get("overview", {})
-                details = item_data.get("details", {})
-
-                name = overview.get("title", "Untitled")
-                tags = overview.get("tags", [])
-
-                fields = []
-                sort_order = 0
-
-                # Process login fields from details.loginFields
-                for lf in details.get("loginFields", []):
-                    designation = lf.get("designation", "")
-                    field_value = lf.get("value", "")
-                    if not field_value:
-                        continue
-
-                    if designation == "username":
-                        fields.append({
-                            "key": "username",
-                            "value": field_value,
-                            "sensitive": False,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-                    elif designation == "password":
-                        fields.append({
-                            "key": "password",
-                            "value": field_value,
-                            "sensitive": True,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-
-                # Process sections and section fields
-                for section in details.get("sections", []):
-                    for sf in section.get("fields", []):
-                        field_key = sf.get("title") or sf.get("id", f"field_{sort_order}")
-                        field_val = sf.get("value", {})
-
-                        # 1Password stores values as typed objects
-                        if isinstance(field_val, dict):
-                            # Common types: string, concealed, url, email, date, etc.
-                            actual_value = (
-                                field_val.get("string")
-                                or field_val.get("concealed")
-                                or field_val.get("url")
-                                or field_val.get("email")
-                                or field_val.get("totp")
-                                or str(field_val.get("date", ""))
-                                or ""
-                            )
-                        else:
-                            actual_value = str(field_val) if field_val else ""
-
-                        if not actual_value:
-                            continue
-
-                        is_sensitive = "concealed" in sf.get("value", {}) if isinstance(sf.get("value"), dict) else False
-
-                        fields.append({
-                            "key": field_key,
-                            "value": actual_value,
-                            "sensitive": is_sensitive,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-
-                # URLs from overview
-                for url_obj in overview.get("urls", []):
-                    url = url_obj.get("url", "")
-                    if url:
-                        fields.append({
-                            "key": "url",
-                            "value": url,
-                            "sensitive": False,
-                            "sort_order": sort_order,
-                        })
-                        sort_order += 1
-                        break  # Only first URL
-
-                # Notes from details.notesPlain
-                notes = details.get("notesPlain", "")
-                if notes:
-                    fields.append({
-                        "key": "notes",
-                        "value": notes,
-                        "sensitive": False,
-                        "sort_order": sort_order,
-                    })
-                    sort_order += 1
-
-                if not fields:
-                    continue
-
-                # Use vault name as folder
-                from .importers import import_entry
-
-                folder_path = vault_name
-                node_id = _ensure_folder_path(vault, folder_path)
-                if import_entry(
-                    vault,
-                    node_id,
-                    name,
-                    fields,
-                    tier,
-                    conflict_mode,
-                    tags if tags else None,
-                    claimed=claimed,
-                ):
-                    count += 1
-
-    return count
-
-
-def _import_plaintext(vault: Vault, source: str) -> int:
-    """Import entries from a plaintext file.
-
-    Format: blocks separated by blank lines, each block is an entry.
-    First line = entry name, subsequent lines = key: value pairs.
-
-    Example:
-        My Email
-        username: user@example.com
-        password: secret123
-
-        SSH Server
-        host: 192.168.1.1
-        user: root
-        password: p4ssw0rd
-    """
-    with open(source, encoding="utf-8") as f:
-        content = f.read()
-
-    blocks = content.strip().split("\n\n")
-    root_node_id = vault.db.get_meta("root_node_id")
-    count = 0
-
-    for block in blocks:
-        lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
-        if not lines:
-            continue
-
-        # First line is the entry name
-        name = lines[0].rstrip(":")
-        fields = []
-        sort_order = 0
-
-        for line in lines[1:]:
-            if ":" not in line:
-                continue
-            key, _, value = line.partition(":")
-            key = key.strip()
-            value = value.strip()
-            if not key:
-                continue
-
-            # Heuristic: mark password/secret/key fields as sensitive
-            is_sensitive = any(
-                s in key.lower()
-                for s in ("password", "secret", "key", "token", "pin", "private")
-            )
-
-            fields.append({
-                "key": key,
-                "value": value,
-                "sensitive": is_sensitive,
-                "sort_order": sort_order,
-            })
-            sort_order += 1
-
-        if not fields:
-            continue
-
-        vault.create_entry(root_node_id, name, fields)
-        count += 1
-
-    return count
-
-
-def _ensure_folder_path(vault: Vault, folder_path: str) -> str:
-    """Create folder hierarchy if needed, return leaf node ID."""
-    if not folder_path:
-        return vault.db.get_meta("root_node_id")
-
-    parts = [p for p in folder_path.split("/") if p]
-    current_node = vault.db.get_meta("root_node_id")
-
-    for part in parts:
-        children = vault.list_nodes(current_node)
-        found = None
-        for child in children:
-            if child["name"].lower() == part.lower():
-                found = child["id"]
-                break
-        if found is None:
-            found = vault.create_node(part, current_node)
-        current_node = found
-
-    return current_node
 
 
 # ── Push / Pull ──

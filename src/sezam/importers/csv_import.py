@@ -13,10 +13,9 @@ from __future__ import annotations
 
 import csv
 from collections import defaultdict
-from pathlib import Path
 
 from ..securefile import csv_unescape
-from . import import_entry
+from .items import item
 
 _VALID_TIERS = {"0", "1", "2"}
 
@@ -51,108 +50,55 @@ def join_folder_path(parts) -> str:
     return "/".join(part.replace("\\", "\\\\").replace("/", "\\/") for part in parts)
 
 
-def import_csv(
-    vault,
-    source: str | Path,
-    tier: int | None = None,
-    conflict_mode: str = "duplicate",
-) -> int:
-    """Import entries from a Sezam-format CSV file.
-
-    Groups rows into entries (see read_csv_entries).
-    Returns number of entries imported.
-    """
-    count = 0
-    claimed: set[str] = set()
-    for item in read_csv_entries(source):
-        # Resolve or create folder path
-        node_id = _ensure_folder_path(vault, item["folder"])
-        entry_tier = item["tier"] if item["tier"] is not None else tier
-        if import_entry(
-            vault, node_id, item["name"], item["fields"], entry_tier, conflict_mode,
-            claimed=claimed,
-        ):
-            count += 1
-
-    return count
-
-
-def read_csv_entries(source: str | Path) -> list[dict]:
-    """Rows grouped into entries: {folder, name, fields, tier}, in file order.
+def read_csv(source) -> list[dict]:
+    """Rows grouped into entries, in file order. A file with a row that cannot be right is not taken at all: half an
+    entry would be worse than the line to repair.
 
     Rows of one (folder, name) form one entry. Two entries with the same
     name in one folder (lockout review M3) are told apart by the optional
     ``entry`` column that ``sezam export --format csv`` writes; without it,
     a field key that repeats starts the next entry of that name.
     """
-    entries: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
-    tiers: dict[tuple[str, str, str], int | None] = {}
-    occurrence: dict[tuple[str, str], int] = defaultdict(int)
+    entries: dict[tuple, list[tuple]] = defaultdict(list)
+    tiers: dict[tuple, int] = {}
+    occurrence: dict[tuple, int] = defaultdict(int)
+    csv.field_size_limit(2**31 - 1)  # the module's own limit is a note of 128 KiB; an entry may have 1 MiB
 
     with open(source, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
-        has_entry_column = "entry" in (reader.fieldnames or [])
-        for line, row in enumerate(reader, start=2):
-            folder = join_folder_path(split_folder_path(csv_unescape(row.get("folder") or "")))
-            name = csv_unescape(row.get("name") or "").strip()
-            field_key = csv_unescape(row.get("field_key") or "").strip()
-            field_value = csv_unescape(row.get("field_value") or "")
-            field_type = csv_unescape(row.get("field_type") or "").strip() or None
-            sensitive = (row.get("sensitive") or "false").lower() in ("true", "1", "yes")
-            tier_str = (row.get("tier") or "").strip()
-            if tier_str and tier_str not in _VALID_TIERS:
+        missing = [name for name in ("name", "field_key", "field_value") if name not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"Its first line does not name the columns {', '.join(missing)}, separated by commas.")
+        has_entry_column = "entry" in reader.fieldnames
+        for row in reader:
+            repair = "Repair that line, or delete it, and import the file again."
+            if None in row or None in row.values():
+                raise ValueError(f"Line {reader.line_num}: it has more or fewer cells than the first line. {repair}")
+            tier = (row.get("tier") or "").strip()
+            if tier and tier not in _VALID_TIERS:
                 # A typo must not silently drop a secret to tier 0/inherit,
                 # nor create a tier nothing else understands.
-                raise ValueError(f"Line {line}: invalid tier {tier_str!r} (expected 0, 1 or 2)")
-            row_tier = int(tier_str) if tier_str else None
-
-            if not name:
+                raise ValueError(f"Line {reader.line_num}: invalid tier, expected 0, 1 or 2. {repair}")
+            if not (row["name"] or row["field_key"] or row["field_value"]):
                 continue
+            row = {column: csv_unescape(cell) for column, cell in row.items()}
+            name, field_key = row["name"], row["field_key"]
+            if not has_entry_column:  # written by hand: "folder, name, ..." with a space after the comma
+                name, field_key = name.strip(), field_key.strip()
 
+            folder = tuple(split_folder_path(row.get("folder", "")))
             if has_entry_column:
-                key = (folder, name, (row.get("entry") or "").strip())
+                key = (folder, name, row["entry"].strip())
             else:
                 key = (folder, name, str(occurrence[(folder, name)]))
-                if field_key and any(f["key"] == field_key for f in entries.get(key, ())):
+                if field_key and any(field[0] == field_key for field in entries.get(key, ())):
                     occurrence[(folder, name)] += 1
                     key = (folder, name, str(occurrence[(folder, name)]))
             fields = entries[key]  # a row without field_key is an entry without fields
-            if field_key:
-                field = {
-                    "key": field_key,
-                    "value": field_value,
-                    "sensitive": sensitive,
-                    "sort_order": len(fields),
-                }
-                if field_type:
-                    field["field_type"] = field_type
-                fields.append(field)
-            if row_tier is not None:
-                tiers[key] = row_tier
+            if field_key or row["field_value"]:
+                sensitive = row.get("sensitive", "").lower() in ("true", "1", "yes")
+                fields.append((field_key, row["field_value"], sensitive, row.get("field_type", "").strip() or None))
+            if tier:
+                tiers[key] = int(tier)
 
-    return [
-        {"folder": folder, "name": name, "fields": fields, "tier": tiers.get((folder, name, tag))}
-        for (folder, name, tag), fields in entries.items()
-    ]
-
-
-def _ensure_folder_path(vault, folder_path: str) -> str:
-    """Create folder hierarchy if needed, return leaf node ID."""
-    if not folder_path:
-        return vault.db.get_meta("root_node_id")
-
-    parts = split_folder_path(folder_path)
-    current_node = vault.db.get_meta("root_node_id")
-
-    for part in parts:
-        children = vault.list_nodes(current_node)
-        found = None
-        for child in children:
-            if child["name"].lower() == part.lower():
-                found = child["id"]
-                break
-        if found is None:
-            found = vault.create_node(part, current_node)
-        current_node = found
-
-    return current_node
+    return [item(key[0], key[1], fields, tier=tiers.get(key)) for key, fields in entries.items()]

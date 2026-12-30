@@ -344,7 +344,7 @@ def test_an_export_and_import_opens_nothing_to_an_ai_agent(team, tmp_path):  # n
     left in a deleted folder, which had closed it, came back open. So did, on 62c4924 too, what lies in a shared
     folder, for the member: he cannot read the admin's rule for it, so his agent sees nothing there."""
     from sezam import cli
-    from sezam.importers.csv_import import import_csv
+    from sezam.importers import import_items, read_items
     from sezam.mcp.approval import ApprovalManager
     from sezam.mcp.broker import MCPBroker
 
@@ -379,7 +379,7 @@ def test_an_export_and_import_opens_nothing_to_an_ai_agent(team, tmp_path):  # n
         assert agent_sees(vault) == sees
         cli._export_csv(vault, str(tmp_path / "export.csv"), allow_incomplete=True)
         fresh = _vault(tmp_path / f"fresh {len(sees)}", "fresh")
-        import_csv(fresh, tmp_path / "export.csv")
+        assert not import_items(fresh, read_items("csv", tmp_path / "export.csv")).left_out
         assert (items(fresh), agent_sees(fresh)) == (items(vault), sees)
         fresh.lock()
 
@@ -819,7 +819,7 @@ def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
     """Bob writes in Ops. He saves his vault, deletes an item of his own and one of Ops by mistake and takes the
     file back. It stopped at the first item of Ops, which stands first in the file, and brought nothing."""
     from sezam import cli
-    from sezam.importers.csv_import import import_csv
+    from sezam.importers import import_items, read_items
 
     t = team
     his = t.bob.create_personal_folder("His")
@@ -828,7 +828,7 @@ def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
     before, seen = tree(t.bob, None), _seen_by_an_agent(t.bob)
     cli._export_csv(t.bob, str(tmp_path / "x.csv"))
     t.bob.delete_entry(bank), t.bob.delete_entry(t.x)
-    import_csv(t.bob, tmp_path / "x.csv", conflict_mode=conflict)
+    assert not import_items(t.bob, read_items("csv", tmp_path / "x.csv"), conflict_mode=conflict).left_out
     assert tree(t.bob, None) == before and _seen_by_an_agent(t.bob) == seen
     assert t.bobs.push()["conflicts"] == []
     t.client.pull()
@@ -838,7 +838,7 @@ def test_bob_takes_back_what_he_saved(team, tmp_path, conflict):  # noqa: F811
 def test_the_admin_takes_back_a_shared_folder_closed_to_an_ai_agent(team, tmp_path):  # noqa: F811
     """Red on 62c4924 too: the folder's rule stands with each item in the file, and stopped the import."""
     from sezam import cli
-    from sezam.importers.csv_import import import_csv
+    from sezam.importers import import_items, read_items
 
     t = team
     fin = t.admin.create_node("Fin", tier=2)
@@ -847,20 +847,21 @@ def test_the_admin_takes_back_a_shared_folder_closed_to_an_ai_agent(team, tmp_pa
     _share_with_logged_member(t.url, t.admin, t.carol_id, fin, "read")
     cli._export_csv(t.admin, str(tmp_path / "x.csv"))
     t.admin.delete_entry(item)
-    import_csv(t.admin, tmp_path / "x.csv", conflict_mode="skip")
+    assert not import_items(t.admin, read_items("csv", tmp_path / "x.csv"), conflict_mode="skip").left_out
     assert "Fin/salary" in tree(t.admin, None) and "Fin/salary" not in _seen_by_an_agent(t.admin)
 
 
 def test_an_item_closed_to_an_ai_agent_does_not_come_back_open(team, tmp_path):  # noqa: F811
     """The file says "closed", and Ops is a shared folder an agent sees. The item does not go in without a word."""
-    from sezam.importers.csv_import import import_csv
+    from sezam.importers import import_items, read_items
 
     t = team
     assert "Ops/x" in _seen_by_an_agent(t.admin)
     before = tree(t.admin, None)
     (tmp_path / "x.csv").write_text("folder,name,field_key,field_value,sensitive,tier\nOps,card,pin,1234,1,2\n")
-    with pytest.raises(ValueError, match="cannot be in a shared team folder"):
-        import_csv(t.admin, tmp_path / "x.csv")
+    report = import_items(t.admin, read_items("csv", tmp_path / "x.csv"))
+    [(why, named)] = report.left_out.items()
+    assert "cannot be in a shared team folder" in why and named == ["Ops/card"] and report.imported == 0
     assert tree(t.admin, None) == before
 
 

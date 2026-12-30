@@ -2887,7 +2887,7 @@ TOTP seed je uložený ako field v `encrypted_data`:
 | KeePass `.kdbx` (cez `pykeepass`) | CSV (po explicitnom potvrdení + varovanie) |
 | Bitwarden JSON | Bitwarden JSON (pre migráciu) |
 | 1Password `.1pux` | |
-| Plain text (`name: value` bloky) | |
+| Plain text (`meno:používateľ:heslo` v riadku, alebo meno a pod ním riadky `pole: hodnota`) | |
 
 **CSV formát:**
 ```csv
@@ -2903,7 +2903,20 @@ Aby export + import nič nestratil (review 526419e N1): záznam bez polí je jed
 
 Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktoré toto zariadenie nevie dešifrovať (chýbajúci DEK, poškodený blob, podpriečinok zdieľaného priečinka s vlastným kľúčom, ktorý členovi zdieľaný nebol). Ak nejaký chýba, export nezapíše nič a skončí s chybou `Nothing was written: … is INCOMPLETE: N folder(s) … and M entr(y/ies) …` (review 526419e N2, review 13 bod 5). S `--allow-incomplete` zapíše, čo zariadenie prečíta, a vypíše to isté varovanie; desktop sa v okne „Export Incomplete“ opýta, či uložiť aj tak. Priečinky zdieľané s členom sú v exporte (pod menom `(shared folder …)`, ak ich meno je pod kľúčom nadradeného priečinka admina); do počtu vynechaných sa nerátajú (predtým ich počet odčítal a člen dostal „INCOMPLETE: -1 folder(s)“, alebo jeho nečitateľný priečinok zostal skrytý).
 
-**Konflikty mien pri importe** (`skip` / `overwrite` / `duplicate`): položka sa páruje len so záznamom rovnakého mena, ktorý ešte nevzala iná položka toho istého importu (od najstaršieho). Dve položky „Gmail" v jednom priečinku tak nikdy nesplynú do jednej; opakovaný import ich spáruje každú s jedným existujúcim záznamom.
+**Čo import sľubuje** (`importers/__init__.py`, `importers/into_vault.py`; príkaz aj okno, každý formát): po importe je každá položka súboru v trezore s textom zo súboru, alebo je vymenovaná s dôvodom a s tým, čo sa dá urobiť.
+
+| Čo sa stane | Kde sa to povie |
+|---|---|
+| Položka je na svojom mieste s rovnakým textom | nezapíše sa nič; počet „In the vault already, with the same text“ |
+| Je tam s iným textom | rozhodne `--on-conflict`: `skip` (predvolené) nechá text trezora a položku vymenuje, `overwrite` vezme text súboru (starý ostáva v histórii), `duplicate` nechá obe |
+| Na jej miesto človek nesmie písať (zdieľaný priečinok má len na čítanie, položku vyrobil kolega, vrchná úroveň člena) | položka ide do jeho vlastného priečinka `Personal` pod rovnakou cestou a je vymenovaná; čo v zdieľanom priečinku ostalo bez zmeny, sa nekopíruje |
+| Trezor ju odmietne (`Refused`: tier 2 v zdieľanom priečinku, ktorý agent vidí; priveľa úrovní; viac ako 1 MB; priečinok sa tu neotvorí; tímový log tu ešte nie je) | `NOT IMPORTED: N` s menami a dôvodom, ostatné položky vojdú, kód 1 |
+| Súboru ako celku sa nedá veriť (riadok s iným počtom buniek, neznámy tier, chýbajúci stĺpec, polovica súboru, zlé heslo) | `Nothing was imported`, pred prvým zápisom aj pred snapshotom, s číslom riadku a bez jeho obsahu |
+| Neočakávaná chyba (plný disk, trezor medzitým zamknutý) | import sa zastaví, povie, čo vošlo, a pripomenie snapshot; opakovaný import pokračuje a nič nezdvojí |
+
+Rovnaký text znamená rovnaké kľúče a hodnoty polí; veľkosť písmen v mene, prázdne polia a poradie sa nerátajú. Prílohy (KeePass, 1Password) a passkey (Bitwarden) nemajú v Sezame miesto: položka vojde a chýbajúca príloha je vymenovaná.
+
+**Konflikty mien pri importe:** položka sa páruje len so záznamom rovnakého mena, ktorý ešte nevzala iná položka toho istého importu, a najprv s tým, ktorý má jej text. Dve položky „Gmail" v jednom priečinku tak nikdy nesplynú do jednej; opakovaný import ich spáruje každú s jej záznamom. Záznam, ktorý sa tu neotvorí, sa nepáruje. Z priečinkov s rovnakým menom má prednosť ten, čo je napísaný rovnako, potom súkromný pred zdieľaným.
 
 ## Appendix C: Chybové scenáre
 

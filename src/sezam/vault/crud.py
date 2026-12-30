@@ -82,7 +82,7 @@ from .team_log_local import (
     keep_identity_continuation, projected_team_state, publishable_anchor,
     record_account_anchor, team_folder_at_or_above,
 )
-from .team_log_state import SERVER_WRAP_META
+from .team_log_state import SERVER_WRAP_META, TeamLogMismatch
 from .sync_limits import (
     MAX_OBJECT_PAYLOAD_BYTES,
     SyncUnitTooLarge,
@@ -280,6 +280,15 @@ class VaultLocked(Exception):
     """Raised when vault operations are attempted while locked."""
 
 
+class Refused(RuntimeError, ValueError):
+    """The vault does not take this one folder or item and says why, before it changes anything. The next one may
+    go in: an import goes on after it, and after no error it does not know (importers)."""
+
+
+class NoWriteAccess(Refused):
+    """Only somebody else may write there: the folder or the item is shared with this account to read."""
+
+
 class OrgRecoveryExistsError(Exception):
     """A repeated org-recovery setup was not confirmed (it voids old shares)."""
 
@@ -403,8 +412,8 @@ class Vault:
         if team is None:
             # R16-Z SM23c: a pin without its log is not an unconfirmed founder;
             # the way out is a pull, as the web and the push guard say (INV-7).
-            raise RuntimeError("The independently confirmed team log is not downloaded yet; pull it first.")
-        raise RuntimeError(
+            raise Refused("The independently confirmed team log is not downloaded yet; pull it first.")
+        raise Refused(
             "The team log's founder is not confirmed on this device; "
             "compare their fingerprint out of band and use 'sezam team-log confirm-founder'."
         )
@@ -427,7 +436,7 @@ class Vault:
         found = state.dek_index.get(row["dek_id"]) if row and row["dek_id"] else None
         folder = found[0] if found else team_folder_at_or_above(self._db, state, node_id)
         if folder is not None and not teamlog.may_write(state, folder, self._user_id):
-            raise RuntimeError("The team log gives this account no write access to this folder")
+            raise NoWriteAccess("The team log gives this account no write access to this folder")
 
     def _require_owner_write(self, object_id: str, node_id: str, delete: bool = False) -> None:
         """A change to a folder or item another account made needs its
@@ -452,7 +461,7 @@ class Vault:
         team = local_team_state(self._db)
         if team is None or teamlog.is_admin(team, self._user_id):
             return
-        raise RuntimeError(
+        raise NoWriteAccess(
             "Read-only: another account made this and did not share it for editing; "
             "only they or an admin can change it"
         )
@@ -1619,11 +1628,11 @@ class Vault:
         new_dek_id, _ = self.dek_mgr.create_dek("tier2", node_id)
         return new_dek_id
 
-    def _takes_no_tier2(self, node_id: str) -> bool:
+    def takes_no_tier2(self, node_id: str) -> bool:
         """Whether the folder is a shared one or in one (_refuse_tier2_in_team_folder)."""
         try:
             self._refuse_tier2_in_team_folder(node_id)
-        except ValueError:
+        except (Refused, TeamLogMismatch):
             return True
         return False
 
@@ -1639,10 +1648,9 @@ class Vault:
             if current is None:
                 return
             if teamlog.is_team_folder(team, current):
-                raise ValueError(
-                    "A tier-2 entry cannot be in a shared team folder (its own key is not "
-                    "in the team log). Keep it in a separate folder with its own key: "
-                    "your personal folder, or a new team folder shared with whoever may read it."
+                raise Refused(
+                    "A tier-2 entry cannot be in a shared team folder: closed to AI agents, it has a key of its own, "
+                    "and nobody else gets that. Give it a folder of your own, or tier 1 (an agent has to ask first)."
                 )
             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
             current = row["parent_id"] if row else None
@@ -1884,7 +1892,7 @@ class Vault:
             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
             current = row["parent_id"] if row else None
         if above + below >= MAX_FOLDERS_ABOVE:
-            raise ValueError(
+            raise Refused(
                 f"Too deep: the other devices refuse a folder or item with {MAX_FOLDERS_ABOVE} "
                 "folders or more above it."
             )

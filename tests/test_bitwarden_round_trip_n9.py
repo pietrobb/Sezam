@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from sezam.cli import _export_bitwarden
 from sezam.crypto.kdf import Argon2Params
-from sezam.importers.bitwarden import import_bitwarden
+from sezam.importers import Report, import_items, read_items
 from sezam.vault.crud import Vault
 
 PARAMS = Argon2Params(time_cost=1, memory_cost=8_192, parallelism=1)
@@ -42,7 +42,7 @@ def test_bitwarden_export_imports_back_as_it_was(tmp_path):
 
     target = Vault.create(tmp_path / "b", "pw-123456789", PARAMS)
     try:
-        assert import_bitwarden(target, dest) == 4
+        assert import_items(target, read_items("bitwarden", dest)) == Report(imported=4)
         assert _tree(target) == before
     finally:
         target.lock()

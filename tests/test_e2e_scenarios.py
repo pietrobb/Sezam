@@ -1447,21 +1447,22 @@ class TestImportConflictModes:
         return [{"key": "password", "value": value, "sensitive": True}]
 
     def test_skip_overwrite_and_duplicate(self, unlocked_vault):
-        from sezam.importers import import_entry
+        from sezam.importers import Report, import_items
+        from sezam.importers.items import item
+
+        def bring(name, value, tier, mode):
+            return import_items(unlocked_vault, [item((), name, [("password", value, True)])], tier, mode)
 
         root_id = unlocked_vault.db.get_meta("root_node_id")
         original_id = unlocked_vault.create_entry(
             root_id, "Example", self._fields("original"), tier=0
         )
 
-        assert not import_entry(
-            unlocked_vault, root_id, "example", self._fields("skipped"), 2, "skip"
-        )
+        skipped = bring("example", "skipped", 2, "skip")
+        assert (skipped.imported, *skipped.left_out.values()) == (0, ["example"])
         assert unlocked_vault.read_entry(original_id)["fields"][0]["value"] == "original"
 
-        assert import_entry(
-            unlocked_vault, root_id, "EXAMPLE", self._fields("updated"), 1, "overwrite"
-        )
+        assert bring("EXAMPLE", "updated", 1, "overwrite") == Report(imported=1)
         entries = unlocked_vault.list_entries(root_id)
         assert [entry["id"] for entry in entries] == [original_id]
         updated = unlocked_vault.read_entry(original_id)
@@ -1469,15 +1470,13 @@ class TestImportConflictModes:
         assert updated["tier"] == 1
         assert updated["fields"][0]["value"] == "updated"
 
-        assert import_entry(
-            unlocked_vault, root_id, "Example", self._fields("duplicate"), 2, "duplicate"
-        )
+        assert bring("Example", "duplicate", 2, "duplicate") == Report(imported=1)
         entries = unlocked_vault.list_entries(root_id)
         assert len(entries) == 2
         assert sorted(entry["tier"] for entry in entries) == [1, 2]
 
     def test_csv_embedded_tier_overrides_selected_default(self, unlocked_vault, tmp_path):
-        from sezam.importers.csv_import import import_csv
+        from sezam.importers import Report, import_items, read_items
 
         source = tmp_path / "entries.csv"
         source.write_text(
@@ -1487,7 +1486,7 @@ class TestImportConflictModes:
             encoding="utf-8",
         )
 
-        assert import_csv(unlocked_vault, source, tier=2, conflict_mode="duplicate") == 2
+        assert import_items(unlocked_vault, read_items("csv", source), 2, "duplicate") == Report(imported=2)
         team_id, _ = unlocked_vault.resolve_path("team")
         imported = {entry["name"]: entry for entry in unlocked_vault.list_entries(team_id)}
         assert imported["Explicit"]["tier"] == 0
@@ -1498,7 +1497,7 @@ class TestImportConflictModes:
     ):
         import zipfile
 
-        from sezam.cli import _import_1password
+        from sezam.importers import Report, import_items, read_items
 
         source = tmp_path / "vault.1pux"
         payload = {
@@ -1523,9 +1522,7 @@ class TestImportConflictModes:
         with zipfile.ZipFile(source, "w") as archive:
             archive.writestr("export.data", json.dumps(payload))
 
-        assert _import_1password(
-            unlocked_vault, str(source), tier=2, conflict_mode="duplicate"
-        ) == 1
+        assert import_items(unlocked_vault, read_items("1password", source), 2, "duplicate") == Report(imported=1)
         node_id, _ = unlocked_vault.resolve_path("Imported")
         imported = unlocked_vault.list_entries(node_id)
         assert len(imported) == 1
@@ -1534,9 +1531,7 @@ class TestImportConflictModes:
         assert entry["tags"] == ["work"]
         assert entry["fields"][0]["value"] == "secret"
 
-        assert _import_1password(
-            unlocked_vault, str(source), tier=0, conflict_mode="skip"
-        ) == 0
+        assert import_items(unlocked_vault, read_items("1password", source), 0, "skip") == Report(there=1)
         assert len(unlocked_vault.list_entries(node_id)) == 1
 
     def test_gui_worker_wires_tier_and_conflict_to_all_formats(self):
@@ -1550,9 +1545,8 @@ class TestImportConflictModes:
             / "import_wizard.py"
         ).read_text(encoding="utf-8")
 
-        assert "self._file_path, self._tier, self._conflict_mode" in source
-        assert "tier=self._tier" in source
-        assert "conflict_mode=self._conflict_mode" in source
-        assert source.count("if import_entry(") == 1
+        # One call for every format, with what the person chose; test_an_import_names_what_it_leaves_out.py runs it.
+        assert "self._items, self._tier_combo.currentData(), self._conflict_combo.currentData()" in source
+        assert "import_items(*self._import)" in source
+        assert source.count("import_items(") == source.count("read_items(") == 1
         assert "1Password (.1pux)" in source
-        assert "from ..cli import _import_1password" in source

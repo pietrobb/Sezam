@@ -547,8 +547,8 @@ X25519 &mdash; ENCRYPTION pair (envelope encryption)
 <div class="code-block"><pre>sezam share &lt;path&gt; [--expires 24h] [--views 3]</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 
 <h3><code>sezam import</code></h3>
-<p>Import entries from external formats.</p>
-<div class="code-block"><pre>sezam import &lt;source&gt; --format csv|keepass|bitwarden</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<p>Import entries from a file of Sezam or of another password manager. What cannot go in is named, and the command ends with code 1 (see <a href="#import-export">Import / Export</a>).</p>
+<div class="code-block"><pre>sezam import &lt;source&gt; --format csv|keepass|bitwarden|1password|plaintext [--on-conflict skip|overwrite|duplicate]</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 
 <h3><code>sezam export</code></h3>
 <p>Export an encrypted backup (copy of <code>sezam.db</code>).</p>
@@ -1050,10 +1050,24 @@ sezam-gui</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></
 <h3>Supported import formats</h3>
 <table>
     <tr><th>Format</th><th>Module</th><th>Notes</th></tr>
-    <tr><td>CSV (Sezam format)</td><td><code>sezam.importers.csv_import</code></td><td>Folder/name/field structure</td></tr>
+    <tr><td>CSV (Sezam format)</td><td><code>sezam.importers.csv_import</code></td><td>Folder/name/field structure. The first line has to name the columns <code>name</code>, <code>field_key</code> and <code>field_value</code></td></tr>
     <tr><td>KeePass <code>.kdbx</code></td><td><code>sezam.importers.keepass</code></td><td>Requires <code>pykeepass>=4.0.0</code> (install with <code>python -m pip install -e ".[import]"</code> in the clone)</td></tr>
-    <tr><td>Bitwarden JSON</td><td><code>sezam.importers.bitwarden</code></td><td>Standard Bitwarden export format</td></tr>
+    <tr><td>Bitwarden JSON</td><td><code>sezam.importers.bitwarden</code></td><td>The format <code>.json</code>, not <code>.json (Encrypted)</code>. Logins, notes, cards, identities and SSH keys</td></tr>
+    <tr><td>1Password <code>.1pux</code></td><td><code>sezam.importers.onepassword</code></td><td>Each vault becomes a folder. Archived entries come in, deleted ones do not</td></tr>
+    <tr><td>Plain text</td><td><code>sezam.importers.plaintext</code></td><td><code>name:username:password</code> on one line, or a name with <code>field: value</code> lines below it up to an empty line</td></tr>
 </table>
+
+<h3>What an import promises</h3>
+<p>After an import each entry of the file is in the vault with the text the file has, or it is named with the reason and what you can do. This holds for every format, in the command and in the window.</p>
+<ul>
+    <li><strong>It is there already with the same text:</strong> nothing happens, so a file can be imported again at any time.</li>
+    <li><strong>It is there with another text:</strong> you choose. <code>skip</code> (the default) keeps what the vault has and names the entry, <code>overwrite</code> takes what the file has (the vault's text stays in the entry's history), <code>duplicate</code> keeps both.</li>
+    <li><strong>The place it had does not take it from you</strong> (a shared folder you only read, an entry a colleague made, a member's entry closed to AI agents outside his own folders): it goes into a folder of your own, <code>Personal</code>, under the same path, and is named. What is still in the shared folder unchanged is not copied.</li>
+    <li><strong>The vault refuses it</strong> (an entry closed to AI agents for a shared folder they see, more than 1 MB, more than 62 folders deep, a folder that does not open on this device): it is named as <code>NOT IMPORTED</code>, the rest goes in and the command ends with code 1.</li>
+    <li><strong>The file is damaged</strong> (a line with too few cells, an unknown tier, half a file): nothing is imported, and the message says which line to repair.</li>
+    <li><strong>Something unexpected happens</strong> (the disk is full): the import stops and says what went in. Import the file again to go on. The vault as it was before is a snapshot (<code>sezam snapshot list</code>).</li>
+</ul>
+<p>Files attached to an entry and passkeys have no place in Sezam. The entry comes in, and what is missing is named.</p>
 
 <h3>CSV format</h3>
 <div class="code-block"><pre>folder,name,field_key,field_value,sensitive,tier
@@ -1069,16 +1083,19 @@ sezam import data.csv --format csv
 sezam import vault.kdbx --format keepass
 
 # Import from Bitwarden
-sezam import export.json --format bitwarden</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+sezam import export.json --format bitwarden
+
+# Import from 1Password; what the file says replaces what the vault has
+sezam import data.1pux --format 1password --on-conflict overwrite</pre><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 
 <h3>GUI import wizard</h3>
 <p>The desktop GUI provides an import wizard with:</p>
 <ol>
-    <li>Format selection (CSV, KeePass, Bitwarden)</li>
+    <li>Format selection (CSV, KeePass, Bitwarden, 1Password, plain text)</li>
     <li>Preview before import</li>
     <li>Tier assignment for imported entries</li>
     <li>Conflict handling: skip, overwrite, or duplicate</li>
-    <li>Progress bar and summary</li>
+    <li>Progress bar, and at the end the same list as the command: what went in, what did not and why</li>
 </ol>
 
 <h3>Export</h3>

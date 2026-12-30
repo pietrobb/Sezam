@@ -124,6 +124,7 @@ VAULT: dict[str, Op] = {
                                        part_of=("sezam.vault.team_migration:hand_over_admin",)),
     "setup_org_recovery": local("printed shares of a vault without a server",
                                 "tests/test_org_recovery_resetup_review_n4.py"),
+    "takes_no_tier2": read("tests/test_an_import_names_what_it_leaves_out.py"),
     "unlock": local("opens the vault with the master password", "tests/test_e2e_scenarios.py"),
     "unlock_with_kek": local("opens the vault with a KEK (broker session)", "tests/test_ai_s1b_control.py"),
     "update_entry": pushed("an entry's fields", "tests/test_sync_state_machine.py"),
