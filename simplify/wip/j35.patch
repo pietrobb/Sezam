@@ -93,7 +93,7 @@ index 7aa44f2..d91c482 100644
              # Slow is not red (capability run 448): a test for a hang bounds it itself.
              return f"'{command}' on {sha}: timed out after {timeout} s, no test failed"
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 362c86c..580d92a 100644
+index 362c86c..11e9c0f 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -15564,9 +15564,8 @@ MUTANTS += (
@@ -292,7 +292,7 @@ index 362c86c..580d92a 100644
 +    ),
 +    Mutant(
 +        "WL23", "branch", "src/sezam/cli.py",
-+        '    skipped["entries"] += live - sum(1 for entry in entries if entry["node_id"] == node_id)\n',
++        '    skipped["entries"] += live + left_there - len(entries)\n',
 +        '    skipped["entries"] += live - len(entries)\n',
 +        (HELD + "test_what_was_put_into_a_folder_while_it_was_deleted_is_seen[an item-moved]",),
 +        'what was left in a deleted folder hides from the export that something else does not open',
@@ -356,15 +356,15 @@ index 362c86c..580d92a 100644
 +    ),
 +    Mutant(
 +        "WL32", "open", "src/sezam/vault/whose.py",
-+        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
-+        '            return False\n',
++        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n',
++        '            return False and (\n',
 +        (HELD + "test_a_folder_the_server_leaves_out_brings_no_line_for_what_lies_in_it[the folder and its key]",),
 +        "a server that leaves out a colleague's private folder and its key brings what lies in it into the list",
 +    ),
 +    Mutant(
 +        "WL33", "revert", "src/sezam/vault/whose.py",
-+        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
-+        '            return in_root\n',
++        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n',
++        '            return in_root and (\n',
 +        (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
 +        "an own item in the root is left out without a word when its key is not here",
 +    ),
@@ -426,7 +426,7 @@ index 362c86c..580d92a 100644
 +    ),
 +    Mutant(
 +        "WL42", "revert", "src/sezam/importers/__init__.py",
-+        '    if tier == 2 and vault.takes_no_tier2(node_id) and _closed_to_an_ai(vault, node_id):\n',
++        '    if tier == 2 and vault._takes_no_tier2(node_id) and _closed_to_an_ai(vault, node_id):\n',
 +        '    if False:\n',
 +        (HELD + "test_bob_takes_back_what_he_saved[skip]",
 +         HELD + "test_the_admin_takes_back_a_shared_folder_closed_to_an_ai_agent"),
@@ -610,14 +610,14 @@ index b3ca27e..c0e9397 100644
  
          for node in nodes:
 diff --git a/src/sezam/importers/__init__.py b/src/sezam/importers/__init__.py
-index 4ef0b75..d523180 100644
+index 4ef0b75..e2efbe2 100644
 --- a/src/sezam/importers/__init__.py
 +++ b/src/sezam/importers/__init__.py
 @@ -24,6 +24,8 @@ def import_entry(
          raise ValueError(f"Unsupported import conflict mode: {conflict_mode}")
      if claimed is None:
          claimed = set()
-+    if tier == 2 and vault.takes_no_tier2(node_id) and _closed_to_an_ai(vault, node_id):
++    if tier == 2 and vault._takes_no_tier2(node_id) and _closed_to_an_ai(vault, node_id):
 +        tier = None  # a member's file marks what lies in a shared folder: there the folder itself closes it
  
      existing = None
@@ -630,8 +630,8 @@ index 4ef0b75..d523180 100644
 +
 +def _closed_to_an_ai(vault, node_id: str) -> bool:
 +    """Whether an AI agent sees nothing in the folder, whatever an item says for itself."""
-+    from ..mcp.approval import ApprovalManager
-+    from ..mcp.broker import MCPBroker
++    from sezam.mcp.approval import ApprovalManager
++    from sezam.mcp.broker import MCPBroker
 +
 +    return MCPBroker(vault, ApprovalManager()).hidden_for_export()(node_id)
 diff --git a/src/sezam/mcp/broker.py b/src/sezam/mcp/broker.py
@@ -677,7 +677,7 @@ index a2a13df..d6eff67 100644
      def _get_effective_node_tier(self, node: dict) -> int:
          """Resolve a folder tier from the nearest explicit ancestor."""
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index 3c8f0b1..6ea44d3 100644
+index 3c8f0b1..cfdd21b 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -90,6 +90,7 @@ from .sync_limits import (
@@ -751,7 +751,7 @@ index 3c8f0b1..6ea44d3 100644
          new_dek_id, _ = self.dek_mgr.create_dek("tier2", node_id)
          return new_dek_id
  
-+    def takes_no_tier2(self, node_id: str) -> bool:
++    def _takes_no_tier2(self, node_id: str) -> bool:
 +        """Whether the folder is a shared one or in one (_refuse_tier2_in_team_folder)."""
 +        try:
 +            self._refuse_tier2_in_team_folder(node_id)
