@@ -1872,7 +1872,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..f0d421a 100644
+index 11e9c0f..e459921 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -2829,7 +2829,7 @@ index 11e9c0f..f0d421a 100644
          (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
          "an own item in the root is left out without a word when its key is not here",
      ),
-@@ -17497,11 +17188,342 @@ MUTANTS += (
+@@ -17497,11 +17188,433 @@ MUTANTS += (
      ),
      Mutant(
          "WL46", "revert", "src/sezam/vault/whose.py",
@@ -3170,6 +3170,97 @@ index 11e9c0f..f0d421a 100644
 +        "throw new Error(problems.join('\\n'));",
 +        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
 +        "a removal and a text wait for the same log, and the page says the same sentence twice",
++    ),
++)
++
++
++# The loss step of the random test (tests/test_sync_state_machine.py, _loss): the guard for every deletion of
++# package X. Each of these breaks one program in a way a careless deletion could, and the step has to see it. (GX14
++# to GX18 and PN1 to PN18 break the same rules for the guards that work without the step.)
++LW = "tests/test_a_loss_step_by_step.py::"
++
++MUTANTS += (
++    Mutant(
++        "LW1", "open", "web/static/js/app.js",
++        "    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage', '/api/team-log'].includes(path);\n",
++        "    const sends = options.method === 'POST' && ['/api/sync/stage', '/api/team-log'].includes(path);\n",
++        (LW + "test_page",),
++        "after 'No' the page sends what was typed to the server that went back",
++    ),
++    Mutant(
++        "LW2", "revert", "mobile/lib/services/sync_service.dart",
++        "          if (checkToken != null) ...{\n            'check_seq': checkSeq,\n",
++        "          if (checkToken == null) ...{\n            'check_seq': checkSeq,\n",
++        (LW + "test_phone",),
++        "the phone sends what waited, an old item among it, over the backup before it notices the loss",
++    ),
++    Mutant(
++        "LW3", "revert", "web/static/js/app.js",
++        "    if (objects.length) await exportWebDirtyObjects(objects);\n    if (queued.length || conflicts.length)",
++        "    if (queued.length || conflicts.length)",
++        (LW + "test_page",),
++        "page: 'Yes' saves no file, and what was typed is gone",
++    ),
++    Mutant(
++        "LW4", "open", "src/sezam/vault/sync_resync.py",
++        "        self._db.backup(exported)\n        logger.warning(\"Full resync: this device's copy saved to %s\", exported)\n",
++        "        self._db.execute(\"DELETE FROM entries WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')\")\n"
++        "        self._db.backup(exported)\n        logger.warning(\"Full resync: this device's copy saved to %s\", exported)\n",
++        (LW + "test_desktop",),
++        "desktop: the queue is emptied before the copy is made, so the copy lacks what was typed and not sent",
++    ),
++    Mutant(
++        "LW5", "open", "mobile/lib/services/sync_service.dart",
++        "    final written = await _exportDirtyObjects(\n      rows: dirty,\n",
++        "    final written = await _exportDirtyObjects(\n      rows: const [],\n",
++        (LW + "test_phone",),
++        "phone: the file it saves lacks what was typed and not sent",
++    ),
++    Mutant(
++        "LW6", "open", "web/static/js/app.js",
++        "    if (!window.confirm(t(messageKey, { detail }))) return false;\n",
++        "",
++        (LW + "test_page",),
++        "the page takes the server's older state and nobody was asked",
++    ),
++    Mutant(
++        "LW7", "open", "src/sezam/vault/sync_pull.py",
++        "            self._put_back_lost_team_log(resp.get(\"team_log_head\"))\n            return {\n",
++        "            self.full_resync(confirmed=True)\n            return {\n",
++        (LW + "test_desktop",),
++        "the desktop's pull says that the server went back and takes its state in the same breath, unsent texts and all",
++    ),
++    Mutant(
++        "LW8", "open", "src/sezam/vault/sync_pull.py",
++        "        if verdict in (\"head_behind\", \"reissued\"):\n            message = (\n",
++        "        if verdict == \"reissued\":\n            message = (\n",
++        (LW + "test_desktop",),
++        "the desktop takes a server that went back for a good one and says nothing",
++    ),
++    Mutant(
++        "LW9", "open", "mobile/lib/services/sync_service.dart",
++        "    if (!fullResync && gate == 'head_behind') {\n      await _db.setSetting(serverRollbackSetting, head.toString());\n",
++        "    if (!fullResync && gate == 'head_behind') {\n      await _db.setSetting(serverRollbackSetting, head.toString());\n"
++        "      await _pull(fullResync: true);\n",
++        (LW + "test_phone",),
++        "the phone says that the server went back and takes its state in the same breath",
++    ),
++    Mutant(
++        "LW10", "open", "src/sezam/vault/sync_pull.py",
++        "            self._put_back_lost_team_log(resp.get(\"team_log_head\"))\n            return {\n",
++        "            for obj in self._fetch_pull_pages(0)[\"objects\"]:\n"
++        "                if obj[\"object_type\"] == \"entry\" and not obj[\"is_deleted\"]:\n"
++        "                    self._db.execute(\"UPDATE entries SET is_deleted = 0 WHERE id = ?\", (obj[\"id\"],))\n"
++        "            return {\n",
++        (LW + "test_desktop",),
++        "an item deleted after the backup is back on the desktop's screen, and nobody said yes",
++    ),
++    Mutant(
++        "LW11", "open", "src/sezam/vault/team_log_local.py",
++        "        for folder in self._unless_retired_signed(sorted(f for f in missing if outermost(f))):\n",
++        "        for folder in ():\n",
++        (LW + "test_a_folder_that_left_the_shared_one_in_the_lost_week",),
++        "a folder ends on the key it got in the lost week: the colleague never reads what is typed there from now on",
 +    ),
  )
  
@@ -32834,10 +32925,10 @@ index 0000000..c610cdc
 +    assert "1 object(s)" in run(["status"]).output
 diff --git a/tests/test_a_loss_step_by_step.py b/tests/test_a_loss_step_by_step.py
 new file mode 100644
-index 0000000..a6edc5e
+index 0000000..052793d
 --- /dev/null
 +++ b/tests/test_a_loss_step_by_step.py
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,111 @@
 +"""The loss step of the random test (tests/test_sync_state_machine.py, ``_loss``), once for each program, by hand.
 +
 +The server is put back to an older backup in the middle of an ordinary week. The step then asks each program for
@@ -32885,23 +32976,27 @@ index 0000000..a6edc5e
 +    return sm.TeamLogMachine()
 +
 +
-+def _the_week_is_lost(machine, work) -> None:
++def _the_week_is_lost(machine, work, afterwards=lambda: None) -> None:
 +    """A backup; ``work``; each open program types once more and does not send it; the server is put back to the
-+    backup. Everybody says yes in the end, and the week goes on until all devices show the same."""
++    backup. Everybody says yes in the end; ``afterwards``; and the week goes on until all devices show the same."""
 +    try:
++        machine.track_member_keys()  # an invariant: Hypothesis calls it after each step
 +        machine._settle(lambda _obj: "server")
 +        machine.the_operator_makes_backups()
 +        machine.backups[:] = machine.backups[-1:]
 +        work()
 +        machine._loss(_Answers(YES))
++        afterwards()
 +    finally:
 +        machine.teardown()
 +
 +
-+def _saved(machine, kind: str) -> None:
-+    """The step really asked this program, and something was only in its saved copy."""
-+    assert machine.losses[f"{kind}: yes"] and machine.losses[f"{kind}: texts only in the saved copy"], (
-+        dict(machine.losses), machine._trace())
++def _asked(machine, kind: str) -> None:
++    """The step really asked this program, and something was only in the copy or file it saved. (Until D3 the desktop
++    sends again what the server lost, before anybody says yes: then nothing need be only in its copy.)"""
++    assert machine.losses[f"{kind}: yes"], machine.losses
++    if kind != "desktop" or sm.DESKTOP_SENDS_NOTHING:
++        assert machine.losses[f"{kind}: texts only in the saved copy"], machine.losses
 +
 +
 +def _ordinary_work(machine):
@@ -32911,21 +33006,21 @@ index 0000000..a6edc5e
 +
 +def test_desktop(machine):
 +    _the_week_is_lost(machine, _ordinary_work(machine))
-+    _saved(machine, "desktop")
++    _asked(machine, "desktop")
 +
 +
 +@pytest.mark.skipif(not sm.NODE, reason="the page needs Node 24.7 or newer")
 +def test_page(machine):
 +    machine.open_web_tab()
 +    _the_week_is_lost(machine, _ordinary_work(machine))
-+    _saved(machine, "page")
++    _asked(machine, "page")
 +
 +
 +def test_phone(machine):
 +    sm._phone_or_skip()
 +    machine.open_phone()
 +    _the_week_is_lost(machine, _ordinary_work(machine))
-+    _saved(machine, "phone")
++    _asked(machine, "phone")
 +
 +
 +def test_a_folder_that_left_the_shared_one_in_the_lost_week(machine):
@@ -32944,7 +33039,7 @@ index 0000000..a6edc5e
 +        machine._push("A")
 +        machine._pull("B")
 +
-+    _the_week_is_lost(machine, work)
++    _the_week_is_lost(machine, work, lambda: machine._change("A", below, "add entry", _Answers({})))
 diff --git a/tests/test_ai_r3_reseed.py b/tests/test_ai_r3_reseed.py
 index ac3338e..6805525 100644
 --- a/tests/test_ai_r3_reseed.py
@@ -38924,7 +39019,7 @@ index 989d53c..f3ae6d8 100644
      assert call("may_open_superseded", team=TEAM_G3, key="g1") is True
      assert call("may_open_superseded", team=revoked, key="g1") is False
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
-index 9af3de9..c132187 100644
+index 9af3de9..05ad1b3 100644
 --- a/tests/test_sync_state_machine.py
 +++ b/tests/test_sync_state_machine.py
 @@ -45,10 +45,11 @@ import sys
@@ -39039,7 +39134,7 @@ index 9af3de9..c132187 100644
 +    # How often a loss met each program, and what its user answered (_loss); the tests that run at random look at
 +    # it: too rare is the same as not there.
 +    losses: Counter = Counter()
-+    # Each example costs a `flutter test` (6 s): only the test that says so opens the phone for the last loss.
++    # Each example costs a `flutter test` (6 s): only one of the random tests opens the phone for the last loss.
 +    PHONE_AT_THE_END = False
      # Pending states that warn but hold nothing back: a settle does not wait on
      # them. The log is founded at the first invitation (ROOT_CAUSE_PLAN S6.1);
@@ -39082,7 +39177,16 @@ index 9af3de9..c132187 100644
          self.phone_password: str | None = None  # the one its vault opens with
          self.phone_wrote: dict[str, tuple] = {}
          self.log: list[str] = []
-@@ -583,6 +642,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -557,6 +616,8 @@ class SyncMachine(RuleBasedStateMachine):
+         self.second: dict[str, Vault] = {}
+         # Devices whose AI switch was pulled and not turned on since (ai_off).
+         self.ai_braked: set[str] = set()
++        # Device -> what its last push said it did not send (_moves_what_waits_for_a_move).
++        self.told_not_sent: dict[str, set[str]] = {}
+         for name in ("A", "B"):
+             self._add_device(name)
+         # A small shared tree, so that most steps touch objects both devices
+@@ -583,6 +644,7 @@ class SyncMachine(RuleBasedStateMachine):
      def _wind_down(self):
          try:
              if self.devices:
@@ -39090,7 +39194,7 @@ index 9af3de9..c132187 100644
                  self._settle(lambda _obj: "server")
                  self._check_new_device_matches()
                  self._withhold_archives_from_a_new_device()
-@@ -665,20 +725,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -665,20 +727,6 @@ class SyncMachine(RuleBasedStateMachine):
          """After a sync step: learn what the device now holds."""
          return self._learn(device, snapshot(self.devices[device].vault))
  
@@ -39111,7 +39215,7 @@ index 9af3de9..c132187 100644
      def _log_withholds_key(self, dev, obj: str) -> bool:
          """The account of ``dev`` is no admin in the server's log, which does
          not let it hold the key ``obj`` is sealed with."""
-@@ -710,19 +756,10 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -710,19 +758,10 @@ class SyncMachine(RuleBasedStateMachine):
                  # resync): it says so, and its next pull asks for the copy
                  # that opens (SPEC G4). The settle ends with everything read.
                  continue
@@ -39133,7 +39237,7 @@ index 9af3de9..c132187 100644
                  # again to it, at a server lying in a field (refused; the next
                  # pull brings them).
                  coverage_event("takeover of a rotated identity reads after its first full pull")
-@@ -735,15 +772,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -735,15 +774,6 @@ class SyncMachine(RuleBasedStateMachine):
                  # role is the authority). Back as admin, it reads it again.
                  coverage_event("former admin's device refuses a key the log withholds")
                  continue
@@ -39149,7 +39253,15 @@ index 9af3de9..c132187 100644
              if state[1].startswith("<unreadable") and dev is not None and self._behind_a_key_change(dev):
                  # Review 13 (06c2adf, replay 0): C connected before A changed
                  # the password; the folder keys wrapped again under the new KEK
-@@ -1090,16 +1118,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1084,22 +1114,14 @@ class SyncMachine(RuleBasedStateMachine):
+         try:
+             result = self._call(device, "push")
+             errors = sorted({c.get("error") for c in result.get("conflicts") or [] if c.get("error")})
++            self.told_not_sent[device] = {*(result.get("reseal_waits") or ()),
++                                          *(c.get("id") for c in result.get("conflicts") or [])}
+             self.log.append(f"{device}: push -> accepted {len(result.get('accepted') or [])}, "
+                             f"conflicts {len(result.get('conflicts') or [])}"
+                             + (f" {errors}" if errors else "")
                              + (" ROLLBACK WARNING" if result.get("rollback_warning") else ""))
              if result.get("rollback_warning"):
                  self.resync_due.add(device)
@@ -39166,7 +39278,7 @@ index 9af3de9..c132187 100644
          except Exception as exc:
              if not (failure and _injected(exc)):
                  if "full resync" in str(exc) or "full-resync" in str(exc):
-@@ -1132,11 +1150,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1132,11 +1154,6 @@ class SyncMachine(RuleBasedStateMachine):
                      refused.discard(device)
                      self._observe(device)
                      return self._push(device)
@@ -39178,7 +39290,7 @@ index 9af3de9..c132187 100644
                  self.log.append(f"{device}: push raised {type(exc).__name__}: {exc}")
                  raise AssertionError(f"{device}: push raised {exc!r}\n" + self._trace()) from exc
              self.log.append(f"{device}: push failed ({failure})")
-@@ -1151,54 +1164,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1151,54 +1168,6 @@ class SyncMachine(RuleBasedStateMachine):
                  undo()
          self._note_pushed(device, before, undo)
  
@@ -39233,7 +39345,7 @@ index 9af3de9..c132187 100644
      def _waits_for_full_resync(self, device: str, exc: Exception) -> bool:
          """R13 deep d12-tl1: a device that holds the rollback flag does nothing
          that needs a pull first; the refusal names the full resync, as its
-@@ -1247,8 +1212,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1247,8 +1216,6 @@ class SyncMachine(RuleBasedStateMachine):
                      self.log.append(f"{device}: pull wants a full resync: {exc}")
                      self.resync_due.add(device)
                      return
@@ -39242,7 +39354,7 @@ index 9af3de9..c132187 100644
                  if self._lie_refused(exc):
                      raise  # server_lies_in_a_field records the refusal
                  self.log.append(f"{device}: pull raised {type(exc).__name__}: {exc}")
-@@ -1328,8 +1291,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1328,8 +1295,7 @@ class SyncMachine(RuleBasedStateMachine):
          client = self._command(device).client
          blocker = client.full_resync_blocker()
          if blocker:
@@ -39252,7 +39364,7 @@ index 9af3de9..c132187 100644
              with pytest.raises(RuntimeError):  # the blocker (or a KEK not current)
                  client.full_resync(confirmed=True)
          if blocker and device in self.resync_due and "abandon-rekey" in blocker:
-@@ -1342,11 +1304,10 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1342,11 +1308,10 @@ class SyncMachine(RuleBasedStateMachine):
              self.log.append(f"{device}: full resync refused: {blocker}")
              return
          undo = _tamper_once(client, "GET", "/api/sync", lie, every=True) if lie else None
@@ -39266,7 +39378,7 @@ index 9af3de9..c132187 100644
              if lie is None:
                  self.log.append(f"{device}: full resync raised {type(exc).__name__}: {exc}")
                  raise AssertionError(f"{device}: full resync raised {exc!r}\n" + self._trace()) from exc
-@@ -1361,12 +1322,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1361,12 +1326,7 @@ class SyncMachine(RuleBasedStateMachine):
              if undo:
                  undo()
          self.log.append(f"{device}: full resync")
@@ -39280,7 +39392,7 @@ index 9af3de9..c132187 100644
          self._exported_by_full_resync(device)
          self.resync_due.discard(device)
          self.takeover_unpulled.discard(device)
-@@ -1647,10 +1603,13 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1647,10 +1607,13 @@ class SyncMachine(RuleBasedStateMachine):
                  try:
                      if resync:
                          # Its signature checks can meet the admin's rotated key too.
@@ -39294,7 +39406,7 @@ index 9af3de9..c132187 100644
                      if self._is_admin(user_id):
                          # 'sezam push' on an admin desktop: it also re-keys the
                          # folders of the members it revoked (their queue).
-@@ -1708,6 +1667,11 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1708,6 +1671,11 @@ class SyncMachine(RuleBasedStateMachine):
              lost = {e for e in known_before if self.events[e].obj == obj}
              self.traced |= lost - self._kept_server_copy(obj, after.get(obj))
  
@@ -39306,7 +39418,7 @@ index 9af3de9..c132187 100644
      def _member_desktops(self, active: bool = True) -> list[str]:
          return [u for u, m in sorted(self.members.items())
                  if m.vault is not None and (not active or self._member_status(u) == "active")]
-@@ -1722,12 +1686,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1722,12 +1690,14 @@ class SyncMachine(RuleBasedStateMachine):
          """The member works in their own folders on their desktop (the desktop
          has no view of folders shared with them: those stay unreadable here)."""
          user_id = self._pick(data, self._member_desktops(), "member")
@@ -39324,7 +39436,7 @@ index 9af3de9..c132187 100644
          name = self._token("E" if op != "add folder" else "F")
          fields = [{"key": "password", "value": name, "sensitive": True}]
          if op == "add folder":
-@@ -1751,6 +1717,13 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -1751,6 +1721,13 @@ class SyncMachine(RuleBasedStateMachine):
          self.log.append(f"{member.name}: {op} {target} -> {name}")
          self._record_local_change(member.name, snap, self._member_snap(member))
  
@@ -39338,7 +39450,7 @@ index 9af3de9..c132187 100644
      def _check_member_desktops(self) -> None:
          """An active member's desktop syncs, and what the member wrote there
          reached the server: nothing stays unsent once the sync settled."""
-@@ -2118,20 +2091,10 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2118,20 +2095,10 @@ class SyncMachine(RuleBasedStateMachine):
          try:
              invitation = self._call(device, "create_invitation")
          except (RuntimeError, ServerError) as error:
@@ -39363,7 +39475,7 @@ index 9af3de9..c132187 100644
                  raise
              token = os.urandom(16).hex()
              now_ms = int(time.time() * 1000)
-@@ -2425,11 +2388,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2425,11 +2392,8 @@ class SyncMachine(RuleBasedStateMachine):
          while more := {n["id"] for n in view.get("nodes", []) if n["parent_ref"] in foreign} - foreign:
              foreign |= more
          for item in view.get("nodes", []) + view.get("entries", []):
@@ -39376,7 +39488,7 @@ index 9af3de9..c132187 100644
              ):
                  continue
              assert not item["undecryptable"], (
-@@ -2444,12 +2404,20 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2444,12 +2408,20 @@ class SyncMachine(RuleBasedStateMachine):
          said yes. What it still queues goes out; what it had sent after the
          backup is queued again (S4a, requeueWritesTheServerLost), and its loss
          is still tolerated here (a copy the page held without its commit_seq)."""
@@ -39400,7 +39512,7 @@ index 9af3de9..c132187 100644
          self.web_set_aside_held.update(aside)
          self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost - set(aside))})"
                          + (f"; set aside, not lost: {sorted(aside)}" if aside else ""))
-@@ -2461,7 +2429,19 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2461,7 +2433,19 @@ class SyncMachine(RuleBasedStateMachine):
          data = self.web.do("read_set_aside", passwords=passwords).get("data") or {}
          return data["records"] if data.get("readable") else None
  
@@ -39421,7 +39533,7 @@ index 9af3de9..c132187 100644
          """Oracle narrowed (INV-7, R13 d13-tle1 on 3fd372c): of the own live
          writes the page counts as lost when the user accepted the restored
          server, those its set-aside record holds (event -> the password that
-@@ -2475,11 +2455,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2475,11 +2459,14 @@ class SyncMachine(RuleBasedStateMachine):
          until it is on the server or queued again (_check_web_set_aside_held).
          A write whose object the download holds is not exempted: it is
          exported, as before this narrowing (an older record of the same object
@@ -39439,7 +39551,7 @@ index 9af3de9..c132187 100644
          if not own or not result["view"].get("set_aside"):
              return {}
          records = self._web_read_set_aside(self._web_passwords()) or {}
-@@ -2535,38 +2518,47 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2535,38 +2522,47 @@ class SyncMachine(RuleBasedStateMachine):
  
      def _exported_by_full_resync(self, device: str) -> set[int]:
          """RC1 #528 rule (b): a full resync takes the server's state; what only
@@ -39511,7 +39623,7 @@ index 9af3de9..c132187 100644
          """R13 d13-sae1: what the page counts as lost when the user accepted
          the restored server, its own live write, is in the file that step
          downloaded (saveWebServerTakeover), not just counted (as
-@@ -2575,16 +2567,52 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2575,16 +2571,52 @@ class SyncMachine(RuleBasedStateMachine):
          after the step shows it, so it is not in the file."""
          own = {e for e in lost if self.events[e].device == WEB and self.events[e].state[0]}
          after = self._web_snap(result["view"]) if own else {}
@@ -39568,7 +39680,7 @@ index 9af3de9..c132187 100644
  
      def _phone_exports(self) -> dict[Path, set[str]]:
          """The phone's unsent-changes export files and the objects each holds."""
-@@ -2597,11 +2625,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2597,11 +2629,14 @@ class SyncMachine(RuleBasedStateMachine):
          A copy it sent before the account's identity rotation (taken over
          here) was left out, and the reseeded server never had it."""
          written = set().union(*(objs for path, objs in self._phone_exports().items() if path not in before))
@@ -39588,7 +39700,7 @@ index 9af3de9..c132187 100644
  
      def _only_the_page_had(self, unsent: set, device: str = WEB, resynced: bool = False) -> set[int]:
          """What the page (or ``device``) knew that neither the server nor a device holds.
-@@ -2642,10 +2673,12 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2642,10 +2677,12 @@ class SyncMachine(RuleBasedStateMachine):
                  if self.events[e].kind != "genesis" and self.events[e].obj not in unsent and not kept(e)}
  
      def _web_do(self, action: str, label: str, **step) -> dict:
@@ -39603,7 +39715,7 @@ index 9af3de9..c132187 100644
          self._web_accepted_restore(result)
          fired = result.get("failure") and result["failure"]["fired"]
          self.log.append(f"W: {label}" + (f" [{step['fail']['mode']} {step['fail']['method']}]" if fired else "")
-@@ -2654,23 +2687,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2654,23 +2691,7 @@ class SyncMachine(RuleBasedStateMachine):
              f"W: {label} left unhandled rejections {result['rejections']}\n" + self._trace()
          )
          error = result["error"]
@@ -39628,7 +39740,7 @@ index 9af3de9..c132187 100644
                  action in ("save_object", "delete_entry") and self._web_write_waits_for_a_rekey(step)
                  or action == "restore_set_aside" and self._web_restored_writes_wait_for_a_rekey(error))):
              # R16-N26 (nightly 45806253109 on ec6213d): a member was removed and
-@@ -2688,19 +2705,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2688,19 +2709,6 @@ class SyncMachine(RuleBasedStateMachine):
                  sent = [i for i in sent if self._web_write_waits_for_a_rekey({"id": i})]
              assert not sent, (
                  f"W: {label} sent objects into a folder that waits for a re-key\n" + self._trace())
@@ -39648,7 +39760,7 @@ index 9af3de9..c132187 100644
          elif error and (refused := set(re.findall(
                  r'sync\.pending\.(?:refused_by_server|no_place) \{"id":"([0-9A-Z]{26})"', error))):
              # Package 3.2: a refusal that is no newer version (a deleted folder
-@@ -2710,6 +2714,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2710,6 +2718,8 @@ class SyncMachine(RuleBasedStateMachine):
              # waits here with the same two ways out.
              assert refused <= set(self.web_view["dirty"]) & set(self.web_view["conflicts"]), (
                  f"W: {label}: a refused change has no way out: {error}\n" + self._trace())
@@ -39657,7 +39769,7 @@ index 9af3de9..c132187 100644
          elif error and not any(ok in error for ok in self.WEB_ERRORS):
              self.web_refused_result = result  # _web_write: what the page kept queued is still W's write
              raise AssertionError(f"W: {label} failed: {error}\n" + self._trace())
-@@ -2717,29 +2723,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2717,29 +2727,6 @@ class SyncMachine(RuleBasedStateMachine):
              self.web_ended = True
          return result
  
@@ -39687,7 +39799,7 @@ index 9af3de9..c132187 100644
      def _web_restored_writes_wait_for_a_rekey(self, error: str) -> bool:
          """Each change the restore put back and the page then held back (named
          '<id>: vault.team_log_refused ...') is still queued and sits in a team
-@@ -2772,6 +2755,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2772,6 +2759,8 @@ class SyncMachine(RuleBasedStateMachine):
              return
          snap = {o: s for o, s in self._web_snap(result["view"]).items() if o != skip}
          self._learn(WEB, snap)
@@ -39696,7 +39808,7 @@ index 9af3de9..c132187 100644
          unsent = set(result["view"]["dirty"]) | set(result["view"]["conflicts"])
          # Only a pull shows the server; a retry that only posted shows the
          # page's old view (SM75: of a server restored since).
-@@ -2793,12 +2778,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2793,12 +2782,14 @@ class SyncMachine(RuleBasedStateMachine):
          # Only a sign-in that is through gives the page a session: one that
          # failed loaded no queue, so a retry there is the next sign-in's.
          self.web_ended = True
@@ -39713,7 +39825,7 @@ index 9af3de9..c132187 100644
          assert result["error"] is None and self.web_view["unlocked"], (
              f"W: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace()
          )
-@@ -2814,25 +2801,15 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2814,25 +2805,15 @@ class SyncMachine(RuleBasedStateMachine):
              ))
          self._web_imports_what_the_lie_took()
  
@@ -39748,7 +39860,7 @@ index 9af3de9..c132187 100644
  
      def _web_reload(self) -> None:
          """The user reloads the page (or opens a new tab) and signs in."""
-@@ -2854,8 +2831,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2854,8 +2835,6 @@ class SyncMachine(RuleBasedStateMachine):
          knew before), everything else the page pulled after it is learnt."""
          if self.web_ended:
              self._web_reload()
@@ -39757,7 +39869,17 @@ index 9af3de9..c132187 100644
          before = self._web_snap(self.web_view)
          fail = {"method": "POST", "path": "/api/sync", "mode": failure} if failure else None
          self.web_refused_result = None
-@@ -2927,25 +2902,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -2874,6 +2853,9 @@ class SyncMachine(RuleBasedStateMachine):
+         # its folder goes first, and what waits is not posted at all.
+         shown = self._web_snap(result["view"])
+         queued = [i for i in result["view"].get("dirty", []) if shown.get(i) == (state if state[0] else None)]
++        # The same when a new password on another device ended the session with this very write.
++        queued += [i for i, o in (result.get("ended_with") or {}).items() if self.web_ended and (
++            o["deleted"] and not state[0] or (not o["deleted"], o["name"], o["parent_ref"]) == state)]
+         posted += queued
+         obj = self._web_written(obj, before, result) or next(
+             (i for i in queued if state[0] and i not in before and i not in self.events_objs()), None)
+@@ -2927,25 +2909,14 @@ class SyncMachine(RuleBasedStateMachine):
      def web_reload(self):
          self._web_reload()
  
@@ -39785,7 +39907,7 @@ index 9af3de9..c132187 100644
          self.web.close()
          self.web_idb = None
          self.knowledge[WEB] = set()
-@@ -3046,8 +3010,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3046,8 +3017,6 @@ class SyncMachine(RuleBasedStateMachine):
      def web_refresh(self, failure):
          if self.web_ended:
              self._web_reload()
@@ -39794,7 +39916,7 @@ index 9af3de9..c132187 100644
          fail = {"method": "GET", "path": "/api/sync", "mode": failure} if failure else None
          self._web_pulled(self._web_do("refresh", "refresh", confirm=True, **({"fail": fail} if fail else {})))
  
-@@ -3093,14 +3055,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3093,14 +3062,14 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.web is not None)
      @rule()
      def web_resolve_conflicts(self):
@@ -39812,7 +39934,7 @@ index 9af3de9..c132187 100644
          if self.web_set_aside_held and self.web_view["set_aside"] and not self.web_ended:
              # The way out the set-aside banner names: the password the record
              # opens with, then Restore (_check_web_set_aside_held); the newest
-@@ -3129,6 +3091,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3129,6 +3098,8 @@ class SyncMachine(RuleBasedStateMachine):
          unhandled rejection, and after an honest sign-in the invariants and
          the settle find nothing forged or lost. What it showed meanwhile is
          not learnt (a hint may show something wrong)."""
@@ -39821,7 +39943,7 @@ index 9af3de9..c132187 100644
          lied: list[str] = []
          outcomes = []
          self.web_idb = self.web.close()  # a reload: the sign-in is the page's first
-@@ -3231,85 +3195,12 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3231,85 +3202,12 @@ class SyncMachine(RuleBasedStateMachine):
          self.phone_view = result["view"]
          error = result["error"]
          self.log.append(f"P: {label}" + (f" -> {error.splitlines()[0][:160]}" if error else ""))
@@ -39910,7 +40032,7 @@ index 9af3de9..c132187 100644
          password = self._account_password()
          if self.phone_view.get("unlocked"):
              self._phone_do("lock", "lock")
-@@ -3319,8 +3210,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3319,8 +3217,6 @@ class SyncMachine(RuleBasedStateMachine):
          previous = {} if first or self.phone_password in (None, password) else {"previous": self.phone_password}
          result = self._phone_do("connect" if first else "unlock", f"sign in ({password})",
                                  username="admin", password=password, **previous)
@@ -39919,7 +40041,7 @@ index 9af3de9..c132187 100644
          assert result["error"] is None and self.phone_view["unlocked"] and self.phone_view["session"], (
              f"P: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace())
          self.phone_signed_in_once = True
-@@ -3330,10 +3219,10 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3330,10 +3226,10 @@ class SyncMachine(RuleBasedStateMachine):
          # whose errors it drops (a pull that stopped at a reseeded server's
          # rollback). What the phone holds then is not the server's.
          self._phone_pulled(result, pulled=first)
@@ -39933,7 +40055,7 @@ index 9af3de9..c132187 100644
  
      def _phone_pulled(self, result: dict, pulled: bool, before_dirty: set = frozenset()) -> None:
          """What the phone shows: learnt. A send took what it held unsent
-@@ -3353,8 +3242,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3353,8 +3249,7 @@ class SyncMachine(RuleBasedStateMachine):
                      self.server_known[obj] = self._closure(obj, state, sent_only=True)
  
      def _phone_sync(self, keep: str = "server") -> None:
@@ -39943,7 +40065,7 @@ index 9af3de9..c132187 100644
          before = set(self.phone_view.get("dirty") or [])
          known_before = set(self.knowledge[PHONE_DEVICE])
          result = self._phone_do("sync", f"sync (conflicts: {keep})", keep=keep)
-@@ -3379,6 +3267,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3379,6 +3274,8 @@ class SyncMachine(RuleBasedStateMachine):
              self._phone_pulled(result, pulled=True, before_dirty=before)
          else:
              self._learn(PHONE_DEVICE, after)
@@ -39952,7 +40074,7 @@ index 9af3de9..c132187 100644
              if "FullResyncRequiredException" in result["error"]:
                  # The app's dialog: export, full resync to the server's state.
                  coverage_event("the phone asks for a full resync")
-@@ -3400,8 +3290,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3400,8 +3297,7 @@ class SyncMachine(RuleBasedStateMachine):
  
      def _phone_write(self, obj: str | None, state: tuple, label: str, action: str, **step) -> None:
          """A write on the phone, made with what it knew; the Sync sends it."""
@@ -39962,7 +40084,7 @@ index 9af3de9..c132187 100644
          before = self._phone_snap(self.phone_view)
          result = self._phone_do(action, label, **step)
          if result["error"] is not None:
-@@ -3427,8 +3316,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3427,8 +3323,7 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_create_entry(self, data):
@@ -39972,7 +40094,7 @@ index 9af3de9..c132187 100644
          folder = self._pick(data, self._phone_folders(), "folder")
          if folder is None:
              return
-@@ -3439,8 +3327,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3439,8 +3334,7 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_create_folder(self, data):
@@ -39982,7 +40104,7 @@ index 9af3de9..c132187 100644
          parent = self._pick(data, self._phone_folders() + ["ROOT"], "parent")
          name = self._token("F")
          self._phone_write(None, (True, name, parent), f"create folder {name} under {parent}", "create_folder",
-@@ -3449,8 +3336,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3449,8 +3343,7 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_edit_entry(self, data):
@@ -39992,7 +40114,7 @@ index 9af3de9..c132187 100644
          entry = self._pick(data, self._phone_entries(), "entry")
          if entry is None:
              return
-@@ -3462,8 +3348,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3462,8 +3355,7 @@ class SyncMachine(RuleBasedStateMachine):
      @precondition(lambda self: self.phone is not None)
      @rule(data=st.data())
      def phone_delete_entry(self, data):
@@ -40002,7 +40124,7 @@ index 9af3de9..c132187 100644
          entry = self._pick(data, self._phone_entries(), "entry")
          if entry is None:
              return
-@@ -3483,8 +3368,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3483,8 +3375,7 @@ class SyncMachine(RuleBasedStateMachine):
          The phone may refuse or open offline; it must not throw, and after an
          honest sign-in the settle finds nothing forged or lost. What it showed
          meanwhile is not learnt."""
@@ -40012,7 +40134,7 @@ index 9af3de9..c132187 100644
          lied: list[str] = []
          if self.phone_view.get("unlocked"):
              self._phone_do("lock", "lock")
-@@ -3508,8 +3392,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -3508,8 +3399,7 @@ class SyncMachine(RuleBasedStateMachine):
          self._phone_sign_in()
  
      def _phone_quiet(self) -> bool:
@@ -40022,7 +40144,7 @@ index 9af3de9..c132187 100644
  
      # ── a malicious server: one lying reply, then honest again ──
  
-@@ -4064,57 +3947,374 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4064,57 +3954,378 @@ class SyncMachine(RuleBasedStateMachine):
          self.backup = (copy.deepcopy(self.db._storage), copy.deepcopy(self.server_known))
          self.log.append("server: backup")
  
@@ -40145,8 +40267,12 @@ index 9af3de9..c132187 100644
 +        self._put_back(backup)
 +        self.losses["backups put in"] += 1
 +        found = data.draw(st.sampled_from([False, False, False, True]), label="the server gets its data back")
++        # Until D3 a desktop opened now sends the older server what it lost. Then the data that comes back is a second
++        # loss: each desktop goes on from its own numbers and misses what others sent. So nobody opens one meanwhile.
++        shut = {name for name in programs if found and not DESKTOP_SENDS_NOTHING
++                and self._kind(name) in ("desktop", "member")}
 +        for name in programs:
-+            if not saw[name]:
++            if not saw[name] or name in shut:
 +                continue
 +            kind = self._kind(name)
 +            self.losses[f"{kind}: noticed"] += 1
@@ -40445,7 +40571,7 @@ index 9af3de9..c132187 100644
  
      @precondition(lambda self: len(self.devices) < MAX_DEVICES)
      @rule()
-@@ -4140,7 +4340,9 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4140,7 +4351,9 @@ class SyncMachine(RuleBasedStateMachine):
      def second_process_write(self, data, op):
          """A write from the second process: done under the keys the vault has
          now, or refused - never a key wrapped under a KEK the vault left."""
@@ -40456,7 +40582,7 @@ index 9af3de9..c132187 100644
          process = self.second[device]
          name = self._token("E" if op != "add folder" else "F")
          if op == "add folder":
-@@ -4268,15 +4470,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4268,15 +4481,6 @@ class SyncMachine(RuleBasedStateMachine):
                  assert result.unanchored and "stale" in result.unanchored, (
                      f"{where}: off on a device with stale keys not reported: {result.unanchored}\n"
                      + self._trace())
@@ -40472,7 +40598,7 @@ index 9af3de9..c132187 100644
              else:
                  assert result.unanchored is None, f"{where}: off not anchored: {result.unanchored}\n" + self._trace()
          coverage_event(f"ai off, lock {'held' if held else 'free'}, server {'down' if down else 'up'}"
-@@ -4407,20 +4600,18 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4407,20 +4611,19 @@ class SyncMachine(RuleBasedStateMachine):
          # and the access its abandon dropped (_push).
          self.rekey_refused_in_settle: set[str] | None = set()
          self.abandoned_access: list[dict] = []
@@ -40489,12 +40615,13 @@ index 9af3de9..c132187 100644
                      self._full_resync(device)
                  for conflict in self.devices[device].client.get_pull_conflicts():
                      self._resolve(device, conflict["id"], choose(conflict["id"]))
++                self._moves_what_waits_for_a_move(device)
                  self._discard_changes_for_departed_members(device)
 -                self._bring_back_who_a_device_waits_for(device)
              if self.web is not None:
                  self._web_settle()
              if self.phone is not None:
-@@ -4433,8 +4624,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4433,8 +4636,7 @@ class SyncMachine(RuleBasedStateMachine):
                  self._phone_sync("server")
              # Quiet only when the one pending-state module lists nothing: the
              # machine knows every password, so each state has its way out here.
@@ -40504,7 +40631,7 @@ index 9af3de9..c132187 100644
                  not _dirty_ids(dev.vault)
                  and dev.client.dirty_object_count() == 0
                  and not [s for s in pending_states(dev.vault) if s.key not in self.ADVISORY]
-@@ -4456,8 +4646,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4456,8 +4658,6 @@ class SyncMachine(RuleBasedStateMachine):
                  }
                  for name, dev in self.devices.items()
              }
@@ -40513,7 +40640,7 @@ index 9af3de9..c132187 100644
              if self.web is not None:
                  details[WEB] = {"session ended": self.web_ended, "dirty": self.web_view.get("dirty"),
                                  "conflicts": self.web_view.get("conflicts")}
-@@ -4472,7 +4660,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4472,12 +4672,24 @@ class SyncMachine(RuleBasedStateMachine):
          self._check_the_abandon_dropped_no_access()
          self._check_members()
          self._check_member_desktops()
@@ -40521,7 +40648,25 @@ index 9af3de9..c132187 100644
          self._check_nothing_lost()
          self._check_devices_unlock()
          self._check_org_recovery_told()
-@@ -4504,91 +4691,6 @@ class SyncMachine(RuleBasedStateMachine):
+         self._check_served_blobs_have_served_keys()
+ 
++    def _moves_what_waits_for_a_move(self, device: str) -> None:
++        """What a user typed into a private folder that another device shared (or moved into a shared one) meanwhile
++        is not sent: others would read it. 'sezam push' names it and its way out, a move into the folder it is in."""
++        vault = self.devices[device].vault
++        for obj in sorted(_dirty_ids(vault) & self.told_not_sent.pop(device, set())):
++            if not vault.waits_for_a_move(obj):
++                continue
++            coverage_event("the settle moves what others may read since into the folder it is in")
++            is_entry = vault.db.fetchone("SELECT node_id FROM entries WHERE id = ?", (obj,))
++            node = vault.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (obj,))
++            self._local(device, f"move {obj} into the folder it is in", lambda v, obj=obj, is_entry=is_entry, node=node: (
++                v.move_entry(obj, is_entry["node_id"]) if is_entry else v.move_node(obj, node["parent_id"])))
++
+     def _check_served_blobs_have_served_keys(self) -> None:
+         """Plan WP4, critique C3: after every settle, every folder and item
+         the server serves (live or in the trash) is sealed with a key the
+@@ -4504,91 +4716,6 @@ class SyncMachine(RuleBasedStateMachine):
              f"the server serves copies sealed with keys it does not serve (id, type, deleted, key): "
              f"{missing}\n" + self._trace())
  
@@ -40613,7 +40758,7 @@ index 9af3de9..c132187 100644
      def _check_the_abandon_dropped_no_access(self) -> None:
          """Plan WP0 (b): a re-key batch the settle dropped ('sezam abandon-rekey',
          _push) may carry a grant (R13 deep d9-sa92: an access.set waiting with
-@@ -4606,16 +4708,10 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4606,16 +4733,10 @@ class SyncMachine(RuleBasedStateMachine):
                      f"the 'sezam abandon-rekey' the settle took dropped {change['user_id']}'s "
                      f"{change['level']} access to {change['folder']} (the log gives {held!r})\n" + self._trace())
  
@@ -40630,7 +40775,7 @@ index 9af3de9..c132187 100644
          reference = self.devices[sorted(self.devices)[0]].vault
          objects = self.db._storage.get("vault_objects", [])
          live = [o for o in objects if not o.get("is_deleted")]
-@@ -4630,21 +4726,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4630,21 +4751,6 @@ class SyncMachine(RuleBasedStateMachine):
              envelopes = [o for o in live if o["object_type"] == "envelope"
                           and o.get("target_user_id") == user_id]
              status = self._member_status(user_id)
@@ -40652,7 +40797,7 @@ index 9af3de9..c132187 100644
              if user_id in self.revoked and status == "revoked":
                  assert not envelopes, (
                      f"revoked member {member.name} still has live envelopes "
-@@ -4694,8 +4775,6 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4694,8 +4800,6 @@ class SyncMachine(RuleBasedStateMachine):
                      f"DEK {envelope.get('parent_ref')}\n" + self._trace()
                  )
                  member_keys[envelope["parent_ref"]] = dek
@@ -40661,7 +40806,7 @@ index 9af3de9..c132187 100644
              shared = {o.get("parent_ref") for o in envelopes}
              for folder in sorted(self.granted[user_id]):
                  row = reference.db.fetchone(
-@@ -4799,6 +4878,8 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4799,6 +4903,8 @@ class SyncMachine(RuleBasedStateMachine):
              final = reference.get(event.obj)
              if event.id in self.traced:
                  continue  # discarded in a conflict the user resolved
@@ -40670,7 +40815,7 @@ index 9af3de9..c132187 100644
              assert final is not None, (
                  f"{event.obj} ({event.state}) written on {event.device} is gone everywhere\n"
                  + self._trace()
-@@ -4846,6 +4927,14 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4846,6 +4952,14 @@ class SyncMachine(RuleBasedStateMachine):
                  f"conflict: the settled state is {final}\n" + self._trace()
              )
  
@@ -40685,7 +40830,7 @@ index 9af3de9..c132187 100644
      def _deleted_later(self, event: Event) -> bool:
          """A delete of the same object was made knowing this write."""
          return any(
-@@ -4880,6 +4969,21 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -4880,6 +4994,21 @@ class SyncMachine(RuleBasedStateMachine):
              vault.lock()
  
  
@@ -40707,7 +40852,7 @@ index 9af3de9..c132187 100644
  def _diff_views(views: dict[str, dict]) -> str:
      lines = []
      objects = sorted(set().union(*(v.keys() for v in views.values())))
-@@ -4911,13 +5015,6 @@ class TeamLogMachine(SyncMachine):
+@@ -4911,13 +5040,6 @@ class TeamLogMachine(SyncMachine):
      There is no organisation of several accounts without one."""
  
      def __init__(self):
@@ -40721,7 +40866,7 @@ index 9af3de9..c132187 100644
          # R13 tl4: the hash of every log record a device's own code signed in
          # this run (the desktop's; the web and the phone sign no record a
          # forger here makes). A record is its bytes: what a forger signed with
-@@ -4932,90 +5029,12 @@ class TeamLogMachine(SyncMachine):
+@@ -4932,90 +5054,12 @@ class TeamLogMachine(SyncMachine):
          teamlog.sign_record = device_signs
          super().__init__()
  
@@ -40813,7 +40958,7 @@ index 9af3de9..c132187 100644
          """
          from sezam.crypto.keys import compute_fingerprint
          from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META
-@@ -5024,44 +5043,20 @@ class TeamLogMachine(SyncMachine):
+@@ -5024,44 +5068,20 @@ class TeamLogMachine(SyncMachine):
          vault = self.members[user_id].vault
          client = self._new_client(vault)
          client._refresh_team_log()
@@ -40865,7 +41010,7 @@ index 9af3de9..c132187 100644
          user_id = next(reversed(self.members))
          dev = self.devices[device]
          # 'sezam team-log add-member' with the fingerprint the member's device shows.
-@@ -5096,7 +5091,8 @@ class TeamLogMachine(SyncMachine):
+@@ -5096,7 +5116,8 @@ class TeamLogMachine(SyncMachine):
          super()._settle(choose)
          # R16-N16: invariants are not run after teardown's settle; a share the
          # log never took stayed unnoticed there.
@@ -40875,7 +41020,7 @@ index 9af3de9..c132187 100644
  
      def _check_member_desktops(self) -> None:
          """r12 sa (probe of manual stateful-deep 48687804982): and a member's
-@@ -5121,7 +5117,7 @@ class TeamLogMachine(SyncMachine):
+@@ -5121,7 +5142,7 @@ class TeamLogMachine(SyncMachine):
              return
          state = teamlog.replay(records)
          target, member = state.members.get(user_id), self.members[user_id]
@@ -40884,7 +41029,7 @@ index 9af3de9..c132187 100644
              return
          given = sorted({
              obj["parent_ref"] for obj in self.db._storage.get("vault_objects", [])
-@@ -5294,117 +5290,6 @@ class TeamLogMachine(SyncMachine):
+@@ -5294,117 +5315,6 @@ class TeamLogMachine(SyncMachine):
          self.log.append(f"{self.members[user_id].name}: forges {kind} -> {path} {outcome}")
          assert self._server_log() == before, f"a refused {path} changed the server's log\n" + self._trace()
  
@@ -41002,7 +41147,7 @@ index 9af3de9..c132187 100644
      @rule(data=st.data(), lie=st.sampled_from(LOG_LIES), kind=st.sampled_from(FORGERIES))
      def server_lies_about_the_log(self, data, lie, kind):
          """The server serves one device a log the true one is not; the device
-@@ -5506,327 +5391,33 @@ class TeamLogMachine(SyncMachine):
+@@ -5506,327 +5416,33 @@ class TeamLogMachine(SyncMachine):
          lost = [c for c in work if c not in kept]
          assert not lost, f"{name}: a lying server's {lie} dropped queued team changes {lost}\n" + self._trace()
  
@@ -41349,7 +41494,7 @@ index 9af3de9..c132187 100644
          name = self.members[user_id].name
          edit = []
          folder = self._pick(data, self._folders(device), "folder") if unsent else None
-@@ -5971,7 +5562,6 @@ class TeamLogMachine(SyncMachine):
+@@ -5971,7 +5587,6 @@ class TeamLogMachine(SyncMachine):
          return [
              u for u in self._member_desktops()
              if u in state.members and state.members[u].active and not teamlog.is_admin(state, u)
@@ -41357,7 +41502,7 @@ index 9af3de9..c132187 100644
          ]
  
      def _member_hands_over(self, from_id: str, to_id: str) -> None:
-@@ -6034,140 +5624,34 @@ class TeamLogMachine(SyncMachine):
+@@ -6034,140 +5649,34 @@ class TeamLogMachine(SyncMachine):
  
      @invariant()
      def every_device_holds_one_log(self):
@@ -41507,7 +41652,7 @@ index 9af3de9..c132187 100644
          # Capability review run 652 (@36): no exception for a deleted folder's
          # key; another device may restore the folder, so the share's withdrawal
          # re-keys it at once (pending_states.leaked_grant_keys).
-@@ -6184,37 +5668,11 @@ class TeamLogMachine(SyncMachine):
+@@ -6184,37 +5693,11 @@ class TeamLogMachine(SyncMachine):
              folder, gen = state.dek_index.get(obj.get("parent_ref"), (None, None))
              if folder is None or gen != len(state.folders[folder]) - 1:
                  continue  # not a log key, or an older generation (kept for history)
@@ -41545,7 +41690,7 @@ index 9af3de9..c132187 100644
  
  class SecondAdminMachine(TeamLogMachine):
      """Starts with a second admin: random runs seldom get there (an invite, a
-@@ -6231,6 +5689,30 @@ class SecondAdminMachine(TeamLogMachine):
+@@ -6231,6 +5714,30 @@ class SecondAdminMachine(TeamLogMachine):
          self._appoint(admin)
  
  
@@ -41576,7 +41721,7 @@ index 9af3de9..c132187 100644
  class _Scripted:
      """A stand-in for st.data() that answers each draw from a script by label."""
  
-@@ -6241,6 +5723,30 @@ class _Scripted:
+@@ -6241,6 +5748,30 @@ class _Scripted:
          return self.answers[label]
  
  
@@ -41607,7 +41752,7 @@ index 9af3de9..c132187 100644
  def test_sync_state_machine_stale_second_process_pull(loopback_server, monkeypatch):
      """Review 7c10379: random runs seldom line these steps up - a second
      process opened on A, a password change in A's CLI, a folder B makes under
-@@ -6572,70 +6078,6 @@ def test_sync_state_machine_delete_after_a_pull_the_leaked_key_rule_made(loopbac
+@@ -6572,70 +6103,6 @@ def test_sync_state_machine_delete_after_a_pull_the_leaked_key_rule_made(loopbac
          machine.teardown()
  
  
@@ -41678,7 +41823,7 @@ index 9af3de9..c132187 100644
  def test_sync_state_machine_refused_fingerprint_pinned_by_the_grants_pull(loopback_server, monkeypatch):
      """R12-N7f (review 12, seed 7070707 at CI's 300 examples): a new device C
      shares a folder with m6, and the server swaps m6's keys. The grant's pull
-@@ -6710,9 +6152,6 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
+@@ -6710,9 +6177,6 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
          machine.push(_Scripted(device="A"), None)
          machine.open_web_tab()
          for n, key in enumerate(field_lies.CLIENT_GENERIC["web"]):
@@ -41688,7 +41833,7 @@ index 9af3de9..c132187 100644
              if n % 8 == 0:
                  machine.web_create_entry(_Scripted(folder=folder), "before")  # queued in the page
                  machine.create_entry(_Scripted(device="A", folder=folder))
-@@ -6786,7 +6225,7 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
+@@ -6786,7 +6250,7 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
              machine.pull(_Scripted(device=device), None)
              machine.ai_stays_off()
          machine.full_resync(_Scripted(device="B"))
@@ -41697,7 +41842,7 @@ index 9af3de9..c132187 100644
          for device in ("A", "B"):
              machine.pull(_Scripted(device=device), None)
              machine.ai_stays_off()
-@@ -6802,32 +6241,6 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
+@@ -6802,32 +6266,6 @@ def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server,
          machine.teardown()
  
  
@@ -41730,7 +41875,7 @@ index 9af3de9..c132187 100644
  @pytest.mark.parametrize("failure", [None, "after"])
  def test_sync_state_machine_second_admin_revokes_a_member_of_the_first(loopback_server, monkeypatch, failure):
      """Review 7c10379 (state machine: the second admin gets stuck): the second
-@@ -6851,71 +6264,6 @@ def test_sync_state_machine_second_admin_revokes_a_member_of_the_first(loopback_
+@@ -6851,71 +6289,6 @@ def test_sync_state_machine_second_admin_revokes_a_member_of_the_first(loopback_
          machine.teardown()
  
  
@@ -41802,7 +41947,7 @@ index 9af3de9..c132187 100644
  def test_sync_state_machine_made_up_member(loopback_server, monkeypatch):
      """Review 7c10379 H2: a folder shared with a member, an account 'Eve' the
      server made up with an envelope she signed herself on that folder's key,
-@@ -7569,7 +6917,7 @@ def test_sync_state_machine_pulled_version_the_restore_lost(loopback_server, mon
+@@ -7569,7 +6942,7 @@ def test_sync_state_machine_pulled_version_the_restore_lost(loopback_server, mon
          machine.move_entry(_Scripted(device="A", entry=entry, target=top))
          machine.push(_Scripted(device="A"), None)
          machine.connect_another_device()
@@ -41811,7 +41956,7 @@ index 9af3de9..c132187 100644
          machine.edit_entry(_Scripted(device="B", entry=entry))
          machine.push(_Scripted(device="B"), None)
          machine._settle(lambda _obj: "server")
-@@ -7605,19 +6953,7 @@ def test_sync_state_machine_edit_after_a_pull_with_nothing_withheld(loopback_ser
+@@ -7605,19 +6978,7 @@ def test_sync_state_machine_edit_after_a_pull_with_nothing_withheld(loopback_ser
  
  
  def test_sync_state_machine_second_admin(loopback_server):
@@ -41832,7 +41977,7 @@ index 9af3de9..c132187 100644
  
  
  @pytest.mark.skipif(not NODE, reason="the web tab needs Node >= 24.7")
-@@ -7796,7 +7132,7 @@ def test_sync_state_machine_web_retry_of_a_lost_tombstone_after_a_rekey(loopback
+@@ -7796,7 +7157,7 @@ def test_sync_state_machine_web_retry_of_a_lost_tombstone_after_a_rekey(loopback
          machine.delete_folder(_Scripted(device="A", folder=folder))
          machine.push(_Scripted(device="A"), None)
          machine.open_web_tab()
@@ -41841,7 +41986,7 @@ index 9af3de9..c132187 100644
          machine.web_refresh(None)  # the restore accepted
          # RC1 #528 rule (b): the page takes the server's state, queues nothing again.
          assert not machine.web_view["dirty"], machine._trace()
-@@ -7862,21 +7198,24 @@ def test_sync_state_machine_team_write_before_the_pinned_log_is_pulled(loopback_
+@@ -7862,21 +7223,24 @@ def test_sync_state_machine_team_write_before_the_pinned_log_is_pulled(loopback_
          machine.teardown()
  
  
@@ -41874,7 +42019,7 @@ index 9af3de9..c132187 100644
          machine._settle(lambda _obj: "server")
          def roots(device):
              return sorted(tuple(r) for r in machine.devices[device].vault.db.fetchall(
-@@ -7916,107 +7255,6 @@ def test_sync_state_machine_team_rekey_superseded_by_another_device(loopback_ser
+@@ -7916,107 +7280,6 @@ def test_sync_state_machine_team_rekey_superseded_by_another_device(loopback_ser
          machine.teardown()
  
  
@@ -41982,7 +42127,7 @@ index 9af3de9..c132187 100644
  def test_sync_state_machine_team_founder_takes_over_an_org_recovery_without_the_anchor(
      loopback_server, monkeypatch,
  ):
-@@ -8054,10 +7292,9 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
+@@ -8054,10 +7317,9 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
  ):
      """R16-Z SM23d (gate 20, team_log): the founder's desktop A asked for new
      own keys and the network failed before they were sent; B's landed and
@@ -41996,7 +42141,7 @@ index 9af3de9..c132187 100644
      from sezam.vault.team_log_local import local_team_state
  
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
-@@ -8066,7 +7303,6 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
+@@ -8066,7 +7328,6 @@ def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_fai
      try:
          machine.rotate_identity(_Scripted(device="A"), "before")
          machine.rotate_identity(_Scripted(device="B"), "after")
@@ -42004,7 +42149,7 @@ index 9af3de9..c132187 100644
          machine.full_resync(_Scripted(device="A"))
          assert not [line for line in machine.log if "TeamLogMismatch" in line], machine._trace()
          assert machine._server_log(), machine._trace()
-@@ -8266,7 +7502,6 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
+@@ -8266,7 +7527,6 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
          machine.the_server_log_follows_the_rules()
          machine.every_device_holds_one_log()
          machine.an_envelope_goes_with_its_access()
@@ -42012,7 +42157,7 @@ index 9af3de9..c132187 100644
  
      try:
          member = machine._active_members()[0]
-@@ -8283,24 +7518,10 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
+@@ -8283,24 +7543,10 @@ def test_sync_state_machine_team_log_under_attack(loopback_server, monkeypatch):
                  for target in range(len(machine._log_vaults())):
                      machine.server_lies_about_the_log(_Scripted(target=target), lie, kind)
                      check()
@@ -42037,7 +42182,7 @@ index 9af3de9..c132187 100644
      finally:
          machine.teardown()
  
-@@ -8363,13 +7584,16 @@ def test_sync_state_machine_team_log_handover_sends_an_edit_and_its_delete(loopb
+@@ -8363,13 +7609,16 @@ def test_sync_state_machine_team_log_handover_sends_an_edit_and_its_delete(loopb
  
  
  @pytest.mark.parametrize("step", ["push", "full_resync"])
@@ -42059,7 +42204,7 @@ index 9af3de9..c132187 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8378,15 +7602,14 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
+@@ -8378,15 +7627,14 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
          assert not b.db.fetchall("SELECT seq FROM team_log LIMIT 1"), machine._trace()
          machine.change_password(_Scripted(device="A"), None)
          machine.rotate_identity(_Scripted(device="A"), None)
@@ -42082,7 +42227,7 @@ index 9af3de9..c132187 100644
          assert b.db.fetchall("SELECT seq FROM team_log LIMIT 1"), machine._trace()
      finally:
          machine.teardown()
-@@ -8394,12 +7617,12 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
+@@ -8394,12 +7642,12 @@ def test_sync_state_machine_team_log_lost_while_a_device_only_pins_it(loopback_s
  
  def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_server, monkeypatch):
      """R16-Z SM26a (gate 23 on 6858912, team_log): A revokes a member, which
@@ -42101,7 +42246,7 @@ index 9af3de9..c132187 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8415,14 +7638,10 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
+@@ -8415,14 +7663,10 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
          assert len(machine._server_log()) > kept, machine._trace()
          machine.create_folder(_Scripted(device="A", parent=folder))
          machine._push("A")
@@ -42118,7 +42263,7 @@ index 9af3de9..c132187 100644
          machine._settle(lambda _obj: "server")
      finally:
          machine.teardown()
-@@ -8431,11 +7650,11 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
+@@ -8431,11 +7675,11 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
  def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_server, monkeypatch):
      """R19 (SecondAdminMachine@43 on e98b5a2): as SM26a, but for the member's
      envelope. A removes one of two members a folder is shared with, which
@@ -42135,7 +42280,7 @@ index 9af3de9..c132187 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8452,12 +7671,8 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
+@@ -8452,12 +7696,8 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
          kept = len(machine._server_log())
          machine.revoke(_Scripted(device="A", member=gone), None)
          assert len(machine._server_log()) > kept, machine._trace()
@@ -42150,7 +42295,7 @@ index 9af3de9..c132187 100644
          machine._settle(lambda _obj: "server")
          current = teamlog.current_key(teamlog.replay(machine._server_log()), folder)
          assert machine.members[keep].vault.db.fetchone(
-@@ -8467,57 +7682,14 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
+@@ -8467,57 +7707,14 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
          machine.teardown()
  
  
@@ -42212,7 +42357,7 @@ index 9af3de9..c132187 100644
      monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
      TeamLogMachine.server = loopback_server
      machine = TeamLogMachine()
-@@ -8525,16 +7697,13 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
+@@ -8525,16 +7722,13 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
          member = machine._active_members()[0]
          machine._settle(lambda _obj: "server")
          machine.track_member_keys()
@@ -42229,7 +42374,7 @@ index 9af3de9..c132187 100644
          machine._settle(lambda _obj: "server")
          assert folder in machine.granted[member], machine._trace()
          state = teamlog.replay(machine._server_log())
-@@ -8543,130 +7712,6 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
+@@ -8543,130 +7737,6 @@ def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(l
          machine.teardown()
  
  
@@ -42360,10 +42505,11 @@ index 9af3de9..c132187 100644
  @pytest.mark.parametrize("remover", ["A", "B"])
  def test_sync_state_machine_team_log_raised_to_write_then_removed(loopback_server, monkeypatch, remover):
      """R17-N8 (review c02cc47, state machine seed 20261127): B raised m6 to
-@@ -8798,19 +7843,7 @@ def test_sync_state_machine_team_write_on_a_copy_moved_here_unsent(loopback_serv
+@@ -8797,20 +7867,12 @@ def test_sync_state_machine_team_write_on_a_copy_moved_here_unsent(loopback_serv
+         machine.teardown()
  
  
- def test_sync_state_machine_team_log(loopback_server):
+-def test_sync_state_machine_team_log(loopback_server):
 -    TeamLogMachine.server = loopback_server
 -    run_state_machine_as_test(
 -        TeamLogMachine,
@@ -42377,11 +42523,16 @@ index 9af3de9..c132187 100644
 -            print_blob=True,
 -        ),
 -    )
++def test_sync_state_machine_team_log(loopback_server, monkeypatch):
++    """Where flutter is installed each example ends with a loss the phone sees too."""
++    if os.environ.get("SEZAM_REQUIRE_FLUTTER") == "1":
++        _phone_or_skip()
++    monkeypatch.setattr(TeamLogMachine, "PHONE_AT_THE_END", flutter() is not None)
 +    _run_at_random(TeamLogMachine, loopback_server, 8)
  
  
  @pytest.mark.parametrize("program", property_seeds.load_programs("test_sync_state_machine.py"),
-@@ -8898,97 +7931,6 @@ def test_sync_state_machine_new_admin_does_not_fold_a_folder_key_it_cannot_open(
+@@ -8898,97 +7960,6 @@ def test_sync_state_machine_new_admin_does_not_fold_a_folder_key_it_cannot_open(
          machine.teardown()
  
  
@@ -43295,10 +43446,10 @@ index b8ba247..3b41f8f 100644
 +    hers.lock()
 diff --git a/tests/test_zz_dev.py b/tests/test_zz_dev.py
 new file mode 100644
-index 0000000..a72c856
+index 0000000..7756b92
 --- /dev/null
 +++ b/tests/test_zz_dev.py
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,130 @@
 +import os, time
 +import pytest
 +from collections import Counter
@@ -43410,32 +43561,69 @@ index 0000000..a72c856
 +        print("DEBUG4 view", [(e["id"], e["name"], e["undecryptable"]) for e in r["view"]["nodes"] + r["view"]["entries"]], r["view"].get("dirty"), r["view"].get("conflicts"))
 +    return r
 +sm.WebTab.do = _dbg4
++
++_settle0 = sm.SyncMachine._settle
++def _dbg5(self, *a, **k):
++    try:
++        return _settle0(self, *a, **k)
++    except AssertionError as e:
++        if "did not settle" in str(e):
++            for n, d in self.devices.items():
++                for obj in sm._dirty_ids(d.vault):
++                    db = d.vault.db
++                    print("DEBUG5", n, obj, [{k: v for k, v in dict(r).items() if not isinstance(v, bytes)} for t in ("nodes", "entries") for r in db.fetchall(f"SELECT * FROM {t} WHERE id = ?", (obj,))])
++                    print("DEBUG5 outbox", [dict(r) for r in db.fetchall("SELECT * FROM outbox")])
++                    print("DEBUG5 server", [{k: v for k, v in o.items() if not isinstance(v, bytes)} for o in self.db._storage["vault_objects"] if o["id"] == obj])
++                    print("DEBUG5 conflicts", [{k: v for k, v in dict(r).items() if not isinstance(v, bytes)} for r in db.fetchall("SELECT * FROM sync_conflicts")])
++                    r = d.client.push()
++                    print("DEBUG5 push", r)
++                    print("DEBUG5 pull", d.client.pull())
++        raise
++sm.SyncMachine._settle = _dbg5
 diff --git a/tests/test_zz_explore.py b/tests/test_zz_explore.py
 new file mode 100644
-index 0000000..a07480a
+index 0000000..7069928
 --- /dev/null
 +++ b/tests/test_zz_explore.py
-@@ -0,0 +1,20 @@
-+import json
+@@ -0,0 +1,38 @@
++import pytest
 +from tests import test_sync_state_machine as sm
-+from tests.test_sync_state_machine import TeamLogMachine, loopback_server, WEB  # noqa
-+from tests.test_web_set_aside_held_not_lost import _run, _no_random_run  # noqa
++from tests.test_sync_state_machine import TeamLogMachine, loopback_server, _Scripted  # noqa
++from tests.test_a_loss_step_by_step import _Answers
++from tests.three_programs import put_back, Desktop
 +from tests import test_zz_dev  # noqa
++pytestmark = pytest.mark.usefixtures("real_clock")
 +
-+def test_x(loopback_server):
++@pytest.mark.parametrize("a_types", [False, True])
++def test_back(loopback_server, monkeypatch, a_types):
++    monkeypatch.setattr(sm, "coverage_event", lambda _name: None)
 +    TeamLogMachine.server = loopback_server
-+    class W(TeamLogMachine):
-+        def _out_of_the_web_file(self, result, lost):
-+            r = super()._out_of_the_web_file(result, lost)
-+            print("ZZ lost", [(e, self.events[e].obj, self.events[e].state, self.events[e].device) for e in lost], "shown", r)
-+            for t in result["downloads"]:
-+                print("ZZ file", [(o["id"], o["object_type"], o["version"], o.get("base_version")) for o in json.loads(t)["objects"]])
-+            return r
-+        def _web_held_set_aside(self, result, lost, shown=None):
-+            r = super()._web_held_set_aside(result, lost, shown)
-+            print("ZZ aside", r)
-+            return r
-+    _run(W, renamed=True)
++    m = TeamLogMachine()
++    ok = False
++    try:
++        m.track_member_keys(); m._settle(lambda _o: "server")
++        old = sm.Backup.of(m)
++        f = m._folders("A")[0]
++        m._change("A", f, "add entry", _Answers({})); m._push("A")
++        m._change("B", f, "add entry", _Answers({})); m._push("B")
++        m._change("A", f, "add entry", _Answers({})); m._push("A") if a_types else None
++        new = sm.Backup.of(m)
++        have = lambda d: sorted(n for a, n, _ in sm.snapshot(m.devices[d].vault).values())
++        print("ZZ before", have("A"), have("B"))
++        put_back(m.db, old.storage)
++        v = m.devices["A"].vault
++        before = sm.everything_on(m.db)
++        for _ in range(2):
++            print("ZZ A says", str(Desktop(m.url, v.db.path.parent, "admin", v).sync())[:80])
++        print("ZZ A sent to the older server", {t: list(r) for t, r in sm._what_changed(before, sm.everything_on(m.db)).items()})
++        put_back(m.db, new.storage)
++        for _ in range(2):
++            for d in "AB":
++                m.devices[d].client = m._new_client(m.devices[d].vault)
++                m._push(d); m._pull(d)
++        print("ZZ after", have("A"), have("B")); print("\n".join(m.log[-9:]))
++    finally:
++        m.devices.clear(); m.teardown()
 diff --git a/tests/three_programs.py b/tests/three_programs.py
 index b679bb0..257ba3d 100644
 --- a/tests/three_programs.py
@@ -43790,7 +43978,7 @@ index bc427a7..482e1eb 100644
        "expect": {"gate": "recheck"}
      }
 diff --git a/tests/web_tab.py b/tests/web_tab.py
-index ec0f8f2..52103fc 100644
+index ec0f8f2..4da30e4 100644
 --- a/tests/web_tab.py
 +++ b/tests/web_tab.py
 @@ -68,6 +68,13 @@ const tabActions = {
@@ -43815,7 +44003,7 @@ index ec0f8f2..52103fc 100644
      teamLogCause: state.teamLogRefusal?.teamLogCause || null,
      teamLogPins: [state.confirmedTeamGenesis || null, state.syncCheckpoint?.team_log?.genesis_hash || null,
        state.keypair?.confirmedGenesis || null],
-@@ -440,6 +448,13 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
+@@ -440,6 +448,26 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
    name, [...rows.entries()].map(([key, value]) => ({ [keyPaths[name]]: key, __json: pack(value) })),
  ]));
  
@@ -43826,18 +44014,34 @@ index ec0f8f2..52103fc 100644
 +const inCore = core.call;
 +core.call = (op, args) => onePerRequest && op === 'split_for_push' ? args.sizes.map(() => 1) : inCore(op, args);
 +
++// What still waited in the page's queue when its session ended (a new password on another device), opened: the view
++// is empty then.
++let endedWith = {};
++const resetSession = page('resetSession');
++context.resetSession = (...args) => {
++  const state = page('state'), keys = { ...state.supersededDeks, ...state.deks };
++  for (const o of Object.values(state.outbox || {})) {
++    endedWith[o.id] = { deleted: !!o.is_deleted, name: page('openWebCopyOrNull')(o, keys, state.sodium)?.name ?? null,
++      parent_ref: o.parent_ref === state.rootNodeId ? 'ROOT' : o.parent_ref || null };
++  }
++  return resetSession(...args);
++};
++
  let sessionPassword = null;
  // What a read-only action hands back besides the view (read_set_aside).
  let stepData = null;
-@@ -465,6 +480,7 @@ async function runCommand(step) {
+@@ -463,8 +491,10 @@ async function runCommand(step) {
+   const createdAt = created.length;
+   const failure = step.fail ? { ...step.fail } : null;
    stepData = null;
++  endedWith = {};
    failNext = failure;
    keepBodies = !!step.bodies;
 +  onePerRequest = !!step.one_per_request;
    dieAt = step.die_at ?? null;
    onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
    confirmAnswer = !!step.confirm;
-@@ -503,6 +519,8 @@ async function runCommand(step) {
+@@ -503,10 +533,13 @@ async function runCommand(step) {
      downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
      // The banner's Retry button was shown during the step.
      retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
@@ -43846,6 +44050,11 @@ index ec0f8f2..52103fc 100644
      // ... and its Keep my changes button (N4).
      keep_offered: created.slice(createdAt).some(el => el.textContent === 'sync.keep_mine'),
      failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
+     rejections: rejections.splice(0),
++    ended_with: endedWith,
+     data: stepData,
+   });
+ }
 diff --git a/uv.lock b/uv.lock
 index caf686e..ed9bcd9 100644
 --- a/uv.lock
