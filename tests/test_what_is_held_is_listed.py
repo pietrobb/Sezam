@@ -913,3 +913,34 @@ def test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out(t
     lines, found = tree(third, None), [hit["path"] for hit in third.search("deep")]
     third.lock()
     assert f"{_name('folder', x)}/deep" in lines and found == [_name("folder", x)]
+
+
+@pytest.mark.parametrize("device", ["the one she had", "a new one"])
+def test_what_an_admin_before_her_shared_stands_in_her_tree(team, device):  # noqa: F811
+    """Bob is the admin for a week. He shares Projects with Carol, out of his private folder, and hands the role
+    back. The admin reads Projects now. Its name lies under Bob's own key, so it does not open for her, and
+    b39578e left the folder out of her tree with all that is in it. Bob's private things have no line."""
+    from sezam.vault.team_migration import hand_over_admin
+
+    t = team
+    before = tree(t.admin, None)
+    hand_over_admin(t.admin, t.client, t.bob_id, lambda _fingerprint: True)
+    t.bobs.pull()
+    assert t.bobs.push()["conflicts"] == []
+    projects = t.bob.create_node("Projects")
+    t.bob.create_entry(projects, "plan", _typed("p1"))
+    t.bob.create_entry(t.bob.create_node("Below", parent_id=projects), "deep", _typed("p2"))
+    t.bob.create_entry(t.bob.create_node("For him alone"), "bank", _typed("his"))
+    assert t.bobs.push()["conflicts"] == []
+    _share_with_logged_member(t.url, t.bob, t.carol_id, projects, "read")
+    hand_over_admin(t.bob, t.bobs, t.admin.db.get_meta("user_id"), lambda _fingerprint: True)
+    if device == "a new one":
+        hers, client = _new_desktop(t.url, t.tmp_path, "third")
+    else:
+        hers, client = t.admin, t.client
+    client.pull()
+    hers.lock(), hers.unlock(PASSWORD)
+    name = _name("shared folder", projects)
+    assert tree(hers, None) == before | {f"{name}/", f"{name}/plan", f"{name}/Below/", f"{name}/Below/deep"}
+    assert hers.find_entry_by_path(f"{name}/Below/deep")["fields"][0]["value"] == "p2"
+    hers.lock()

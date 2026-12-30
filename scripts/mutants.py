@@ -17204,8 +17204,8 @@ MUTANTS += (
     ),
     Mutant(
         "WL5", "revert", "src/sezam/vault/whose.py",
-        '        return whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
-        '        return whose in (ANOTHERS, THE_TEAMS) and in_root\n',
+        '            alone = whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
+        '            alone = whose in (ANOTHERS, THE_TEAMS) and in_root\n',
         (HELD + "test_what_a_colleague_puts_in_a_folder_he_took_home_has_no_line[Bob-for his own]",),
         "what a colleague puts, for himself, in a folder he took home has a line at everybody whose change to it waits",
     ),
@@ -17387,22 +17387,22 @@ MUTANTS += (
     # Whose is what does not open: the key of its name says it (whose.py), and an export asks the broker.
     Mutant(
         "WL31", "open", "src/sezam/vault/whose.py",
-        '        return whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
-        '        return whose == ANOTHERS\n',
+        '            alone = whose == ANOTHERS or whose == THE_TEAMS and in_root\n',
+        '            alone = whose == ANOTHERS\n',
         (HELD + "test_a_folder_of_the_team_he_may_not_read_is_no_business_of_his",),
         "what a pull hung in the root out of a shared folder he may not read has a line there",
     ),
     Mutant(
         "WL32", "open", "src/sezam/vault/whose.py",
-        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n',
-        '            return False and (\n',
+        '            alone = in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
+        '            alone = False\n',
         (HELD + "test_a_folder_the_server_leaves_out_brings_no_line_for_what_lies_in_it[the folder and its key]",),
         "a server that leaves out a colleague's private folder and its key brings what lies in it into the list",
     ),
     Mutant(
         "WL33", "revert", "src/sezam/vault/whose.py",
-        '            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (\n',
-        '            return in_root and (\n',
+        '            alone = in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})\n',
+        '            alone = in_root\n',
         (HELD + "test_an_item_that_may_be_his_is_never_hidden",),
         "an own item in the root is left out without a word when its key is not here",
     ),
@@ -17493,10 +17493,17 @@ MUTANTS += (
     ),
     Mutant(
         "WL46", "revert", "src/sezam/vault/whose.py",
-        '                not self._opens_by_itself(row["id"]))\n',
-        '                True)\n',
+        '        return alone and not self._opens_by_itself(row["id"])\n',
+        '        return alone\n',
         (HELD + "test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out",),
         "an own folder whose items open stands nowhere when the server leaves out the folder above it",
+    ),
+    Mutant(
+        "WL47", "revert", "src/sezam/vault/whose.py",
+        '        return alone and not self._opens_by_itself(row["id"])\n',
+        '        return alone and (whose != NOBODY_KNOWS or not self._opens_by_itself(row["id"]))\n',
+        (HELD + "test_what_an_admin_before_her_shared_stands_in_her_tree[the one she had]",),
+        "a folder the admin before her shared out of his private one stands nowhere in the tree of who is admin now",
     ),
 )
 

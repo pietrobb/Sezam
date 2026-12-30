@@ -90,11 +90,16 @@ class Whose:
         nobody can tell which one                          pull hung there
         ============================ ===================== =====================
 
+        A folder with a key of its own that opens here is his, whatever its
+        name says: who is admin after somebody else reads what that one shared
+        out of his private folder, and its name lies under that one's own key.
+
         While the log of the team is refused, nobody can tell a key of the
         team from one of somebody else's: then it counts as the team's.
         """
         whose, in_root = self._key(header_key(row["encrypted_meta"])), folder_id == self._db.get_meta("root_node_id")
         if whose == NOBODY_KNOWS:  # damaged, or the server left the key out
-            return in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {}) and (
-                not self._opens_by_itself(row["id"]))
-        return whose == ANOTHERS or whose == THE_TEAMS and in_root
+            alone = in_root and row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})
+        else:
+            alone = whose == ANOTHERS or whose == THE_TEAMS and in_root
+        return alone and not self._opens_by_itself(row["id"])
