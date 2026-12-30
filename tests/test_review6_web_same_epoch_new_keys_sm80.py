@@ -33,6 +33,7 @@ context.state = input.state;
 context.ensureSodium = async () => ({});
 context.apiFetch = async () => ({
   objects: [], key_epoch: input.serverEpoch, key_material_hash: input.serverHash, max_commit_seq: 3,
+  head_commit_seq: 0,
 });
 context.t = key => key;
 context.endSessionForKeyEpochChange = () => { context.ended = true; };

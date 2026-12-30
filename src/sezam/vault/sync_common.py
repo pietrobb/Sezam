@@ -39,6 +39,10 @@ COMMIT_ANCHOR_META = "commit_anchor"
 # Base of a change built on no server copy (stateful test SM42): version 0
 # names no server copy, so the server takes it only as a new object.
 NO_SERVER_COPY_HASH = "0" * 64
+SERVER_SENT_NOTHING = (
+    "The server holds data but sent none of it. Nothing was changed. "
+    "Try again; if it stays like this, tell whoever runs the server."
+)
 # RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
 # manual, nothing is merged back automatically.
 FULL_RESYNC_HINT = (

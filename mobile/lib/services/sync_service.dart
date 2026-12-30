@@ -2269,16 +2269,30 @@ class SyncService {
       );
     }
 
-    var response = await _http.get(
-      Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
-      headers: _authHeaders(),
-    );
-
     // No ETag / 304 (sync redesign S2): the checkpoint is the only pull state.
-    _checkResponse(response, 'pull');
+    // Asked for everything, a server that ever took something has something to
+    // send: it keeps the mark of every delete. One that sends nothing and does
+    // not say it is new is asked once more (another device's first push may
+    // have come in between), then nothing of its answer is taken.
+    Future<Map<String, dynamic>> ask({bool askedBefore = false}) async {
+      final response = await _http.get(
+        Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
+        headers: _authHeaders(),
+      );
+      _checkResponse(response, 'pull');
+      final reply = jsonDecode(response.body) as Map<String, dynamic>;
+      if (lastSeq > 0 && !ownKeysToo ||
+          (reply['objects'] as List? ?? const []).isNotEmpty ||
+          reply['head_commit_seq'] == 0) {
+        return reply;
+      }
+      if (askedBefore) throw const SyncIntegrityException(serverSentNothing);
+      return ask(askedBefore: true);
+    }
+
+    var data = await ask();
     if (ownKeysToo) _ownKeysAsked = true;
 
-    var data = jsonDecode(response.body) as Map<String, dynamic>;
     // May the reply be applied: the shared sync core decides
     // (core/src/gate.rs), as on the desktop and the web. A full resync is
     // applied anyway; the answer tells it whether the server went back.
@@ -2294,12 +2308,7 @@ class SyncService {
     if (gate == 'recheck') {
       // R11-P0-4: one unsigned reply does not make the server one that went
       // back; the same request is asked again.
-      response = await _http.get(
-        Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
-        headers: _authHeaders(),
-      );
-      _checkResponse(response, 'pull');
-      data = jsonDecode(response.body) as Map<String, dynamic>;
+      data = await ask();
       gate = gateOf(data, true);
     }
     final head = data['head_commit_seq'];
@@ -2345,7 +2354,7 @@ class SyncService {
         );
       }
       previousCursor = nextCursor;
-      response = await _http.get(
+      final response = await _http.get(
         Uri.parse('$_serverUrl/api/sync?$query&cursor=$nextCursor'),
         headers: _authHeaders(),
       );
@@ -4187,6 +4196,11 @@ String retiredKeyHeldWarning(Map<String, String> held) =>
     'that account syncs the device that changed its key; the rest of the '
     'pull came in. If no device of that account changed its key, the server '
     'may be lying: the changes stay out.';
+
+/// Said when a pull from 0 brings nothing though the server is not new.
+const serverSentNothing =
+    'The server holds data but sent none of it. Nothing was changed. '
+    'Try again; if it stays like this, tell whoever runs the server.';
 
 /// R12-N1: folders and items a list from 0 left out; kept.
 const notServedSetting = 'not_in_servers_full_list';

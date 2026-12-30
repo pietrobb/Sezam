@@ -497,7 +497,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             ("selectRootDekId", "nearestFolderDekId")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate): a lower head asks for a full "
-            "resync, a higher one hides a rollback (withholding)", ("webPullGate",)),
+            "resync, a higher one hides a rollback (withholding); 0 without any item gives the account an empty "
+            "top folder, once per sign-in", ("webPullGate",)),
         "PullResponse.key_epoch": Field(
             HINT, "a lower one is refused; a higher one (or another key_material_hash) ends the session, and "
             "the next login's key material opens only under the password; a new password goes out with it "

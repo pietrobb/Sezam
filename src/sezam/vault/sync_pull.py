@@ -31,6 +31,7 @@ from .sync_common import (
     logger,
     SERVER_ROLLBACK_META,
     RESEND_LOST_META,
+    SERVER_SENT_NOTHING,
     SyncRollbackWarning,
     TofuKeyChangeError,
     unusable_key_warnings,
@@ -132,8 +133,17 @@ class PullMixin:
         *,
         full_resync: bool = False,
         check: tuple[int, Optional[str]] = (0, None),
+        _asked_before: bool = False,
     ) -> dict:
-        """Fetch every bounded server page before any local state mutation."""
+        """Fetch every bounded server page before any local state mutation.
+
+        Asked for everything, a server that ever took something has something
+        to send: it keeps the mark of every delete. One that sends nothing and
+        does not say it is new is asked once more (another device's first push
+        may have come in between), then nothing of its answer is taken. This
+        device sent the empty root it had made for itself to such a server, a
+        second top folder for the account.
+        """
         objects: list[dict] = []
         cursor: Optional[int] = None
         previous_cursor = since_seq
@@ -157,6 +167,10 @@ class PullMixin:
                 raise RuntimeError("Sync returned an invalid page")
             objects.extend(page_objects)
             if not page.get("has_more", False):
+                if not since_seq and not objects and page.get("head_commit_seq") != 0:
+                    if _asked_before:
+                        raise RuntimeError(SERVER_SENT_NOTHING)
+                    return self._fetch_pull_pages(0, full_resync=full_resync, check=check, _asked_before=True)
                 result = dict(page)
                 result["objects"] = objects
                 result["check_token"] = first_check_token

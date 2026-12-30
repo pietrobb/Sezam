@@ -189,6 +189,7 @@ BELOW_RULES = "tests/test_r13_phone_conflict_below_refused_folder.py::test_the_p
 UE = "tests/test_phone_unsent_edit.py::"
 PHONE_RULES = UE + "test_the_phones_rules[phone_unsent_edit]"
 FORM_RULES = UE + "test_the_phones_rules[stale_form_keeps_text]"
+TOLD_NOTHING = "tests/test_page_told_it_has_nothing.py"
 PHONE_PUSH_RULES = UE + "test_the_phones_rules[push_edit_during_push]"
 PHONE_REVIEW13 = UE + "test_the_phones_rules[review13_phone_sync]"
 
@@ -3998,10 +3999,38 @@ MUTANTS = (
     ),
     Mutant(
         "PU12", "revert", "web/static/js/app.js",
-        "    if (state.allNodes.length === 0 && !withheld && !teamLogRefusal) {\n",
-        "    if (state.allNodes.length === 0 && !withheld) {\n",
-        ("tests/test_web_unsent_until_pulled.py::test_my_text_stays_readable_while_the_team_log_does_not_open_its_key",),
-        "package 3.2: each pull with a refused log makes a member with shared folders only a new root folder",
+        "    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {\n",
+        "    if (state.allNodes.length === 0 && replyHead === 0) {\n",
+        (TOLD_NOTHING + "::test_a_set_up_broken_off_before_its_folder_went_out_gets_it_at_the_next_sign_in",),
+        "L1-6: while the team log is refused nobody signs in on the page to an account that has no folder yet",
+    ),
+    Mutant(
+        "TN1", "revert", "web/static/js/app.js",
+        "    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {\n",
+        "    if (state.allNodes.length === 0 && !teamLogRefusal) {\n",
+        (TOLD_NOTHING + "::test_a_list_without_its_folders_makes_none",),
+        "L1-6: a page that sees no folder takes the account for a new one and sends a second top folder",
+    ),
+    Mutant(
+        "TN2", "revert", "web/static/js/app.js",
+        "        if (askedBefore) throw new Error(t('sync.server_sent_nothing'));\n",
+        "        if (askedBefore) return reply;\n",
+        (TOLD_NOTHING + "::test_a_server_that_keeps_saying_nothing_gets_no_folder",),
+        "L1-6: a server that holds data and sends none shows an empty vault and says nothing",
+    ),
+    Mutant(
+        "TN3", "revert", "src/sezam/vault/sync_pull.py",
+        "                if not since_seq and not objects and page.get(\"head_commit_seq\") != 0:\n",
+        "                if False:\n",
+        (TOLD_NOTHING + "::test_a_desktop_told_nothing_sends_no_root_of_its_own",),
+        "L1-6: a desktop told nothing while it joins sends its own empty root, a second top folder",
+    ),
+    Mutant(
+        "TN4", "revert", "mobile/lib/services/sync_service.dart",
+        "      if (askedBefore) throw const SyncIntegrityException(serverSentNothing);\n",
+        "      if (askedBefore) return reply;\n",
+        (TOLD_NOTHING + "::test_a_phone_told_nothing_keeps_what_it_has_and_sends_no_root",),
+        "L1-6: a full resync told nothing empties the phone, and the phone makes a second top folder",
     ),
     Mutant(
         "PU13", "open", "web/static/js/app.js",

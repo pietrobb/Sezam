@@ -3386,20 +3386,26 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
 
     // No ETag (sync redesign S2): the checkpoint is the only pull state.
     const pullUrl = `/api/sync?since_commit_seq=${sinceSeq}`;
-    let data = await apiFetch(`${pullUrl}${checkQuery}`);
-    if (!data || !Array.isArray(data.objects)) {
-        throw new Error('Invalid sync response');
-    }
+    // Asked for everything, a server that ever took something has something to
+    // send: it keeps the mark of every delete. One that sends nothing and does
+    // not say it is new is asked once more (another device's first push may
+    // have come in between), then nothing of its answer is taken.
+    const ask = async (askedBefore = false) => {
+        const reply = await apiFetch(`${pullUrl}${checkQuery}`);
+        if (!reply || !Array.isArray(reply.objects)) throw new Error('Invalid sync response');
+        if (!isFullPull || reply.objects.length || reply.head_commit_seq === 0) return reply;
+        if (askedBefore) throw new Error(t('sync.server_sent_nothing'));
+        return ask(true);
+    };
+    let data = await ask();
     let gate = webPullGate(checkSeq, checkToken, data, false);
     if (gate === 'recheck') {
         // R11-P0-4 (review 11 of de4a8891): one unsigned reply does not make
         // the server one that went back; the same request is asked again.
-        const again = await apiFetch(`${pullUrl}${checkQuery}`);
-        if (!again || !Array.isArray(again.objects)) throw new Error('Invalid sync response');
-        data = again;
+        data = await ask();
         gate = webPullGate(checkSeq, checkToken, data, true);
     }
-    const replyHead = Number(data.head_commit_seq);
+    const replyHead = data.head_commit_seq;
     const restoredDetail = gate === 'reissued'
         ? `ROLLBACK DETECTED: the server no longer holds commit ${checkSeq} as this browser saw it`
         : gate === 'head_behind' ? `ROLLBACK DETECTED: server seq ${replyHead} < stored ${checkSeq}` : null;
@@ -4304,12 +4310,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.heldForRetiredKey = heldForRetiredKey;
     renderWebRetiredKeyHeld(heldForRetiredKey);
 
-    // Auto-create root folder if vault is empty (no nodes at all). Review 10
-    // section 7 point 4: not when this pull held objects back (a signer whose
-    // keys did not come): the server's vault is not empty, and a new root
-    // each pull would be a write nobody made, again on the next pull. Nor
-    // while the team log is refused: then no team folder is shown.
-    if (state.allNodes.length === 0 && !withheld && !teamLogRefusal) {
+    // Auto-create the top folder for an account that is really new: the server
+    // says that nobody ever put anything on it. Everywhere else there is one,
+    // shown or not, and a page that saw none made another. Nor while the team
+    // log is refused: nothing could go out.
+    if (state.allNodes.length === 0 && replyHead === 0 && !teamLogRefusal) {
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
         await createRootFolderLocked();
         return; // createRootFolderLocked pulls again

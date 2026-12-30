@@ -27,7 +27,7 @@ vm.runInContext(require('fs').readFileSync(process.argv[2], 'utf8'), context);
 vm.runInContext(require('fs').readFileSync(0, 'utf8'), context);
 context.state = input.state;
 context.ensureSodium = async () => ({});
-context.apiFetch = async () => ({ objects: [], key_epoch: input.serverEpoch, max_commit_seq: 3 });
+context.apiFetch = async () => ({ objects: [], key_epoch: input.serverEpoch, max_commit_seq: 3, head_commit_seq: 0 });
 context.t = key => key;
 context.endSessionForKeyEpochChange = () => { context.ended = true; };
 (async () => {

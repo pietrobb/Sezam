@@ -68,6 +68,13 @@ const tabActions = {
     await page('handleOnboarding')({ preventDefault() {} });
     return document.getElementById('onboard-error');
   },
+  // The first account of an empty server, made on the page.
+  async first_setup(step) {
+    document.getElementById('bootstrap-username').value = step.username;
+    for (const id of ['bootstrap-password', 'bootstrap-confirm']) document.getElementById(id).value = step.password;
+    await page('handleBootstrap')({ preventDefault() {} });
+    return document.getElementById('bootstrap-error');
+  },
   // A new tab opens on the browser profile of the last one.
   async load_idb(step) {
     for (const [name, rows] of Object.entries(step.idb || {})) {

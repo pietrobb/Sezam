@@ -1896,7 +1896,7 @@ class TestExplicitFullResync:
 
         def request(method, path, **kwargs):
             requested_paths.append(path)
-            return {"objects": [], "max_commit_seq": 100}
+            return {"objects": [], "max_commit_seq": 100, "head_commit_seq": 0}
 
         client._request = request
         export_path = tmp_path / "before-resync.db"
@@ -2946,6 +2946,7 @@ class TestPasswordChangeRecovery:
         client._request = lambda *args, **kwargs: {
             "objects": [],
             "max_commit_seq": 0,
+            "head_commit_seq": 0,
             "key_epoch": 1,
         }
 

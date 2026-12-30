@@ -6710,10 +6710,6 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
         machine.push(_Scripted(device="A"), None)
         machine.open_web_tab()
         for n, key in enumerate(field_lies.CLIENT_GENERIC["web"]):
-            # These three were in this list. The fields after them keep the way they were lied about with them.
-            # One way on would lie "no items" to the page, which is open: tests/test_page_told_it_has_nothing.py.
-            n += sum(key > gone for gone in (
-                "PullObject.commit_seq", "PullResponse.gc_floor_seq", "PushObjectResult.server_payload_hash"))
             if n % 8 == 0:
                 machine.web_create_entry(_Scripted(folder=folder), "before")  # queued in the page
                 machine.create_entry(_Scripted(device="A", folder=folder))
