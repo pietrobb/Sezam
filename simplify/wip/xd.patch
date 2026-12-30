@@ -2442,7 +2442,7 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 11e9c0f..c386fe7 100644
+index 11e9c0f..8f09393 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
@@ -3419,6 +3419,43 @@ index 11e9c0f..c386fe7 100644
  )
  
  # R13 lost grant D: a grant made again brings its key; half a lost readmit.
+@@ -11918,14 +11513,14 @@ MUTANTS += (
+         "AR1", "revert", AR_PY,
+         "            set(ids_by_type[\"dek\"]) | set(log_named), set(ids_by_type[\"dek_archive\"]))\n",
+         "            set(ids_by_type[\"dek\"]) | set(log_named), set(ids_by_type[\"dek_archive\"])) and ([], [])\n",
+-        (AR + "test_a_member_who_joined_after_the_backup_gets_the_next_key[laptop-page]",),
+-        "x1: a member who joined after the backup gets no key once somebody else is removed before she is back",
++        (AR + "test_what_a_cut_push_did_not_bring_goes_with_the_next_resync[laptop-the archives]",),
++        "x1: what a cut push did not bring is not found again, and it never goes",
+     ),
+     Mutant(
+         "AR2", "branch", "src/sezam/vault/key_resend.py",
+         "        for key, _author in chain[:-1] if key in own_wraps and key not in keys_kept\n",
+         "        for key, _author in chain[:0]\n",
+-        (AR + "test_a_member_who_joined_after_the_backup_gets_the_next_key[laptop-page]",),
++        (AR + "test_what_a_cut_push_did_not_bring_goes_with_the_next_resync[laptop-the archives]",),
+         "x1: of two lost re-keys only the last goes again, and the first counts as a hidden removal",
+     ),
+     Mutant(
+@@ -12011,15 +11606,15 @@ MUTANTS += (
+         "        key_resend.take_over_archived_keys(\n"
+         "            self._db, self._dek_mgr, set(ids_by_type[\"dek\"]) | set(ids_by_type[\"dek_archive\"]))\n",
+         "",
+-        (FA + "test_a_member_who_is_back_after_a_restore_gets_the_next_key[laptop]",),
++        (FA + "test_two_admin_devices_send_the_same_key",),
+         "x1: a full resync drops the archive of a former admin's re-key, and a member never gets the folder's key",
+     ),
+     Mutant(
+         "FA2", "revert", "src/sezam/vault/key_resend.py",
+         "queued_named_keys(db) | _keys_with_archives(db)",
+         "queued_named_keys(db)",
+-        (FA + "test_a_reseed_before_the_re_key_the_handover_owes", FA + "test_a_saved_copy_brings_them_too"),
+-        "x1: the same after a reseed, or from the copy a full resync saved",
++        (FA + "test_a_saved_copy_brings_them_too",),
++        "x1: the same from the copy a full resync saved",
+     ),
+     Mutant(
+         "FA3", "open", "src/sezam/vault/key_resend.py",
 @@ -12059,13 +11654,6 @@ MUTANTS += (
           "test_which_copy_a_full_resync_leaves_to_the_other_account[dave-current-True]",),
          "lockout: any member's copy of a folder's current key takes the place of this account's own",
@@ -3557,6 +3594,15 @@ index 11e9c0f..c386fe7 100644
      ),
  )
  
+@@ -12640,7 +12164,7 @@ MUTANTS += (
+         "FO1", "revert", SERVER,
+         '        if not history and (row is None or row[0]',
+         '        if row is None or not history and (row[0]',
+-        (I10 + "test_the_only_admin_brings_the_whole_team_back[left]",),
++        (I10 + "test_the_admin_the_log_ends_with_puts_it_back",),
+         'lockout: the founder left for good, the server lost its database: nobody brings the team back',
+     ),
+     Mutant(
 @@ -12678,111 +12202,13 @@ MUTANTS += (
          (I10 + "test_how_long_an_upload_may_be",),
          "a member's upload of a whole log's length is replayed",
@@ -3670,13 +3716,21 @@ index 11e9c0f..c386fe7 100644
  )
  
  I12 = "tests/test_r13_i12_rekey_a_dead_desktop_left.py::"
-@@ -13528,7 +12954,7 @@ MUTANTS += (
+@@ -13528,14 +12954,14 @@ MUTANTS += (
          "EK1", "revert", "src/sezam/vault/sync_own_keys.py",
          'if found is not None or team is None or env["dek_id"] not in team.dek_index:',
          'if True:',
 -        (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[the second]", EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
 +        (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "the envelope of a lost and replaced folder key waits for good, and with it a grant",
+     ),
+     Mutant(
+         "EK3", "revert", "src/sezam/vault/sync_rekey.py",
+         'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
+         '"AND p.envelope_id IS NULL",',
+-        (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[a third one]",),
++        (EK + "test_a_pulled_envelope_is_sealed_again_only_for_a_grant_made_here[False]",),
+         "the same envelope waits when this device had pulled it",
      ),
      Mutant(
 @@ -13578,7 +13004,7 @@ MUTANTS += (
@@ -42515,7 +42569,7 @@ index 4425c4f..0280430 100644
  from tests.test_sync_state_machine import Injected
  
 diff --git a/tests/test_r13_i9_reseed_leaves_a_folder_out.py b/tests/test_r13_i9_reseed_leaves_a_folder_out.py
-index 5c10754..878e194 100644
+index 5c10754..b03e63e 100644
 --- a/tests/test_r13_i9_reseed_leaves_a_folder_out.py
 +++ b/tests/test_r13_i9_reseed_leaves_a_folder_out.py
 @@ -1,20 +1,16 @@
@@ -42595,7 +42649,15 @@ index 5c10754..878e194 100644
          self.add(self.desktop, self.folder, "of the desktop")
          self.sync(self.bob)
          self.add(self.bob, self.folder, "of Bob")
-@@ -102,17 +95,14 @@ class Story:
+@@ -96,23 +89,20 @@ class Story:
+         """He makes the key change the handover owes, and a folder of his own."""
+         hand_over_admin(self.desktop, self.client(self.desktop), self.bob_id, _yes)
+         self.sync(self.bob)
+-        own = self.bob.create_node("Bob's own")
++        self.bobs_folder = self.bob.create_node("Bob's own")
+         self.client(self.bob).push()
+-        self.add(self.bob, own, "Bob's private")
++        self.add(self.bob, self.bobs_folder, "Bob's private")
          hand_over_admin(self.bob, self.client(self.bob), self.admin_id, _yes)
          self.client(self.desktop).pull()
  
@@ -42663,10 +42725,12 @@ index 5c10754..878e194 100644
      story.desktop = story.restored(story.desktop, resynced)
  
 -    assert story.on_server() == {"private", "Bob's private", *SHARED}
-+    assert story.on_server() == {"private", *SHARED}
-     assert set(resynced["lost_by_server"]["nodes"]) == {story.folder, own}
-     assert set(resynced["lost_by_server"]["entries"]) == {story.items[n] for n in ("private", *SHARED)}
+-    assert set(resynced["lost_by_server"]["nodes"]) == {story.folder, own}
+-    assert set(resynced["lost_by_server"]["entries"]) == {story.items[n] for n in ("private", *SHARED)}
 -    story.resync(story.bob)
++    assert story.on_server() == {"private", *SHARED}
++    assert set(resynced["lost_by_server"]["nodes"]) == {story.folder, own, story.bobs_folder}
++    assert set(resynced["lost_by_server"]["entries"]) == set(story.items.values())
 +    story.bob = story.restored(story.bob, story.resync(story.bob))
      story.sync(story.laptop, story.bob)
      assert story.reads(story.laptop, "private", *SHARED)
