@@ -38,6 +38,7 @@ let state = {
     teamKeysSent: new Set(), // "key encryption_pk level": folder keys sealToRotatedMembers sent in this session
     serverTakeover: null,   // {held}: copies kept aside while a taken server state is pulled (R11-P0-1)
     pinBeforeTakeover: null,  // the team log this browser held then (a pull the log refuses keeps it)
+    serverWentBack: null,   // the sentence: the server lost data, so nothing is sent until a pull fits
     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
     equivocationWarning: null,  // the EQUIVOCATION last told (webEquivocationWarning)
@@ -2538,6 +2539,7 @@ function resetSession() {
     state.fullPullHeld = null;
     state.serverTakeover = null;
     state.pinBeforeTakeover = null;
+    state.serverWentBack = null;
     state.teamLog = null;
     state.teamLogRefusal = null;
     state.equivocationWarning = null;
@@ -3115,6 +3117,7 @@ async function handleImportUnsentFile(event) {
  * (a removed member, a new key); the account password confirms it.
  */
 async function confirmWebServerTakeover(detail, messageKey = 'sync.rollback_confirm') {
+    state.serverWentBack = `${detail}. ${t('sync.rollback_cancelled')}`;  // until a pull fits (apiFetch)
     if (!window.confirm(t(messageKey, { detail }))) return false;
     const password = await askWebPassword(t('sync.rollback_password'));
     if (password === null) return false;
@@ -3416,7 +3419,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // parent") before the rollback below was ever asked about.
         const detail = restoredDetail;
         if (!(await confirmWebServerTakeover(detail))) {
-            throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
+            throw new Error(state.serverWentBack);
         }
         setAsideWebCopiesForServerState();
         state.syncCheckpoint = null;
@@ -3770,7 +3773,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // at once; as at the gate, only a second reply showing it asks.
         if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);
         if (!(await confirmWebServerTakeover(err.message, older ? 'sync.older_checkpoint_confirm' : 'sync.rollback_confirm'))) {
-            throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
+            throw new Error(state.serverWentBack);
         }
         setAsideWebCopiesForServerState();
         state.syncCheckpoint = null;
@@ -4289,6 +4292,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     state.allEntries = candidateAllEntries;
     state.allNodes = candidateAllNodes;
     state.syncObjects = candidateSyncObjects;
+    state.serverWentBack = null;  // this pull fits what the browser knew, or she took the server's state
     state.refusedCopies = refusedNow;
     state.fullPullHeld = null;
     state.teamLog = teamLogRefusal?.teamLogCause === 'local_damaged' ? teamLog : teamUsable;
@@ -5004,7 +5008,10 @@ function webRemovedAndBack(dekId, lostSuccessors, team, view, _sodium) {
  * whom the log removed already: the archive and the audit record name them.
  */
 async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
-    if (!webIsAdmin() || !state.syncObjects || !state.keypair?.encryptionSk || !state.kek) {
+    // These two say why, and a Retry then goes on to the texts behind a removal that waits (teamLogRefused).
+    if (state.teamLogRefusal) throw state.teamLogRefusal;
+    if (!webIsAdmin()) throw teamLogRefusedError('this account is not an admin in the team log');
+    if (!state.syncObjects || !state.keypair?.encryptionSk || !state.kek) {
         throw new Error('A complete unlocked admin snapshot is required for revocation');
     }
     const view = lost?.view || state;  // state read anew each time: a pull may end meanwhile (R18-M6)
@@ -5556,7 +5563,8 @@ async function finishWebRevocation(revokedUserId, _sodium) {
             try {
                 if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
             } catch (err) {
-                if (!err.rekeyBatchRefused && err.status !== 409 && !err.syncUnitTooLarge) throw err;
+                // webStays: not sent (apiFetch). The pull of the rebuild asks again, or says what is still wrong.
+                if (!err.rekeyBatchRefused && err.status !== 409 && !err.syncUnitTooLarge && !err.webStays) throw err;
                 await rebuild();
                 try {
                     if (journal.objects.length || journal.team_log?.length) await pushWebRekeyBatch(journal, _sodium);
@@ -7072,6 +7080,7 @@ function renderWebSyncConflicts() {
         max: MAX_OBJECT_PAYLOAD_BYTES / 1024,
     }))).concat(unopened.length ? [t('sync.unopened_deleted_folder', { count: unopened.length })] : [])
         .concat(queued && !conflicts.length ? [t('sync.queued_unsent', { count: queued })] : [])
+        .concat(state.serverWentBack ? [t('sync.rollback_cancelled')] : [])
         .join('; ');
     const retry = document.createElement('button');
     retry.type = 'button';
@@ -8762,6 +8771,21 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
 }
 
 async function apiFetch(path, options = {}) {
+    // The one door out: what may not go now stays in the queue (webStays). A
+    // server that went back is sent nothing until a pull fits. A log this
+    // browser refuses gets no team change; the private texts go all the same.
+    let { body } = options;
+    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage', '/api/team-log'].includes(path);
+    if (sends && !options.repairsTheLog) {  // that is the pull itself, on its way to a log it takes
+        if (state.serverWentBack) throw Object.assign(webStays(state.serverWentBack), { wentBack: true });
+        const teamChange = path === '/api/team-log' || body?.team_log?.length;
+        if (teamChange && state.teamLogRefusal) throw webStays(state.teamLogRefusal.message);
+    }
+    // The last commit seen here: a server that lost it takes nothing (409 history_changed).
+    const { last_sync_seq: seen, commit_token: token } = state.syncCheckpoint || {};
+    if (sends && path === '/api/sync' && seen > 0 && token && !body.check_token) {
+        body = { ...body, check_seq: seen, check_token: token };
+    }
     const url = API_BASE + path;
     const headers = {
         'Content-Type': 'application/json',
@@ -8774,7 +8798,7 @@ async function apiFetch(path, options = {}) {
     const resp = await fetchWithTimeout(url, {
         method: options.method || 'GET',
         headers,
-        body: options.body ? JSON.stringify(options.body) : undefined,
+        body: body ? JSON.stringify(body) : undefined,
     });
 
     // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops).
@@ -8795,7 +8819,7 @@ async function apiFetch(path, options = {}) {
             const retryResp = await fetchWithTimeout(url, {
                 method: options.method || 'GET',
                 headers: retryHeaders,
-                body: options.body ? JSON.stringify(options.body) : undefined,
+                body: body ? JSON.stringify(body) : undefined,
             });
             if (!retryResp.ok) {
                 // R13 d11-saq3 (plan WP8): the answer after a refreshed token is
@@ -9380,6 +9404,10 @@ async function postWebObjects(objects) {
             });
     } catch (err) {
         endSessionIfKeyEpochStale(err);
+        if (err?.code === 'history_changed') {  // the pull that ends this round asks
+            state.serverWentBack = `${err.message} ${t('sync.rollback_cancelled')}`;
+            throw Object.assign(webStays(state.serverWentBack), { wentBack: true });
+        }
         const conflicts = err?.status === 409 && err.code === 'atomic_batch_conflict' ? err.detail?.conflicts : null;
         if (!Array.isArray(conflicts) || !conflicts.length) throw err;
         return { accepted: [], conflicts };
@@ -9519,8 +9547,9 @@ async function sendWebUnsent(ids = null, problems = []) {
     const why = new Set();
     for (const id of stay) {
         const err = webAsks(id) ? new Error(webQuestionText(id)) : run.problems.get(id);
-        // A log that is lost or refused holds back every team change alike: said once.
-        const ofAll = err === state.teamLogRefusal || err?.pendingState === 'waits_for_team_log';
+        if (err?.wentBack && unread) continue;  // the pull says it below
+        // A log that is lost or refused, a server that went back: they hold every change back alike, said once.
+        const ofAll = err === state.teamLogRefusal || err?.pendingState === 'waits_for_team_log' || err?.wentBack;
         if (err) why.add(ofAll || err.message.includes(id) ? err.message : `${id}: ${err.message}`);
     }
     problems.push(...why);
@@ -9534,7 +9563,7 @@ async function sendWebUnsent(ids = null, problems = []) {
     } else if (unread) {
         alert(t('sync.sent_not_read_back', { error: unread.message || String(unread) }));
     }
-    if (problems.length) throw new Error(problems.join('\n'));
+    if (problems.length) throw new Error([...new Set(problems)].join('\n'));  // a removal and a text can wait for the same
 }
 
 /**
@@ -11542,8 +11571,9 @@ async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
     }
     if (reason === null && records.length) {
         try {
-            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', { method: 'POST', body: { records } }),
-                                     _sodium);
+            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', {
+                method: 'POST', body: { records }, repairsTheLog: true,
+            }), _sodium);
             return { records: [...served, ...records], team: after };
         } catch (err) {
             if (err.status === 409) return null;  // the head moved: the next pull compares again

@@ -2447,6 +2447,11 @@ class SyncMachine(RuleBasedStateMachine):
         if not any("rollback_confirm" in c for c in result.get("confirms") or []):
             return
         lost = self._only_the_page_had(set(result["view"]["dirty"]) | set(result["view"]["conflicts"]))
+        # Oracle narrowed (INV-7, package X step C2): since the page names in each push the last commit it saw, a
+        # server that lied about it is asked about twice: at the push, and at the honest sign-in after it. What the
+        # first yes took is in the first file, not in this one; _web_imports_what_the_lie_took wants it there.
+        earlier = {obj["id"] for text, _password in self.web_lie_files or () for obj in json.loads(text)["objects"]}
+        lost = {e for e in lost if self.events[e].obj not in earlier}
         aside = self._web_held_set_aside(result, lost - self.traced)
         self._check_web_takeover_download(result, lost - self.traced - set(aside))
         self.traced |= lost - set(aside)

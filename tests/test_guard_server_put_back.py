@@ -4,15 +4,15 @@ after the old recovery is taken out (docs/SIMPLIFICATION.md, step 4; package X).
 Until the new start exists a device does four things after a loss, and nothing
 else is promised: it says in words a person understands what happened, it opens
 without the server, it keeps and shows what was typed before and after, and the
-full resync leaves a saved copy that opens. The desktop and the phone also send
-nothing. What today's devices do beyond that (they put back records of the team
-log, keys and items by themselves) is asked for nowhere here, so these tests
-are green with it and without it.
+full resync leaves a saved copy that opens. And it sends nothing that was typed
+(more of the page in tests/test_page_sends_nothing_after_no.py). What today's
+devices do beyond that (they put back records of the team log, keys and items by
+themselves) is asked for nowhere here, so these tests are green with it and
+without it.
 
-The page is a case of its own: it opens only with the server, and after "No" to
-its question it still sends what is typed next. So of the page is asked what
-must not be lost: each typed text is on the server, in the page, or in the file
-it downloaded.
+The page is a case of its own: it opens only with the server. So of the page is
+asked what must not be lost: each typed text is on the server, in the page, or
+in the file it downloaded.
 """
 
 from __future__ import annotations
@@ -105,6 +105,9 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
     says_that_the_server_went_back(kind, hers.sync())
     hers.write("after", "3", team.servers)
     says_that_the_server_went_back(kind, hers.sync())
+    if kind == "page":  # that was only a download; this button sends
+        says_that_the_server_went_back(kind, hers.do("retry"))
+    assert items_on(team.db) == on_the_server, "something typed went out"
     if kind == "page":
         hers.new_tab()
         hers.sign_in(password or hers.password, confirm=True)
@@ -112,7 +115,6 @@ def keeps_what_was_typed(kind: str, hers, team, typed: set, password: str | None
         return
     assert hers.opened_without_the_server() >= typed
     assert hers.sync() is not None
-    assert items_on(team.db) == on_the_server, "something typed went out"
     refused = hers.take_the_servers_state(password)
     assert items_on(team.db) == on_the_server, "something typed went out"
     if refused is None:

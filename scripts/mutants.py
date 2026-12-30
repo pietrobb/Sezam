@@ -3072,11 +3072,9 @@ MUTANTS = (
     # epoch ends the session, named, as the pull's newer epoch does.
     Mutant(
         "KE1", "open", "web/static/js/app.js",
-        "    } catch (err) {\n"
         "        endSessionIfKeyEpochStale(err);\n"
-        "        const conflicts = err?.status",
-        "    } catch (err) {\n"
-        "        const conflicts = err?.status",
+        "        if (err?.code === 'history_changed')",
+        "        if (err?.code === 'history_changed')",
         ("tests/test_r13_web_stale_key_epoch.py",),
         "R13 d13-tle1: a save or Retry refused 409 stale_key_epoch shows the server's raw text and the "
         "session goes on; every Retry repeats the same 409",
@@ -17694,6 +17692,147 @@ MUTANTS += (
         "                own_to_removed = False\n",
         (GX_R + "test_her_other_computer_finishes_the_removal",),
         "a removal cut short on one computer is not finished by the other: the removed person keeps the folder's key",
+    ),
+)
+
+
+# The page after a loss of server data, and after "No" to its question.
+PNT = "tests/test_page_sends_nothing_after_no.py::"
+
+MUTANTS += (
+    Mutant(
+        "PN1", "revert", "web/static/js/app.js",
+        "        if (state.serverWentBack) throw Object.assign(",
+        "        if (false) throw Object.assign(",
+        (PNT + "test_a_removal_that_waited_does_not_go_out_after_no",),
+        "after 'No' the page goes on sending to the server that went back",
+    ),
+    Mutant(
+        "PN2", "revert", "web/static/js/app.js",
+        "        body = { ...body, check_seq: seen, check_token: token };\n",
+        "",
+        (PNT + "test_the_first_save_after_the_loss_does_not_go_out_either",),
+        "the first save after a loss goes on top of the older data, and then nobody notices the loss any more",
+    ),
+    Mutant(
+        "PN3", "open", "web/static/js/app.js",
+        "    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage', '/api/team-log'].includes(path);\n",
+        "    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage'].includes(path);\n",
+        (PNT + "test_a_removal_that_waited_does_not_go_out_after_no",),
+        "after 'No' the page still changes the team",
+    ),
+    Mutant(
+        "PN4", "revert", "web/static/js/app.js",
+        "    state.serverWentBack = null;  // this pull fits what the browser knew, or she took the server's state\n",
+        "",
+        (PNT + "test_a_server_that_has_its_data_again_gets_all_that_waited",),
+        "the server is right again and what was typed never goes out",
+    ),
+    Mutant(
+        "PN5", "revert", "web/static/js/app.js",
+        "        if (err?.code === 'history_changed') {  // the pull that ends this round asks\n",
+        "        if (false) {\n",
+        (PNT + "test_the_first_save_after_the_loss_does_not_go_out_either",),
+        "the page passes on the server's refusal and asks nothing: no way out is named",
+    ),
+    Mutant(
+        "PN6", "open", "web/static/js/app.js",
+        "        if (teamChange && state.teamLogRefusal) throw webStays(state.teamLogRefusal.message);\n",
+        "",
+        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
+        "a change of the team goes into a log this browser refuses",
+    ),
+    Mutant(
+        "PN7", "revert", "web/static/js/app.js",
+        "        const teamChange = path === '/api/team-log' || body?.team_log?.length;\n",
+        "        const teamChange = true;\n",
+        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
+        "a damaged log keeps every private text in the browser for good",
+    ),
+    Mutant(
+        "PN8", "revert", "web/static/js/app.js",
+        " && !err.syncUnitTooLarge && !err.webStays) throw err;",
+        " && !err.syncUnitTooLarge) throw err;",
+        (PNT + "test_a_removal_that_waited_does_not_go_out_after_no",),
+        "a removal that waited is refused again and again although the server is right again",
+    ),
+    Mutant(
+        "PN9", "revert", "web/static/js/app.js",
+        "        if (err?.wentBack && unread) continue;  // the pull says it below\n",
+        "",
+        (PNT + "test_the_first_save_after_the_loss_does_not_go_out_either",),
+        "the page says the same long sentence twice",
+    ),
+    Mutant(
+        "PN10", "revert", "web/static/js/app.js",
+        "        .concat(state.serverWentBack ? [t('sync.rollback_cancelled')] : [])\n",
+        "",
+        (PNT + "test_after_no_nothing_on_the_server_changes",),
+        "the bar only says that something was not sent, not why nor what to do",
+    ),
+    Mutant(
+        "PN11", "open", "web/static/js/app.js",
+        "    if (objects.length) await exportWebDirtyObjects(objects);\n"
+        "    if (queued.length || conflicts.length)",
+        "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== 'entry'));\n"
+        "    if (queued.length || conflicts.length)",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_server_lies_to_the_web_in_a_field",),
+        "the file of a 'Yes' to a server that lied lacks the items, and the random test takes them for saved",
+    ),
+    Mutant(
+        "PN12", "revert", "web/static/js/app.js",
+        "    if (state.teamLogRefusal) throw state.teamLogRefusal;\n"
+        "    if (!webIsAdmin()) throw teamLogRefusedError(",
+        "    if (!webIsAdmin()) throw new Error(",
+        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
+        "a removal waits for the log, and every Retry stops there: a private text typed offline never goes out",
+    ),
+    Mutant(
+        "PN18", "revert", "web/static/js/app.js",
+        "    if (!webIsAdmin()) throw teamLogRefusedError('this account is not an admin in the team log');\n"
+        "    if (!state.syncObjects ||",
+        "    if (!webIsAdmin() || !state.syncObjects ||",
+        (PNT + "test_a_removal_she_may_not_do_any_more_keeps_no_text_back",),
+        "she is no admin any more, a removal of hers still waits, and what she typed offline never goes out",
+    ),
+    Mutant(
+        "PN13", "open", "web/static/js/app.js",
+        "    const sends = options.method === 'POST' && ['/api/sync', '/api/sync/stage', '/api/team-log'].includes(path);\n",
+        "    const sends = options.method === 'POST' && ['/api/sync', '/api/team-log'].includes(path);\n",
+        (PNT + "test_a_change_too_big_for_one_request_sends_no_part_either",),
+        "after 'No' the parts of a large change still go to the server",
+    ),
+    Mutant(
+        "PN14", "revert", "web/static/js/app.js",
+        "    if (sends && path === '/api/sync' && seen > 0 && token && !body.check_token) {\n",
+        "    if (sends && path === '/api/sync' && !body.atomic_batch && seen > 0 && token && !body.check_token) {\n",
+        (PNT + "test_the_first_new_folder_after_the_loss_does_not_go_out_either",),
+        "a new folder is the first thing after a loss: it goes on top of the older data and nobody notices the loss",
+    ),
+    Mutant(
+        "PN15", "open", "web/static/js/app.js",
+        "    state.serverWentBack = `${detail}. ${t('sync.rollback_cancelled')}`;  // until a pull fits (apiFetch)\n"
+        "    if (!window.confirm(t(messageKey, { detail }))) return false;\n",
+        "    if (!window.confirm(t(messageKey, { detail }))) {\n"
+        "        state.serverWentBack = `${detail}. ${t('sync.rollback_cancelled')}`;\n"
+        "        return false;\n"
+        "    }\n",
+        (PNT + "test_yes_without_the_password_is_a_no",),
+        "she says 'Yes' and closes the password dialog: nothing is taken, and the removal that waited goes out",
+    ),
+    Mutant(
+        "PN16", "open", "web/static/js/app.js",
+        "        const teamChange = path === '/api/team-log' || body?.team_log?.length;\n",
+        "        const teamChange = path === '/api/team-log';\n",
+        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
+        "a removal that gives a folder a new key goes into a log this browser refuses",
+    ),
+    Mutant(
+        "PN17", "revert", "web/static/js/app.js",
+        "throw new Error([...new Set(problems)].join('\\n'));",
+        "throw new Error(problems.join('\\n'));",
+        (PNT + "test_a_log_this_browser_refuses_gets_no_change_and_private_texts_go",),
+        "a removal and a text wait for the same log, and the page says the same sentence twice",
     ),
 )
 

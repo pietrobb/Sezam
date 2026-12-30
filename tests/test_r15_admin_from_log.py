@@ -29,7 +29,7 @@ GATED = ("canEditObject", "buildWebRekeyBatch", "openShamirSetupModal")
 
 def _run(script: str):
     names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "openShamirSetupModal",
-             "webPinnedTeamGenesis", "webIsAdmin", "webLoneAccountWithoutLog"]
+             "webPinnedTeamGenesis", "webIsAdmin", "webLoneAccountWithoutLog", "teamLogRefusedError"]
     helpers = TEAMLOG_JS + "\n" + "\n".join(_function(n) for n in names)
     prelude = f"""
       const TL = globalThis.SezamTeamLog;
@@ -50,7 +50,7 @@ def _run(script: str):
       const judge = async () => {{
         let rekey;
         try {{ await buildWebRekeyBatch('01JM0000000000000000000003', sodium); rekey = 'went on'; }}
-        catch (err) {{ rekey = err.message.includes('admin snapshot') ? 'refused' : 'went on'; }}
+        catch (err) {{ rekey = err.teamLogRefused ? 'refused' : 'went on'; }}
         alerted = null;
         try {{ await openShamirSetupModal(); }} catch (_) {{ /* went on to build the modal */ }}
         return {{ edit: canEditObject(theirs), rekey, shamir: alerted === 'recovery.admin_required' ? 'refused' : 'went on' }};
@@ -71,7 +71,7 @@ def test_with_a_team_log_the_web_takes_admin_from_the_log_never_from_the_server(
         const out = {{}};
         as({json.dumps(MEMBER)}, true, log); out.member_the_server_calls_admin = await judge();
         as({json.dumps(ADMIN)}, false, log); out.admin_the_server_calls_member = await judge();
-        as({json.dumps(ADMIN)}, true, null, {{ teamLogCause: 'unreachable' }}); out.refused_log = await judge();
+        as({json.dumps(ADMIN)}, true, null, {{ teamLogCause: 'unreachable', teamLogRefused: true }}); out.refused_log = await judge();
         // Pinned, but no copy held this session (a sign-in before its pull).
         as({json.dumps(ADMIN)}, true, null); state.confirmedTeamGenesis = log.team.genesisHash;
         out.pinned_no_copy = await judge();

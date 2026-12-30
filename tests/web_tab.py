@@ -447,6 +447,13 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
   name, [...rows.entries()].map(([key, value]) => ({ [keyPaths[name]]: key, __json: pack(value) })),
 ]));
 
+// step.one_per_request: a request holds one object, so what goes together
+// goes in parts (/api/sync/stage), as a large change does.
+let onePerRequest = false;
+const core = page('SezamSyncCore');
+const inCore = core.call;
+core.call = (op, args) => onePerRequest && op === 'split_for_push' ? args.sizes.map(() => 1) : inCore(op, args);
+
 let sessionPassword = null;
 // What a read-only action hands back besides the view (read_set_aside).
 let stepData = null;
@@ -472,6 +479,7 @@ async function runCommand(step) {
   stepData = null;
   failNext = failure;
   keepBodies = !!step.bodies;
+  onePerRequest = !!step.one_per_request;
   dieAt = step.die_at ?? null;
   onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
   confirmAnswer = !!step.confirm;
@@ -510,6 +518,8 @@ async function runCommand(step) {
     downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
     // The banner's Retry button was shown during the step.
     retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
+    // ... and what the banner says beside it.
+    banner: created[created.map(el => el.textContent).lastIndexOf('sync.retry') - 1]?.textContent ?? null,
     // ... and its Keep my changes button (N4).
     keep_offered: created.slice(createdAt).some(el => el.textContent === 'sync.keep_mine'),
     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
