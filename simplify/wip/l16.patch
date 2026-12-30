@@ -654,10 +654,10 @@ index f209f16..23fd0c0 100644
      {
        "where": "desktop team_log_rotated_seals",
 diff --git a/docs/ROOT_CAUSE_PLAN.md b/docs/ROOT_CAUSE_PLAN.md
-index 1d63529..bea5890 100644
+index 1d63529..2191dfb 100644
 --- a/docs/ROOT_CAUSE_PLAN.md
 +++ b/docs/ROOT_CAUSE_PLAN.md
-@@ -77,7 +77,7 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
+@@ -77,11 +77,11 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
  - **Vynútenie:** udržiavaný **zoznam nepodpísaných polí**. Každé pole sa buď podpíše,
    alebo sa smie použiť len ako nápoveda, ktorá nemôže uškodiť. Aspoň:
    - `owner_id`, `scope`, `access_level`, `is_admin`, `status`,
@@ -666,8 +666,22 @@ index 1d63529..bea5890 100644
    - Argon2 parametre, odpovede `/status` (org recovery, AI ukotvenie),
    - poradie objektov, časové pečiatky.
  - **Test:** pravidlo „server klame v poli X“ pre každé pole zo zoznamu, plus pravidlá
+-  zadržania, starej verzie, falošného 410 a falošného rollbacku. Po kroku sa overia
++  zadržania, starej verzie a falošného rollbacku. Po kroku sa overia
+   invarianty zo sekcie 4.
+ - **Vyradený kľúč identity (#443):** jeho podpis platí len pre (id, version,
+   payload_hash), ktoré menuje zoznam (key vouchers) podpísaný aktuálnym kľúčom
+@@ -319,7 +319,7 @@ platia obe naraz takto:
+ - **Aktéri:**
+   - zlomyseľný člen, ktorý podpisuje, čo chce, a posiela, čo chce;
+   - zlomyseľný server, ktorý klame vo všetkých poliach z INV-3, zadržiava, prehráva
+-    staré verzie, vymýšľa účty a vracia falošné 410 a falošný rollback;
++    staré verzie, vymýšľa účty a vracia falošný rollback;
+   - druhý proces;
+   - pád medzi krokmi.
+ - **Zariadenia:** desktop, web a mobil (cez conformance harness).
 diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
-index 963c2fe..c4eeb65 100644
+index 963c2fe..3d047f5 100644
 --- a/docs/SYNC_SINGLE_SOURCE.md
 +++ b/docs/SYNC_SINGLE_SOURCE.md
 @@ -135,16 +135,9 @@ Each row: where, what is duplicated, which point removes it.
@@ -724,8 +738,18 @@ index 963c2fe..c4eeb65 100644
    `decide_pulled` / `decide_pulled_batch` (a pulled copy against a row with
    an unsent change), `missing_successor` (an archive without its new key),
    `order_pulled`, `parents_first`, `plan_reapply`. `decide_pulled` is the one
+@@ -489,8 +477,7 @@ sent with other bytes, the signature. No other place seals an unsent text again.
+   and compares. Switched in `app.js`: the pull gate
+   (`gate`; a head behind the checkpoint now takes the same early path as a
+   reissued commit, before the audit check), the state check
+-  (`checkPulledStateAgainstCheckpoint` → `check_state`, with the web's
+-  live-state rule for collected tombstones now in the core), the cursor
++  (`checkPulledStateAgainstCheckpoint` → `check_state`), the cursor
+   (`syncPositionAfter` → `next_cursor`, never back) and a pulled copy against
+   a queued write (`reconcileWebDirtyState` → `decide_pulled_batch`;
+   `sameSignedSyncObject` is gone).
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index b0a930e..8d76d8b 100644
+index b0a930e..b909fb2 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -1271,9 +1271,9 @@ Orphaned entries (strata prístupu počas offline):
@@ -739,6 +763,15 @@ index b0a930e..8d76d8b 100644
 +**Checkpoint webu po načítaní stránky.** Web po každom načítaní stránky stiahne celý trezor a porovná ho s checkpointom: pri tej istej sekvencii musí sedieť hash celého stavu aj so značkami (`STATE MISMATCH`), zoznam pod checkpointom alebo server, ktorého `head_commit_seq` (počítadlo, ktoré neklesá) je pod ním, je `ROLLBACK DETECTED`. Kurzor ide na najvyššie číslo, ktoré zariadenie videlo, a nikdy späť (jadro `next_cursor`), na všetkých troch klientoch.
  
  **Súbežné pully na desktope (review d150605 N8).** Desktopová aplikácia, príkaz CLI a MCP server ťahajú ten istý trezor. Keď jeden stiahol deltu a druhý medzitým stiahol ďalej a uložil checkpoint, prvý porovnal svoju staršiu dávku s novším checkpointom a ohlásil „Sync rollback detected“. Pull preto zapisuje v `BEGIN IMMEDIATE` a najprv overí, či sa `last_known_commit_seq` od stiahnutia nezmenil; ak áno, dávku zahodí a raz stiahne znova od nového stavu.
+ 
+@@ -1289,7 +1289,7 @@ Full resync flow:
+ 3. Stiahni celý vault, over `client_signature` na každom objekte
+ 4. Nahraď lokálny stav
+ 
+-Mobil (Android): dirty objekty sa pred resyncom uložia ako šifrovaný JSON (`sezam_unsent_*.json`) a po resyncu sa hneď vrátia na serverovú kópiu ako nové dirty zmeny. Nové priečinky a záznamy sa vytvoria znova, upravený záznam prepíše serverový, len ak ho medzitým nikto nezmenil. „Nikto nezmenil" sa určuje podľa serverovej verzie, na ktorej úprava vznikla (sync redesign S1: `base_version` + `base_hash`, rovnaká identita, akou server overuje push): prepis nastane iba pri zhode so živou verziou a iba keď živý riadok nemá vlastné neodoslané úpravy (pri importe z Nastavení po ďalšej offline úprave by sa inak novšia úprava prepísala). Číslo verzie ani `commit_seq` na to nestačia: každá offline úprava zvýši verziu a zápis prijatý po tombstone GC môže dostať rovnaké číslo s iným obsahom. Ak server medzitým drží inú verziu, úprava ostane na svojej pôvodnej verzii a serverová kópia sa odloží ako konflikt (rovnaký stav, aký zanechá pull) — používateľ rozhodne ako na desktope a webe. Kópia „(unsent copy)" vznikne len pri živom riadku s vlastnými neodoslanými úpravami a pri riadkoch bez základnej verzie (nikdy nesynchronizované, staršie exporty). Mazania, zdieľanie a zmeny kľúčov sa neprehrávajú. Zálohu si používateľ uloží cez systémový výber súboru (Downloads, cloud) a v Nastaveniach ju vie znova importovať; to, čo už v trezore je, sa druhýkrát nepridá.
++Mobil (Android): dirty objekty sa pred resyncom uložia ako šifrovaný JSON (`sezam_unsent_*.json`) a po resyncu sa hneď vrátia na serverovú kópiu ako nové dirty zmeny. Nové priečinky a záznamy sa vytvoria znova, upravený záznam prepíše serverový, len ak ho medzitým nikto nezmenil. „Nikto nezmenil" sa určuje podľa serverovej verzie, na ktorej úprava vznikla (sync redesign S1: `base_version` + `base_hash`, rovnaká identita, akou server overuje push): prepis nastane iba pri zhode so živou verziou a iba keď živý riadok nemá vlastné neodoslané úpravy (pri importe z Nastavení po ďalšej offline úprave by sa inak novšia úprava prepísala). Číslo verzie ani `commit_seq` na to nestačia: každá offline úprava zvýši verziu a zápis prijatý po obnove servera zo zálohy môže dostať rovnaké číslo s iným obsahom. Ak server medzitým drží inú verziu, úprava ostane na svojej pôvodnej verzii a serverová kópia sa odloží ako konflikt (rovnaký stav, aký zanechá pull) — používateľ rozhodne ako na desktope a webe. Kópia „(unsent copy)" vznikne len pri živom riadku s vlastnými neodoslanými úpravami a pri riadkoch bez základnej verzie (nikdy nesynchronizované, staršie exporty). Mazania, zdieľanie a zmeny kľúčov sa neprehrávajú. Zálohu si používateľ uloží cez systémový výber súboru (Downloads, cloud) a v Nastaveniach ju vie znova importovať; to, čo už v trezore je, sa druhýkrát nepridá.
+ 
+ ### 7.8 ETag
  
 @@ -1404,8 +1404,6 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
@@ -1830,10 +1863,19 @@ index ea35bd5..871c897 100644
  ]
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 6ce1628..234bc6b 100644
+index 6ce1628..ccf980f 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -187,6 +187,7 @@ BELOW_RULES = "tests/test_r13_phone_conflict_below_refused_folder.py::test_the_p
+@@ -71,6 +71,8 @@ KCDK = "mobile/lib/services/key_rotation.dart"
+ DOKF = "tests/test_dead_own_key_shuts_nothing.py::"
+ DOKP = "tests/test_page_dead_own_key.py::"
+ DOKD = "tests/test_phone_dead_own_key.py::"
++PHONE_ASKS_FOR_ALL = ("tests/test_phone_list_from_0_names_what_it_leaves_out.py::"
++                      "test_what_was_typed_and_not_sent_stays_when_the_phone_asks_for_the_whole_list")
+ SEAL = "tests/test_a_public_key_nothing_can_be_sealed_to.py::"
+ DATABASE = "server/app/database.py"
+ WHOLE = "server/app/whole.py"
+@@ -187,6 +189,7 @@ BELOW_RULES = "tests/test_r13_phone_conflict_below_refused_folder.py::test_the_p
  UE = "tests/test_phone_unsent_edit.py::"
  PHONE_RULES = UE + "test_the_phones_rules[phone_unsent_edit]"
  FORM_RULES = UE + "test_the_phones_rules[stale_form_keeps_text]"
@@ -1841,7 +1883,7 @@ index 6ce1628..234bc6b 100644
  PHONE_PUSH_RULES = UE + "test_the_phones_rules[push_edit_during_push]"
  PHONE_REVIEW13 = UE + "test_the_phones_rules[review13_phone_sync]"
  
-@@ -874,14 +875,6 @@ MUTANTS = (
+@@ -874,14 +877,6 @@ MUTANTS = (
          ("tests/test_r11_rollback_one_reply.py",),
          "R11-P0-4: 'sezam pull --full-resync --yes' takes the server's state without the password",
      ),
@@ -1856,7 +1898,7 @@ index 6ce1628..234bc6b 100644
      Mutant(
          "RG5", "revert", "web/static/js/app.js",
          "    if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);\n",
-@@ -903,26 +896,12 @@ MUTANTS = (
+@@ -903,26 +898,12 @@ MUTANTS = (
          ("tests/test_r11_rollback_one_reply.py",),
          "R11-P0-4: a restored copy from before the full resync asks for the same full resync again",
      ),
@@ -1884,7 +1926,7 @@ index 6ce1628..234bc6b 100644
           "tests/test_sync_state_machine.py::test_sync_state_machine_from_zero_list_leaves_out_held_objects"),
          "R12-N1: an unsigned list from 0 that leaves out held objects deletes them on the desktop",
      ),
-@@ -930,7 +909,7 @@ MUTANTS = (
+@@ -930,9 +911,36 @@ MUTANTS = (
          "N1b", "revert", "mobile/lib/services/sync_service.dart",
          "        ? notServedRows(await _db.getAllObjects(), servedIds)\n",
          "        ? const <String>{}\n",
@@ -1892,8 +1934,37 @@ index 6ce1628..234bc6b 100644
 +        ("tests/test_phone_list_from_0_names_what_it_leaves_out.py",),
          "R12-N1: the phone does not name what a list from 0 left out",
      ),
++    Mutant(
++        "N1e", "revert", "src/sezam/vault/sync_pull.py",
++        '            pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})\n',
++        "",
++        ("tests/test_a_list_from_0_names_what_it_leaves_out.py",),
++        "R12-N1: 'sezam status' goes on naming an item as left out after the server sent it again",
++    ),
++    # L1-6: what is typed on the phone and not sent, when the phone asks for the whole list by itself.
++    Mutant(
++        "N1f", "open", "mobile/lib/services/sync_service.dart",
++        "    final stillNotServed = await _noteNotServed(notServed, servedIds);\n",
++        "    for (final row in ownKeysToo ? await _db.getAllObjects() : const <Map<String, dynamic>>[]) {\n"
++        "      if (row['queued'] == 1 && !servedIds.contains(row['id'])) {\n"
++        "        await (await _db.database).delete('vault_objects', where: 'id = ?', whereArgs: [row['id']]);\n"
++        "      }\n"
++        "    }\n"
++        "    final stillNotServed = await _noteNotServed(notServed, servedIds);\n",
++        (PHONE_ASKS_FOR_ALL,),
++        "text lost: the phone deletes what was never sent because the server's whole list does not name it",
++    ),
++    Mutant(
++        "N1g", "open", "mobile/lib/services/database_service.dart",
++        "        if (decision == 'keep_unsent') {\n          continue; // The unsent edit builds on this copy.\n        }\n",
++        "",
++        (PHONE_ASKS_FOR_ALL,),
++        "text lost: the server's copy comes over the unsent edit that was made on it",
++    ),
      # SM64, SM59: a key whose folder this device does not have.
-@@ -970,6 +949,22 @@ MUTANTS = (
+     Mutant(
+         "OF1", "revert", "src/sezam/vault/sync_orphans.py",
+@@ -970,6 +978,22 @@ MUTANTS = (
          ("tests/test_tombstone_gc_orphans_r5k1.py",),
          "SM51: an item shown below the root stays there on this device after its folder came",
      ),
@@ -1916,7 +1987,7 @@ index 6ce1628..234bc6b 100644
      Mutant(
          "N1c", "revert", "core/src/pull.rs",
          "        .filter(|h| h.confirmed && !h.queued && !h.is_deleted && !served.contains(h.id.as_str()))\n",
-@@ -1593,7 +1588,7 @@ MUTANTS = (
+@@ -1593,7 +1617,7 @@ MUTANTS = (
      ),
      Mutant(
          "RA2", "branch", "src/sezam/vault/sync_reask.py",
@@ -1925,7 +1996,7 @@ index 6ce1628..234bc6b 100644
          "    held = {}\n",
          ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
          "R13 x2: a copy held back for a retired key is never asked for again",
-@@ -2171,8 +2166,8 @@ MUTANTS = (
+@@ -2171,8 +2195,8 @@ MUTANTS = (
          "    if verdict not in ROLLBACK_SHOWN:\n        return resp, None\n",
          "",
          ("tests/test_r13_saved_copy_restores_in_one_step.py",),
@@ -1936,7 +2007,7 @@ index 6ce1628..234bc6b 100644
      ),
      Mutant(
          "SC3", "open", "web/static/js/app.js",
-@@ -3975,10 +3970,38 @@ MUTANTS = (
+@@ -3975,10 +3999,38 @@ MUTANTS = (
      ),
      Mutant(
          "PU12", "revert", "web/static/js/app.js",
@@ -1979,7 +2050,7 @@ index 6ce1628..234bc6b 100644
      ),
      Mutant(
          "PU13", "open", "web/static/js/app.js",
-@@ -11586,20 +11609,6 @@ MUTANTS += (
+@@ -11586,20 +11638,6 @@ MUTANTS += (
          ('tests/test_r13_phone_refused_identity_keeps_no_session.py',),
          'a sign-in the phone refused leaves it signed in: a sync without an account throws',
      ),
@@ -2000,7 +2071,7 @@ index 6ce1628..234bc6b 100644
      Mutant(
          "SE32", 'branch', 'mobile/lib/services/sync_service.dart',
          "    for (var round = 1; round <= 3; round++) {\n",
-@@ -11607,62 +11616,20 @@ MUTANTS += (
+@@ -11607,62 +11645,20 @@ MUTANTS += (
          (UE + "test_who_types_all_the_time_gets_three_rounds",),
          "a push goes on as long as something changes here, or as a server refuses every base: Sync never ends",
      ),
@@ -2066,7 +2137,7 @@ index 6ce1628..234bc6b 100644
  )
  
  # R13 lost grant D: a grant made again brings its key; half a lost readmit.
-@@ -14875,7 +14842,7 @@ MUTANTS += (
+@@ -14875,7 +14871,7 @@ MUTANTS += (
          "US21", "branch", "mobile/lib/services/sync_service.dart",
          "        if (await _db.getObject(id) == null) '$id: $why',\n",
          "        if (id == why) '$id: $why',\n",
@@ -2075,7 +2146,7 @@ index 6ce1628..234bc6b 100644
          "a refusal the server answers for an item that is not here is not shown",
      ),
      Mutant(
-@@ -15001,8 +14968,8 @@ MUTANTS += (
+@@ -15001,8 +14997,8 @@ MUTANTS += (
          "US39", "branch", "mobile/lib/services/vault_service.dart",
          "          row['is_deleted'] != 1 &&\n          version == base &&\n",
          "          version == base &&\n",
@@ -3207,10 +3278,10 @@ index d1acbd5..54a69fc 100644
  
 diff --git a/tests/test_a_list_from_0_names_what_it_leaves_out.py b/tests/test_a_list_from_0_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..337d99e
+index 0000000..c610cdc
 --- /dev/null
 +++ b/tests/test_a_list_from_0_names_what_it_leaves_out.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,126 @@
 +"""R12-N1 (review 12 of d70aba5), desktop: a list from 0 that leaves out held
 +objects drops nothing and names them.
 +
@@ -3310,7 +3381,7 @@ index 0000000..337d99e
 +    phone.lock()
 +
 +
-+def test_status_names_them_and_a_delete_here_settles_it(server, tmp_path, monkeypatch):  # noqa: F811
++def test_status_names_them_until_the_server_names_them_or_they_are_deleted_here(server, tmp_path, monkeypatch):  # noqa: F811
 +    url, db = server
 +    laptop, _client_, _before, hidden, _inner = _takes_a_list_from_0_without(url, db, tmp_path)
 +    laptop.lock()
@@ -3327,8 +3398,16 @@ index 0000000..337d99e
 +    again.unlock(PASSWORD)
 +    again.delete_entry(hidden)
 +    _client(again, url).push()
-+    again.lock()
 +    assert "2 object(s)" in run(["status"]).output
++
++    tablet = Vault(tmp_path / "tablet")
++    tablet.unlock(PASSWORD)
++    tablet.rename_node(next(n["id"] for n in tablet.list_nodes() if n["name"] == "Whole"), "Whole, renamed")
++    _client(tablet, url).push()
++    tablet.lock()
++    _client(again, url).pull()  # the server sends the folder again
++    again.lock()
++    assert "1 object(s)" in run(["status"]).output
 diff --git a/tests/test_core_differential.py b/tests/test_core_differential.py
 index 5f8f688..b593734 100644
 --- a/tests/test_core_differential.py
@@ -3462,9 +3541,18 @@ index dda669f..9f3ac07 100644
 +    laptop.lock()
 +    phone.lock()
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
-index 8bb2399..f7cdc4f 100644
+index 8bb2399..a1ca639 100644
 --- a/tests/test_crypto.py
 +++ b/tests/test_crypto.py
+@@ -1804,7 +1804,7 @@ class TestDesktopPullConflicts:
+ 
+ 
+ class TestExplicitFullResync:
+-    """H1 regression: tombstone-GC recovery is explicit, fail-closed and
++    """H1 regression: a full resync is explicit, fail-closed and
+     replaces the local snapshot only after the complete response verifies."""
+ 
+     class _FakeDEKManager:
 @@ -1896,7 +1896,7 @@ class TestExplicitFullResync:
  
          def request(method, path, **kwargs):
@@ -4202,17 +4290,18 @@ index 01c3438..6fa92d1 100644
      assert _held(laptop, folder) == {"a": "phone", "b": "phone", "c": "v1", "later": "v1"}
 diff --git a/tests/test_phone_list_from_0_names_what_it_leaves_out.py b/tests/test_phone_list_from_0_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..94db900
+index 0000000..3e2d621
 --- /dev/null
 +++ b/tests/test_phone_list_from_0_names_what_it_leaves_out.py
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,94 @@
 +"""R12-N1 (review 12 of d70aba5), phone: a list from 0 that leaves out held
 +objects drops nothing and names them.
 +
 +The phone asks for the server's whole list by itself when a key of its own
 +does not open (once after each start of the app). The answer is unsigned.
 +Once, the items and the folder it did not name went from the phone, though the
-+server still held them. They stay now and are named.
++server still held them. They stay now and are named. What was typed on the
++phone and not sent stays as well.
 +"""
 +
 +from __future__ import annotations
@@ -4224,7 +4313,7 @@ index 0000000..94db900
 +from sezam import cli
 +from tests.phone_device import PhoneDevice, flutter
 +from tests.test_dead_own_key_shuts_nothing import SECRETS, _field, _filled, _folder, _key
-+from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 +from tests.test_phone_dead_own_key import _damage_on_the_phone
 +from tests.three_programs import leaving_out
 +
@@ -4263,6 +4352,39 @@ index 0000000..94db900
 +        assert sorted(lied["view"]["not_served"]) == sorted([hidden, whole, inner])
 +
 +        assert shown(phone.do("sync")) == (texts, True)  # honest again
++    finally:
++        phone.close()
++        laptop.lock()
++
++
++@pytest.mark.parametrize("its_item", ["is in the list", "is left out too"])
++def test_what_was_typed_and_not_sent_stays_when_the_phone_asks_for_the_whole_list(server, tmp_path, its_item):  # noqa: F811
++    """No list can name an item that was never sent, and the list may bring the
++    copy an edit was made on once more. Both texts stay, and then they go out."""
++    url, db = server
++    laptop = _filled(tmp_path / "laptop")
++    servers = _folder(laptop, "Servers")
++    edited, hidden = (laptop.create_entry(servers, name, _field("v1")) for name in ("edited", "hidden"))
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    phone = PhoneDevice(url, tmp_path / "phone")
++    try:
++        assert phone.do("connect", username="admin", password=PASSWORD)["error"] is None
++        assert phone.do("sync")["error"] is None
++        phone.do("lock")
++        _damage_on_the_phone(tmp_path / "phone", _key(laptop, "folder"))
++        before = phone.do("unlock", username="admin", password=PASSWORD, fault={"down": ["/api/sync"]})
++        assert phone.do("edit_entry", id=edited, name="edited", value="typed")["error"] is None
++        assert phone.do("create_entry", parent=servers, name="new", value="typed too")["error"] is None
++        with leaving_out(db, {hidden} | ({edited} if its_item == "is left out too" else set())):
++            pulled = phone.do("pull")
++        assert pulled["error"] is None and pulled["from_zero"] == before["from_zero"] + 1, pulled
++        texts = {e["name"]: e["value"] for e in pulled["view"]["entries"]}
++        assert texts == {**SECRETS, "edited": "typed", "hidden": "v1", "new": "typed too"}
++        assert len(pulled["view"]["dirty"]) == 2 and pulled["view"]["not_served"] == [hidden]
++        assert phone.do("sync")["error"] is None  # and it goes out
++        _client(laptop, url).pull()
++        new = next(e["id"] for e in laptop.list_entries(servers) if e["name"] == "new")
++        assert [laptop.get_field_value(i, "password") for i in (edited, new)] == ["typed", "typed too"]
 +    finally:
 +        phone.close()
 +        laptop.lock()
@@ -5096,6 +5218,38 @@ index d464270..494c086 100644
  context.t = key => key;
  context.endSessionForKeyEpochChange = () => { context.ended = true; };
  (async () => {
+diff --git a/tests/test_review6_member_full_resync_root_sm81.py b/tests/test_review6_member_full_resync_root_sm81.py
+index f95d30a..9565cdc 100644
+--- a/tests/test_review6_member_full_resync_root_sm81.py
++++ b/tests/test_review6_member_full_resync_root_sm81.py
+@@ -2,9 +2,9 @@
+ 
+ A member's desktop sees no top-level node on the server: its own root never
+ goes up (idea #24) and the admins' root is not shared with it. The full resync
+-(after a tombstone GC passed its checkpoint, or a restored server) set the
+-vault's root mark to the server's top-level node, i.e. to nothing, so the
+-member's root became a plain folder and new folders had no root to go under.
++(after the server was put back from a backup) set the vault's root mark to the
++server's top-level node, i.e. to nothing, so the member's root became a plain
++folder and new folders had no root to go under.
+ The root it still holds stays the root.
+ """
+ 
+diff --git a/tests/test_review6_org_recovery_drops_landed_rekey_sm76.py b/tests/test_review6_org_recovery_drops_landed_rekey_sm76.py
+index 8d88be3..2cd7079 100644
+--- a/tests/test_review6_org_recovery_drops_landed_rekey_sm76.py
++++ b/tests/test_review6_org_recovery_drops_landed_rekey_sm76.py
+@@ -48,8 +48,8 @@ def test_shamir_recovery_after_a_landed_rekey_without_a_pull_settles(server, tmp
+     recovered.unlock(NEW)
+     try:
+         client = _client(recovered, url)
+-        # In SM76 a tombstone GC had passed the device's checkpoint, so the
+-        # next sync was a full resync, which keeps the dirty copy as it is.
++        # In SM76 the next sync was a full resync, which keeps the dirty copy
++        # as it is.
+         client.full_resync(confirmed=True)
+         for _ in range(3):
+             pushed = client.push()
 diff --git a/tests/test_review6_web_same_epoch_new_keys_sm80.py b/tests/test_review6_web_same_epoch_new_keys_sm80.py
 index 0dc567c..d65a216 100644
 --- a/tests/test_review6_web_same_epoch_new_keys_sm80.py

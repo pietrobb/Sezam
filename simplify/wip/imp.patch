@@ -46,7 +46,7 @@ index b0a930e..50f7ae5 100644
  ## Appendix C: Chybové scenáre
  
 diff --git a/docs/index.html b/docs/index.html
-index 33036c6..04967ed 100644
+index 33036c6..c6be62e 100644
 --- a/docs/index.html
 +++ b/docs/index.html
 @@ -547,8 +547,8 @@ X25519 &mdash; ENCRYPTION pair (envelope encryption)
@@ -78,7 +78,7 @@ index 33036c6..04967ed 100644
 +<ul>
 +    <li><strong>It is there already with the same text:</strong> nothing happens, so a file can be imported again at any time.</li>
 +    <li><strong>It is there with another text:</strong> you choose. <code>skip</code> (the default) keeps what the vault has and names the entry, <code>overwrite</code> takes what the file has (the vault's text stays in the entry's history), <code>duplicate</code> keeps both.</li>
-+    <li><strong>You may not write where it was</strong> (a shared folder you only read, an entry a colleague made): it goes into a folder of your own, <code>Personal</code>, under the same path, and is named. What is still in the shared folder unchanged is not copied.</li>
++    <li><strong>The place it had does not take it from you</strong> (a shared folder you only read, an entry a colleague made, a member's entry closed to AI agents outside his own folders): it goes into a folder of your own, <code>Personal</code>, under the same path, and is named. What is still in the shared folder unchanged is not copied.</li>
 +    <li><strong>The vault refuses it</strong> (an entry closed to AI agents for a shared folder they see, more than 1 MB, more than 62 folders deep, a folder that does not open on this device): it is named as <code>NOT IMPORTED</code>, the rest goes in and the command ends with code 1.</li>
 +    <li><strong>The file is damaged</strong> (a line with too few cells, an unknown tier, half a file): nothing is imported, and the message says which line to repair.</li>
 +    <li><strong>Something unexpected happens</strong> (the disk is full): the import stops and says what went in. Import the file again to go on. The vault as it was before is a snapshot (<code>sezam snapshot list</code>).</li>
@@ -112,7 +112,7 @@ index 33036c6..04967ed 100644
  
  <h3>Export</h3>
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 580d92a..673bb53 100644
+index 580d92a..d920ecd 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -1146,8 +1146,8 @@ MUTANTS = (
@@ -187,7 +187,7 @@ index 580d92a..673bb53 100644
          (HELD + "test_an_item_closed_to_an_ai_agent_does_not_come_back_open",),
          "an item the file calls closed to an AI agent goes into a shared folder the agent sees",
      ),
-@@ -17502,6 +17505,580 @@ MUTANTS += (
+@@ -17502,6 +17505,602 @@ MUTANTS += (
          (HELD + "test_an_own_folder_that_opens_is_listed_when_the_one_above_it_was_left_out",),
          "an own folder whose items open stands nowhere when the server leaves out the folder above it",
      ),
@@ -256,10 +256,10 @@ index 580d92a..673bb53 100644
 +    ),
 +    Mutant(
 +        "IMP10", "revert", "src/sezam/importers/into_vault.py",
-+        '            if self.member and folder == self.root:\n',
-+        '            if False:\n',
-+        (IMP + "test_a_list_of_passwords_goes_to_the_top_or_into_a_members_own_folder[writes-skip]",),
-+        "a member's entry goes to the top of the vault, where no server takes it",
++        '            if self.member and (tier == 2 and',
++        '            if False and (tier == 2 and',
++        (IMP + "test_what_a_member_closes_to_an_ai_agent_reaches_his_other_desktop",),
++        'what a member closes to an AI agent stays on one device: no server takes it there',
 +    ),
 +    Mutant(
 +        "IMP11", "open", "src/sezam/importers/into_vault.py",
@@ -322,8 +322,8 @@ index 580d92a..673bb53 100644
 +        '        if not (self.member and parent == self.root):\n',
 +        '        if True:\n',
 +        (IMP + "test_a_member_who_has_not_synced_yet_gets_everything",
-+         IMP + "test_what_somebody_saved_comes_back_or_is_named[in no shared folder-skip]"),
-+        "a member's folder is made where no server takes it",
++         IMP + "test_what_a_member_closes_to_an_ai_agent_reaches_his_other_desktop"),
++        "a member's new folder is one the server refuses with the first entry closed to an AI agent",
 +    ),
 +    Mutant(
 +        "IMP20", "branch", "src/sezam/importers/into_vault.py",
@@ -334,8 +334,8 @@ index 580d92a..673bb53 100644
 +    ),
 +    Mutant(
 +        "IMP21", "branch", "src/sezam/importers/into_vault.py",
-+        '            team is None or not teamlog.is_admin(',
-+        '            team is not None and not teamlog.is_admin(',
++        '            self.team is None or not teamlog.is_admin(',
++        '            self.team is not None and not teamlog.is_admin(',
 +        (IMP + "test_a_member_who_has_not_synced_yet_gets_everything",),
 +        'who joined a moment ago gets nothing back before his first sync',
 +    ),
@@ -764,6 +764,28 @@ index 580d92a..673bb53 100644
 +        '        if self._run_dialog(dialog):',
 +        (IMP + "test_the_main_window_shows_what_came_in_also_when_the_import_stopped",),
 +        'what an import brought is not seen until the next start',
++    ),
++    Mutant(
++        "IMP82", "branch", "src/sezam/importers/into_vault.py",
++        '(tier == 2 and not self.his_alone(folder) if',
++        '(not self.his_alone(folder) if',
++        (IMP + "test_a_list_of_passwords_goes_to_the_top_of_the_vault[writes-skip]",
++         IMP + "test_what_somebody_saved_comes_back_or_is_named[writes-skip]"),
++        "a member's entry on top of his vault comes back in another place",
++    ),
++    Mutant(
++        "IMP83", "branch", "src/sezam/importers/into_vault.py",
++        ' and not self.his_alone(folder) if self.team',
++        ' if self.team',
++        (IMP + "test_what_a_member_closes_to_an_ai_agent_reaches_his_other_desktop",),
++        'what a member closes to an AI agent does not go back into his own folder',
++    ),
++    Mutant(
++        "IMP84", "branch", "src/sezam/importers/into_vault.py",
++        ' else folder == self.root):\n',
++        ' else False):\n',
++        (IMP + "test_a_member_who_has_not_synced_yet_gets_everything",),
++        'who joined a moment ago does not get back what lay on top',
 +    ),
  )
  
@@ -1632,7 +1654,7 @@ index c0e9397..65a9387 100644
      def _show_export_dialog(self):
          if not self._vault or not self._vault.is_unlocked:
 diff --git a/src/sezam/importers/__init__.py b/src/sezam/importers/__init__.py
-index d523180..9ce0b39 100644
+index d523180..7b05313 100644
 --- a/src/sezam/importers/__init__.py
 +++ b/src/sezam/importers/__init__.py
 @@ -1,57 +1,86 @@
@@ -1739,7 +1761,7 @@ index d523180..9ce0b39 100644
 +        if self.there:
 +            lines.append(f"In the vault already, with the same text: {self.there}.")
 +        if self.own:
-+            lines += ["Now in a folder of your own, for you alone, because you may not write in the place it had:",
++            lines += ["Now in a folder of your own, for you alone, because the place it had does not take it from you:",
 +                      *(f"  {name}" for name in self.own)]
 +        if self.left_out:
 +            lines.append(f"NOT IMPORTED: {sum(map(len, self.left_out.values()))}. Keep the file, it may be the only "
@@ -2090,16 +2112,16 @@ index 77c3332..16f90ff 100644
 +    return [item(key[0], key[1], fields, tier=tiers.get(key)) for key, fields in entries.items()]
 diff --git a/src/sezam/importers/into_vault.py b/src/sezam/importers/into_vault.py
 new file mode 100644
-index 0000000..36cc506
+index 0000000..e87112e
 --- /dev/null
 +++ b/src/sezam/importers/into_vault.py
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,173 @@
 +"""Where each item of a file goes in the vault: one rule for every format.
 +
-+An item that is in its place with the same text stays as it is. Any other goes to its place. Where the person may
-+not write (he only reads the shared folder, or a colleague made the item) his copy may be the last one he has: it
-+goes into a folder of his own, OWN, below the same path, and the report says so. So what a member still reads in a
-+shared folder is never copied.
++An item that is in its place with the same text stays as it is. Any other goes to its place. Where that place takes
++nothing from the person (he only reads the shared folder, or a colleague made the item) his copy may be the last one
++he has: it goes into a folder of his own, OWN, below the same path, and the report says so. So what a member still
++reads in a shared folder is never copied.
 +"""
 +
 +from __future__ import annotations
@@ -2132,14 +2154,14 @@ index 0000000..36cc506
 +    def __init__(self, vault, conflict_mode: str, report):
 +        self.vault, self.mode, self.report = vault, conflict_mode, report
 +        self.root = vault.db.get_meta("root_node_id")
-+        team = confirmed_team(vault.db)
-+        # On top a member has folders of his own only, and no items: the server takes nothing else from him there.
++        self.team = confirmed_team(vault.db)
 +        self.member = vault.db.get_meta(CONFIRMED_GENESIS_META) is not None and (
-+            team is None or not teamlog.is_admin(team, vault.db.get_meta("user_id")))
++            self.team is None or not teamlog.is_admin(self.team, vault.db.get_meta("user_id")))
 +        self.folders: dict[str, dict[str, list]] = {}  # folder -> name -> (name, id) of the folders in it
 +        self.entries: dict[str, dict[str, list]] = {}  # folder -> name -> the entries in it
 +        self.taken: set[str] = set()  # the entries an item of the file has taken
 +        self.why_closed, self.shared = cache(vault.why_closed), cache(vault.takes_no_tier2)
++        self.his_alone = cache(vault._all_personal)
 +        self.hidden_from_ai = MCPBroker(vault, ApprovalManager()).hidden_for_export()
 +        self.text = cache(self._text_of)
 +        # OWN is what the program calls the top folder of a vault whose owner joins a team.
@@ -2181,9 +2203,12 @@ index 0000000..36cc506
 +        namesakes = self.namesakes(top, item) if self.mode != "duplicate" else []
 +        if not namesakes:
 +            folder = self.folder(top, item["folder"])
-+            if self.member and folder == self.root:
++            tier = self.tier_in(folder, item)
++            # The server refuses a member's tier-2 item outside a folder of his own on every push, and a new folder
++            # with it. Before his first sync the vault takes nothing on top.
++            if self.member and (tier == 2 and not self.his_alone(folder) if self.team else folder == self.root):
 +                raise NoWriteAccess
-+            self.vault.create_entry(folder, tier=self.tier_in(folder, item), **text)
++            self.vault.create_entry(folder, tier=tier, **text)
 +        else:
 +            entry = min(namesakes, key=lambda entry: (not self.same(entry, item), entry["id"]))
 +            self.taken.add(entry["id"])
@@ -2730,15 +2755,15 @@ index a5ddfad..8239e8c 100644
      broken.lock()
 diff --git a/tests/test_an_import_names_what_it_leaves_out.py b/tests/test_an_import_names_what_it_leaves_out.py
 new file mode 100644
-index 0000000..55de4e4
+index 0000000..6d72275
 --- /dev/null
 +++ b/tests/test_an_import_names_what_it_leaves_out.py
-@@ -0,0 +1,892 @@
+@@ -0,0 +1,920 @@
 +"""A backup that cannot be taken back is a lost backup.
 +
 +The promise, for every format, for everybody and for each of the three ways to treat a conflict: after 'sezam import'
 +each entry of the file is in the vault with the text the file has, or the command names it, says why and ends with
-+code 1. What a person may not write where it was goes into a folder of his own, "Personal", and is named too.
++code 1. What its old place does not take from him goes into a folder of his own, "Personal", and is named too.
 +
 +The first test is a table of that promise. It looks at what the person has: every entry with its path and its text,
 +before and after. The others look at one thing each: what a file may do wrong, what each program writes, the window.
@@ -2769,7 +2794,7 @@ index 0000000..55de4e4
 +)
 +from tests.test_only_the_sender_gives_the_key import _typed, _unsent, team  # noqa: F401
 +
-+OWN = "Personal/"  # the folder of his own for what a member may not write where it was
++OWN = "Personal/"  # the folder of his own for what its old place does not take from him
 +SECRET = "s3cret"  # is in every password of these tests, and never in what an import says
 +
 +
@@ -2859,7 +2884,7 @@ index 0000000..55de4e4
 +    found = []
 +    for folder, name, text in _split(entries):
 +        at = group("Root")
-+        for part in folder.split("/"):
++        for part in folder.split("/") if folder else ():
 +            at = group(part, at)
 +        found.append(kp_entry(at, name, text["password"]))
 +    PLAYED[str(path)] = SimpleNamespace(recyclebin_group=None, entries=found)
@@ -2922,8 +2947,8 @@ index 0000000..55de4e4
 +                client.pull()
 +
 +    def may_write(self, path):
-+        """Where the vault takes an entry of his."""
-+        return not self.member or "/" in path and not (self.place == "reads" and path.startswith(self.ops + "/"))
++        """Where the vault and the server take an entry of his."""
++        return self.place != "reads" or not path.startswith(self.ops + "/")
 +
 +    def imports(self, form, path, *options):
 +        code, said = sezam(self.dir, self.monkeypatch, "import", path, "--format", form, *options)
@@ -2964,18 +2989,21 @@ index 0000000..55de4e4
 +
 +@pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
 +def test_what_somebody_saved_comes_back_or_is_named(person, tmp_path, conflict):
-+    """He saves his vault. Then an entry of his own is deleted, one of the shared folder too, and a third one there
-+    gets another text. He takes the file back, twice: the second time changes nothing."""
++    """He saves his vault. Then two entries of his own are deleted, one in his folder and one on top of the vault, and
++    one of the shared folder too, and another one there gets a new text. He takes the file back, twice: the second
++    time changes nothing."""
 +    for form, write in FILES.items():
 +        made = {name: person.writer.create_entry(person.ops_id, f"{form} {name}", _typed(f"{SECRET} {name}"))
 +                for name in ("gone", "stays", "changed")}
 +        bank = person.vault.create_entry(person.own, f"{form} bank", _typed(f"{SECRET} bank"))
++        top = person.saves.create_entry(person.saves.db.get_meta("root_node_id"), f"{form} top", _typed(f"{SECRET} top"))
 +        person.sync()
 +        file, path = held(person.saves), tmp_path / f"saved {form}"
 +        if form == "1password":  # it has no folders in a vault
 +            file = {at: texts for at, texts in file.items() if at.count("/") == 1}
 +        write(path, file, person.saves)
 +        person.vault.delete_entry(bank)
++        person.saves.delete_entry(top)
 +        person.writer.delete_entry(made["gone"])
 +        person.writer.update_entry(made["changed"], fields=_typed(f"{SECRET} new"))
 +        person.sync()
@@ -3006,25 +3034,25 @@ index 0000000..55de4e4
 +
 +
 +@pytest.mark.parametrize("conflict", ["skip", "overwrite", "duplicate"])
-+def test_a_list_of_passwords_goes_to_the_top_or_into_a_members_own_folder(person, tmp_path, conflict):
-+    """Plain text knows no folders. On top of the vault a member has only folders of his own: the server refuses an
-+    item of his there on each sync, and his other devices never see it."""
++def test_a_list_of_passwords_goes_to_the_top_of_the_vault(person, tmp_path, conflict):
++    """Plain text knows no folders. The server takes such an entry from a member too."""
 +    file = {name: [{"username": "me", "password": f"{SECRET} {name}"}] for name in ("gone", "stays", "changed")}
-+    path, top = tmp_path / "list.txt", OWN if person.member else ""
++    path = tmp_path / "list.txt"
++    person.sync()
 +    path.write_text("".join(f"{name}:me:{texts[0]['password']}\n" for name, texts in file.items()))
 +    now = held(person.vault)
 +    code, said = person.imports("plaintext", path)
-+    assert (code, named(said)) == (0, (sorted(top + name for name in file if top), [])), said
-+    assert held(person.vault) == now | {top + name: texts for name, texts in file.items()}
++    assert (code, named(said)) == (0, ([], [])), said
++    assert held(person.vault) == now | file
 +
-+    person.vault.delete_entry(entry_at(person.vault, top + "gone"))
-+    person.vault.update_entry(entry_at(person.vault, top + "changed"), fields=_typed("typed later"))
++    person.vault.delete_entry(entry_at(person.vault, "gone"))
++    person.vault.update_entry(entry_at(person.vault, "changed"), fields=_typed("typed later"))
 +    want, left_out, _ = after_an_import(person, file, held(person.vault), conflict)
-+    for back in (top + "gone", *([top + "changed"] if conflict != "skip" else [])), ():
++    for back in (1 if conflict == "skip" else 2), 0:
 +        code, said = person.imports("plaintext", path, "--on-conflict", conflict)
 +        assert in_order(held(person.vault)) == in_order(want), said
-+        assert named(said) == (sorted(back) if top else [], left_out) and code == bool(left_out), said
-+        assert said.startswith(f"Imported {len(back)} entries.\n"), said
++        assert named(said) == ([], left_out) and code == bool(left_out), said
++        assert said.startswith(f"Imported {back} entries.\n"), said
 +    person.sync()
 +
 +
@@ -3159,16 +3187,41 @@ index 0000000..55de4e4
 +
 +
 +def test_a_member_who_has_not_synced_yet_gets_everything(team, tmp_path, monkeypatch):  # noqa: F811
-+    """Until the first sync his device has no list of the team, and the vault takes a folder at the top from nobody.
-+    A folder of his own it takes. "(shared folder ...)" is what the program calls a folder whose name he cannot read:
-+    no new folder gets that name at the top."""
++    """Until the first sync his device has no list of the team, and the vault takes nothing on top but a folder of his
++    own. "(shared folder ...)" is what the program calls a folder whose name he cannot read: no new folder gets that
++    name at the top."""
 +    t = team
 +    _, dave = _logged_member(t.url, tmp_path, t.admin, "dave", keep=True)
-+    (tmp_path / "x.csv").write_text(HEAD + "(shared folder ABCDEFGH),x,password,1,1,\nMail,web,password,2,1,\n")
++    (tmp_path / "x.csv").write_text(HEAD + "(shared folder ABCDEFGH),x,password,1,1,\nMail,web,password,2,1,\n"
++                                    ",top,password,3,1,\n")
 +    code, said = sezam(tmp_path / "dave", monkeypatch, "import", tmp_path / "x.csv", "--format", "csv")
-+    assert (code, named(said)) == (0, (["Personal/(shared folder ABCDEFGH)/x"], []))
-+    assert set(held(dave)) == {"Personal/(shared folder ABCDEFGH)/x", "Mail/web"}
++    assert (code, named(said)) == (0, (["Personal/(shared folder ABCDEFGH)/x", "Personal/top"], []))
++    assert set(held(dave)) == {"Personal/(shared folder ABCDEFGH)/x", "Personal/top", "Mail/web"}
 +    dave.lock()
++
++
++def test_what_a_member_closes_to_an_ai_agent_reaches_his_other_desktop(team, tmp_path, monkeypatch):  # noqa: F811
++    """The server refuses such an entry (tier 2) on top of a member's vault and in an ordinary folder there, on every
++    push, and a folder nobody has sent yet with everything in it. So each goes into a folder of his own."""
++    t = team
++    t.bob.create_entry(t.bob.create_node("Office"), "open", _typed("1"))
++    (tmp_path / "x.csv").write_text(HEAD + ",card,pin,1,1,2\nOffice,card,pin,2,1,2\nNew,card,pin,3,1,2\n"
++                                    "New,open,pin,4,1,\n")
++    before = held(t.bob)
++    for came, there in (4, ""), (0, "In the vault already, with the same text: 4.\n"):  # taken twice
++        code, said = sezam(tmp_path / "bob", monkeypatch, "import", tmp_path / "x.csv", "--format", "csv")
++        assert said.startswith(f"Imported {came} entries.\n{there}") and code == 0, said
++        assert named(said) == (["Personal/Office/card", "Personal/card"] if came else [], [])
++    want = before | {"Personal/card": [{"pin": "1"}], "Personal/Office/card": [{"pin": "2"}],
++                     "New/card": [{"pin": "3"}], "New/open": [{"pin": "4"}]}
++    assert held(t.bob) == want
++    assert t.bobs.push()["conflicts"] == [] and _unsent(t.bob) == set()
++    other = _vault(tmp_path / "other desktop", "bob")
++    cli._server_connect_flow(t.url, other, PASSWORD)
++    _client(other, t.url).pull()
++    assert held(other) == want
++    assert [other.read_entry(entry_at(other, path))["tier"] for path in want if path.endswith("card")] == [2] * 3
++    other.lock()
 +
 +
 +def test_an_entry_closed_to_an_ai_agent_never_goes_open_into_a_shared_folder(team, tmp_path, monkeypatch):  # noqa: F811
@@ -3610,9 +3663,9 @@ index 0000000..55de4e4
 +def test_a_folder_called_personal_that_is_not_his_alone_takes_nothing_for_him(team, tmp_path, monkeypatch):  # noqa: F811
 +    """What an import puts into his own folder has to be his alone and has to reach his other devices."""
 +    office = team.bob.create_node("Personal")
-+    (tmp_path / "x").write_text("mail:me:1")
-+    assert sezam(tmp_path / "bob", monkeypatch, "import", tmp_path / "x", "--format", "plaintext")[0] == 0
-+    assert team.bob.list_entries(office) == [] and held(team.bob)["Personal/mail"] == [{"username": "me", "password": "1"}]
++    (tmp_path / "x").write_text(HEAD + ",card,pin,1,1,2\n")
++    assert sezam(tmp_path / "bob", monkeypatch, "import", tmp_path / "x", "--format", "csv")[0] == 0
++    assert team.bob.list_entries(office) == [] and held(team.bob)["Personal/card"] == [{"pin": "1"}]
 +
 +
 +def test_before_somebody_confirmed_who_founded_the_team_his_own_folders_take_what_they_can(team, tmp_path):  # noqa: F811
