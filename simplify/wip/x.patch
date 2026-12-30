@@ -12,7 +12,7 @@ index b0a930e..60f6287 100644
  **Web: uloženie v živom priečinku pod zmazaným (stavový test SM72).** Web vytvoril priečinok v priečinku, ktorý desktop medzitým (bez pullu) zmazal; zmazanie prešlo, takže server drží živý priečinok pod zmazaným a stránka ho ukazuje navrchu. Uloženie priečinka či záznamu v ňom hľadalo osobný priečinok nad ním, narazilo na zmazaného rodiča a hodilo „Parent folder is unavailable.“. `resolveInheritedPersonalDekId` teraz pokračuje cez tombstone zmazaného priečinka (`trashedNode`: zapečatené meno povie, či bol osobný); nečitateľný tombstone naďalej zlyhá zatvorene. R16-N29: blob tombstonu môže byť zapečatený aj o viac verzií nižšie (zmazanie ponechané cez konflikt „keep mine“ ide o verziu nad serverovou), takže `trashedNode` ho skúša na každej verzii pod ním ako desktop `sealed.py`.
  
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 362c86c..8aca9aa 100644
+index 362c86c..c195606 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -1261,7 +1261,7 @@ MUTANTS = (
@@ -195,7 +195,7 @@ index 362c86c..8aca9aa 100644
          "a delete sent again after the server lost it stays on a key nobody else has",
      ),
      Mutant(
-@@ -17175,6 +17172,260 @@ MUTANTS += (
+@@ -17175,6 +17172,269 @@ MUTANTS += (
      ),
  )
  
@@ -449,6 +449,15 @@ index 362c86c..8aca9aa 100644
 +        "",
 +        (PNT + "test_after_no_nothing_on_the_server_changes",),
 +        "the bar only says that something was not sent, not why nor what to do",
++    ),
++    Mutant(
++        "PN11", "open", "web/static/js/app.js",
++        "    if (objects.length) await exportWebDirtyObjects(objects);\n"
++        "    if (queued.length || conflicts.length)",
++        "    if (objects.length) await exportWebDirtyObjects(objects.filter(obj => obj.object_type !== 'entry'));\n"
++        "    if (queued.length || conflicts.length)",
++        ("tests/test_sync_state_machine.py::test_sync_state_machine_server_lies_to_the_web_in_a_field",),
++        "the file of a 'Yes' to a server that lied lacks the items, and the random test takes them for saved",
 +    ),
 +)
 +
@@ -4540,6 +4549,22 @@ index a4e5da8..159b187 100644
          member.vault.db.set_meta(CONFIRMED_GENESIS_META, admin._client().team_state().genesis_hash)
          # 'sezam team-log confirm-founder': the fingerprint compared with the admin's.
          member.vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {
+diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
+index 9af3de9..7327346 100644
+--- a/tests/test_sync_state_machine.py
++++ b/tests/test_sync_state_machine.py
+@@ -2447,6 +2447,11 @@ class SyncMachine(RuleBasedStateMachine):
+         if not any("rollback_confirm" in c for c in result.get("confirms") or []):
+             return
+         lost = self._only_the_page_had(set(result["view"]["dirty"]) | set(result["view"]["conflicts"]))
++        # Oracle narrowed (INV-7, package X step C2): since the page names in each push the last commit it saw, a
++        # server that lied about it is asked about twice: at the push, and at the honest sign-in after it. What the
++        # first yes took is in the first file, not in this one; _web_imports_what_the_lie_took wants it there.
++        earlier = {obj["id"] for text, _password in self.web_lie_files or () for obj in json.loads(text)["objects"]}
++        lost = {e for e in lost if self.events[e].obj not in earlier}
+         aside = self._web_held_set_aside(result, lost - self.traced)
+         self._check_web_takeover_download(result, lost - self.traced - set(aside))
+         self.traced |= lost - set(aside)
 diff --git a/tests/test_team_log_personal_root_desktop.py b/tests/test_team_log_personal_root_desktop.py
 index 1b8978f..e3c4cfc 100644
 --- a/tests/test_team_log_personal_root_desktop.py
