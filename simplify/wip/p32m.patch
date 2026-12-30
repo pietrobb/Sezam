@@ -289,7 +289,7 @@ index 9690703..e762125 100644
      "crud:recover_refusal": read("tests/test_recover_refusal_v2.py"),
      "crud:recover_with_password": Op("replaces this device's keys with the account's (password recovery)",
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
-index c6ca224..782902b 100644
+index c6ca224..cb62440 100644
 --- a/src/sezam/cli.py
 +++ b/src/sezam/cli.py
 @@ -28,7 +28,7 @@ from .password import estimate_strength, generate_passphrase, generate_password
@@ -310,7 +310,38 @@ index c6ca224..782902b 100644
  
      vault.lock()
  
-@@ -2220,7 +2220,8 @@ def _collect_all_entries(
+@@ -2195,13 +2195,15 @@ def _collect_all_entries(
+     folder_parts: tuple[str, ...] = (),
+     folder_tier: Optional[int] = None,
+     skipped: Optional[dict] = None,
++    seen_by_ai: Optional[set[str]] = None,
+ ) -> list[dict]:
+     """Recursively collect all entries with their folder paths.
+ 
+     ``_folder_parts`` keeps the folder names apart (a name may hold '/'), and
+-    ``_effective_tier`` is the tier the entry has in this vault: a folder of
+-    tier 2 hides everything under it, else the entry's own tier or the
+-    nearest folder's (review 526419e N1: the CSV holds no folder tiers).
++    ``_effective_tier`` is the tier the entry has in this vault: 2 when an AI
++    agent does not see it here, for whatever reason (the broker's one rule),
++    else the entry's own tier or the nearest folder's (review 526419e N1: the
++    CSV holds no folder tiers).
+     Folders and entries this vault cannot decrypt are counted into
+     ``skipped`` ({"folders", "entries"}) (review 526419e N2).
+     """
+@@ -2209,6 +2211,11 @@ def _collect_all_entries(
+         node_id = vault.db.get_meta("root_node_id")
+     if skipped is None:
+         skipped = {"folders": 0, "entries": 0}
++    if seen_by_ai is None:
++        from .mcp.approval import ApprovalManager
++        from .mcp.broker import MCPBroker
++
++        seen_by_ai = {row["id"] for row in MCPBroker(vault, ApprovalManager()).access_overview()}
+ 
+     results = []
+ 
+@@ -2220,7 +2227,8 @@ def _collect_all_entries(
      live = vault.db.fetchone(
          "SELECT COUNT(*) FROM entries WHERE node_id = ? AND is_deleted = 0", (node_id,)
      )[0]
@@ -320,17 +351,37 @@ index c6ca224..782902b 100644
      for entry_meta in entries:
          try:
              entry = vault.read_entry(entry_meta["id"])
-@@ -2251,6 +2252,10 @@ def _collect_all_entries(
-         child_tier = folder_tier
-         if folder_tier != 2 and child.get("tier") is not None:
-             child_tier = child["tier"]
+@@ -2229,10 +2237,10 @@ def _collect_all_entries(
+             continue
+         entry["_folder_path"] = folder_path
+         entry["_folder_parts"] = folder_parts
+-        if folder_tier == 2 or entry.get("tier") is None:
+-            entry["_effective_tier"] = folder_tier
++        if entry["id"] not in seen_by_ai:
++            entry["_effective_tier"] = 2
+         else:
+-            entry["_effective_tier"] = entry["tier"]
++            entry["_effective_tier"] = folder_tier if entry.get("tier") is None else entry["tier"]
+         results.append(entry)
+ 
+     # Recurse into child nodes
+@@ -2248,12 +2256,11 @@ def _collect_all_entries(
+     skipped["folders"] += live - (len(children) - borrowed)
+     for child in children:
+         child_path = f"{folder_path}/{child['name']}" if folder_path else child["name"]
+-        child_tier = folder_tier
+-        if folder_tier != 2 and child.get("tier") is not None:
+-            child_tier = child["tier"]
 +        if child["name"] == _sealed_folder_name(child["id"], shared=False):
-+            # What opens in it goes along. Its name does not, and its rule for an AI may have hidden it.
-+            skipped["folders"] += 1
-+            child_tier = 2
++            skipped["folders"] += 1  # what opens in it goes along, its name does not
          results.extend(_collect_all_entries(
-             vault, child["id"], child_path, folder_parts + (child["name"],), child_tier,
-             skipped,
+-            vault, child["id"], child_path, folder_parts + (child["name"],), child_tier,
+-            skipped,
++            vault, child["id"], child_path, folder_parts + (child["name"],),
++            folder_tier if child.get("tier") is None else child["tier"], skipped, seen_by_ai,
+         ))
+ 
+     return results
 diff --git a/src/sezam/gui/entry_detail.py b/src/sezam/gui/entry_detail.py
 index 9b8643d..c9f5dd6 100644
 --- a/src/sezam/gui/entry_detail.py
@@ -358,17 +409,17 @@ index b3ca27e..c0e9397 100644
  
          for node in nodes:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index 10126ff..2167e88 100644
+index 10126ff..37512a5 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
-@@ -11,6 +11,7 @@ import sqlite3
- import time
- from contextlib import ExitStack
- from dataclasses import dataclass, replace
-+from functools import cache
- from hmac import compare_digest
- from pathlib import Path
- from typing import Callable, Optional
+@@ -90,6 +90,7 @@ from .sync_limits import (
+     payload_too_large,
+     require_fits_atomic_unit,
+ )
++from .whose import Whose
+ 
+ logger = logging.getLogger(__name__)
+ # Review 9 E3: how long an unlock waits for another program's sync (INV-7:
 @@ -321,10 +322,15 @@ DOES_NOT_OPEN = " (does not open)"  # after the name of such a folder, wherever
  
  def _sealed_folder_name(node_id: str, shared: bool = True) -> str:
@@ -402,24 +453,24 @@ index 10126ff..2167e88 100644
              "SELECT id, parent_id, encrypted_meta, dek_id, version "
              "FROM nodes WHERE parent_id = ? AND is_deleted = 0", (place,))]
 -        shared_tops: set[str] = set()
-+        shared_tops, mine = set(), cache(self._folders_of_mine)
++        shared_tops, whose = set(), self._whose()
          if parent_id == root_id:
              own_tops = set(personal_root_ids(self._db, self.dek_mgr))
              own_tops |= {r["id"] for r in self._db.fetchall(
                  "SELECT id FROM nodes WHERE parent_id IS NULL AND is_deleted = 0") if self.does_not_open(r["id"])}
 -            shared_tops = set(self._shared_top_ids(root_id))
 -            extra = sorted(own_tops - {root_id}) + sorted(shared_tops)
-+            shared_tops = set(self._shared_top_ids(root_id, mine))
++            shared_tops = set(self._shared_top_ids(root_id, whose))
 +            extra = sorted((own_tops | shared_tops) - {root_id} - {row["id"] for row in rows})
              if extra:
                  rows += self._db.fetchall(
                      "SELECT id, parent_id, encrypted_meta, dek_id, version FROM nodes "
-@@ -1116,15 +1122,27 @@ class Vault:
+@@ -1116,12 +1122,11 @@ class Vault:
                      "parent_id": row["parent_id"],
                  })
              except Exception:
 -                if row["id"] in shared_tops or self.does_not_open(row["parent_id"] or row["id"]):
-+                if row["id"] in shared_tops or self._has_a_line(row["id"], mine):
++                if row["id"] in shared_tops or self._has_a_line(row["id"], whose):
                      results.append({
                          "id": row["id"], "name": _sealed_folder_name(row["id"], row["id"] in shared_tops), "tier": None,
                          "ai_read_secret": None, "parent_id": row["parent_id"],
@@ -428,23 +479,7 @@ index 10126ff..2167e88 100644
  
          return sorted(results, key=lambda x: x["name"].lower())
  
-+    def _shown_closed(self, row, folder_id: str) -> bool:
-+        """Whether a folder or item in ``folder_id`` that does not open here is
-+        listed all the same, under a stand-in name (SPEC G4: what is held is
-+        never left out without a word).
-+
-+        In every folder but the root: who sees the folder reads it, so what is
-+        in it is for him. Every device also holds the others' private folders;
-+        they lie in no folder he sees. But a pull hangs in the root what it has
-+        no folder for (_reattach_orphans), so there what is under a key of
-+        somebody else's stays out."""
-+        return folder_id != self._db.get_meta("root_node_id") or header_key(
-+            row["encrypted_meta"]) not in (self._db.get_meta_json("foreign_dek_ids") or [])
-+
-     @oplock.writes  # R16-M1: the version read is the one replaced (a pull's apply waits)
-     def rename_node(self, node_id: str, new_name: str) -> None:
-         """Rename a folder node (re-encrypt meta with new name)."""
-@@ -1912,13 +1930,18 @@ class Vault:
+@@ -1912,13 +1917,19 @@ class Vault:
              current = row["parent_id"]
          return False
  
@@ -454,25 +489,26 @@ index 10126ff..2167e88 100644
 +        """List entries in a node (decrypted meta only, values on-demand).
 +
 +        ``closed``: with those that do not open here, for a person to see that
-+        they are there (_shown_closed). Who goes on to read what is listed, an
++        they are there (whose.py). Who goes on to read what is listed, an
 +        AI agent above all, gets what opens. In a folder that does not open
 +        they stay out: its own line says so for all of them."""
          self._require_unlocked()
 -        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place)]
-+        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place, closed)]
++        whose = self._whose() if closed else None
++        found = [entry for place in self._same_place(node_id) for entry in self._entries_in(place, whose)]
          return sorted(found, key=lambda x: x["name"].lower())
  
 -    def _entries_in(self, node_id: str) -> list[dict]:
-+    def _entries_in(self, node_id: str, closed: bool) -> list[dict]:
++    def _entries_in(self, node_id: str, whose: Optional[Whose]) -> list[dict]:
          rows = self._db.fetchall(
              "SELECT id, node_id, encrypted_meta, dek_id, version "
              "FROM entries WHERE node_id = ? AND is_deleted = 0",
-@@ -1950,16 +1973,28 @@ class Vault:
+@@ -1950,16 +1961,28 @@ class Vault:
                      "ai_read_secret": meta.ai_read_secret,
                  })
              except Exception:
 -                continue
-+                if closed and missing is None and self._shown_closed(row, node_id):
++                if whose is not None and missing is None and not whose.anothers_alone(row, node_id):
 +                    results.append({
 +                        "id": row["id"], "node_id": row["node_id"], "name": _sealed_item_name(row["id"]),
 +                        "tier": None, "tags": [], "ai_read_secret": None,
@@ -499,7 +535,7 @@ index 10126ff..2167e88 100644
              "SELECT n.id FROM nodes n JOIN deks d ON d.id = n.dek_id AND d.scope = 'root' "
              "WHERE n.parent_id IS NULL AND n.is_deleted = 0 AND n.id != ? ORDER BY n.id", (folder_id,))
              if not (self.does_not_open(row["id"]) or is_personal_root(self._db, self.dek_mgr, row["id"])))]
-@@ -3553,7 +3588,7 @@ class Vault:
+@@ -3553,7 +3576,7 @@ class Vault:
  
          lines = []
          children = self.list_nodes(node_id)
@@ -508,7 +544,7 @@ index 10126ff..2167e88 100644
          all_items = (
              [(c["name"] + (DOES_NOT_OPEN if self.why_closed(c["id"]) else ""), c["id"], True) for c in children]
              + [(e["name"], e["id"], False) for e in entries]
-@@ -3643,16 +3678,45 @@ class Vault:
+@@ -3643,16 +3666,45 @@ class Vault:
              return "This folder does not open: its key has not reached this device ('sezam status' says what waits)."
          return None
  
@@ -517,44 +553,46 @@ index 10126ff..2167e88 100644
 -        it cannot (shared from another account's tree). Its root lists them,
 -        as the web does; their name is sealed under that parent's key."""
 -        rows = self._db.fetchall(
-+    def _shared_top_ids(self, root_id: str, mine: Callable[[], set[str]]) -> list[str]:
+-            "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
+-            (root_id,),
+-        )
+-        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])
+-                and not self.does_not_open(r["parent_id"])]  # below an own one: listed there
++    def _whose(self) -> Whose:
++        return Whose(self._db, self.dek_mgr)
++
++    def _shared_top_ids(self, root_id: str, whose: Whose) -> list[str]:
 +        """Review f474fc4 R18-L7: folders of this account below a folder it
 +        cannot open (shared from another account's tree). Its root lists them,
 +        as the web does; their name is sealed under that parent's key. Not one
 +        below a folder that has a line itself: it stands there."""
 +        return [r["id"] for r in self._db.fetchall(
-             "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
-             (root_id,),
--        )
--        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])
--                and not self.does_not_open(r["parent_id"])]  # below an own one: listed there
-+        ) if (self._opens_node(r["id"]) or r["id"] in mine()) and not self._has_a_line(r["parent_id"], mine)]
++            "SELECT id, parent_id, encrypted_meta FROM nodes "
++            "WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?", (root_id,),
++        ) if self._is_his(r, whose) and not self._has_a_line(r["parent_id"], whose)]
 +
-+    def _folders_of_mine(self) -> set[str]:
-+        """Folders of this account's also while their key is not here: the team
-+        log lets it read them, or it made or changed them or something in them
-+        and has not sent it. Whoever waited for the new key of a shared folder
-+        saw it vanish."""
-+        team, me = confirmed_team(self._db), self._db.get_meta("user_id")
-+        return {row[0] for row in self._db.fetchall(
-+            f"SELECT node_id FROM entries t WHERE is_deleted = 0 AND {outbox.queued('t')} "
-+            f"UNION SELECT id FROM nodes t WHERE is_deleted = 0 AND {outbox.queued('t')}")
-+        } | {folder for folder in (team.folders if team is not None else ()) if me in teamlog.readers(team, folder)}
++    def _is_his(self, row, whose: Whose) -> bool:
++        """Whether a folder stands in this account's tree wherever it hangs. One
++        that opens may still be somebody else's: it takes the key of the folder
++        it hangs in here (_apply_node)."""
++        return row["id"] in whose.mine or not whose.anothers_alone(row, row["parent_id"]) and self._opens_node(row["id"])
 +
-+    def _has_a_line(self, folder_id: str, mine: Callable[[], set[str]]) -> bool:
-+        """Whether the folder stands in this account's tree: it opens or is one
-+        of ``mine`` (_folders_of_mine), or it hangs below one that does, or in
-+        the root (_shown_closed)."""
++    def _has_a_line(self, folder_id: str, whose: Whose) -> bool:
++        """Whether the folder stands in this account's tree: by itself
++        (_is_his), or it hangs below one that does, or in the root."""
 +        root_id, seen, below = self._db.get_meta("root_node_id"), set(), None
 +        while folder_id not in seen:
 +            seen.add(folder_id)
-+            row = self._db.fetchone("SELECT parent_id, encrypted_meta, is_deleted FROM nodes WHERE id = ?", (folder_id,))
++            row = self._db.fetchone(
++                "SELECT id, parent_id, encrypted_meta, is_deleted FROM nodes WHERE id = ?", (folder_id,))
 +            if row is None:
 +                return False
 +            if folder_id == root_id or row["is_deleted"]:  # the root lists what is left in a deleted one
-+                return folder_id == root_id if below is None else self._shown_closed(below, root_id)
-+            if self._opens_node(folder_id) or folder_id in mine():
++                return folder_id == root_id if below is None else not whose.anothers_alone(below, root_id)
++            if self._is_his(row, whose):
 +                return True
++            if whose.anothers_alone(row, row["parent_id"]):
++                return False
 +            if row["parent_id"] is None:
 +                return self.does_not_open(folder_id)
 +            folder_id, below = row["parent_id"], row
@@ -562,22 +600,22 @@ index 10126ff..2167e88 100644
  
      def locked_by(self, dek_id: str) -> Optional[str]:
          """What a key locks, as a person knows it; None when nothing (a folder's earlier key)."""
-@@ -3683,22 +3747,24 @@ class Vault:
+@@ -3683,22 +3735,24 @@ class Vault:
          row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
          return row is not None and self.dek_mgr.does_not_open(row["dek_id"])
  
 -    def _build_node_path(self, node_id: str) -> str:
 -        """Build full path for a node (e.g. 'servers/hetzner')."""
-+    def _build_node_path(self, node_id: str, mine: Optional[Callable[[], set[str]]] = None) -> str:
-+        """Build full path for a node (e.g. 'servers/hetzner'). ``mine``: a
-+        _folders_of_mine that answers once for many paths."""
++    def _build_node_path(self, node_id: str, whose: Optional[Whose] = None) -> str:
++        """Build full path for a node (e.g. 'servers/hetzner'). ``whose``:
++        for many paths, one that answers for all of them."""
          parts = []
          current = node_id
          root_id = self._db.get_meta("root_node_id")
          # R16-Z SM22: a parent cycle (an unsent move crossed by a pulled one,
          # until the server refuses it) made unlock walk this path forever.
          seen: set[str] = set()
-+        mine = mine or cache(self._folders_of_mine)
++        whose = whose or self._whose()
  
          while current and current != root_id and current not in seen:
              seen.add(current)
@@ -591,7 +629,7 @@ index 10126ff..2167e88 100644
                  break
  
              parent_id = row["parent_id"]
-@@ -3707,13 +3773,11 @@ class Vault:
+@@ -3707,13 +3761,11 @@ class Vault:
                  try:
                      parts.append(self._open_node({**dict(row), "id": current}).name)
                  except Exception:
@@ -602,26 +640,26 @@ index 10126ff..2167e88 100644
 -                        break
 -                    else:
 -                        parts.append("?")
-+                    shared_top = bool(parent_id) and self._has_a_line(current, mine) and not self._has_a_line(
-+                        parent_id, mine)
++                    shared_top = bool(parent_id) and self._has_a_line(current, whose) and not self._has_a_line(
++                        parent_id, whose)
 +                    parts.append(_sealed_folder_name(current, shared_top))  # as list_nodes names it
 +                    if shared_top:
 +                        break  # R18-L7
  
              current = parent_id
  
-@@ -3733,11 +3797,13 @@ class Vault:
+@@ -3733,11 +3785,13 @@ class Vault:
              "FROM entries e WHERE e.is_deleted = 0"
          )
  
-+        paths, mine = {}, cache(self._folders_of_mine)
++        paths, whose = {}, self._whose()
          for row in rows:
              try:
                  # The data for field keys (not values — standard search)
                  meta, data = self._open_entry(row)
 -                node_path = self._build_node_path(row["node_id"])
 +                if (node_path := paths.get(row["node_id"])) is None:
-+                    node_path = paths[row["node_id"]] = self._build_node_path(row["node_id"], mine)
++                    node_path = paths[row["node_id"]] = self._build_node_path(row["node_id"], whose)
                  self._search.add_entry(
                      entry_id=row["id"],
                      node_id=row["node_id"],
@@ -696,6 +734,106 @@ index 559c01c..093f198 100644
              ) if row["id"] not in unopened}
              work_in = list(rows)  # the deleted ones among the parents of queued work
              # docs/CORE_UNIFICATION.md U7e: which come back, at which version
+diff --git a/src/sezam/vault/whose.py b/src/sezam/vault/whose.py
+new file mode 100644
+index 0000000..58618c1
+--- /dev/null
++++ b/src/sezam/vault/whose.py
+@@ -0,0 +1,94 @@
++"""Whose is a folder or an item whose name does not open here?
++
++A list never leaves out without a word what is this account's (SPEC G4), and
++it gives no line to what is somebody else's alone. Every device holds
++everybody's rows, so each row that does not open is asked. What answers is the
++key its name is sealed with: its writer chose it, for himself or for a shared
++folder. Not the folder the row hangs in here, nor the key noted for it here. A
++folder a colleague took home stays here where it was while a change of mine to
++it waits, and what he then puts into it, for himself, hangs in it here too and
++took that folder's key.
++"""
++
++from __future__ import annotations
++
++from functools import cache, cached_property
++from typing import Optional
++
++from .. import teamlog
++from . import outbox
++from .misplaced import header_key
++from .own_text import NOT_OPENED
++from .reseal_plan import confirmed_team
++from .sync_common import REATTACHED_META
++from .team_log_state import team_folder_at_or_above
++
++
++class Whose:
++    """Made for one look at the vault: a list asks the same for every row."""
++
++    def __init__(self, db, dek_mgr):
++        self._db, self._dek_mgr = db, dek_mgr
++        self._key = cache(self._what_is_the_key)
++
++    @cached_property
++    def _team(self):
++        return confirmed_team(self._db)
++
++    @cached_property
++    def _strangers(self) -> set[str]:
++        return set(self._db.get_meta_json("foreign_dek_ids") or [])
++
++    @cached_property
++    def mine(self) -> set[str]:
++        """Folders of this account's also while their key is not here: the team
++        log lets it read them, or it made or changed them or something in them
++        and has not sent it. Whoever waited for the new key of a shared folder
++        saw it vanish."""
++        team, me = self._team, self._db.get_meta("user_id")
++        return {row["folder"] for row in self._db.fetchall(
++            "SELECT id, encrypted_meta, node_id AS place, node_id AS folder FROM entries t "
++            f"WHERE is_deleted = 0 AND {outbox.queued('t')} UNION ALL "
++            "SELECT id, encrypted_meta, parent_id, id FROM nodes t "
++            f"WHERE is_deleted = 0 AND {outbox.queued('t')}") if not self.anothers_alone(row, row["place"])
++        } | {folder for folder in (team.folders if team is not None else ()) if me in teamlog.readers(team, folder)}
++
++    def _what_is_the_key(self, key: str) -> str:
++        try:
++            self._dek_mgr.unlock_dek(key)
++            return "mine"
++        except NOT_OPENED:
++            pass
++        if key not in self._strangers and self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (key,)):
++            return "mine"  # and it does not open
++        if self._team is None:
++            return "somebody's" if key in self._strangers else "not here"
++        if key in self._team.dek_index:
++            return "somebody's"
++        return "a stranger's" if key in self._strangers else "not here"
++
++    def anothers_alone(self, row, folder_id: Optional[str]) -> bool:
++        """Whether nothing is to be said of ``row``, a folder or item in
++        ``folder_id`` whose name does not open here: it is somebody else's.
++
++        ============================== ======================= ===================
++        the name is sealed with        in a folder he sees     in his root
++        ============================== ======================= ===================
++        it cannot be told (damage)     his                     his
++        a key of his                   his                     his
++        a key of the team (or the log  of the team, and he     somebody else's: a
++        is refused: nobody can say)    sees the folder: his    pull hung it there
++        a key of somebody else's       somebody else's         somebody else's
++        a key that is not here (the    his, but not in a       his, but not what a
++        server left it out)            folder of the team      pull hung there
++        ============================== ======================= ===================
++        """
++        key = header_key(row["encrypted_meta"])
++        if key is None:
++            return False
++        whose, in_root = self._key(key), folder_id == self._db.get_meta("root_node_id")
++        if whose == "not here":
++            if in_root:
++                return row["id"] in (self._db.get_meta_json(REATTACHED_META) or {})
++            return team_folder_at_or_above(self._db, self._team, folder_id) is not None
++        return whose == "a stranger's" or whose == "somebody's" and in_root
 diff --git a/tests/test_own_unsent_text_opens.py b/tests/test_own_unsent_text_opens.py
 index 510339c..bd0e43f 100644
 --- a/tests/test_own_unsent_text_opens.py
@@ -1326,3 +1464,261 @@ index c94cf58..3e057f7 100644
      for name, vault in (("me", t.second), ("bob", t.bob), ("carol", t.carol)):
          assert {shown(vault, i) for i in texts} == {TEXT if name in ["me", *who] else None}, name
  
+diff --git a/tests/test_zz_probe2_tmp.py b/tests/test_zz_probe2_tmp.py
+new file mode 100644
+index 0000000..fa754f5
+--- /dev/null
++++ b/tests/test_zz_probe2_tmp.py
+@@ -0,0 +1,40 @@
++from __future__ import annotations
++import pytest
++from sezam.vault.revocation import revoke_member
++from tests.test_integration_client_server import _vault, server, _client  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
++from tests.test_what_is_held_is_listed import tree
++from tests.test_zz_probe_tmp import show
++
++@pytest.mark.parametrize("did", ["renamed", "typed in", "deleted"])
++@pytest.mark.parametrize("remove", ["carol", "bob"])
++def test_q(team, did, remove):
++    t = team
++    f = t.bob.create_node("F", parent_id=t.ops)
++    home = t.bob.create_personal_folder("His")
++    t.bobs.push(); t.client.pull()
++    if did == "renamed": t.admin.rename_node(f, "F renamed")
++    elif did == "typed in": t.admin.create_entry(f, "typed", _typed("y"))
++    else: t.admin.delete_node(f)
++    t.bob.move_node(f, home)
++    secret = t.bob.create_node("Secret", parent_id=f)
++    t.bob.create_entry(secret, "deep", _typed("x"))
++    plain = t.bob.create_node("Plain", parent_id=f, create_dek=False)
++    t.bob.create_entry(plain, "deep2", _typed("x"))
++    t.bobs.push()
++    t.client.push(); t.client.pull(); t.client.pull()
++    for n, i in (("F", f), ("Secret", secret), ("Plain", plain)):
++        r = t.admin.db.fetchone("SELECT dek_id FROM nodes WHERE id=?", (i,)); print("  ", n, r[0][-6:], "opens", t.admin._opens_node(i))
++    try:
++        print("   revoke", revoke_member(t.admin, t.client, t.carol_id if remove == "carol" else t.bob_id))
++    except Exception as e:
++        print("   revoke ERR", type(e).__name__, e)
++    for _ in range(2):
++        try: print("   push", t.client.push().get("conflicts")); t.client.pull()
++        except Exception as e: print("   ERR", type(e).__name__, e)
++    from sezam.vault import pending_states
++    print("   queue", pending_states.revocation_queue(t.admin.db))
++    show("admin", t.admin)
++    try: t.bobs.push(); t.bobs.pull()
++    except Exception as e: print("   bob ERR", e)
++    show("bob", t.bob)
+diff --git a/tests/test_zz_probe_tmp.py b/tests/test_zz_probe_tmp.py
+new file mode 100644
+index 0000000..2f2376f
+--- /dev/null
++++ b/tests/test_zz_probe_tmp.py
+@@ -0,0 +1,54 @@
++from __future__ import annotations
++import pytest
++from sezam.vault.revocation import revoke_member
++from tests.test_integration_client_server import _vault, server, _client  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
++from tests.test_what_is_held_is_listed import tree
++
++def show(title, vault):
++    print("   ", title, sorted(tree(vault, None)))
++
++@pytest.mark.parametrize("then", ["waits", "local", "server"])
++@pytest.mark.parametrize("did", ["renamed", "moved", "taken home too", "typed in", "deleted"])
++@pytest.mark.parametrize("who", ["bob", "admin"])
++def test_p(team, who, did, then):
++    t = team
++    f = t.bob.create_node("F", parent_id=t.ops)
++    t.bobs.push(); t.client.pull()
++    bobhome = t.bob.create_personal_folder("His")
++    t.bobs.push(); t.client.pull()
++    if who == "bob":
++        taker, takers, home, other, others, ohome = t.bob, t.bobs, bobhome, t.admin, t.client, t.mine
++    else:
++        taker, takers, home, other, others, ohome = t.admin, t.client, t.mine, t.bob, t.bobs, bobhome
++    typed = None
++    if did == "renamed": other.rename_node(f, "F renamed")
++    elif did == "moved": other.move_node(f, t.sub)
++    elif did == "taken home too": other.move_node(f, ohome)
++    elif did == "typed in": typed = other.create_entry(f, "typed", _typed("y"))
++    else: other.delete_node(f)
++    before = set(tree(other, None))
++    taker.move_node(f, home)
++    print("push1", takers.push().get("conflicts"))
++    secret = taker.create_node("Secret", parent_id=f)
++    taker.create_entry(secret, "deep", _typed("x"))
++    plain = taker.create_node("Plain", parent_id=f, create_dek=False)
++    taker.create_entry(plain, "deep2", _typed("x"))
++    taker.create_entry(f, "alone", _typed("x"))
++    print("push2", takers.push().get("conflicts"))
++    for _ in range(2):
++        print("other push", others.push().get("conflicts")); r = others.pull(); print("  pull conflicts", [c["id"] for c in others.get_pull_conflicts()], r.get("conflicts") and len(r["conflicts"]))
++    pass
++    show("other after", other); show("taker", taker)
++    if then != "waits":
++        try:
++            others.resolve_conflict(f, then)
++        except KeyError as e:
++            print("   no conflict", e)
++        for _ in range(2):
++            for n, c in (("other", others), ("taker", takers)):
++                try: print("  ", n, c.push().get("conflicts"), len(c.pull().get("conflicts") or []))
++                except Exception as e: print("  ", n, "ERR", e)
++        show("other resolved " + then, other); show("taker", taker)
++        show("second", (t.second_client.pull(), t.second)[1])
++        carols = _client(t.carol, t.url); carols.pull(); show("carol", t.carol)
+diff --git a/tests/test_zz_review_tmp.py b/tests/test_zz_review_tmp.py
+new file mode 100644
+index 0000000..7b81900
+--- /dev/null
++++ b/tests/test_zz_review_tmp.py
+@@ -0,0 +1,107 @@
++"""Review of p32m: what the new rule shows too much. Copy to tests/ and run; needs nothing else.
++
++On 62b6a94 all red but the last one (that one guards a line no test of the package guards)."""
++from __future__ import annotations
++
++import pytest
++
++from sezam import cli
++from sezam.importers.csv_import import import_csv
++from sezam.mcp.approval import ApprovalManager
++from sezam.mcp.broker import MCPBroker
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import _vault, server  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
++from tests.test_what_is_held_is_listed import tree
++
++
++
++@pytest.mark.parametrize("did", ["renamed", "moved"])
++def test_what_bob_puts_in_the_folder_he_took_home_has_no_line_with_the_admin(team, did):  # noqa: F811
++    t = team
++    his = t.bob.create_personal_folder("His")
++    f = t.bob.create_node("F", parent_id=t.ops)
++    t.bobs.push()
++    t.client.pull()
++    t.admin.rename_node(f, "F") if did == "renamed" else t.admin.move_node(f, t.sub)
++    before = set(tree(t.admin, None))
++    t.bob.move_node(f, his)
++    t.bobs.push()
++    secret = t.bob.create_node("Secret", parent_id=f)
++    t.bob.create_entry(secret, "deep", _typed("x"))
++    t.bob.create_entry(f, "alone", _typed("x"))
++    assert t.bobs.push()["conflicts"] == []
++    t.client.push()
++    t.client.pull()
++    assert set(tree(t.admin, None)) == before  # F waits for his decision; nothing of what is Bob's alone
++    typed = t.admin.create_entry(f, "admin typed", _typed("y"))  # his own text stays listed
++    t.client.push()
++    t.client.pull()
++    assert {line.rsplit("/", 1)[-1] for line in set(tree(t.admin, None)) - before} == {"admin typed"}, typed
++
++
++@pytest.mark.parametrize("key_too", [False, True], ids=["the folder", "the folder and its key"])
++def test_a_folder_whose_top_the_server_leaves_out_has_no_line(team, monkeypatch, key_too):  # noqa: F811
++    t = team
++    before = tree(t.second, None)
++    top = t.bob.create_personal_folder("Bobs private")
++    t.bob.create_entry(t.bob.create_node("Inner", parent_id=top), "i", _typed("1"))
++    t.bob.create_entry(top, "j", _typed("1"))
++    hidden = {top} | ({t.bob.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (top,))[0]} if key_too else set())
++    t.bobs.push()
++    real = SyncClient._fetch_pull_pages
++
++    def lying(self, *args, **kwargs):
++        out = real(self, *args, **kwargs)
++        out["objects"] = [o for o in out["objects"] if o["id"] not in hidden]
++        return out
++
++    monkeypatch.setattr(SyncClient, "_fetch_pull_pages", lying)
++    t.second_client.pull()
++    assert tree(t.second, None) == before
++
++
++@pytest.mark.parametrize("what", ["an item", "a folder"])
++def test_what_was_closed_to_the_ai_stays_closed_after_export_and_import(team, tmp_path, what):  # noqa: F811
++    t = team
++    old = t.admin.create_node("NoAI", tier=2)
++    t.client.push()
++    t.second_client.pull()
++    place = old if what == "an item" else t.second.create_node("New", parent_id=old)
++    t.second.create_entry(place, "bank card", _typed("pin"))
++    t.second_client.push()
++    t.admin.delete_node(old)
++    t.client.push()
++    t.client.pull()
++
++    def agent_sees(vault):
++        agent = MCPBroker(vault, ApprovalManager())
++        agent._require_access = lambda: None  # the switch is not what this is about
++        return [path for path, _entry, _tier in agent._visible_entries() if "bank card" in path]
++
++    assert agent_sees(t.admin) == []
++    cli._export_csv(t.admin, str(tmp_path / "x.csv"))
++    fresh = _vault(tmp_path / "fresh", "fresh")
++    import_csv(fresh, tmp_path / "x.csv")
++    seen = agent_sees(fresh)
++    assert "bank card" in "".join(tree(fresh, None))
++    fresh.lock()
++    assert seen == []
++
++
++def test_the_inner_folder_is_older_than_the_one_it_lies_in(team):  # noqa: F811
++    """Its row comes first in the repair, before the one above has the shared key (own mutation R1)."""
++    t = team
++    inner = t.admin.create_node("Inner")
++    t.admin.create_entry(inner, "deep", _typed("1"))
++    t.client.push()
++    t.bobs.pull()
++    outer = t.admin.create_node("Outer")
++    t.admin.move_node(inner, outer)
++    t.client.push()
++    t.bobs.pull()
++    t.admin.move_node(outer, t.sub)
++    t.client.push()
++    t.bobs.pull()
++    seen = [line.split("Sub/", 1)[1] for line in tree(t.bob, None) if "Sub/" in line and not line.endswith("Sub/")]
++    assert sorted(seen) == ["Outer/", "Outer/Inner/", "Outer/Inner/deep"]
+diff --git a/tests/test_zz_speed_tmp.py b/tests/test_zz_speed_tmp.py
+new file mode 100644
+index 0000000..6073d16
+--- /dev/null
++++ b/tests/test_zz_speed_tmp.py
+@@ -0,0 +1,33 @@
++from __future__ import annotations
++import time
++from sezam import cli
++from tests.test_integration_client_server import _vault, server, _client, _share_with_logged_member  # noqa: F401
++from tests.test_only_the_sender_gives_the_key import _typed, team  # noqa: F401
++
++def test_speed(team, tmp_path, capfd):
++    t = team
++    for i in range(29):
++        f = t.admin.create_node(f"S{i}")
++        t.client.push()
++        _share_with_logged_member(t.url, t.admin, t.bob_id, f, "read")
++        t.admin.create_entry(f, "i", _typed("x"))
++    for i in range(400):
++        a = t.admin.create_node(f"P{i}", parent_id=t.mine)
++        for j in range(4):
++            t.admin.create_node(f"Q{j}", parent_id=a)
++    t.client.push()
++    t0 = time.time(); t.bobs.pull(); t1 = time.time()
++    out = [f"first pull {t1-t0:.2f}"]
++    for what, do in (("list root", lambda: t.bob.list_nodes()), ("tree", lambda: t.bob.get_tree()), ("index", lambda: t.bob._rebuild_search_index()), ("pull", lambda: t.bobs.pull()),
++                     ("export collect", lambda: cli._collect_all_entries(t.bob)), ("admin export collect", lambda: cli._collect_all_entries(t.admin))):
++        best = 9e9
++        for _ in range(3):
++            t0 = time.time(); do(); best = min(best, time.time() - t0)
++        out.append(f"{what} {best:.3f}")
++    big = t.admin.create_node("Big")
++    for i in range(1500):
++        t.admin.create_entry(big, f"e{i}", _typed("x"))
++    t0 = time.time(); n = len(cli._collect_all_entries(t.admin)); out.append(f"export collect {n} items {time.time()-t0:.2f}")
++    t0 = time.time(); t.admin.get_tree(); out.append(f"tree {time.time()-t0:.2f}")
++    with capfd.disabled():
++        print("\n   ".join([cli.__file__, *out]))

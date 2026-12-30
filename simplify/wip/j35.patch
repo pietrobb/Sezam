@@ -1855,6 +1855,60 @@ index ea35bd5..871c897 100644
      "typing-extensions==4.15.0",
  ]
  
+diff --git a/scripts/commit_discipline.py b/scripts/commit_discipline.py
+index 7aa44f2..d91c482 100644
+--- a/scripts/commit_discipline.py
++++ b/scripts/commit_discipline.py
+@@ -19,7 +19,9 @@ Modes:
+                                 --verify-red also runs each red command on
+                                 its <sha> and that tree's own sync core,
+                                 with the commit's own test files
+-                                (without product code: less the oracle's),
++                                (without product code: less the oracle's;
++                                a "No fix:" that leaves the oracle alone may
++                                show the parent's own tests failing),
+                                 and requires it to fail there (pytest exit 1;
+                                 a run past --timeout, or one failing only on
+                                 a name the code there lacks, is no failure)
+@@ -345,12 +347,17 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
+     argv = shlex.split(command, posix=True)
+     # The commit's tests (added or changed under tests/, and the phone's
+     # mobile/test/ a red line runs through _phone, 3c239f3) on the code before it.
+-    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
+-                   *TEST_DIRS, cwd=repo).split()
+-    if not product_paths(_git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()):
++    changed, repairs = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
++                            *TEST_DIRS, cwd=repo).split(), False
++    touched = _git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()
++    if not product_paths(touched):
+         # Capability run 871: without product code the code before is the
+         # same; the red runs on the parent's oracle, what it let through.
+         oracle = set(oracle_files(commit, _rule_before(commit, repo), repo))
++        # eda22a1: a commit that only repairs a broken test is red with the
++        # parent's test, never with its own. It claims no fix, so it needs no
++        # red line; one it gives is still run and has to fail.
++        repairs = not oracle & set(touched) and bool(NO_FIX.search(_git("log", "-1", "--format=%B", commit, cwd=repo)))
+         changed = [path for path in changed if path not in oracle]
+     work = Path(tempfile.mkdtemp(prefix="sezam-red-"))
+     try:
+@@ -366,9 +373,14 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
+         # COLUMNS: the summary lines whole, with the error they name.
+         env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), COLUMNS="100000")
+         try:
+-            # --tb=short last: the E lines of each failure, whatever the command asks.
+-            done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
+-                                  capture_output=True, text=True, timeout=timeout)
++            for own_tests in (True, False):
++                # --tb=short last: the E lines of each failure, whatever the command asks.
++                done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
++                                      capture_output=True, text=True, timeout=timeout)
++                if not (own_tests and repairs and done.returncode == 0):
++                    break
++                _git("checkout", "-q", "--force", full, cwd=work)
++                _git("clean", "-q", "-f", "-d", "--", *TEST_DIRS, cwd=work)
+         except subprocess.TimeoutExpired:
+             # Slow is not red (capability run 448): a test for a hang bounds it itself.
+             return f"'{command}' on {sha}: timed out after {timeout} s, no test failed"
 diff --git a/scripts/mutants.py b/scripts/mutants.py
 index 362c86c..7945a3d 100644
 --- a/scripts/mutants.py
@@ -4002,6 +4056,43 @@ index 0000000..337d99e
 +    _client(again, url).push()
 +    again.lock()
 +    assert "2 object(s)" in run(["status"]).output
+diff --git a/tests/test_commit_discipline.py b/tests/test_commit_discipline.py
+index 818ce72..d65df7e 100644
+--- a/tests/test_commit_discipline.py
++++ b/tests/test_commit_discipline.py
+@@ -462,3 +462,32 @@ def test_a_commit_without_product_code_runs_its_red_on_the_parents_oracle(repo,
+         assert len(problems) == 1 and "it passes" in problems[0], problems
+     else:
+         assert problems == [], problems
++
++
++@needs_git
++@pytest.mark.parametrize("case", ["repaired", "never broken", "no claim", "with the oracle", "only a new name"])
++def test_a_commit_that_only_repairs_a_test_shows_the_parents_test_failing(repo, case):
++    """eda22a1: a helper lost an argument and one test still gave it. That test
++    is red on the parent with the parent's own file and never with the
++    repaired one, so the true red line was called false. Only a commit that
++    says "No fix:" and leaves the oracle alone may show it, and the run still
++    has to fail."""
++    test, oracle = repo / "tests" / "test_calc.py", repo / "tests" / "test_sync_state_machine.py"
++    broken = {"never broken": "assert double(2) == 5", "only a new name": "import calc\n    calc.triple(2)"}
++    test.write_text("from calc import double\n\n\ndef test_double():\n    " + broken.get(case, "double(2, old=1)") + "\n")
++    oracle.write_text("RULES = 1\n")
++    _git(repo, "add", "tests")
++    _git(repo, "commit", "-q", "--no-verify", "-m", "one caller forgotten")
++    base = _head(repo)
++    test.write_text("from calc import double\n\n\ndef test_double():\n    assert double(2) == 5\n    double(2)\n")
++    if case == "with the oracle":
++        oracle.write_text("RULES = 2\n")
++    red = f"Red on {base[:9]}: python -m pytest -q tests/test_calc.py -> 1 failed"
++    assert _commit(repo, _message(red=red if case == "no claim" else f"No fix: one word in a test.\n{red}")
++                   ).returncode == 0
++    problems = cd.check_range(base, _head(repo), repo, verify=True, timeout=120)
++    if case == "repaired":
++        assert problems == [], problems
++    else:
++        why = "only on a name" if case == "only a new name" else "it passes"
++        assert len(problems) == 1 and why in problems[0], problems
 diff --git a/tests/test_core_differential.py b/tests/test_core_differential.py
 index 5f8f688..b593734 100644
 --- a/tests/test_core_differential.py
