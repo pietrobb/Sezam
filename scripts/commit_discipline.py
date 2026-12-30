@@ -19,7 +19,9 @@ Modes:
                                 --verify-red also runs each red command on
                                 its <sha> and that tree's own sync core,
                                 with the commit's own test files
-                                (without product code: less the oracle's),
+                                (without product code: less the oracle's;
+                                a "No fix:" that leaves the oracle alone may
+                                show the parent's own tests failing),
                                 and requires it to fail there (pytest exit 1;
                                 a run past --timeout, or one failing only on
                                 a name the code there lacks, is no failure)
@@ -345,12 +347,17 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
     argv = shlex.split(command, posix=True)
     # The commit's tests (added or changed under tests/, and the phone's
     # mobile/test/ a red line runs through _phone, 3c239f3) on the code before it.
-    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
-                   *TEST_DIRS, cwd=repo).split()
-    if not product_paths(_git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()):
+    changed, repairs = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
+                            *TEST_DIRS, cwd=repo).split(), False
+    touched = _git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()
+    if not product_paths(touched):
         # Capability run 871: without product code the code before is the
         # same; the red runs on the parent's oracle, what it let through.
         oracle = set(oracle_files(commit, _rule_before(commit, repo), repo))
+        # eda22a1: a commit that only repairs a broken test is red with the
+        # parent's test, never with its own. It claims no fix, so it needs no
+        # red line; one it gives is still run and has to fail.
+        repairs = not oracle & set(touched) and bool(NO_FIX.search(_git("log", "-1", "--format=%B", commit, cwd=repo)))
         changed = [path for path in changed if path not in oracle]
     work = Path(tempfile.mkdtemp(prefix="sezam-red-"))
     try:
@@ -366,9 +373,14 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
         # COLUMNS: the summary lines whole, with the error they name.
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), COLUMNS="100000")
         try:
-            # --tb=short last: the E lines of each failure, whatever the command asks.
-            done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
-                                  capture_output=True, text=True, timeout=timeout)
+            for own_tests in (True, False):
+                # --tb=short last: the E lines of each failure, whatever the command asks.
+                done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
+                                      capture_output=True, text=True, timeout=timeout)
+                if not (own_tests and repairs and done.returncode == 0):
+                    break
+                _git("checkout", "-q", "--force", full, cwd=work)
+                _git("clean", "-q", "-f", "-d", "--", *TEST_DIRS, cwd=work)
         except subprocess.TimeoutExpired:
             # Slow is not red (capability run 448): a test for a hang bounds it itself.
             return f"'{command}' on {sha}: timed out after {timeout} s, no test failed"
