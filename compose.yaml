@@ -1,6 +1,6 @@
 services:
   sezam-db:
-    image: mariadb:11.8.3@sha256:ae6119716edac6998ae85508431b3d2e666530ddf4e94c61a10710caec9b0f71
+    image: mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
     container_name: ${SEZAM_DB_CONTAINER_NAME:-sezam-db}
     restart: unless-stopped
     environment:
